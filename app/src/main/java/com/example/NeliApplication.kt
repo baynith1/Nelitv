@@ -97,7 +97,7 @@ class NeliApplication : Application(), ImageLoaderFactory {
             .memoryCachePolicy(CachePolicy.ENABLED)
             .memoryCache {
                 MemoryCache.Builder(this)
-                    .maxSizePercent(0.25)
+                    .maxSizePercent(0.20)
                     .build()
             }
             .diskCachePolicy(CachePolicy.ENABLED)
@@ -107,7 +107,7 @@ class NeliApplication : Application(), ImageLoaderFactory {
                     .maxSizeBytes(120L * 1024L * 1024L) // 120 MB disk cache
                     .build()
             }
-            .allowHardware(false)
+            .allowHardware(true)
             .respectCacheHeaders(false)
             .crossfade(false)
             .build()

@@ -654,18 +654,31 @@ class AuthenticationRepository(
      */
     suspend fun signInWithGoogleCredential(credential: Credential): Result<UserAccountEntity> =
         withContext(Dispatchers.IO) {
-            if (credential is CustomCredential &&
-                credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
-            ) {
-                val googleIdTokenCredential = try {
-                    GoogleIdTokenCredential.createFrom(credential.data)
-                } catch (e: Throwable) {
-                    return@withContext Result.failure(
-                        IllegalArgumentException("Invalid Google ID token credential.", e)
-                    )
+            val googleIdTokenCredential = when {
+                credential is GoogleIdTokenCredential -> credential
+                credential is CustomCredential && (
+                    credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL ||
+                        credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_SIWG_CREDENTIAL ||
+                        credential.type.contains("GOOGLE_ID_TOKEN", ignoreCase = true)
+                    ) -> {
+                    try {
+                        GoogleIdTokenCredential.createFrom(credential.data)
+                    } catch (e: Throwable) {
+                        return@withContext Result.failure(
+                            IllegalArgumentException("Invalid Google ID token credential.", e)
+                        )
+                    }
                 }
+                else -> null
+            }
+
+            if (googleIdTokenCredential != null) {
                 val email = googleIdTokenCredential.id.trim().lowercase()
                 val displayName = googleIdTokenCredential.displayName?.takeIf { it.isNotBlank() }
+                    ?: listOfNotNull(
+                        googleIdTokenCredential.givenName?.takeIf { it.isNotBlank() },
+                        googleIdTokenCredential.familyName?.takeIf { it.isNotBlank() }
+                    ).joinToString(" ").takeIf { it.isNotBlank() }
                     ?: AuthRepository.deriveDisplayNameFromEmail(email)
                 return@withContext signInWithGoogleIdToken(
                     idToken = googleIdTokenCredential.idToken,
@@ -711,7 +724,9 @@ class AuthenticationRepository(
         val finalEmail = resolvedEmail
             .ifBlank { fbUser?.email?.trim()?.lowercase().orEmpty() }
             .ifBlank {
-                if (resolvedFbUid.isNotBlank()) "${resolvedFbUid.take(12)}@google.nelitv.app" else ""
+                if (resolvedFbUid.isNotBlank()) "${resolvedFbUid.take(12)}@google.nelitv.app"
+                else if (cleanToken.isNotBlank()) "user_${cleanToken.hashCode().toUInt()}@google.nelitv.app"
+                else ""
             }
         val finalName = resolvedName
             .ifBlank { fbUser?.displayName?.trim().orEmpty() }
@@ -846,7 +861,11 @@ class AuthenticationRepository(
             } catch (e: GetCredentialCancellationException) {
                 Log.w("Auth", "Google Sign-In cancelled or dismissed (step=$index): ${e.message}", e)
                 val msgLower = (e.message ?: "").lowercase()
-                val looksLikeConfigOrReauthFailure =
+                val looksLikeUserCancel = msgLower.contains("user cancel") ||
+                    msgLower.contains("activity is cancelled by the user") ||
+                    msgLower.contains("canceled by user") ||
+                    msgLower.contains("cancelled by user")
+                val looksLikeConfigOrReauthFailure = !looksLikeUserCancel && (
                     msgLower.contains("reauth") ||
                         msgLower.contains("28436") ||
                         msgLower.contains("[16]") ||
@@ -858,10 +877,13 @@ class AuthenticationRepository(
                         msgLower.contains("caller") ||
                         msgLower.contains("cannot find") ||
                         msgLower.contains("play services") ||
-                        msgLower.contains("network")
+                        msgLower.contains("network") ||
+                        msgLower.contains("error") ||
+                        msgLower.contains("fail")
+                    )
                 if (looksLikeConfigOrReauthFailure) {
                     lastErrorMessage =
-                        "Google Sign-In haikukamilika (uhakiki wa Google Play / SHA-1 umeshindikana). Tafadhali tumia Email au Namba ya Simu au sasisha SHA-1 kwenye Firebase Console."
+                        "Google Sign-In haikukamilika (uhakiki wa Google Play / SHA-1 umeshindikana). Tafadhali jaribu tena au tumia Email/Simu."
                     continue
                 }
                 return CredentialManagerOutcome.Cancelled
@@ -895,7 +917,7 @@ class AuthenticationRepository(
     private suspend fun signInFirebaseWithGoogleIdToken(idToken: String): String? {
         val auth = getFirebaseAuthOrNull() ?: return null
         return try {
-            withTimeoutOrNull(15_000L) {
+            withTimeoutOrNull(5_000L) {
                 suspendCancellableCoroutine<String?> { cont ->
                     val credential = GoogleAuthProvider.getCredential(idToken, null)
                     auth.signInWithCredential(credential)

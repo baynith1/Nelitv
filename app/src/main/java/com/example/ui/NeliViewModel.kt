@@ -194,18 +194,32 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
     private val _hasResolvedInitialAuth = MutableStateFlow(false)
     val hasResolvedInitialAuth: StateFlow<Boolean> = _hasResolvedInitialAuth.asStateFlow()
 
-    val currentUser: StateFlow<UserAccountEntity?> = authenticationRepository.currentUserFlow
-        .map { user ->
-            _hasResolvedInitialAuth.value = true
-            user
-        }
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.Eagerly,
-            initialValue = null
-        )
+    private val _optimisticSignedInUser = MutableStateFlow<UserAccountEntity?>(null)
 
-    val authSessionState: StateFlow<AuthSessionState> = authenticationRepository.authStateFlow
+    val currentUser: StateFlow<UserAccountEntity?> = combine(
+        authenticationRepository.currentUserFlow,
+        _optimisticSignedInUser
+    ) { dbUser, optimisticUser ->
+        _hasResolvedInitialAuth.value = true
+        when {
+            dbUser != null && dbUser.isLoggedIn -> dbUser
+            optimisticUser != null && optimisticUser.isLoggedIn -> optimisticUser
+            else -> null
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = null
+    )
+
+    val authSessionState: StateFlow<AuthSessionState> = currentUser
+        .map { user ->
+            if (user != null && user.isLoggedIn) {
+                AuthSessionState.Authenticated(user)
+            } else {
+                AuthSessionState.Unauthenticated
+            }
+        }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.Eagerly,
@@ -356,8 +370,9 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Refresh NeliTv bootstrap & Discovery catalog silently every 20 minutes in background (never blocks UI)
+        // Refresh NeliTv bootstrap & Discovery catalog silently after initial UI settles (keeps cold start ultra-fast)
         viewModelScope.launch(Dispatchers.IO) {
+            delay(8_000L)
             while (isActive) {
                 performAutomaticSyncCycle()
                 val refreshSec = com.example.data.NeliTvRepository.bootstrapState.value
@@ -385,7 +400,6 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
             } catch (_: Exception) {
                 ChannelRepository.refreshLiveChannels()
             }
-            com.example.data.ChannelHealthGuardian.runBackgroundHealthAudit(liveChannels.value)
             val apiKey = AuthRepository.resolveApiKey(appContext)
             MediaContentRepository.syncFromFirebaseEndpoint(
                 databaseUrl = MediaContentRepository.DEFAULT_DATABASE_URL,
@@ -713,6 +727,7 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
             _isAuthLoading.value = false
             when (result) {
                 is GoogleAutoSignInResult.Success -> {
+                    _optimisticSignedInUser.value = result.account
                     _showGoogleSignInSheet.value = false
                     _googleFallbackMessage.value = null
                     _authError.value = null
@@ -761,6 +776,7 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
             viewModelScope.launch {
                 val switched = authenticationRepository.switchActiveSession(cleanEmail).getOrNull()
                 if (switched != null) {
+                    _optimisticSignedInUser.value = switched
                     _showGoogleSignInSheet.value = false
                     _authError.value = null
                     _savedGoogleAccounts.value = userManager.getSavedAccounts()
@@ -979,6 +995,7 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
 
     fun signOutUser() {
         viewModelScope.launch {
+            _optimisticSignedInUser.value = null
             _authError.value = null
             _googleFallbackMessage.value = null
             authenticationRepository.signOut()

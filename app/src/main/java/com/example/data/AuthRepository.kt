@@ -5,6 +5,7 @@ import com.example.BuildConfig
 import com.example.data.local.NeliMediaDao
 import com.example.data.local.UserAccountEntity
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -76,86 +77,82 @@ object AuthRepository {
             ?: existingLocal?.realName?.takeIf { it.isNotBlank() }
             ?: deriveDisplayNameFromEmail(normalizedEmail)
 
-        // When FirebaseAuth.signInWithCredential(GoogleAuthProvider) already succeeded on device,
-        // persist that genuine Firebase UID & ID token directly and sync profile/presence best-effort.
         val cleanFbUid = firebaseUidOverride.trim()
         val cleanFbToken = authenticatedFirebaseIdToken.trim()
-        if (cleanFbUid.isNotBlank()) {
-            if (cleanFbToken.isNotBlank()) {
-                try {
-                    saveRemoteUserProfile(cleanFbUid, resolvedName, normalizedEmail, cleanFbToken)
-                    updateRealtimePresence(cleanFbUid, resolvedName, cleanFbToken)
-                } catch (_: Throwable) {
-                }
-            }
-            syncUserDirectoryToFirebaseRtdb(
-                uid = cleanFbUid,
-                username = resolvedName,
-                email = normalizedEmail,
-                idToken = cleanFbToken
-            )
-            val verifiedEntity = UserAccountEntity(
-                uid = cleanFbUid,
-                realName = resolvedName,
-                email = normalizedEmail,
-                passwordHash = existingLocal?.passwordHash?.takeIf { it.isNotBlank() } ?: "google_oauth_account",
-                idToken = cleanFbToken.ifBlank { googleIdToken.ifBlank { existingLocal?.idToken.orEmpty() } },
-                refreshToken = existingLocal?.refreshToken.orEmpty(),
-                isLoggedIn = true,
-                createdAt = existingLocal?.createdAt ?: System.currentTimeMillis(),
-                lastLoginAt = System.currentTimeMillis()
-            )
-            dao.logoutAllUsers()
-            dao.upsertUserAccount(verifiedEntity)
-            return@withContext Result.success(verifiedEntity)
+        val resolvedUid = cleanFbUid.ifBlank {
+            existingLocal?.uid?.takeIf { it.isNotBlank() }
+                ?: "google_${UUID.nameUUIDFromBytes(normalizedEmail.toByteArray()).toString().replace("-", "").take(16)}"
         }
 
-        val apiKey = resolveApiKey(context)
-        val deterministicGoogleSecret = "GglAuth_${sha256("neliplay_google_$normalizedEmail").take(20)}!"
-
-        if (apiKey.isNotBlank()) {
-            val idpResult = if (googleIdToken.isNotBlank()) {
-                signInWithGoogleIdpRemote(apiKey, googleIdToken, resolvedName, normalizedEmail)
-            } else {
-                null
-            }
-            val remoteAccount = idpResult
-                ?: (loginRemoteAccount(apiKey, normalizedEmail, deterministicGoogleSecret, resolvedName) as? RemoteAuthOutcome.Success)?.account
-                ?: (registerRemoteAccount(apiKey, resolvedName, normalizedEmail, deterministicGoogleSecret) as? RemoteAuthOutcome.Success)?.account
-
-            if (remoteAccount != null) {
-                val merged = remoteAccount.copy(
-                    realName = remoteAccount.realName.ifBlank { resolvedName },
-                    email = normalizedEmail,
-                    passwordHash = existingLocal?.passwordHash?.takeIf { it.isNotBlank() } ?: "google_oauth_account",
-                    idToken = remoteAccount.idToken.ifBlank { googleIdToken },
-                    isLoggedIn = true,
-                    createdAt = existingLocal?.createdAt ?: System.currentTimeMillis(),
-                    lastLoginAt = System.currentTimeMillis()
-                )
-                dao.logoutAllUsers()
-                dao.upsertUserAccount(merged)
-                return@withContext Result.success(merged)
-            }
-        }
-
-        val uid = existingLocal?.uid
-            ?: "google_${UUID.nameUUIDFromBytes(normalizedEmail.toByteArray()).toString().replace("-", "").take(16)}"
-
-        val localEntity = UserAccountEntity(
-            uid = uid,
+        val signedInEntity = UserAccountEntity(
+            uid = resolvedUid,
             realName = resolvedName,
             email = normalizedEmail,
             passwordHash = existingLocal?.passwordHash?.takeIf { it.isNotBlank() } ?: "google_oauth_account",
-            idToken = googleIdToken.ifBlank { existingLocal?.idToken.orEmpty() },
+            idToken = cleanFbToken.ifBlank { googleIdToken.ifBlank { existingLocal?.idToken.orEmpty() } },
             refreshToken = existingLocal?.refreshToken.orEmpty(),
             isLoggedIn = true,
             createdAt = existingLocal?.createdAt ?: System.currentTimeMillis(),
             lastLoginAt = System.currentTimeMillis()
         )
+
+        // Persist immediately in Room so the UI transitions to signed-in state right away (no 30s hang)
         dao.logoutAllUsers()
-        dao.upsertUserAccount(localEntity)
-        Result.success(localEntity)
+        dao.upsertUserAccount(signedInEntity)
+
+        // Sync Firebase Auth IdP / Firestore profile / RTDB presence in background best-effort
+        if (!AuthenticationRepository.isRunningInRobolectricTest()) {
+            val appCtx = context.applicationContext
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO).launch {
+                try {
+                    if (cleanFbUid.isNotBlank()) {
+                        if (cleanFbToken.isNotBlank()) {
+                            saveRemoteUserProfile(cleanFbUid, resolvedName, normalizedEmail, cleanFbToken)
+                            updateRealtimePresence(cleanFbUid, resolvedName, cleanFbToken)
+                        }
+                        syncUserDirectoryToFirebaseRtdb(
+                            uid = cleanFbUid,
+                            username = resolvedName,
+                            email = normalizedEmail,
+                            idToken = cleanFbToken
+                        )
+                    } else {
+                        val apiKey = resolveApiKey(appCtx)
+                        if (apiKey.isNotBlank()) {
+                            val deterministicGoogleSecret = "GglAuth_${sha256("neliplay_google_$normalizedEmail").take(20)}!"
+                            val idpResult = if (googleIdToken.isNotBlank()) {
+                                signInWithGoogleIdpRemote(apiKey, googleIdToken, resolvedName, normalizedEmail)
+                            } else {
+                                null
+                            }
+                            val remoteAccount = idpResult
+                                ?: (loginRemoteAccount(apiKey, normalizedEmail, deterministicGoogleSecret, resolvedName) as? RemoteAuthOutcome.Success)?.account
+                                ?: (registerRemoteAccount(apiKey, resolvedName, normalizedEmail, deterministicGoogleSecret) as? RemoteAuthOutcome.Success)?.account
+
+                            if (remoteAccount != null) {
+                                val activeNow = dao.getActiveUserOnce()
+                                if (activeNow != null && activeNow.email.equals(normalizedEmail, ignoreCase = true)) {
+                                    val merged = remoteAccount.copy(
+                                        realName = remoteAccount.realName.ifBlank { resolvedName },
+                                        email = normalizedEmail,
+                                        passwordHash = activeNow.passwordHash,
+                                        idToken = remoteAccount.idToken.ifBlank { activeNow.idToken },
+                                        isLoggedIn = true,
+                                        createdAt = activeNow.createdAt,
+                                        lastLoginAt = System.currentTimeMillis()
+                                    )
+                                    dao.logoutAllUsers()
+                                    dao.upsertUserAccount(merged)
+                                }
+                            }
+                        }
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+        }
+
+        Result.success(signedInEntity)
     }
 
     fun deriveDisplayNameFromEmail(email: String): String {

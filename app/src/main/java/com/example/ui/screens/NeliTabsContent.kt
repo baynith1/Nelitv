@@ -2511,6 +2511,81 @@ fun SearchTabContent(
     }
 }
 
+private data class ParsedSeriesEpisodeDownload(
+    val item: DownloadedItemEntity,
+    val seriesTitle: String,
+    val seasonNumber: Int,
+    val episodeNumber: Int,
+    val episodeCode: String,
+    val episodeTitle: String
+)
+
+private data class DownloadedSeriesFolder(
+    val folderKey: String,
+    val seriesTitle: String,
+    val posterUrl: String,
+    val backdropUrl: String,
+    val streamUrl: String,
+    val episodes: List<ParsedSeriesEpisodeDownload>
+)
+
+private val SeriesBulletPattern = Regex(
+    "^(.+?)\\s*[•\\-|]\\s*S(\\d+)\\s*E(\\d+)(?:\\s*[:\\-]\\s*(.*))?$",
+    RegexOption.IGNORE_CASE
+)
+private val SeriesSeasonEpInlinePattern = Regex(
+    "\\bS(\\d+)\\s*E(\\d+)\\b",
+    RegexOption.IGNORE_CASE
+)
+private val SeriesEpisodeOnlyPattern = Regex(
+    "\\b(?:Episode|Ep\\.?)\\s*(\\d+)\\b",
+    RegexOption.IGNORE_CASE
+)
+
+private fun parseSeriesEpisodeDownload(item: DownloadedItemEntity): ParsedSeriesEpisodeDownload? {
+    val cleanTitle = item.title.replace("\n", " ").trim()
+    val bulletMatch = SeriesBulletPattern.find(cleanTitle)
+    if (bulletMatch != null) {
+        val seriesName = bulletMatch.groupValues[1].trim().ifBlank { cleanTitle }
+        val season = bulletMatch.groupValues[2].toIntOrNull() ?: 1
+        val episode = bulletMatch.groupValues[3].toIntOrNull() ?: 1
+        val epName = bulletMatch.groupValues[4].trim().ifBlank { "Episode $episode" }
+        return ParsedSeriesEpisodeDownload(
+            item = item,
+            seriesTitle = seriesName,
+            seasonNumber = season,
+            episodeNumber = episode,
+            episodeCode = "S${season}E${episode}",
+            episodeTitle = epName
+        )
+    }
+
+    val isSeriesType = item.type.equals("series", ignoreCase = true)
+    val inlineMatch = SeriesSeasonEpInlinePattern.find(cleanTitle)
+    if (isSeriesType || inlineMatch != null) {
+        val season = inlineMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 1
+        val epFromInline = inlineMatch?.groupValues?.getOrNull(2)?.toIntOrNull()
+        val epFromWord = SeriesEpisodeOnlyPattern.find(cleanTitle)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val episode = epFromInline ?: epFromWord ?: 1
+        val strippedSeries = cleanTitle
+            .substringBefore("•")
+            .replace(SeriesSeasonEpInlinePattern, "")
+            .replace(SeriesEpisodeOnlyPattern, "")
+            .trim(' ', '-', ':', '|', '•')
+            .ifBlank { cleanTitle }
+        return ParsedSeriesEpisodeDownload(
+            item = item,
+            seriesTitle = strippedSeries,
+            seasonNumber = season,
+            episodeNumber = episode,
+            episodeCode = "S${season}E${episode}",
+            episodeTitle = cleanTitle
+        )
+    }
+
+    return null
+}
+
 @Composable
 fun DownloadTabContent(
     downloads: List<DownloadedItemEntity>,
@@ -2537,6 +2612,50 @@ fun DownloadTabContent(
 
     var selectedOptionsDownloadItem by remember { mutableStateOf<DownloadedItemEntity?>(null) }
     var isSavingToPhone by remember { mutableStateOf(false) }
+    var openedSeriesFolderKey by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val (seriesFolders, standaloneMovies) = remember(downloads) {
+        val groupedSeries = linkedMapOf<String, MutableList<ParsedSeriesEpisodeDownload>>()
+        val movies = mutableListOf<DownloadedItemEntity>()
+        downloads.forEach { item ->
+            val parsed = parseSeriesEpisodeDownload(item)
+            if (parsed != null) {
+                val key = parsed.seriesTitle.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')
+                    .ifBlank { parsed.seriesTitle.lowercase() }
+                groupedSeries.getOrPut(key) { mutableListOf() }.add(parsed)
+            } else {
+                movies.add(item)
+            }
+        }
+        val folders = groupedSeries.entries.map { (key, eps) ->
+            val sortedEpisodes = eps.sortedWith(
+                compareBy<ParsedSeriesEpisodeDownload>(
+                    { it.seasonNumber },
+                    { it.episodeNumber },
+                    { it.item.title }
+                )
+            )
+            val first = sortedEpisodes.first().item
+            DownloadedSeriesFolder(
+                folderKey = key,
+                seriesTitle = sortedEpisodes.first().seriesTitle,
+                posterUrl = first.posterUrl,
+                backdropUrl = first.backdropUrl,
+                streamUrl = first.streamUrl,
+                episodes = sortedEpisodes
+            )
+        }
+        folders to movies
+    }
+
+    val activeSeriesFolder = remember(openedSeriesFolderKey, seriesFolders) {
+        if (openedSeriesFolderKey == null) null
+        else seriesFolders.firstOrNull { it.folderKey == openedSeriesFolderKey }
+    }
+
+    androidx.activity.compose.BackHandler(enabled = activeSeriesFolder != null) {
+        openedSeriesFolderKey = null
+    }
 
     val downloadableCatalog = remember(mediaCatalog, downloadedIds, rotationSeed) {
         val withoutFake = mediaCatalog.filter { media ->
@@ -2600,355 +2719,326 @@ fun DownloadTabContent(
                 }
             }
 
-            // Clean Header
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Downloads",
-                        color = NeliTextPrimary,
-                        fontSize = if (screenProfile.isSmallPhone) 18.sp else 20.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        maxLines = 1
-                    )
-
-                    if (downloads.isNotEmpty()) {
-                        Text(
-                            text = "${downloads.size} ${if (downloads.size == 1) "video" else "videos"}",
-                            color = NeliTextSecondary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1
-                        )
-                    }
-                }
-            }
-
-            if (downloads.isEmpty()) {
-                item {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(NeliSurface)
-                            .border(0.5.dp, Color(0xFF252D40), RoundedCornerShape(16.dp))
-                            .padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.DownloadDone,
-                            contentDescription = null,
-                            tint = NeliTextSecondary,
-                            modifier = Modifier.size(40.dp)
-                        )
-                        Text(
-                            text = "No downloads yet",
-                            color = NeliTextPrimary,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 15.sp
-                        )
-                        Text(
-                            text = "Downloaded movies & series appear here so you can watch offline anytime.",
-                            color = NeliTextSecondary,
-                            fontSize = 12.sp,
-                            textAlign = TextAlign.Center
-                        )
-                    }
-                }
-            } else {
-                items(downloads, key = { it.id }) { item ->
-                    val isCompleted = item.downloadStatus == "COMPLETED" && item.localFilePath.isNotBlank()
-                    val activePct = downloadProgress[item.id]
-                    val isDownloading = !isCompleted && (
-                        activePct != null ||
-                            item.downloadStatus == "DOWNLOADING" ||
-                            downloadingIds.contains(item.id)
-                        )
-                    val isPausedError = !isCompleted && !isDownloading && item.downloadStatus == "PAUSED_ERROR"
-                    val displayPct = if (isCompleted) {
-                        100
-                    } else {
-                        (activePct ?: item.progressPercent).coerceIn(0, 99)
-                    }
-                    val posterUrl = MediaContentRepository.resolveGuaranteedMediaImageUrl(
-                        item.posterUrl,
-                        item.backdropUrl,
-                        item.streamUrl
-                    )
-                    val posterWidth = if (screenProfile.isSmallPhone) 56.dp else 64.dp
-                    val dlPosterReq = remember(item.id, posterUrl) {
-                        ImageRequest.Builder(context)
-                            .data(posterUrl)
-                            .size(200, 300)
-                            .crossfade(false)
-                            .build()
-                    }
-
-                    // Sleek vertical linear box:
-                    // - Completed: Poster | Title + "Ready for offline" | Play Button | 3-Dots Menu
-                    // - Downloading/Paused: Poster | Title + Live Percentage & Total MB + Progress Bar | Pause/Resume + Cancel
+            if (activeSeriesFolder != null) {
+                // Inside a Series Folder: Back header + Episodes neatly ordered S1E1, S1E2, S1E3...
+                item(key = "series_folder_header_${activeSeriesFolder.folderKey}") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .tvCardGrow(
-                                shape = RoundedCornerShape(16.dp),
-                                onClick = {
-                                    when {
-                                        isCompleted -> onPlayDownloaded(item)
-                                        isPausedError -> onRetryDownload(item)
-                                    }
-                                }
-                            )
                             .clip(RoundedCornerShape(16.dp))
                             .background(NeliSurface)
-                            .border(
-                                width = 1.dp,
-                                color = when {
-                                    isCompleted -> Color(0xFFFF2E7E).copy(alpha = 0.55f)
-                                    isDownloading -> NeliGenreCyan.copy(alpha = 0.55f)
-                                    isPausedError -> Color(0xFFF59E0B).copy(alpha = 0.65f)
-                                    else -> Color(0x33A855F7)
-                                },
-                                shape = RoundedCornerShape(16.dp)
-                            )
-                            .clickable(enabled = isCompleted || isPausedError) {
-                                when {
-                                    isCompleted -> onPlayDownloaded(item)
-                                    isPausedError -> onRetryDownload(item)
-                                }
-                            }
-                            .padding(horizontal = 10.dp, vertical = 10.dp)
-                            .testTag("download_item_${item.id}"),
+                            .border(1.dp, NeliMagenta.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+                            .padding(horizontal = 8.dp, vertical = 10.dp)
+                            .testTag("download_series_folder_header"),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        // Left: Movie Poster
-                        Box(
+                        IconButton(
+                            onClick = { openedSeriesFolderKey = null },
                             modifier = Modifier
-                                .width(posterWidth)
-                                .aspectRatio(2f / 3f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(NeliSurfaceVariant)
+                                .size(44.dp)
+                                .testTag("download_series_folder_back_btn")
                         ) {
-                            AsyncImage(
-                                model = dlPosterReq,
-                                contentDescription = item.title,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                contentDescription = "Back to Downloads",
+                                tint = NeliTextPrimary,
+                                modifier = Modifier.size(28.dp)
                             )
                         }
+                        Icon(
+                            imageVector = Icons.Default.Folder,
+                            contentDescription = "Series Folder",
+                            tint = NeliMagenta,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = activeSeriesFolder.seriesTitle,
+                                color = NeliTextPrimary,
+                                fontSize = if (screenProfile.isSmallPhone) 16.sp else 18.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${activeSeriesFolder.episodes.size} ${if (activeSeriesFolder.episodes.size == 1) "Episode" else "Episodes"} • Zimepangwa kwa mpangilio",
+                                color = NeliGenreCyan,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
 
-                        if (isCompleted) {
-                            // Middle: Title + Ready for offline & MB size
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text(
-                                    text = item.title.replace("\n", " "),
-                                    color = NeliTextPrimary,
-                                    fontSize = if (screenProfile.isSmallPhone) 13.sp else 14.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = if (item.fileSizeLabel.isNotBlank()) {
-                                        "Ready for offline • ${item.fileSizeLabel}"
-                                    } else {
-                                        "Ready for offline"
-                                    },
-                                    color = Color(0xFF34D399),
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                items(
+                    items = activeSeriesFolder.episodes,
+                    key = { "folder_ep_${it.item.id}" }
+                ) { ep ->
+                    DownloadItemRowCard(
+                        item = ep.item,
+                        displayTitle = ep.episodeTitle,
+                        episodeBadge = ep.episodeCode,
+                        downloadProgress = downloadProgress,
+                        downloadingIds = downloadingIds,
+                        onPlayDownloaded = onPlayDownloaded,
+                        onPauseDownload = onPauseDownload,
+                        onRetryDownload = onRetryDownload,
+                        onCancelDownload = onCancelDownload,
+                        onDeleteDownload = onDeleteDownload,
+                        onOpenOptions = { selectedOptionsDownloadItem = it }
+                    )
+                }
+            } else {
+                // Clean Main Downloads Header
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Downloads",
+                            color = NeliTextPrimary,
+                            fontSize = if (screenProfile.isSmallPhone) 18.sp else 20.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1
+                        )
+
+                        if (downloads.isNotEmpty()) {
+                            val summaryLabel = buildString {
+                                if (seriesFolders.isNotEmpty()) {
+                                    append("${seriesFolders.size} ${if (seriesFolders.size == 1) "series" else "series"}")
+                                }
+                                if (standaloneMovies.isNotEmpty()) {
+                                    if (isNotEmpty()) append(" • ")
+                                    append("${standaloneMovies.size} ${if (standaloneMovies.size == 1) "movie" else "movies"}")
+                                }
+                            }.ifBlank {
+                                "${downloads.size} ${if (downloads.size == 1) "video" else "videos"}"
                             }
+                            Text(
+                                text = summaryLabel,
+                                color = NeliTextSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
 
-                            // Right: Play button + 3 dots (MoreVert)
+                if (downloads.isEmpty()) {
+                    item {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(NeliSurface)
+                                .border(0.5.dp, Color(0xFF252D40), RoundedCornerShape(16.dp))
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DownloadDone,
+                                contentDescription = null,
+                                tint = NeliTextSecondary,
+                                modifier = Modifier.size(40.dp)
+                            )
+                            Text(
+                                text = "No downloads yet",
+                                color = NeliTextPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.sp
+                            )
+                            Text(
+                                text = "Downloaded movies & series appear here. Series episodes are organized inside their own folder.",
+                                color = NeliTextSecondary,
+                                fontSize = 12.sp,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                } else {
+                    // 1. Series Folders (all downloaded episodes grouped neatly inside their series folder)
+                    if (seriesFolders.isNotEmpty()) {
+                        items(
+                            items = seriesFolders,
+                            key = { "series_folder_${it.folderKey}" }
+                        ) { folder ->
+                            val completedCount = folder.episodes.count {
+                                it.item.downloadStatus == "COMPLETED" && it.item.localFilePath.isNotBlank()
+                            }
+                            val activeDownloadingCount = folder.episodes.count { ep ->
+                                val completed = ep.item.downloadStatus == "COMPLETED" && ep.item.localFilePath.isNotBlank()
+                                !completed && (
+                                    downloadProgress[ep.item.id] != null ||
+                                        ep.item.downloadStatus == "DOWNLOADING" ||
+                                        downloadingIds.contains(ep.item.id)
+                                    )
+                            }
+                            val firstEpCode = folder.episodes.firstOrNull()?.episodeCode.orEmpty()
+                            val lastEpCode = folder.episodes.lastOrNull()?.episodeCode.orEmpty()
+                            val rangeText = if (folder.episodes.size > 1 && firstEpCode != lastEpCode) {
+                                "$firstEpCode – $lastEpCode"
+                            } else {
+                                firstEpCode
+                            }
+                            val folderPosterUrl = MediaContentRepository.resolveGuaranteedMediaImageUrl(
+                                folder.posterUrl,
+                                folder.backdropUrl,
+                                folder.streamUrl
+                            )
+                            val folderPosterReq = remember(folder.folderKey, folderPosterUrl) {
+                                ImageRequest.Builder(context)
+                                    .data(folderPosterUrl)
+                                    .size(200, 300)
+                                    .crossfade(false)
+                                    .build()
+                            }
+                            val posterWidth = if (screenProfile.isSmallPhone) 58.dp else 66.dp
+
                             Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .tvCardGrow(
+                                        shape = RoundedCornerShape(16.dp),
+                                        onClick = { openedSeriesFolderKey = folder.folderKey }
+                                    )
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(NeliSurface)
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (activeDownloadingCount > 0) NeliGenreCyan.copy(alpha = 0.65f) else NeliMagenta.copy(alpha = 0.55f),
+                                        shape = RoundedCornerShape(16.dp)
+                                    )
+                                    .clickable { openedSeriesFolderKey = folder.folderKey }
+                                    .padding(horizontal = 10.dp, vertical = 10.dp)
+                                    .testTag("download_series_folder_${folder.folderKey}"),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                Button(
-                                    onClick = { onPlayDownloaded(item) },
-                                    colors = ButtonDefaults.buttonColors(containerColor = NeliMagenta),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                                    shape = RoundedCornerShape(10.dp),
+                                // Left: Series Poster with Folder overlay badge
+                                Box(
                                     modifier = Modifier
-                                        .tvButtonGrow(shape = RoundedCornerShape(10.dp))
-                                        .height(38.dp)
-                                        .testTag("play_offline_btn_${item.id}")
+                                        .width(posterWidth)
+                                        .aspectRatio(2f / 3f)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(NeliSurfaceVariant)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Default.PlayArrow,
-                                        contentDescription = "Play ${item.title}",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(17.dp)
+                                    AsyncImage(
+                                        model = folderPosterReq,
+                                        contentDescription = "${folder.seriesTitle} folder",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
                                     )
-                                    Spacer(modifier = Modifier.width(3.dp))
-                                    Text(
-                                        text = "Play",
-                                        color = Color.White,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        maxLines = 1
-                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .padding(4.dp)
+                                            .size(24.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xE60B0C12))
+                                            .border(1.dp, NeliMagenta, CircleShape),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Folder,
+                                            contentDescription = "Series Folder",
+                                            tint = NeliMagenta,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
                                 }
 
-                                IconButton(
-                                    onClick = { selectedOptionsDownloadItem = item },
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .testTag("download_more_btn_${item.id}")
+                                // Middle: Series Folder Title, Episode count, Range & Offline status
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Default.MoreVert,
-                                        contentDescription = "Download options for ${item.title}",
-                                        tint = NeliTextPrimary,
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                }
-                            }
-                        } else {
-                            // Still Downloading or Paused: Title + Percentage + Total MB + Progress Bar
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = item.title.replace("\n", " "),
-                                    color = NeliTextPrimary,
-                                    fontSize = if (screenProfile.isSmallPhone) 13.sp else 14.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(NeliMagenta.copy(alpha = 0.2f))
+                                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                        ) {
+                                            Text(
+                                                text = "SERIES FOLDER",
+                                                color = Color(0xFFFF79C6),
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.Black,
+                                                letterSpacing = 0.5.sp
+                                            )
+                                        }
+                                        if (rangeText.isNotBlank()) {
+                                            Text(
+                                                text = rangeText,
+                                                color = NeliGenreCyan,
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
 
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
                                     Text(
-                                        text = if (isPausedError) "Paused • $displayPct%" else "$displayPct%",
-                                        color = if (isPausedError) Color(0xFFF59E0B) else NeliGenreCyan,
-                                        fontSize = 12.sp,
+                                        text = folder.seriesTitle,
+                                        color = NeliTextPrimary,
+                                        fontSize = if (screenProfile.isSmallPhone) 14.sp else 15.sp,
                                         fontWeight = FontWeight.ExtraBold,
-                                        maxLines = 1
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
                                     )
+
                                     Text(
-                                        text = item.fileSizeLabel.ifBlank { "Calculating MB..." },
-                                        color = NeliTextSecondary,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
+                                        text = when {
+                                            activeDownloadingCount > 0 ->
+                                                "${folder.episodes.size} Episodes • $activeDownloadingCount downloading"
+                                            completedCount == folder.episodes.size ->
+                                                "${folder.episodes.size} ${if (folder.episodes.size == 1) "Episode" else "Episodes"} • Ready offline"
+                                            else ->
+                                                "$completedCount/${folder.episodes.size} Episodes ready offline"
+                                        },
+                                        color = if (activeDownloadingCount > 0) NeliGenreCyan else Color(0xFF34D399),
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
 
-                                LinearProgressIndicator(
-                                    progress = { (displayPct / 100f).coerceIn(0f, 1f) },
-                                    color = if (isPausedError) Color(0xFFF59E0B) else NeliMagenta,
-                                    trackColor = NeliSurfaceVariant,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(6.dp)
-                                        .clip(RoundedCornerShape(4.dp))
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                    contentDescription = "Open ${folder.seriesTitle} folder",
+                                    tint = NeliTextSecondary,
+                                    modifier = Modifier.size(24.dp)
                                 )
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    if (isDownloading) {
-                                        OutlinedButton(
-                                            onClick = { onPauseDownload(item.id) },
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                                            shape = RoundedCornerShape(8.dp),
-                                            border = BorderStroke(1.dp, NeliGenreCyan.copy(alpha = 0.65f)),
-                                            modifier = Modifier
-                                                .height(34.dp)
-                                                .testTag("pause_download_btn_${item.id}")
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Pause,
-                                                contentDescription = "Pause Download",
-                                                tint = NeliGenreCyan,
-                                                modifier = Modifier.size(14.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text(
-                                                text = "Pause",
-                                                color = NeliTextPrimary,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                        }
-                                    } else {
-                                        Button(
-                                            onClick = { onRetryDownload(item) },
-                                            colors = ButtonDefaults.buttonColors(containerColor = NeliMagenta),
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                                            shape = RoundedCornerShape(8.dp),
-                                            modifier = Modifier
-                                                .height(34.dp)
-                                                .testTag("resume_download_btn_${item.id}")
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Refresh,
-                                                contentDescription = "Resume Download",
-                                                tint = Color.White,
-                                                modifier = Modifier.size(14.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text(
-                                                text = "Resume",
-                                                color = Color.White,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                        }
-                                    }
-
-                                    OutlinedButton(
-                                        onClick = {
-                                            if (isDownloading) {
-                                                onCancelDownload(item.id)
-                                            } else {
-                                                onDeleteDownload(item.id)
-                                            }
-                                        },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                                        shape = RoundedCornerShape(8.dp),
-                                        border = BorderStroke(1.dp, NeliMagenta.copy(alpha = 0.6f)),
-                                        modifier = Modifier
-                                            .height(34.dp)
-                                            .testTag("delete_download_btn_${item.id}")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.DeleteOutline,
-                                            contentDescription = "Cancel Download",
-                                            tint = NeliMagenta,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text(
-                                            text = "Cancel",
-                                            color = NeliMagenta,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                }
                             }
                         }
+                    }
+
+                    // 2. Standalone Movies
+                    items(standaloneMovies, key = { it.id }) { item ->
+                        DownloadItemRowCard(
+                            item = item,
+                            displayTitle = item.title.replace("\n", " "),
+                            episodeBadge = null,
+                            downloadProgress = downloadProgress,
+                            downloadingIds = downloadingIds,
+                            onPlayDownloaded = onPlayDownloaded,
+                            onPauseDownload = onPauseDownload,
+                            onRetryDownload = onRetryDownload,
+                            onCancelDownload = onCancelDownload,
+                            onDeleteDownload = onDeleteDownload,
+                            onOpenOptions = { selectedOptionsDownloadItem = it }
+                        )
                     }
                 }
             }
@@ -3250,6 +3340,343 @@ fun DownloadTabContent(
                             text = "Futa ndani ya app tu (faili la simu halitafutwa)",
                             color = NeliTextSecondary,
                             fontSize = 11.sp
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DownloadItemRowCard(
+    item: DownloadedItemEntity,
+    displayTitle: String,
+    episodeBadge: String?,
+    downloadProgress: Map<String, Int>,
+    downloadingIds: Set<String>,
+    onPlayDownloaded: (DownloadedItemEntity) -> Unit,
+    onPauseDownload: (String) -> Unit,
+    onRetryDownload: (DownloadedItemEntity) -> Unit,
+    onCancelDownload: (String) -> Unit,
+    onDeleteDownload: (String) -> Unit,
+    onOpenOptions: (DownloadedItemEntity) -> Unit
+) {
+    val context = LocalContext.current
+    val screenProfile = rememberNeliScreenProfile()
+    val isCompleted = item.downloadStatus == "COMPLETED" && item.localFilePath.isNotBlank()
+    val activePct = downloadProgress[item.id]
+    val isDownloading = !isCompleted && (
+        activePct != null ||
+            item.downloadStatus == "DOWNLOADING" ||
+            downloadingIds.contains(item.id)
+        )
+    val isPausedError = !isCompleted && !isDownloading && item.downloadStatus == "PAUSED_ERROR"
+    val displayPct = if (isCompleted) {
+        100
+    } else {
+        (activePct ?: item.progressPercent).coerceIn(0, 99)
+    }
+    val posterUrl = MediaContentRepository.resolveGuaranteedMediaImageUrl(
+        item.posterUrl,
+        item.backdropUrl,
+        item.streamUrl
+    )
+    val posterWidth = if (screenProfile.isSmallPhone) 56.dp else 64.dp
+    val dlPosterReq = remember(item.id, posterUrl) {
+        ImageRequest.Builder(context)
+            .data(posterUrl)
+            .size(200, 300)
+            .crossfade(false)
+            .build()
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .tvCardGrow(
+                shape = RoundedCornerShape(16.dp),
+                onClick = {
+                    when {
+                        isCompleted -> onPlayDownloaded(item)
+                        isPausedError -> onRetryDownload(item)
+                    }
+                }
+            )
+            .clip(RoundedCornerShape(16.dp))
+            .background(NeliSurface)
+            .border(
+                width = 1.dp,
+                color = when {
+                    isCompleted -> Color(0xFFFF2E7E).copy(alpha = 0.55f)
+                    isDownloading -> NeliGenreCyan.copy(alpha = 0.55f)
+                    isPausedError -> Color(0xFFF59E0B).copy(alpha = 0.65f)
+                    else -> Color(0x33A855F7)
+                },
+                shape = RoundedCornerShape(16.dp)
+            )
+            .clickable(enabled = isCompleted || isPausedError) {
+                when {
+                    isCompleted -> onPlayDownloaded(item)
+                    isPausedError -> onRetryDownload(item)
+                }
+            }
+            .padding(horizontal = 10.dp, vertical = 10.dp)
+            .testTag("download_item_${item.id}"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        // Left: Poster
+        Box(
+            modifier = Modifier
+                .width(posterWidth)
+                .aspectRatio(2f / 3f)
+                .clip(RoundedCornerShape(10.dp))
+                .background(NeliSurfaceVariant)
+        ) {
+            AsyncImage(
+                model = dlPosterReq,
+                contentDescription = displayTitle,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            if (!episodeBadge.isNullOrBlank()) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(3.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(Color(0xE00A0C14))
+                        .padding(horizontal = 4.dp, vertical = 1.5.dp)
+                ) {
+                    Text(
+                        text = episodeBadge,
+                        color = NeliGenreCyan,
+                        fontSize = 8.5.sp,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+
+        if (isCompleted) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (!episodeBadge.isNullOrBlank()) {
+                    Text(
+                        text = episodeBadge,
+                        color = NeliGenreCyan,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1
+                    )
+                }
+                Text(
+                    text = displayTitle,
+                    color = NeliTextPrimary,
+                    fontSize = if (screenProfile.isSmallPhone) 13.sp else 14.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = if (item.fileSizeLabel.isNotBlank()) {
+                        "Ready for offline • ${item.fileSizeLabel}"
+                    } else {
+                        "Ready for offline"
+                    },
+                    color = Color(0xFF34D399),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Button(
+                    onClick = { onPlayDownloaded(item) },
+                    colors = ButtonDefaults.buttonColors(containerColor = NeliMagenta),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .tvButtonGrow(shape = RoundedCornerShape(10.dp))
+                        .height(38.dp)
+                        .testTag("play_offline_btn_${item.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PlayArrow,
+                        contentDescription = "Play $displayTitle",
+                        tint = Color.White,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(modifier = Modifier.width(3.dp))
+                    Text(
+                        text = "Play",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1
+                    )
+                }
+
+                IconButton(
+                    onClick = { onOpenOptions(item) },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("download_more_btn_${item.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.MoreVert,
+                        contentDescription = "Download options for $displayTitle",
+                        tint = NeliTextPrimary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+        } else {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (!episodeBadge.isNullOrBlank()) {
+                    Text(
+                        text = episodeBadge,
+                        color = NeliGenreCyan,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1
+                    )
+                }
+                Text(
+                    text = displayTitle,
+                    color = NeliTextPrimary,
+                    fontSize = if (screenProfile.isSmallPhone) 13.sp else 14.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (isPausedError) "Paused • $displayPct%" else "$displayPct%",
+                        color = if (isPausedError) Color(0xFFF59E0B) else NeliGenreCyan,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = item.fileSizeLabel.ifBlank { "Calculating MB..." },
+                        color = NeliTextSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                LinearProgressIndicator(
+                    progress = { (displayPct / 100f).coerceIn(0f, 1f) },
+                    color = if (isPausedError) Color(0xFFF59E0B) else NeliMagenta,
+                    trackColor = NeliSurfaceVariant,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (isDownloading) {
+                        OutlinedButton(
+                            onClick = { onPauseDownload(item.id) },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, NeliGenreCyan.copy(alpha = 0.65f)),
+                            modifier = Modifier
+                                .height(34.dp)
+                                .testTag("pause_download_btn_${item.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Pause,
+                                contentDescription = "Pause Download",
+                                tint = NeliGenreCyan,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Pause",
+                                color = NeliTextPrimary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    } else {
+                        Button(
+                            onClick = { onRetryDownload(item) },
+                            colors = ButtonDefaults.buttonColors(containerColor = NeliMagenta),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .height(34.dp)
+                                .testTag("resume_download_btn_${item.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = "Resume Download",
+                                tint = Color.White,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Resume",
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            if (isDownloading) {
+                                onCancelDownload(item.id)
+                            } else {
+                                onDeleteDownload(item.id)
+                            }
+                        },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, NeliMagenta.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .height(34.dp)
+                            .testTag("delete_download_btn_${item.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.DeleteOutline,
+                            contentDescription = "Cancel Download",
+                            tint = NeliMagenta,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Cancel",
+                            color = NeliMagenta,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
                         )
                     }
                 }

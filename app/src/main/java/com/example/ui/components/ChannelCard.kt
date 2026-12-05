@@ -62,7 +62,8 @@ fun ChannelCard(
     channel: LiveChannel,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    isLockedOverride: Boolean? = null
+    isLockedOverride: Boolean? = null,
+    channelNumber: Int? = null
 ) {
     val isLockedForCurrentUser = if (isLockedOverride != null) {
         isLockedOverride
@@ -93,13 +94,13 @@ fun ChannelCard(
         }
     }
 
-    val tileShape = RoundedCornerShape(14.dp)
+    val tileShape = RoundedCornerShape(16.dp)
 
     Box(
         modifier = modifier
             .testTag("channel_card_${channel.id}")
             .fillMaxWidth()
-            .aspectRatio(16f / 10f)
+            .aspectRatio(1.25f)
             .tvGeminiFocusable(
                 shape = tileShape,
                 focusScale = 1.07f,
@@ -119,8 +120,8 @@ fun ChannelCard(
             outerPadding = 0.dp,
             logoPadding = 0.dp,
             compact = false,
-            decodeWidthPx = 340,
-            decodeHeightPx = 210,
+            decodeWidthPx = 300,
+            decodeHeightPx = 240,
             tagPrefix = "channel_logo_stage"
         )
 
@@ -129,16 +130,16 @@ fun ChannelCard(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .height(44.dp)
+                .height(48.dp)
                 .background(CinemaTileBottomScrim)
         )
 
-        // Top-left LOCKED badge shown ONLY when locked for unpaid mobile users
+        // Top-left LOCKED badge (unpaid mobile) OR Smart TV remote channel number (#1, #2, ...)
         if (isLockedForCurrentUser) {
             Row(
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(8.dp)
+                    .padding(10.dp)
                     .clip(RoundedCornerShape(6.dp))
                     .background(Color(0xDD111111))
                     .border(0.8.dp, Color(0x99FF0099), RoundedCornerShape(6.dp))
@@ -161,20 +162,39 @@ fun ChannelCard(
                     letterSpacing = 0.3.sp
                 )
             }
+        } else if (channelNumber != null && channelNumber > 0) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(10.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color(0xDD0A0C14))
+                    .border(0.9.dp, Color(0x9900E5FF), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 7.dp, vertical = 2.5.dp)
+                    .testTag("channel_number_badge_${channel.id}")
+            ) {
+                Text(
+                    text = "#$channelNumber",
+                    color = Color.White,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Black,
+                    letterSpacing = 0.4.sp
+                )
+            }
         }
 
         // Top-right NeliTv logo-colored LIVE pill
         LiveIndicatorBadge(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(8.dp)
+                .padding(10.dp)
         )
 
         // Bottom-centered crisp bold channel name
         Text(
             text = channel.name,
             color = Color.White,
-            fontSize = 13.sp,
+            fontSize = 14.sp,
             fontWeight = FontWeight.Bold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -182,7 +202,7 @@ fun ChannelCard(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp)
+                .padding(horizontal = 12.dp, vertical = 10.dp)
         )
     }
 }

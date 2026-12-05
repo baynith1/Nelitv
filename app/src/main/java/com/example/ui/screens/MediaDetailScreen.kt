@@ -101,6 +101,11 @@ import com.example.ui.theme.NeliTextPrimary
 import com.example.ui.theme.NeliTextSecondary
 import com.example.ui.theme.NeliWarmOrange
 import com.example.ui.theme.rememberNeliScreenProfile
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import com.example.ui.tv.LocalTvConfiguration
+import com.example.ui.tv.NeliTvDetector
+import com.example.ui.tv.tvGeminiFocusable
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -181,16 +186,25 @@ fun MediaDetailScreen(
     val detailContext = LocalContext.current
     val screenProfile = rememberNeliScreenProfile()
     val isNarrow = screenProfile.isSmallPhone || screenProfile.widthDp < 380
+    val isTvDevice = LocalTvConfiguration.current.isTvDevice || NeliTvDetector.isTelevision(detailContext)
+    val tvPrimaryPlayFocusRequester = remember { FocusRequester() }
 
     val cutoutTop = WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val floatingHeaderTopPadding = maxOf(cutoutTop, statusTop, 14.dp)
+    val floatingHeaderTopPadding = if (isTvDevice) 14.dp else maxOf(cutoutTop, statusTop, 20.dp) + 8.dp
 
     val triggerPrimaryPlay: () -> Unit = {
         if (media.isSeries && currentVodEpisode != null) {
             onPlayChannel(currentVodEpisode.toPlayableChannel(media.title))
         } else {
             onPlayChannel(media.toPlayableChannel())
+        }
+    }
+
+    LaunchedEffect(isTvDevice, media.id) {
+        if (isTvDevice) {
+            kotlinx.coroutines.delay(140L)
+            runCatching { tvPrimaryPlayFocusRequester.requestFocus() }
         }
     }
 
@@ -282,6 +296,7 @@ fun MediaDetailScreen(
                                     onClick = onBack,
                                     modifier = Modifier
                                         .testTag("detail_back_button")
+                                        .tvGeminiFocusable(shape = CircleShape, focusScale = 1.12f, onClick = onBack)
                                         .size(44.dp)
                                         .clip(CircleShape)
                                         .background(Color(0x880D1226))
@@ -299,6 +314,11 @@ fun MediaDetailScreen(
                                     onClick = { onToggleWatchlist(media) },
                                     modifier = Modifier
                                         .testTag("detail_watchlist_button")
+                                        .tvGeminiFocusable(
+                                            shape = CircleShape,
+                                            focusScale = 1.12f,
+                                            onClick = { onToggleWatchlist(media) }
+                                        )
                                         .size(44.dp)
                                         .clip(CircleShape)
                                         .background(Color(0x880D1226))
@@ -318,10 +338,11 @@ fun MediaDetailScreen(
                             }
                         }
 
-                        // Centered Overlapping Circular Play Button (matching Reference Image 1 right)
+                        // Centered Overlapping Circular Play Button (TV D-pad focusable)
                         Box(
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
+                                .tvGeminiFocusable(shape = CircleShape, focusScale = 1.12f, onClick = triggerPrimaryPlay)
                                 .size(66.dp)
                                 .shadow(
                                     elevation = 16.dp,
@@ -487,6 +508,13 @@ fun MediaDetailScreen(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
+                                .focusRequester(tvPrimaryPlayFocusRequester)
+                                .tvGeminiFocusable(
+                                    shape = RoundedCornerShape(26.dp),
+                                    focusScale = 1.06f,
+                                    borderWidth = 2.5.dp,
+                                    onClick = triggerPrimaryPlay
+                                )
                                 .heightIn(min = 52.dp)
                                 .clip(RoundedCornerShape(26.dp))
                                 .background(
@@ -526,7 +554,7 @@ fun MediaDetailScreen(
                             }
                         }
 
-                        if (media.isDownloadPermitted) {
+                        if (media.isDownloadPermitted && !isTvDevice) {
                             val isActivelyDownloadingThis = !isMediaAlreadyDownloaded && mediaDownloadingPct != null && mediaDownloadingPct < 100
                             Box(
                                 modifier = Modifier
@@ -585,13 +613,15 @@ fun MediaDetailScreen(
                         }
                     }
 
-                    // Google AdMob Banner Ad in Movie Details page
-                    AdMobBannerAd(
-                        adTag = "detail_page_banner",
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 10.dp)
-                    )
+                    // Google AdMob Banner Ad in Movie Details page (skipped on Smart TV for silky performance)
+                    if (!isTvDevice) {
+                        AdMobBannerAd(
+                            adTag = "detail_page_banner",
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 10.dp)
+                        )
+                    }
                 }
             }
 
@@ -765,6 +795,11 @@ fun MediaDetailScreen(
                                     val isSelected = season.seasonNumber == selectedSeasonNumber
                                     Box(
                                         modifier = Modifier
+                                            .tvGeminiFocusable(
+                                                shape = RoundedCornerShape(20.dp),
+                                                focusScale = 1.08f,
+                                                onClick = { selectedSeasonNumber = season.seasonNumber }
+                                            )
                                             .clip(RoundedCornerShape(20.dp))
                                             .background(
                                                 if (isSelected) {
@@ -801,19 +836,26 @@ fun MediaDetailScreen(
                 items(filteredEpisodes, key = { it.id }) { ep ->
                     val isEpDownloaded = downloadedIds.contains(ep.id)
                     val epProgress = downloadProgress[ep.id]
+                    val playEpisodeAction = {
+                        val idx = filteredEpisodes.indexOfFirst { it.id == ep.id }
+                        if (idx >= 0) activeEpisodeIndex = idx
+                        onPlayChannel(ep.toPlayableChannel(media.title))
+                    }
 
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = if (isNarrow) 16.dp else 20.dp, vertical = 6.dp)
+                            .tvGeminiFocusable(
+                                shape = RoundedCornerShape(18.dp),
+                                focusScale = 1.03f,
+                                borderWidth = 2.dp,
+                                onClick = playEpisodeAction
+                            )
                             .clip(RoundedCornerShape(18.dp))
                             .background(NeliSurface)
                             .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(18.dp))
-                            .clickable {
-                                val idx = filteredEpisodes.indexOfFirst { it.id == ep.id }
-                                if (idx >= 0) activeEpisodeIndex = idx
-                                onPlayChannel(ep.toPlayableChannel(media.title))
-                            }
+                            .clickable(onClick = playEpisodeAction)
                             .padding(10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)

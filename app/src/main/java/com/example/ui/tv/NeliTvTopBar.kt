@@ -69,7 +69,6 @@ fun NeliTvTopBar(
     isSearchOpen: Boolean,
     onToggleSearch: () -> Unit,
     onVoiceSearchClick: () -> Unit = onToggleSearch,
-    onOpenNeliAi: () -> Unit = {},
     adminSmsMessage: String = "",
     modifier: Modifier = Modifier
 ) {
@@ -88,7 +87,7 @@ fun NeliTvTopBar(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(Color(0xFF090A0F))
+            .background(Color(0xFF050505))
             .padding(horizontal = 24.dp, vertical = 14.dp)
             .testTag("tv_top_nav_bar")
     ) {

@@ -16,16 +16,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Tv
-import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
@@ -40,13 +36,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.ui.components.BottomNavTab
-import com.example.ui.theme.NeliBorder
 import com.example.ui.theme.NeliGenreCyan
+import com.example.ui.theme.NeliLogoGradientBrush
 import com.example.ui.theme.NeliMagenta
 import com.example.ui.theme.NeliTextPrimary
 import com.example.ui.theme.NeliTextSecondary
@@ -66,27 +63,25 @@ val TvNavItems = listOf(
 )
 
 /**
- * Smart TV Side Navigation Panel / Rail:
- * - Replaces bottom menu on Smart TV.
- * - Displays Home, Discovery, Plans, Downloads, and Account.
- * - Supports D-Pad remote navigation, scale growth, and the Gemini glowing boundary effect.
+ * Smart TV Side Navigation Rail:
+ * - Pure OLED dark surface tuned for crisp D-Pad remote navigation.
+ * - Cleanly displays Home, Discovery, Search, and Downloads with zero AI clutter.
  */
 @Composable
 fun NeliTvSideNavigationRail(
     selectedTab: BottomNavTab,
     onTabSelected: (BottomNavTab) -> Unit,
-    onOpenNeliAi: () -> Unit = {},
     activeDownloadCount: Int = 0,
     modifier: Modifier = Modifier
 ) {
     Surface(
-        color = Color(0xFF0A0C13),
+        color = Color(0xFF050505),
         modifier = modifier
             .width(220.dp)
             .fillMaxHeight()
             .border(
                 width = 0.5.dp,
-                color = NeliBorder.copy(alpha = 0.6f),
+                color = Color.White.copy(alpha = 0.12f),
                 shape = RoundedCornerShape(topEnd = 16.dp, bottomEnd = 16.dp)
             )
             .testTag("tv_side_navigation_rail")
@@ -112,11 +107,11 @@ fun NeliTvSideNavigationRail(
                 ) {
                     Image(
                         painter = painterResource(id = R.drawable.neli_logo),
-                        contentDescription = "NeliTV Logo",
+                        contentDescription = "NeliTv Logo",
                         modifier = Modifier
                             .size(38.dp)
                             .clip(RoundedCornerShape(8.dp))
-                            .border(1.dp, Color(0x66FF007A), RoundedCornerShape(8.dp))
+                            .border(1.dp, NeliLogoGradientBrush, RoundedCornerShape(8.dp))
                     )
                     Column {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -127,10 +122,12 @@ fun NeliTvSideNavigationRail(
                                 fontWeight = FontWeight.Black
                             )
                             Text(
-                                text = "TV",
-                                color = NeliMagenta,
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.Black
+                                text = "Tv",
+                                style = TextStyle(
+                                    brush = NeliLogoGradientBrush,
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.Black
+                                )
                             )
                         }
                         Text(
@@ -145,11 +142,11 @@ fun NeliTvSideNavigationRail(
 
                 Spacer(modifier = Modifier.height(16.dp))
 
-                // Navigation Items: Home, Discovery, Plans, Downloads, Account
+                // Navigation Items: Home, Discovery, Search, Downloads
                 TvNavItems.forEach { item ->
                     val isSelected = selectedTab == item.tab
                     val itemBgColor by animateColorAsState(
-                        targetValue = if (isSelected) Color(0xFF26103F) else Color.Transparent,
+                        targetValue = if (isSelected) Color(0x26FF0080) else Color.Transparent,
                         label = "tv_nav_bg"
                     )
                     val iconTint by animateColorAsState(
@@ -162,6 +159,17 @@ fun NeliTvSideNavigationRail(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
                             .background(itemBgColor)
+                            .then(
+                                if (isSelected) {
+                                    Modifier.border(
+                                        width = 1.dp,
+                                        color = NeliMagenta.copy(alpha = 0.45f),
+                                        shape = RoundedCornerShape(12.dp)
+                                    )
+                                } else {
+                                    Modifier
+                                }
+                            )
                             .tvGeminiFocusable(
                                 shape = RoundedCornerShape(12.dp),
                                 focusScale = 1.05f,
@@ -210,42 +218,6 @@ fun NeliTvSideNavigationRail(
                         )
                     }
                 }
-
-                if (com.example.ai.NeliAiFeatureFlags.IS_AI_ENABLED) {
-                    Spacer(modifier = Modifier.height(6.dp))
-
-                    // Neli AI Hands-Free Assistant button in Smart TV Side Rail
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xFF15193A))
-                            .border(1.dp, NeliGenreCyan.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
-                            .tvGeminiFocusable(
-                                shape = RoundedCornerShape(12.dp),
-                                focusScale = 1.06f,
-                                onClick = onOpenNeliAi
-                            )
-                            .clickable { onOpenNeliAi() }
-                            .padding(horizontal = 14.dp, vertical = 12.dp)
-                            .testTag("tv_nav_neli_ai"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Tv,
-                            contentDescription = "Neli AI",
-                            tint = NeliGenreCyan,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Text(
-                            text = "Neli AI",
-                            color = Color.White,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                    }
-                }
             }
 
             // Bottom TV status footer
@@ -255,8 +227,8 @@ fun NeliTvSideNavigationRail(
                     .padding(horizontal = 8.dp)
             ) {
                 Text(
-                    text = "FREE TV • Remote Ready",
-                    color = NeliGenreCyan.copy(alpha = 0.75f),
+                    text = "NeliTv • Remote Ready",
+                    color = NeliGenreCyan.copy(alpha = 0.78f),
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold
                 )

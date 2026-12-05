@@ -227,10 +227,10 @@ fun LuminousChannelLogoStage(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(
-                        start = if (logoPadding > 0.dp) logoPadding else 22.dp,
-                        end = if (logoPadding > 0.dp) logoPadding else 22.dp,
-                        top = if (logoPadding > 0.dp) logoPadding else 16.dp,
-                        bottom = if (logoPadding > 0.dp) logoPadding else 34.dp
+                        start = if (logoPadding > 0.dp) logoPadding else 18.dp,
+                        end = if (logoPadding > 0.dp) logoPadding else 18.dp,
+                        top = if (logoPadding > 0.dp) logoPadding else 20.dp,
+                        bottom = if (logoPadding > 0.dp) logoPadding else 40.dp
                     )
             )
         }

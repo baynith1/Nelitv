@@ -87,11 +87,12 @@ class MainActivity : ComponentActivity() {
     private var isYoutubeEmbedActive: Boolean = false
     private var systemBarsHiddenForPlayer: Boolean = false
 
-    private fun configureBrowseWindowStatusBar(forceShowSystemBars: Boolean = false) {
+    private fun configureBrowseWindowSystemBars(forceShowSystemBars: Boolean = false) {
         try {
             val decor = window.decorView
             WindowCompat.getInsetsController(window, decor).apply {
                 if (forceShowSystemBars) {
+                    systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
                     show(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars())
                 }
                 val isLight = NeliThemeManager.isLightMode
@@ -108,13 +109,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        // Only touch WindowInsetsController if we are returning from full-screen PlayerScreen;
-        // calling insetsController.show() unconditionally on focus triggers extra SurfaceSyncGroup transactions.
         if (hasFocus && !isFullScreenPlayerActive && systemBarsHiddenForPlayer) {
             systemBarsHiddenForPlayer = false
             window.decorView.post {
-                if (!isFullScreenPlayerActive) {
-                    configureBrowseWindowStatusBar(forceShowSystemBars = true)
+                if (!isFinishing && !isDestroyed && !isFullScreenPlayerActive) {
+                    configureBrowseWindowSystemBars(forceShowSystemBars = true)
                 }
             }
         }
@@ -133,8 +132,8 @@ class MainActivity : ComponentActivity() {
         if (!isFullScreenPlayerActive && systemBarsHiddenForPlayer) {
             systemBarsHiddenForPlayer = false
             window.decorView.post {
-                if (!isFullScreenPlayerActive) {
-                    configureBrowseWindowStatusBar(forceShowSystemBars = true)
+                if (!isFinishing && !isDestroyed && !isFullScreenPlayerActive) {
+                    configureBrowseWindowSystemBars(forceShowSystemBars = true)
                 }
             }
         }
@@ -199,10 +198,11 @@ class MainActivity : ComponentActivity() {
             }
             window.decorView.post {
                 try {
-                    if (!isFinishing && !isDestroyed && !isFullScreenPlayerActive &&
-                        requestedOrientation != targetOrientation
-                    ) {
-                        requestedOrientation = targetOrientation
+                    if (!isFinishing && !isDestroyed && !isFullScreenPlayerActive) {
+                        if (requestedOrientation != targetOrientation) {
+                            requestedOrientation = targetOrientation
+                        }
+                        configureBrowseWindowSystemBars(forceShowSystemBars = false)
                     }
                 } catch (_: Exception) {
                 }
@@ -270,7 +270,7 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(isLightMode) {
                 if (isLightMode != lastAppliedLightMode) {
                     lastAppliedLightMode = isLightMode
-                    configureBrowseWindowStatusBar(forceShowSystemBars = false)
+                    configureBrowseWindowSystemBars(forceShowSystemBars = false)
                 }
             }
 
@@ -308,7 +308,9 @@ class MainActivity : ComponentActivity() {
                                 } else if (wasInPlayer || systemBarsHiddenForPlayer) {
                                     systemBarsHiddenForPlayer = false
                                     window.decorView.post {
-                                        configureBrowseWindowStatusBar(forceShowSystemBars = true)
+                                        if (!isFullScreenPlayerActive) {
+                                            configureBrowseWindowSystemBars(forceShowSystemBars = true)
+                                        }
                                     }
                                 }
                             },
@@ -442,15 +444,38 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent?): Boolean {
-        if (isTvEnvironment && (
-                keyCode == android.view.KeyEvent.KEYCODE_SEARCH ||
+        val isTvNow = isTvEnvironment || com.example.ui.tv.NeliTvDetector.isTelevision(this)
+        if (isTvNow) {
+            val digit = com.example.ui.tv.NeliTvRemoteNumberController.keyCodeToDigit(keyCode)
+            if (digit != null) {
+                com.example.ui.tv.NeliTvRemoteNumberController.onDigitPressed(digit)
+                return true
+            }
+            if (com.example.ui.tv.NeliTvRemoteNumberController.state.value.isActive) {
+                when (keyCode) {
+                    android.view.KeyEvent.KEYCODE_DPAD_CENTER,
+                    android.view.KeyEvent.KEYCODE_ENTER,
+                    android.view.KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                        if (com.example.ui.tv.NeliTvRemoteNumberController.commitNowIfActive()) {
+                            return true
+                        }
+                    }
+                    android.view.KeyEvent.KEYCODE_BACK,
+                    android.view.KeyEvent.KEYCODE_ESCAPE -> {
+                        if (com.example.ui.tv.NeliTvRemoteNumberController.cancelIfActive()) {
+                            return true
+                        }
+                    }
+                }
+            }
+            if (keyCode == android.view.KeyEvent.KEYCODE_SEARCH ||
                 keyCode == android.view.KeyEvent.KEYCODE_VOICE_ASSIST ||
                 keyCode == android.view.KeyEvent.KEYCODE_ASSIST
-            )
-        ) {
-            pendingLaunchTab = BottomNavTab.SEARCH.name
-            tvRemoteVoiceSearchTick += 1
-            return true
+            ) {
+                pendingLaunchTab = BottomNavTab.SEARCH.name
+                tvRemoteVoiceSearchTick += 1
+                return true
+            }
         }
         return super.onKeyDown(keyCode, event)
     }
@@ -604,12 +629,46 @@ fun NeliApp(
         }
     }
 
+    val restoreBrowseOrientationImmediately: () -> Unit = {
+        val act = context as? Activity
+        if (act != null && !act.isFinishing && !act.isDestroyed) {
+            try {
+                val isTv = com.example.ui.tv.NeliTvDetector.isTelevision(context)
+                val isTablet = context.resources.configuration.smallestScreenWidthDp >= 600
+                val desiredOrientation = when {
+                    isTv -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                    isTablet -> ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+                    else -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                }
+                if (act.requestedOrientation != desiredOrientation) {
+                    act.requestedOrientation = desiredOrientation
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     val closeAndReleasePlayback: () -> Unit = {
+        // Flip back to portrait immediately BEFORE releasing ExoPlayer so returning to Home has zero rotation lag
+        restoreBrowseOrientationImmediately()
         // Immediately disable system PiP auto-enter before closing so Back navigation never triggers PiP
         onActivePlaybackChanged(false)
-        sharedPlayerController?.release()
+        val controllerToRelease = sharedPlayerController
         sharedPlayerController = null
         activeChannel = null
+        val decorView = (context as? Activity)?.window?.decorView
+        if (controllerToRelease != null) {
+            if (decorView != null) {
+                decorView.post {
+                    try {
+                        controllerToRelease.release()
+                    } catch (_: Exception) {
+                    }
+                }
+            } else {
+                controllerToRelease.release()
+            }
+        }
     }
 
     DisposableEffect(closeAndReleasePlayback) {
@@ -690,23 +749,15 @@ fun NeliApp(
                 wasInFullPlayer = true
             } else if (wasInFullPlayer && !isSystemInPipMode) {
                 wasInFullPlayer = false
+                restoreBrowseOrientationImmediately()
                 val act = context as? Activity
                 act?.window?.decorView?.post {
                     try {
-                        val isTv = com.example.ui.tv.NeliTvDetector.isTelevision(context)
-                        val isTablet = context.resources.configuration.smallestScreenWidthDp >= 600
-                        val desiredOrientation = when {
-                            isTv -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-                            isTablet -> ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
-                            else -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                        }
-                        if (act.requestedOrientation != desiredOrientation) {
-                            act.requestedOrientation = desiredOrientation
-                        }
                         act.window?.decorView?.let { decor ->
                             decor.scrollTo(0, 0)
                             decor.translationY = 0f
                             WindowCompat.getInsetsController(act.window, decor).apply {
+                                systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
                                 show(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars())
                                 val isLight = NeliThemeManager.isLightMode
                                 isAppearanceLightStatusBars = isLight
@@ -958,6 +1009,18 @@ fun NeliApp(
                     isNeliAiActiveInPlayer = active
                 },
                 assistVoiceTriggerTick = assistVoiceTriggerTick
+            )
+        }
+
+        // Smart TV Remote Numbered Channel Surfing OSD (1 = Azam One, supports 1-999 with 3s auto-tune)
+        if (isTvMode) {
+            val tvLiveChannels by neliViewModel.liveChannels.collectAsState()
+            com.example.ui.tv.NeliTvNumberEntryOverlay(
+                liveChannels = tvLiveChannels,
+                onTuneChannel = { targetChannel ->
+                    startOrSwitchChannel(targetChannel)
+                },
+                modifier = Modifier.align(androidx.compose.ui.Alignment.TopEnd)
             )
         }
 

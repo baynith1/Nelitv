@@ -715,7 +715,7 @@ object OfflineDownloadManager {
         } else {
             "Downloading \"${item.title}\" ($startPct%)..."
         }
-        showDownloadNotification(appContext, item.id, item.title, startPct, isCompleted = false)
+        // Use NeliDownloadService as the single active download notification (prevents 2 download icons)
         syncForegroundServiceState(appContext)
 
         val wakeLock = acquirePartialWakeLock(appContext, item.id)
@@ -1604,13 +1604,7 @@ object OfflineDownloadManager {
                     }
                 } catch (_: Exception) {
                 }
-                showDownloadNotification(
-                    context = appContext,
-                    itemId = initialEntity.id,
-                    title = initialEntity.title,
-                    progressPct = safePct,
-                    isCompleted = false
-                )
+                // Single unified progress notification via NeliDownloadService (never posts a second ongoing icon)
                 syncForegroundServiceState(appContext)
             }
         }
@@ -1965,6 +1959,12 @@ object OfflineDownloadManager {
         progressPct: Int,
         isCompleted: Boolean
     ) {
+        // Ongoing progress is rendered exclusively by NeliDownloadService (1 single download icon in status bar).
+        // Only post a standalone notification when the download finishes (isCompleted == true).
+        if (!isCompleted) {
+            syncForegroundServiceState(context)
+            return
+        }
         try {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -1973,36 +1973,21 @@ object OfflineDownloadManager {
                     NOTIFICATION_CHANNEL_NAME,
                     NotificationManager.IMPORTANCE_LOW
                 ).apply {
-                    description = "Shows progress for movies and series downloading in the background"
+                    description = "Shows completed offline downloads for movies and series"
                 }
                 nm.createNotificationChannel(channel)
             }
 
             val notificationId = itemId.hashCode()
             val builder = NotificationCompat.Builder(context, NOTIFICATION_CHANNEL_ID)
-                .setSmallIcon(
-                    if (isCompleted) android.R.drawable.stat_sys_download_done
-                    else android.R.drawable.stat_sys_download
-                )
-                .setContentTitle(
-                    if (isCompleted) "Download Complete • Ready Offline"
-                    else "Downloading $title"
-                )
-                .setContentText(
-                    if (isCompleted) "$title is saved inside Nelitv app (offline ready)"
-                    else "$progressPct% • Saving inside Nelitv app only"
-                )
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentTitle("Download Complete • Ready Offline")
+                .setContentText("$title is saved inside Nelitv app (offline ready)")
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setOnlyAlertOnce(true)
-
-            if (isCompleted) {
-                builder.setOngoing(false)
-                    .setAutoCancel(true)
-                    .setProgress(0, 0, false)
-            } else {
-                builder.setOngoing(true)
-                    .setProgress(100, progressPct.coerceIn(0, 100), false)
-            }
+                .setOngoing(false)
+                .setAutoCancel(true)
+                .setProgress(0, 0, false)
 
             nm.notify(notificationId, builder.build())
         } catch (_: Exception) {

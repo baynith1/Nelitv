@@ -615,20 +615,25 @@ fun PlayerScreen(
                 }
             }
             window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            val isTablet = context.resources.configuration.smallestScreenWidthDp >= 600
+            val desiredExitOrientation = when {
+                isTvDevice -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                isTablet -> ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+                else -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            }
+            try {
+                if (activity != null && activity.requestedOrientation != desiredExitOrientation) {
+                    activity.requestedOrientation = desiredExitOrientation
+                }
+            } catch (_: Exception) {
+            }
             window?.decorView?.post {
                 try {
                     window.decorView.scrollTo(0, 0)
                     window.decorView.translationY = 0f
-                    // Restore status bar & navigation bar when leaving video player back to browse pages
-                    insetsController?.show(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars())
-                    val isTablet = context.resources.configuration.smallestScreenWidthDp >= 600
-                    val desiredExitOrientation = when {
-                        isTvDevice -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-                        isTablet -> ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
-                        else -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                    }
-                    if (activity != null && activity.requestedOrientation != desiredExitOrientation) {
-                        activity.requestedOrientation = desiredExitOrientation
+                    insetsController?.apply {
+                        systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                        hide(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars())
                     }
                 } catch (_: Exception) {
                 }
@@ -719,8 +724,31 @@ fun PlayerScreen(
             isSettingsDrawerOpen -> isSettingsDrawerOpen = false
             isEpisodeDrawerOpen -> isEpisodeDrawerOpen = false
             else -> {
+                // Request portrait orientation synchronously BEFORE tearing down ExoPlayer so rotation is instant
+                try {
+                    val isTablet = context.resources.configuration.smallestScreenWidthDp >= 600
+                    val desiredExitOrientation = when {
+                        isTvDevice -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                        isTablet -> ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+                        else -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                    }
+                    if (activity != null && activity.requestedOrientation != desiredExitOrientation) {
+                        activity.requestedOrientation = desiredExitOrientation
+                    }
+                } catch (_: Exception) {
+                }
                 if (ownsController) {
-                    playerController.release()
+                    val decor = activity?.window?.decorView
+                    if (decor != null) {
+                        decor.post {
+                            try {
+                                playerController.release()
+                            } catch (_: Exception) {
+                            }
+                        }
+                    } else {
+                        playerController.release()
+                    }
                 }
                 onBack()
             }
@@ -795,8 +823,45 @@ fun PlayerScreen(
             .focusRequester(tvPlayerRootFocusRequester)
             .focusable()
             .onPreviewKeyEvent { keyEvent ->
-                if (!isTvDevice || keyEvent.type != KeyEventType.KeyUp) {
+                if (!isTvDevice) {
                     return@onPreviewKeyEvent false
+                }
+                if (keyEvent.type == KeyEventType.KeyDown) {
+                    val typedDigit = when (keyEvent.key) {
+                        Key.Zero, Key.NumPad0 -> 0
+                        Key.One, Key.NumPad1 -> 1
+                        Key.Two, Key.NumPad2 -> 2
+                        Key.Three, Key.NumPad3 -> 3
+                        Key.Four, Key.NumPad4 -> 4
+                        Key.Five, Key.NumPad5 -> 5
+                        Key.Six, Key.NumPad6 -> 6
+                        Key.Seven, Key.NumPad7 -> 7
+                        Key.Eight, Key.NumPad8 -> 8
+                        Key.Nine, Key.NumPad9 -> 9
+                        else -> null
+                    }
+                    if (typedDigit != null) {
+                        com.example.ui.tv.NeliTvRemoteNumberController.onDigitPressed(typedDigit)
+                        return@onPreviewKeyEvent true
+                    }
+                    return@onPreviewKeyEvent false
+                }
+                if (keyEvent.type != KeyEventType.KeyUp) {
+                    return@onPreviewKeyEvent false
+                }
+                if (com.example.ui.tv.NeliTvRemoteNumberController.state.value.isActive) {
+                    when (keyEvent.key) {
+                        Key.Back, Key.Escape -> {
+                            com.example.ui.tv.NeliTvRemoteNumberController.cancelIfActive()
+                            return@onPreviewKeyEvent true
+                        }
+                        Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
+                            if (com.example.ui.tv.NeliTvRemoteNumberController.commitNowIfActive()) {
+                                return@onPreviewKeyEvent true
+                            }
+                        }
+                        else -> Unit
+                    }
                 }
                 when (keyEvent.key) {
                     Key.Back, Key.Escape -> {
@@ -3148,21 +3213,59 @@ private fun createConfiguredEmbedWebView(
         val isTvWebView = com.example.ui.tv.NeliTvDetector.isTelevision(ctx)
         if (isTvWebView) {
             setOnKeyListener { view, keyCode, event ->
-                if (event.action == android.view.KeyEvent.ACTION_DOWN && (
-                        keyCode == android.view.KeyEvent.KEYCODE_DPAD_CENTER ||
-                        keyCode == android.view.KeyEvent.KEYCODE_ENTER ||
-                        keyCode == android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE ||
-                        keyCode == android.view.KeyEvent.KEYCODE_MEDIA_PLAY
-                    )
-                ) {
-                    (view as? android.webkit.WebView)?.evaluateJavascript(
-                        "(function(){try{var vids=document.querySelectorAll('video');if(vids.length>0){vids.forEach(function(v){if(v.paused){v.muted=false;var p=v.play();if(p&&p.catch){p.catch(function(){v.muted=true;v.play();});}}else{v.pause();}});}else{var f=document.getElementById('baynith-player-frame')||document.querySelector('iframe');if(f&&f.contentWindow){f.contentWindow.postMessage('{\"event\":\"command\",\"func\":\"playVideo\",\"args\":[]}','*');}}}catch(e){}})();",
-                        null
-                    )
-                    true
-                } else {
-                    false
+                if (event.action == android.view.KeyEvent.ACTION_DOWN) {
+                    val digit = com.example.ui.tv.NeliTvRemoteNumberController.keyCodeToDigit(keyCode)
+                    if (digit != null) {
+                        com.example.ui.tv.NeliTvRemoteNumberController.onDigitPressed(digit)
+                        return@setOnKeyListener true
+                    }
+                    if (com.example.ui.tv.NeliTvRemoteNumberController.state.value.isActive) {
+                        when (keyCode) {
+                            android.view.KeyEvent.KEYCODE_DPAD_CENTER,
+                            android.view.KeyEvent.KEYCODE_ENTER,
+                            android.view.KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                                if (com.example.ui.tv.NeliTvRemoteNumberController.commitNowIfActive()) {
+                                    return@setOnKeyListener true
+                                }
+                            }
+                            android.view.KeyEvent.KEYCODE_BACK,
+                            android.view.KeyEvent.KEYCODE_ESCAPE -> {
+                                if (com.example.ui.tv.NeliTvRemoteNumberController.cancelIfActive()) {
+                                    return@setOnKeyListener true
+                                }
+                            }
+                        }
+                    }
+                    when (keyCode) {
+                        android.view.KeyEvent.KEYCODE_DPAD_CENTER,
+                        android.view.KeyEvent.KEYCODE_ENTER,
+                        android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+                        android.view.KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                            (view as? android.webkit.WebView)?.evaluateJavascript(
+                                "(function(){try{var vids=document.querySelectorAll('video');if(vids.length>0){vids.forEach(function(v){if(v.paused){v.muted=false;var p=v.play();if(p&&p.catch){p.catch(function(){v.muted=true;v.play();});}}else{v.pause();}});}else{var f=document.getElementById('baynith-player-frame')||document.querySelector('iframe');if(f&&f.contentWindow){f.contentWindow.postMessage('{\"event\":\"command\",\"func\":\"playVideo\",\"args\":[]}','*');}}}catch(e){}})();",
+                                null
+                            )
+                            return@setOnKeyListener true
+                        }
+                        android.view.KeyEvent.KEYCODE_DPAD_LEFT,
+                        android.view.KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                            (view as? android.webkit.WebView)?.evaluateJavascript(
+                                "(function(){try{document.querySelectorAll('video').forEach(function(v){v.currentTime=Math.max(0,(v.currentTime||0)-10);});}catch(e){}})();",
+                                null
+                            )
+                            return@setOnKeyListener true
+                        }
+                        android.view.KeyEvent.KEYCODE_DPAD_RIGHT,
+                        android.view.KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                            (view as? android.webkit.WebView)?.evaluateJavascript(
+                                "(function(){try{document.querySelectorAll('video').forEach(function(v){var d=isFinite(v.duration)?v.duration:(v.currentTime+600);v.currentTime=Math.min(d,(v.currentTime||0)+10);});}catch(e){}})();",
+                                null
+                            )
+                            return@setOnKeyListener true
+                        }
+                    }
                 }
+                false
             }
         }
         try {

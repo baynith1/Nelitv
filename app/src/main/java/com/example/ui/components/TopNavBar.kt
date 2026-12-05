@@ -125,10 +125,10 @@ fun TopNavBar(
     val headerBgColor = if (isLightMode) Color(0xFFFFFFFF) else Color(0xFF000000)
     val isTvDevice = LocalTvConfiguration.current.isTvDevice
 
-    // Always sit cleanly below the visible Android status bar & display cutout on Discovery, Search, Download & Account
+    // Always sit cleanly below the visible Android status bar & display cutout with breathing room
     val cutoutTop = WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val safeTopPadding = maxOf(cutoutTop, statusTop) + 4.dp
+    val safeTopPadding = if (isTvDevice) 8.dp else maxOf(cutoutTop, statusTop, 20.dp) + 10.dp
 
     LaunchedEffect(isSearchOpen) {
         if (isSearchOpen) {
