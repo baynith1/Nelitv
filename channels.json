@@ -1,0 +1,119 @@
+{
+  "channels": [
+    {
+      "id": "c405ae74-c4c5-4842-9f26-130ce380b307",
+      "name": "Azam One",
+      "streamFormat": "dash",
+      "streamUrl": "https://afrostream-cdn-relay.mosesstanslaus.workers.dev/cdn-proxy/vZQueD_o9ZsnVezo_7YOZw==,1796507708/live/eds/AzamOne/DASH/AzamOne.mpd?cdntoken=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzUxMiJ9.eyJwYXRoIjoiL2xpdmUvZWRzL0F6YW1PbmUvREFTSC9BemFtT25lLm1wZCIsImRldmljZV9pZCI6ImY3MTlkYjMzLTVjZDAtNDUxNy04OTAyLTNlMGIwNGY3OTllOCIsIm1heF9zZXNzaW9ucyI6MSwic2lwIjoiNzQuMjIwLjQ4LjE4NiIsImV4cCI6MTc5NjQ5NzIwOCwiY2xpZW50X2lkIjoiNDg0MDgzMiJ9.-fYt9BhQJoPWjhhhqSpcYXDspGDwVEo6SEl3_vZ52AGAKtXeVP_ggR1S_ye3uXuWyM0vOo9vjAnm7cMC3wu4YA",
+      "clearKeys": {
+        "b5cbe1bb5acf3c7f9995be428245cfcd": "89f1188a11e5e000d4443eb27ca378e1"
+      }
+    },
+    {
+      "id": "008ffe6e-a30f-4ed1-9ddb-4033dde18576",
+      "name": "Azam Two",
+      "streamFormat": "dash",
+      "streamUrl": "https://afrostream-cdn-relay.mosesstanslaus.workers.dev/cdn-proxy/FYZ23Zj8a1y_uHCzRuUYiQ==,1796505447/live/eds/AzamTwo/DASH/AzamTwo.mpd?cdntoken=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzUxMiJ9.eyJwYXRoIjoiL2xpdmUvZWRzL0F6YW1Ud28vREFTSC9BemFtVHdvLm1wZCIsImRldmljZV9pZCI6ImY3MTlkYjMzLTVjZDAtNDUxNy04OTAyLTNlMGIwNGY3OTllOCIsIm1heF9zZXNzaW9ucyI6MSwic2lwIjoiNzQuMjIwLjQ4LjE4NiIsImV4cCI6MTc5NjQ5NDk0NywiY2xpZW50X2lkIjoiNDg0MDgzMiJ9.L6TK4EXWnVXDQHDNRVhk7574LHZh3tf1thrRn6JOkBWFtScvOsMj3zKvCTADQzMlCuLYmYPsD-9rWwBtfsq7oA",
+      "clearKeys": {
+        "18f515fd536b3e728e9844e77d9f0fa8": "c96dfd9b65560f87a1a95b8aeda0432d"
+      }
+    },
+    {
+      "id": "f56ca8c1-3d3f-4dd2-8d9d-b0b54b559f6e",
+      "name": "Sinema Zetu",
+      "streamFormat": "dash",
+      "streamUrl": "https://afrostream-cdn-relay.mosesstanslaus.workers.dev/cdn-proxy/1IJa8CT6ANzr41loMJbeFw==,1796507846/live/eds/SinemaZetu/DASH/SinemaZetu.mpd?cdntoken=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzUxMiJ9.eyJwYXRoIjoiL2xpdmUvZWRzL1NpbmVtYVpldHUvREFTSC9TaW5lbWFaZXR1Lm1wZCIsImRldmljZV9pZCI6ImY3MTlkYjMzLTVjZDAtNDUxNy04OTAyLTNlMGIwNGY3OTllOCIsIm1heF9zZXNzaW9ucyI6MSwic2lwIjoiNzQuMjIwLjQ4LjE4NiIsImV4cCI6MTc5NjQ5NzM0NiwiY2xpZW50X2lkIjoiNDg0MDgzMiJ9.1qjRTa-P2VPDQ2VvF13vlb17i5AiSJQrcNNGTbSde3--F9jLdciDR-EAbgKJB2rpJ8DPjZwLexcTaYLxiNML7A",
+      "clearKeys": {
+        "d628ae37a8f0336b970f250d9699461e": "1194c3d60bb494aabe9114ca46c2738e"
+      }
+    },
+    {
+      "id": "R17JUvbCEzu2eTbjnE74",
+      "name": "Azam Sports 1 HD",
+      "streamFormat": "dash",
+      "streamUrl": "https://afrostream-cdn-relay.mosesstanslaus.workers.dev/cdn-proxy/ApUz2eBUi3sDCHRoAEb9fw==,1796506367/live/eds/AzamSport1/DASH/AzamSport1.mpd?cdntoken=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzUxMiJ9.eyJwYXRoIjoiL2xpdmUvZWRzL0F6YW1TcG9ydDEvREFTSC9BemFtU3BvcnQxLm1wZCIsImRldmljZV9pZCI6ImY3MTlkYjMzLTVjZDAtNDUxNy04OTAyLTNlMGIwNGY3OTllOCIsIm1heF9zZXNzaW9ucyI6MSwic2lwIjoiNzQuMjIwLjQ4LjE4NiIsImV4cCI6MTc5NjQ5NTg2NywiY2xpZW50X2lkIjoiNDg0MDgzMiJ9.T3ZgVoMM9ah2GjamE8QUdOw_WuzRhEqnmQgM0wguo-LPkvUYcbstQPaPCxLRbcxyDHGhgGwVlnpeZlku0MP7lQ",
+      "clearKeys": {
+        "c31df1600afc33799ecac543331803f2": "dd2101530e222f545997d4c553787f85"
+      }
+    },
+    {
+      "id": "f74ba826-f031-4e64-9ec1-f7ffa4e6ec0f",
+      "name": "Azam Sports 2 HD",
+      "streamFormat": "dash",
+      "streamUrl": "https://afrostream-cdn-relay.mosesstanslaus.workers.dev/cdn-proxy/oIReNfaoUm_YRfFLrzFXAw==,1796506800/live/eds/AzamSport2/DASH/AzamSport2.mpd?cdntoken=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzUxMiJ9.eyJwYXRoIjoiL2xpdmUvZWRzL0F6YW1TcG9ydDIvREFTSC9BemFtU3BvcnQyLm1wZCIsImRldmljZV9pZCI6ImY3MTlkYjMzLTVjZDAtNDUxNy04OTAyLTNlMGIwNGY3OTllOCIsIm1heF9zZXNzaW9ucyI6MSwic2lwIjoiNzQuMjIwLjQ4LjE4NiIsImV4cCI6MTc5NjQ5NjMwMCwiY2xpZW50X2lkIjoiNDg0MDgzMiJ9.TxtBnkC8_UjQgIUnVTLlv_VO36r-lg5mpVQeuQl4h1LVLInrswZAP2_7bOHsMlkRBw1x2P03P74P6ssDg9siRQ",
+      "clearKeys": {
+        "739e7499125b31cc9948da8057b84cf9": "1b7d44d798c351acc02f33ddfbb7682a"
+      }
+    },
+    {
+      "id": "1c976127-e8a4-4bd6-8e73-5da0edce369b",
+      "name": "Azam Sports 3 HD",
+      "streamFormat": "dash",
+      "streamUrl": "https://afrostream-cdn-relay.mosesstanslaus.workers.dev/cdn-proxy/HoH38ldwDN9_z0ppKfF1gQ==,1796506967/live/eds/AzamSport3/DASH/AzamSport3.mpd?cdntoken=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzUxMiJ9.eyJwYXRoIjoiL2xpdmUvZWRzL0F6YW1TcG9ydDMvREFTSC9BemFtU3BvcnQzLm1wZCIsImRldmljZV9pZCI6ImY3MTlkYjMzLTVjZDAtNDUxNy04OTAyLTNlMGIwNGY3OTllOCIsIm1heF9zZXNzaW9ucyI6MSwic2lwIjoiNzQuMjIwLjQ4LjE4NiIsImV4cCI6MTc5NjQ5NjQ2NywiY2xpZW50X2lkIjoiNDg0MDgzMiJ9.qKS6Y_ZJC5Lr7tX_7Jsh02jddpvhtr7eT9AFVoKvNnbQ9VQ86wBWIg_uatje8LDP5KuUCmJNXxU4ebNIYQwrJg",
+      "clearKeys": {
+        "2f12d7b889de381a9fb5326ca3aa166d": "51c2d733a54306fdf89acd4c9d4f6005"
+      }
+    },
+    {
+      "id": "244bcd50-b3bf-4d5e-8419-08cc7bad1a7c",
+      "name": "Azam Sports 4 HD",
+      "streamFormat": "dash",
+      "streamUrl": "https://afrostream-cdn-relay.mosesstanslaus.workers.dev/cdn-proxy/uAVyZr_O9Phf5NP2683t3A==,1796507423/live/eds/AzamSport4/DASH/AzamSport4.mpd?cdntoken=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzUxMiJ9.eyJwYXRoIjoiL2xpdmUvZWRzL0F6YW1TcG9ydDQvREFTSC9BemFtU3BvcnQ0Lm1wZCIsImRldmljZV9pZCI6ImY3MTlkYjMzLTVjZDAtNDUxNy04OTAyLTNlMGIwNGY3OTllOCIsIm1heF9zZXNzaW9ucyI6MSwic2lwIjoiNzQuMjIwLjQ4LjE4NiIsImV4cCI6MTc5NjQ5NjkyMywiY2xpZW50X2lkIjoiNDg0MDgzMiJ9.QXvXiqtIs-VN046AOfCa1n_7qgDic53u6uXMCzJm4vOjCOnj3mXkz_TF-Pu3XJjE8MxGFDTAEPyAZrCqdCmV-Q",
+      "clearKeys": {
+        "fbcac74e355b3b5d9b6cbc56c7597dbf": "5f980e872b378d88b46f656a806205c3"
+      }
+    },
+    {
+      "id": "afrozstream:AzamSport5",
+      "name": "Azam Sport 5",
+      "streamFormat": "dash",
+      "streamUrl": "https://afrostream-cdn-relay.mosesstanslaus.workers.dev/cdn-proxy/yskS0rFiIGpro6dqjUxysg==,1796507553/live/eds/AzamSports5/DASH/AzamSports5.mpd?cdntoken=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzUxMiJ9.eyJwYXRoIjoiL2xpdmUvZWRzL0F6YW1TcG9ydHM1L0RBU0gvQXphbVNwb3J0czUubXBkIiwiZGV2aWNlX2lkIjoiZjcxOWRiMzMtNWNkMC00NTE3LTg5MDItM2UwYjA0Zjc5OWU4IiwibWF4X3Nlc3Npb25zIjoxLCJzaXAiOiI3NC4yMjAuNDguMTg2IiwiZXhwIjoxNzk2NDk3MDUzLCJjbGllbnRfaWQiOiI0ODQwODMyIn0.WSQ8X2gzkMVHgzP3UxqgXnnBiEnLO35LH99jO10d5mR4doKTBpCuQajPTklKL9mij7_OAU7phXEKD1tDDidoTw",
+      "clearKeys": {}
+    },
+    {
+      "id": "d7b415f7-d024-4c7f-a570-653367e8dc5c",
+      "name": "UTV",
+      "streamFormat": "dash",
+      "streamUrl": "https://afrostream-cdn-relay.mosesstanslaus.workers.dev/cdn-proxy/Yjovsjp_57ebfwC2blHBcA==,1796508313/live/eds/UTV/DASH/UTV.mpd?cdntoken=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzUxMiJ9.eyJwYXRoIjoiL2xpdmUvZWRzL1VUVi9EQVNIL1VUVi5tcGQiLCJkZXZpY2VfaWQiOiJmNzE5ZGIzMy01Y2QwLTQ1MTctODkwMi0zZTBiMDRmNzk5ZTgiLCJtYXhfc2Vzc2lvbnMiOjEsInNpcCI6Ijc0LjIyMC40OC4xODYiLCJleHAiOjE3OTY0OTc4MTMsImNsaWVudF9pZCI6IjQ4NDA4MzIifQ.dgT11neLBXEGRFXlCU0CI_iAXadHGneP_w38baHc9ykuR-ow0HtK6AkdKRLVBwiRGjo5AinMRPzie8PVz6aGUw",
+      "clearKeys": {
+        "31b8fc6289fe3ca698588a59d845160c": "f8c4e73f419cb80db3bdf4a974e31894"
+      }
+    },
+    {
+      "id": "101e9c3f-de90-47fb-a69c-342be8a0bb80",
+      "name": "ZBC",
+      "streamFormat": "dash",
+      "streamUrl": "https://afrostream-cdn-relay.mosesstanslaus.workers.dev/cdn-proxy/ji82hjB4UGkBnInerf58WA==,1796508002/live/eds/ZBCZimbabwe/DASH/ZBCZimbabwe.mpd?cdntoken=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzUxMiJ9.eyJwYXRoIjoiL2xpdmUvZWRzL1pCQ1ppbWJhYndlL0RBU0gvWkJDWmltYmFid2UubXBkIiwiZGV2aWNlX2lkIjoiZjcxOWRiMzMtNWNkMC00NTE3LTg5MDItM2UwYjA0Zjc5OWU4IiwibWF4X3Nlc3Npb25zIjoxLCJzaXAiOiI3NC4yMjAuNDguMTg2IiwiZXhwIjoxNzk2NDk3NTAyLCJjbGllbnRfaWQiOiI0ODQwODMyIn0.bC10fTJCNYSRdq7dqMxpLD679kJFRwQF6Z-m-A2vJuGCXneog9V2JgN16Xltmg2A0WSTocnEaJXYxxyqNDJR0Q",
+      "clearKeys": {
+        "902151820a5d3092900813d64b469805": "79884fad0dbfcdc43d3e33c82a1f1cfa"
+      }
+    },
+    {
+      "id": "b502217f-a9d0-4aef-99e6-8a784adedc65",
+      "name": "ZBC2",
+      "streamFormat": "dash",
+      "streamUrl": "https://afrostream-cdn-relay.mosesstanslaus.workers.dev/cdn-proxy/TI-PfkcGAfPhaeYRSJ1o7w==,1796508071/live/eds/ZBC2/DASH/ZBC2.mpd?cdntoken=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzUxMiJ9.eyJwYXRoIjoiL2xpdmUvZWRzL1pCQzIvREFTSC9aQkMyLm1wZCIsImRldmljZV9pZCI6ImY3MTlkYjMzLTVjZDAtNDUxNy04OTAyLTNlMGIwNGY3OTllOCIsIm1heF9zZXNzaW9ucyI6MSwic2lwIjoiNzQuMjIwLjQ4LjE4NiIsImV4cCI6MTc5NjQ5NzU3MSwiY2xpZW50X2lkIjoiNDg0MDgzMiJ9.X1upHuz1atBCU9_zb-8U_1G7oUHuu6sZPQtestJ-3OK411K29mOk1HDjLPPvwjLGIoDT19duLCtuEUgG5Onu8g",
+      "clearKeys": {
+        "f38b03549d023f3a883997328537bf4d": "90f9d2d9cc26009c437905692ad70730"
+      }
+    },
+    {
+      "id": "bba104f4-f5ac-41c9-aa36-7af71aaa1993",
+      "name": "Crown Tv",
+      "streamFormat": "dash",
+      "streamUrl": "https://afrostream-cdn-relay.mosesstanslaus.workers.dev/cdn-proxy/R_a-Mi7aupZKfwk5k084Jw==,1796508366/live/eds/CrownTv/DASH/CrownTv.mpd?cdntoken=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzUxMiJ9.eyJwYXRoIjoiL2xpdmUvZWRzL0Nyb3duVHYvREFTSC9Dcm93blR2Lm1wZCIsImRldmljZV9pZCI6ImY3MTlkYjMzLTVjZDAtNDUxNy04OTAyLTNlMGIwNGY3OTllOCIsIm1heF9zZXNzaW9ucyI6MSwic2lwIjoiNzQuMjIwLjQ4LjE4NiIsImV4cCI6MTc5NjQ5Nzg2NiwiY2xpZW50X2lkIjoiNDg0MDgzMiJ9.06a4ssR7L-0M4A86zd8KmxD5ySY3uP2LtW00gSCx5sXv7_R_1pVKNPClNdkMeZ9eUh-HjiIaJHuhON4o-wGO9Q",
+      "clearKeys": {
+        "e3eb6e0656ec3c22aa308aaa3f82c565": "a7634d6defd2c255135095c45bc442fb"
+      }
+    },
+    {
+      "id": "80e54146-1d9b-4c91-8f71-de0ea4866833",
+      "name": "Wasafi",
+      "streamFormat": "dash",
+      "streamUrl": "https://afrostream-cdn-relay.mosesstanslaus.workers.dev/cdn-proxy/eTrcWNSsJxRfVOU3Si47OQ==,1796508149/live/eds/WasafiTV/DASH/WasafiTV.mpd?cdntoken=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzUxMiJ9.eyJwYXRoIjoiL2xpdmUvZWRzL1dhc2FmaVRWL0RBU0gvV2FzYWZpVFYubXBkIiwiZGV2aWNlX2lkIjoiZjcxOWRiMzMtNWNkMC00NTE3LTg5MDItM2UwYjA0Zjc5OWU4IiwibWF4X3Nlc3Npb25zIjoxLCJzaXAiOiI3NC4yMjAuNDguMTg2IiwiZXhwIjoxNzk2NDk3NjQ5LCJjbGllbnRfaWQiOiI0ODQwODMyIn0.fUmH4TBhfKKVQy0GFIFizmWFtvFmArAw4jAJPvOwF_eMxIzfUaOYUvsih3knxThJjXk7sDbXFzE-xuOnySVIyA",
+      "clearKeys": {
+        "8714fe102679348e9c76cfd315dacaa0": "a8b86ceda831061c13c7c4c67bd77f8e"
+      }
+    }
+  ]
+}
