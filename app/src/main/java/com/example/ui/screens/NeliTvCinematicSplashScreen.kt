@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,6 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -92,16 +94,25 @@ fun NeliTvCinematicSplashScreen(
     val wordAlpha = remember { Animatable(0f) }
     val tvNeonIgnition = remember { Animatable(0f) }
 
-    // Act 3 — Hero Glint Sweep & Accent Horizon Line
+    // Act 3 — Hero Glint Sweep, Accent Horizon Line & 5s Progress Bar
     val heroSheenProgress = remember { Animatable(-0.35f) }
     val horizonLineProgress = remember { Animatable(0f) }
+    val tvLoadingProgress = remember { Animatable(0f) }
 
     // Act 4 — Cinema Zoom-Fade Exit
     val exitScale = remember { Animatable(1f) }
     val exitAlpha = remember { Animatable(1f) }
 
     LaunchedEffect(Unit) {
-        // Act 1 (0ms -> 920ms): Obsidian nebula wakes + App Logo enters dead-center
+        // Smooth 5-second progress bar across the full TV splash experience
+        launch {
+            tvLoadingProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 4_500, easing = LinearEasing)
+            )
+        }
+
+        // Act 1 (0ms -> 1,000ms): Obsidian nebula wakes + App Logo enters dead-center
         launch {
             ambientGlowAlpha.animateTo(
                 targetValue = 0.72f,
@@ -138,9 +149,9 @@ fun NeliTvCinematicSplashScreen(
             )
         }
 
-        delay(960L)
+        delay(1_000L)
 
-        // Act 2 (960ms -> 2,260ms): Logo slides smoothly left while growing "NeliTV" emerges beside it
+        // Act 2 (1,000ms -> 2,400ms): Logo slides smoothly left while growing "NeliTV" emerges beside it
         launch {
             ambientGlowAlpha.animateTo(
                 targetValue = 1.0f,
@@ -150,7 +161,7 @@ fun NeliTvCinematicSplashScreen(
         launch {
             logoSlideProgress.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 760, easing = slideEase)
+                animationSpec = tween(durationMillis = 780, easing = slideEase)
             )
         }
         launch {
@@ -164,7 +175,7 @@ fun NeliTvCinematicSplashScreen(
             delay(160L)
             wordRevealProgress.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 860, easing = slideEase)
+                animationSpec = tween(durationMillis = 880, easing = slideEase)
             )
         }
         launch {
@@ -175,7 +186,7 @@ fun NeliTvCinematicSplashScreen(
             )
             wordGrowScale.animateTo(
                 targetValue = 1.0f,
-                animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing)
+                animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing)
             )
         }
         launch {
@@ -193,28 +204,28 @@ fun NeliTvCinematicSplashScreen(
             )
         }
 
-        delay(1_280L)
+        delay(1_400L)
 
-        // Act 3 (2,240ms -> 3,400ms): Hero specular sheen glides across the completed NeliTV lockup
+        // Act 3 (2,400ms -> 4,500ms): Hero specular sheen glides across the completed NeliTV lockup
         launch {
             heroSheenProgress.animateTo(
                 targetValue = 1.35f,
-                animationSpec = tween(durationMillis = 780, easing = LinearEasing)
+                animationSpec = tween(durationMillis = 950, easing = LinearEasing)
             )
         }
 
-        delay(1_160L)
+        delay(2_100L)
 
-        // Act 4 (3,400ms -> 3,860ms): Signature subtle zoom-fade into TV Home
+        // Act 4 (4,500ms -> 5,000ms): Signature subtle zoom-fade into TV Home
         launch {
             exitScale.animateTo(
                 targetValue = 1.045f,
-                animationSpec = tween(durationMillis = 460, easing = FastOutSlowInEasing)
+                animationSpec = tween(durationMillis = 500, easing = FastOutSlowInEasing)
             )
         }
         exitAlpha.animateTo(
             targetValue = 0f,
-            animationSpec = tween(durationMillis = 440, easing = FastOutSlowInEasing)
+            animationSpec = tween(durationMillis = 500, easing = FastOutSlowInEasing)
         )
         onSplashFinished()
     }
@@ -594,6 +605,37 @@ fun NeliTvCinematicSplashScreen(
                         cap = StrokeCap.Round
                     )
                 }
+            }
+        }
+
+        // LAYER 3: Sleek 5-second gradient progress beam along bottom overscan-safe area
+        Canvas(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 44.dp)
+                .width(260.dp)
+                .height(4.dp)
+        ) {
+            val radius = CornerRadius(size.height / 2f, size.height / 2f)
+            drawRoundRect(
+                color = Color.White.copy(alpha = 0.14f),
+                cornerRadius = radius
+            )
+            val fillW = size.width * tvLoadingProgress.value.coerceIn(0f, 1f)
+            if (fillW > 1f) {
+                drawRoundRect(
+                    brush = Brush.horizontalGradient(
+                        colors = listOf(
+                            Color(0xFFFFC400),
+                            Color(0xFFFF7A00),
+                            Color(0xFFFF0099),
+                            Color(0xFF8B00FF),
+                            Color(0xFF00E5FF)
+                        )
+                    ),
+                    size = Size(fillW, size.height),
+                    cornerRadius = radius
+                )
             }
         }
     }

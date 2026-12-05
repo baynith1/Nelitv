@@ -1,4 +1,8 @@
 <resources>
     <string name="app_name">Nelitv</string>
     <string name="widget_description">NeliTV by Nairobi Broadcast Company • Azam Sports, Live Channels &amp; Movies</string>
+    <string name="splash_logo_content_description">NeliTv Logo</string>
+    <string name="splash_brand_prefix">Neli</string>
+    <string name="splash_brand_suffix">Tv</string>
+    <string name="splash_tagline">Live TV • Movies • Series</string>
 </resources>
