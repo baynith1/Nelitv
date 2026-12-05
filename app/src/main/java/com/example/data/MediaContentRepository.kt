@@ -1208,43 +1208,20 @@ object MediaContentRepository {
             val baseFirestoreUrl = "https://firestore.googleapis.com/v1/projects/$projectId/databases/(default)/documents"
             val keyParam = if (apiKey.isNotEmpty()) "&key=$apiKey" else ""
 
+            // VOD collections only — Live TV streams and CDN tokens stay strictly in code + streamzone.fun (not Firebase)
             val moviesDeferred = async { fetchUrlText("$baseFirestoreUrl/movies?pageSize=300$keyParam") }
             val seriesDeferred = async { fetchUrlText("$baseFirestoreUrl/series?pageSize=200$keyParam") }
             val adultsDeferred = async { fetchUrlText("$baseFirestoreUrl/adults?pageSize=200$keyParam") }
             val adultSingularDeferred = async { fetchUrlText("$baseFirestoreUrl/adult?pageSize=200$keyParam") }
             val episodesDeferred = async { fetchUrlText("$baseFirestoreUrl/episodes?pageSize=300$keyParam") }
-            val tvChannelsDeferred = async { fetchUrlText("$baseFirestoreUrl/tvChannels?pageSize=200$keyParam") }
-            val channelsDeferred = async { fetchUrlText("$baseFirestoreUrl/channels?pageSize=200$keyParam") }
-            val azamTokenDocDeferred = async {
-                val docKeyParam = if (apiKey.isNotEmpty()) "?key=$apiKey" else ""
-                fetchUrlText("$baseFirestoreUrl/config/azam_token$docKeyParam")
-            }
-            val configDeferred = async { fetchUrlText("$baseFirestoreUrl/config?pageSize=50$keyParam") }
-            val settingsDeferred = async { fetchUrlText("$baseFirestoreUrl/settings?pageSize=50$keyParam") }
-            val directTokenEndpointDeferred = async {
-                fetchUrlText(ChannelRepository.AZAM_TOKEN_ENDPOINT_URL)
-            }
-
-            parseFirestoreCdnTokenDocs(azamTokenDocDeferred.await())
-            parseFirestoreCdnTokenDocs(configDeferred.await())
-            parseFirestoreCdnTokenDocs(settingsDeferred.await())
-            directTokenEndpointDeferred.await()?.takeIf {
-                it.contains("token", ignoreCase = true) || it.trim().startsWith("eyJ")
-            }?.let {
-                ChannelRepository.updateCdnAuthorizationToken(it, isAuthoritativeTokenApi = true)
-            }
 
             val totalSynced = parseFirestoreCollections(
                 moviesJson = moviesDeferred.await(),
                 seriesJson = seriesDeferred.await(),
                 episodesJson = episodesDeferred.await(),
-                tvChannelsJson = tvChannelsDeferred.await() ?: channelsDeferred.await(),
+                tvChannelsJson = null,
                 adultsJson = adultsDeferred.await() ?: adultSingularDeferred.await()
             )
-            val extraChannelsJson = channelsDeferred.await()
-            if (!extraChannelsJson.isNullOrBlank() && extraChannelsJson != tvChannelsDeferred.await()) {
-                parseFirestoreCollections(tvChannelsJson = extraChannelsJson)
-            }
             Result.success(totalSynced)
         } catch (e: Exception) {
             Result.failure(e)
@@ -1314,63 +1291,10 @@ object MediaContentRepository {
         projectId: String = DEFAULT_PROJECT_ID
     ): Boolean = withContext(Dispatchers.IO) {
         tokenSyncMutex.withLock {
-            val cleanUrl = databaseUrl.trim().removeSuffix("/").ifEmpty { DEFAULT_DATABASE_URL }
-            val cleanProjectId = projectId.trim().ifEmpty { DEFAULT_PROJECT_ID }
-            val cleanKey = if (apiKey.trim() == "YOUR_FIREBASE_API_KEY") "" else apiKey.trim()
-            val authQuery = if (cleanKey.isNotBlank()) "?auth=$cleanKey" else ""
-            val keyParam = if (cleanKey.isNotEmpty()) "&key=$cleanKey" else ""
-            val docKeyParam = if (cleanKey.isNotEmpty()) "?key=$cleanKey" else ""
-
             return@withLock try {
-                coroutineScope {
-                    val rtdbCdnDeferred = async { fetchUrlText("$cleanUrl/cdn_token.json$authQuery") }
-                    val rtdbAzamDeferred = async { fetchUrlText("$cleanUrl/azam_token.json$authQuery") }
-                    val rtdbConfigAzamDeferred = async { fetchUrlText("$cleanUrl/config/azam_token.json$authQuery") }
-                    val fsAzamDocDeferred = async {
-                        fetchUrlText("https://firestore.googleapis.com/v1/projects/$cleanProjectId/databases/(default)/documents/config/azam_token$docKeyParam")
-                    }
-                    val fsConfigDeferred = async {
-                        fetchUrlText("https://firestore.googleapis.com/v1/projects/$cleanProjectId/databases/(default)/documents/config?pageSize=20$keyParam")
-                    }
-                    val directEndpointDeferred = async {
-                        val tokenUrl = com.example.player.TokenManager.buildTokenApiUrl(
-                            baseUrl = ChannelRepository.AZAM_TOKEN_ENDPOINT_URL,
-                            forceRefresh = false,
-                            excludeProvider = com.example.player.TokenManager.getActiveExcludedProvider()
-                        )
-                        fetchUrlText(tokenUrl, forceRefresh = true)
-                    }
-
-                    var updated = false
-                    rtdbCdnDeferred.await()?.takeIf { it.contains("token", ignoreCase = true) }?.let {
-                        if (ChannelRepository.updateCdnAuthorizationToken(it)) updated = true
-                    }
-                    rtdbAzamDeferred.await()?.takeIf { it.contains("token", ignoreCase = true) }?.let {
-                        if (ChannelRepository.updateCdnAuthorizationToken(it)) updated = true
-                    }
-                    rtdbConfigAzamDeferred.await()?.takeIf { it.contains("token", ignoreCase = true) }?.let {
-                        if (ChannelRepository.updateCdnAuthorizationToken(it)) updated = true
-                    }
-                    fsAzamDocDeferred.await()?.let {
-                        if (parseFirestoreCdnTokenDocs(it)) updated = true
-                    }
-                    fsConfigDeferred.await()?.let {
-                        if (parseFirestoreCdnTokenDocs(it)) updated = true
-                    }
-                    directEndpointDeferred.await()?.takeIf {
-                        it.contains("token", ignoreCase = true) || it.trim().startsWith("eyJ")
-                    }?.let {
-                        if (ChannelRepository.updateCdnAuthorizationToken(it, isAuthoritativeTokenApi = true)) {
-                            updated = true
-                        }
-                    }
-                    fetchUrlText(ChannelRepository.CHANNELS_BACKUP_API_URL, forceRefresh = true)?.let { channelsJson ->
-                        if (ChannelRepository.parseBackupChannelsApiPayload(channelsJson).isNotEmpty()) {
-                            updated = true
-                        }
-                    }
-                    updated
-                }
+                // Live streams & CDN tokens live strictly in code + streamzone.fun (no Firebase reads)
+                val snapshot = StreamZoneBackendClient.syncBackendState(forceFreshToken = false)
+                snapshot.tokenInfo.token.isNotBlank() || snapshot.channels.isNotEmpty()
             } catch (_: Exception) {
                 false
             }
@@ -1453,37 +1377,8 @@ object MediaContentRepository {
                 return@coroutineScope Result.success(count)
             }
 
-            // Fallback to individual public RTDB nodes (`channels`, `live_streams`, `cdn_token`, `azam_token`) per rules
-            val channelsDeferred = async { fetchUrlText("$cleanUrl/channels.json$authQuery") }
-            val liveStreamsDeferred = async { fetchUrlText("$cleanUrl/live_streams.json$authQuery") }
-            val cdnTokenDeferred = async { fetchUrlText("$cleanUrl/cdn_token.json$authQuery") }
-            val azamTokenDeferred = async { fetchUrlText("$cleanUrl/azam_token.json$authQuery") }
-
-            cdnTokenDeferred.await()?.trim()?.takeIf { it.startsWith("{") }?.let {
-                ChannelRepository.updateCdnAuthorizationToken(it)
-            }
-            azamTokenDeferred.await()?.trim()?.takeIf { it.startsWith("{") }?.let {
-                ChannelRepository.updateCdnAuthorizationToken(it)
-            }
-
-            val combinedObj = JSONObject()
-            channelsDeferred.await()?.trim()?.let { chText ->
-                if (chText.startsWith("{") || chText.startsWith("[")) {
-                    combinedObj.put("channels", if (chText.startsWith("[")) JSONArray(chText) else JSONObject(chText))
-                }
-            }
-            liveStreamsDeferred.await()?.trim()?.let { lsText ->
-                if (lsText.startsWith("{") || lsText.startsWith("[")) {
-                    combinedObj.put("live_streams", if (lsText.startsWith("[")) JSONArray(lsText) else JSONObject(lsText))
-                }
-            }
-
-            if (combinedObj.length() > 0) {
-                val count = parseFirebaseJsonPayload(combinedObj.toString())
-                Result.success(count)
-            } else {
-                Result.success(0)
-            }
+            // Live TV channels, streams, and CDN tokens are managed strictly in code + streamzone.fun (not Firebase).
+            Result.success(0)
         } catch (e: Exception) {
             Result.failure(e)
         }

@@ -98,6 +98,7 @@ class NeliAiSystemOverlayService : Service() {
         var isNeliTvInForeground: Boolean = false
 
         fun start(context: Context, triggerVoiceImmediately: Boolean = false) {
+            if (!NeliAiFeatureFlags.IS_AI_ENABLED) return
             if (!Settings.canDrawOverlays(context)) return
             val intent = Intent(context, NeliAiSystemOverlayService::class.java).apply {
                 action = if (triggerVoiceImmediately) ACTION_TRIGGER_VOICE else ACTION_START
@@ -119,6 +120,10 @@ class NeliAiSystemOverlayService : Service() {
 
         fun notifyAppForegroundState(context: Context, inForeground: Boolean) {
             isNeliTvInForeground = inForeground
+            if (!NeliAiFeatureFlags.IS_AI_ENABLED) {
+                if (isRunning) stop(context)
+                return
+            }
             if (!isRunning) return
             runCatching {
                 val intent = Intent(context, NeliAiSystemOverlayService::class.java).apply {
@@ -159,6 +164,10 @@ class NeliAiSystemOverlayService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        if (!NeliAiFeatureFlags.IS_AI_ENABLED) {
+            stopSelf()
+            return
+        }
         isRunning = true
         NeliAiMemoryStore.initialize(this)
         windowManager = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
@@ -173,6 +182,10 @@ class NeliAiSystemOverlayService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!NeliAiFeatureFlags.IS_AI_ENABLED) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         when (intent?.action) {
             ACTION_STOP -> {
                 stopSelf()

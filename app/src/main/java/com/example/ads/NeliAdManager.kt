@@ -175,13 +175,23 @@ object NeliAdManager {
                     MobileAds.setRequestConfiguration(prodConfig)
                     MobileAds.initialize(appContext) {
                         _isSdkReady.value = true
-                        mainHandler.post {
+                        // Stagger WebView-backed ad loads across separate frames so MainActivity's
+                        // SurfaceSyncGroup never stalls waiting on simultaneous Chromium allocations.
+                        mainHandler.postDelayed({
                             if (isAdsAllowed(appContext) && isDeviceOnline(appContext)) {
                                 preloadAppOpenAd(appContext)
+                            }
+                        }, 450L)
+                        mainHandler.postDelayed({
+                            if (isAdsAllowed(appContext) && isDeviceOnline(appContext)) {
                                 preloadRewardedInterstitialAd(appContext)
+                            }
+                        }, 1_100L)
+                        mainHandler.postDelayed({
+                            if (isAdsAllowed(appContext) && isDeviceOnline(appContext)) {
                                 preloadNativeAd(appContext)
                             }
-                        }
+                        }, 1_800L)
                     }
                 } catch (e: Throwable) {
                     Log.w(TAG, "AdMob init error: ${e.message}")
@@ -638,6 +648,7 @@ fun AdMobBannerAd(
     var hasRequestedLoad by remember(adTag) { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(1_800L)
         NeliAdManager.initialize(context.applicationContext)
     }
 

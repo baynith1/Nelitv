@@ -847,6 +847,64 @@ fun NeliShareApkAndAutoUpdateSection(
                 )
             }
 
+            val accountDownloadProgress by NeliAppUpdateManager.inAppDownloadProgress.collectAsState()
+            val accountDownloadBytes by NeliAppUpdateManager.inAppDownloadBytesInfo.collectAsState()
+            val accountDownloadStage by NeliAppUpdateManager.inAppDownloadStageLabel.collectAsState()
+            val accountDownloadComplete by NeliAppUpdateManager.isInAppDownloadComplete.collectAsState()
+
+            // Live In-App Download & Processing Progress Bar (right inside Account Update Card)
+            if (accountDownloadProgress != null) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFF141414))
+                        .border(1.dp, Color(0xFF2B2B2B), RoundedCornerShape(12.dp))
+                        .padding(12.dp)
+                        .testTag("account_in_app_update_progress_box"),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = accountDownloadStage.ifBlank {
+                                if (accountDownloadComplete) "Upakuaji Umekamilika" else "Inapakua Ndani ya App..."
+                            },
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "${((accountDownloadProgress ?: 0f) * 100).toInt()}%",
+                            color = if (accountDownloadComplete) Color(0xFF22C55E) else Color(0xFFE50914),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Black
+                        )
+                    }
+                    androidx.compose.material3.LinearProgressIndicator(
+                        progress = { (accountDownloadProgress ?: 0f).coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                            .clip(RoundedCornerShape(4.dp)),
+                        color = if (accountDownloadComplete) Color(0xFF22C55E) else Color(0xFFE50914),
+                        trackColor = Color(0xFF2A2A2A)
+                    )
+                    if (accountDownloadBytes.isNotBlank()) {
+                        Text(
+                            text = accountDownloadBytes,
+                            color = NeliTextSecondary,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            }
+
             if (!statusBannerMessage.isNullOrBlank()) {
                 Row(
                     modifier = Modifier
@@ -873,7 +931,35 @@ fun NeliShareApkAndAutoUpdateSection(
                 }
             }
 
-            // Action Buttons: Check for New Update & Download/Update APK Now
+            // Action Buttons: Check for New Update & Download/Install APK 100% Inside App
+            if (accountDownloadComplete) {
+                Button(
+                    onClick = {
+                        NeliAppUpdateManager.installDownloadedApkNow(context)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF16A34A)),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("account_install_downloaded_apk_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.SystemUpdate,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "SANIKISHA SASISHO SASA (${releaseInfo.versionTag})",
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Black
+                    )
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -907,22 +993,23 @@ fun NeliShareApkAndAutoUpdateSection(
                     }
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = if (isCheckingUpdate) "Checking..." else "Check for Update",
+                        text = if (isCheckingUpdate) "Checking..." else "Check Update",
                         color = Color.White,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.ExtraBold
                     )
                 }
 
+                val isActivelyDownloading = accountDownloadProgress != null && !accountDownloadComplete
                 OutlinedButton(
                     onClick = {
-                        NeliAppUpdateManager.downloadAndInstallApk(
+                        NeliAppUpdateManager.downloadApkWithProgress(
                             context = context,
                             apkUrl = releaseInfo.apkDownloadUrl,
-                            versionTag = releaseInfo.versionTag,
-                            isAutoUpdate = false
+                            versionTag = releaseInfo.versionTag
                         )
                     },
+                    enabled = !isActivelyDownloading,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .weight(1f)
@@ -931,12 +1018,16 @@ fun NeliShareApkAndAutoUpdateSection(
                     Icon(
                         imageVector = Icons.Default.Download,
                         contentDescription = null,
-                        tint = NeliGenreCyan,
+                        tint = Color(0xFFE50914),
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = if (releaseInfo.isNewUpdateAvailable) "Update Now" else "Download APK",
+                        text = when {
+                            isActivelyDownloading -> "${((accountDownloadProgress ?: 0f) * 100).toInt()}%"
+                            releaseInfo.isNewUpdateAvailable -> "Update Now"
+                            else -> "Download APK"
+                        },
                         color = NeliTextPrimary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.ExtraBold
@@ -961,32 +1052,10 @@ fun NeliShareApkAndAutoUpdateSection(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "Fix Package Conflict & Update In-App (${releaseInfo.versionTag})",
+                    text = "Fix Package Conflict & Sync Channels In-App (${releaseInfo.versionTag})",
                     color = Color(0xFFA7F3D0),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.ExtraBold
-                )
-            }
-
-            OutlinedButton(
-                onClick = { NeliAppUpdateManager.openGitHubWhatsNewPage(context) },
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("open_github_release_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Default.OpenInBrowser,
-                    contentDescription = null,
-                    tint = NeliGenreCyan,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = "View What's New & Release Page on GitHub (${releaseInfo.versionTag})",
-                    color = NeliTextPrimary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold
                 )
             }
         }
@@ -1429,13 +1498,16 @@ fun NeliHomepageAutoUpdatePopupDialog() {
                 )
             }
 
-            // In-App Download Progress Bar
+            // In-App Download Progress Bar with live MB downloaded & processing stage
+            val dialogBytesInfo by NeliAppUpdateManager.inAppDownloadBytesInfo.collectAsState()
+            val dialogStageLabel by NeliAppUpdateManager.inAppDownloadStageLabel.collectAsState()
             if (inAppProgress != null) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF171B2D))
+                        .background(Color(0xFF141414))
+                        .border(1.dp, Color(0xFF282828), RoundedCornerShape(12.dp))
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -1445,14 +1517,17 @@ fun NeliHomepageAutoUpdatePopupDialog() {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = if (isDownloadComplete) "Upakuaji Umekamilika" else "Inapakua Ndani ya App...",
+                            text = dialogStageLabel.ifBlank {
+                                if (isDownloadComplete) "Upakuaji Umekamilika" else "Inapakua Ndani ya App..."
+                            },
                             color = Color.White,
                             fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
                         )
                         Text(
                             text = "${((inAppProgress ?: 0f) * 100).toInt()}%",
-                            color = if (isDownloadComplete) Color(0xFF10B981) else NeliGenreCyan,
+                            color = if (isDownloadComplete) Color(0xFF22C55E) else Color(0xFFE50914),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Black
                         )
@@ -1463,9 +1538,17 @@ fun NeliHomepageAutoUpdatePopupDialog() {
                             .fillMaxWidth()
                             .height(8.dp)
                             .clip(RoundedCornerShape(4.dp)),
-                        color = if (isDownloadComplete) Color(0xFF10B981) else NeliMagenta,
-                        trackColor = Color(0xFF282E47)
+                        color = if (isDownloadComplete) Color(0xFF22C55E) else Color(0xFFE50914),
+                        trackColor = Color(0xFF2A2A2A)
                     )
+                    if (dialogBytesInfo.isNotBlank()) {
+                        Text(
+                            text = dialogBytesInfo,
+                            color = NeliTextSecondary,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
                 }
             }
 

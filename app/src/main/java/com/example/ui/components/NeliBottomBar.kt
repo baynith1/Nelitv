@@ -48,6 +48,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.theme.NeliLogoGradientBrush
 import com.example.ui.theme.NeliMagenta
 import com.example.ui.theme.NeliThemeManager
 import com.example.ui.theme.rememberNeliScreenProfile
@@ -66,11 +67,10 @@ enum class BottomNavTab(
 }
 
 /**
- * Full-Width Docked YouTube-Style Mobile Bottom Navigation Bar:
- * - Anchored flush at the very bottom edge of the mobile screen (zero floating gap)
- * - Background extends cleanly behind the Android system gesture/3-button navigation area
+ * Full-Width Docked Mobile Bottom Navigation Bar:
+ * - Pure OLED black surface with NeliTv logo-gradient active underline
+ * - Background extends cleanly behind Android system navigation area
  *   via internal [WindowInsets.navigationBars] padding
- * - Compact 56.dp row with crisp icon + always-visible label for every tab and >=48.dp touch targets
  */
 @Composable
 fun NeliBottomBar(
@@ -83,14 +83,14 @@ fun NeliBottomBar(
     val screenProfile = rememberNeliScreenProfile()
     val isNarrow = screenProfile.isSmallPhone || screenProfile.widthDp < 360
 
-    val barBgColor = if (isLightMode) Color(0xFFFFFFFF) else Color(0xFF0A0D1A)
-    val dividerColor = if (isLightMode) Color(0x1A000000) else Color(0x22FFFFFF)
-    val activePillColor = if (isLightMode) Color(0x1FFF007A) else Color(0x2EFF007A)
+    val barBgColor = if (isLightMode) Color(0xFFFFFFFF) else Color(0xFF050505)
+    val dividerColor = if (isLightMode) Color(0x1A000000) else Color(0xFF1F1F1F)
+    val activeAccent = NeliMagenta
 
     Surface(
         color = barBgColor,
         tonalElevation = 0.dp,
-        shadowElevation = 8.dp,
+        shadowElevation = 0.dp,
         modifier = modifier
             .fillMaxWidth()
             .testTag("neli_bottom_bar")
@@ -109,7 +109,7 @@ fun NeliBottomBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(58.dp)
+                    .height(60.dp)
                     .padding(horizontal = 4.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
@@ -118,67 +118,65 @@ fun NeliBottomBar(
                     val isSelected = tab == selectedTab
                     val itemColor by animateColorAsState(
                         targetValue = when {
-                            isSelected && isLightMode -> Color(0xFF140D1B)
-                            isSelected -> Color.White
+                            isSelected -> activeAccent
                             isLightMode -> Color(0xFF6B5D75)
-                            else -> Color(0xFF94A3B8)
+                            else -> Color(0xFFA3A3A3)
                         },
-                        label = "yt_bottom_nav_tint"
-                    )
-                    val iconTint by animateColorAsState(
-                        targetValue = when {
-                            isSelected -> if (isLightMode) NeliMagenta else Color.White
-                            isLightMode -> Color(0xFF6B5D75)
-                            else -> Color(0xFF94A3B8)
-                        },
-                        label = "yt_bottom_nav_icon_tint"
+                        label = "neli_bottom_nav_tint"
                     )
 
-                    Column(
+                    Box(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
                             .testTag(tab.tag)
-                            .clickable { onTabSelected(tab) }
-                            .padding(vertical = 4.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)
+                            .clickable { onTabSelected(tab) },
+                        contentAlignment = Alignment.Center
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .width(46.dp)
-                                .height(28.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(if (isSelected) activePillColor else Color.Transparent),
-                            contentAlignment = Alignment.Center
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
+                            modifier = Modifier.padding(bottom = 3.dp)
                         ) {
-                            Icon(
-                                imageVector = if (isSelected) tab.selectedIcon else tab.unselectedIcon,
-                                contentDescription = tab.label,
-                                tint = iconTint,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            if (tab == BottomNavTab.DOWNLOAD && activeDownloadCount > 0) {
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .padding(top = 3.dp, end = 8.dp)
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(0xFF00E5FF))
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (isSelected) tab.selectedIcon else tab.unselectedIcon,
+                                    contentDescription = tab.label,
+                                    tint = itemColor,
+                                    modifier = Modifier.size(23.dp)
                                 )
+                                if (tab == BottomNavTab.DOWNLOAD && activeDownloadCount > 0) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(activeAccent)
+                                    )
+                                }
                             }
+
+                            Text(
+                                text = if (tab == BottomNavTab.DOWNLOAD && isNarrow) "Saved" else tab.label,
+                                color = itemColor,
+                                fontSize = if (isNarrow) 10.sp else 10.5.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
 
-                        Text(
-                            text = if (tab == BottomNavTab.DOWNLOAD && isNarrow) "Saved" else tab.label,
-                            color = itemColor,
-                            fontSize = if (isNarrow) 9.5.sp else 10.sp,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        if (isSelected) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .fillMaxWidth(0.74f)
+                                    .height(3.dp)
+                                    .clip(RoundedCornerShape(topStart = 2.dp, topEnd = 2.dp))
+                                    .background(NeliLogoGradientBrush)
+                            )
+                        }
                     }
                 }
             }

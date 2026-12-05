@@ -122,10 +122,10 @@ fun TopNavBar(
     val focusManager = LocalFocusManager.current
     val focusRequester = remember { FocusRequester() }
     val isLightMode = NeliThemeManager.isLightMode
-    val headerBgColor = if (isLightMode) Color(0xFFFFFFFF) else Color.Transparent
+    val headerBgColor = if (isLightMode) Color(0xFFFFFFFF) else Color(0xFF000000)
     val isTvDevice = LocalTvConfiguration.current.isTvDevice
 
-    // Always sit cleanly below the visible Android status bar & display cutout on Home, Discovery, Search, Download & Account
+    // Always sit cleanly below the visible Android status bar & display cutout on Discovery, Search, Download & Account
     val cutoutTop = WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val safeTopPadding = maxOf(cutoutTop, statusTop) + 4.dp
@@ -155,7 +155,7 @@ fun TopNavBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            // Left: Brand Logo (NeliTV)
+            // Left: Clean Brand Logo (NeliTv)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -170,30 +170,27 @@ fun TopNavBar(
                     contentDescription = "NeliTV Logo",
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .border(1.5.dp, Color(0x7700E5FF), RoundedCornerShape(10.dp))
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(8.dp))
                 )
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = "Neli",
-                        color = Color.White,
+                        color = if (isLightMode) Color(0xFF18181B) else Color.White,
                         fontSize = 20.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = (-0.4).sp
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = (-0.5).sp
                     )
                     Text(
                         text = "Tv",
-                        color = Color(0xFFFF2E7E),
+                        color = NeliMagenta,
                         fontSize = 20.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = (-0.4).sp
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = (-0.5).sp
                     )
                 }
             }
-
-            // NeliTv AI & VIP run cleanly in the background (accessible from Account page)
         }
 
         AnimatedVisibility(

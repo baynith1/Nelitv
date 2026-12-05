@@ -708,8 +708,16 @@ class AuthenticationRepository(
         } else {
             ""
         }
-        val finalEmail = resolvedEmail.ifBlank { fbUser?.email?.trim()?.lowercase().orEmpty() }
-        val finalName = resolvedName.ifBlank { fbUser?.displayName?.trim().orEmpty() }
+        val finalEmail = resolvedEmail
+            .ifBlank { fbUser?.email?.trim()?.lowercase().orEmpty() }
+            .ifBlank {
+                if (resolvedFbUid.isNotBlank()) "${resolvedFbUid.take(12)}@google.nelitv.app" else ""
+            }
+        val finalName = resolvedName
+            .ifBlank { fbUser?.displayName?.trim().orEmpty() }
+            .ifBlank {
+                if (finalEmail.isNotBlank()) AuthRepository.deriveDisplayNameFromEmail(finalEmail) else "Neli Viewer"
+            }
 
         AuthRepository.signInWithGoogleAccount(
             context = context,
@@ -812,7 +820,7 @@ class AuthenticationRepository(
         var lastErrorMessage: String? = null
         val timeoutMs = if (forceInteractive) 60_000L else 6_000L
 
-        for (request in requests) {
+        for ((index, request) in requests.withIndex()) {
             try {
                 val response: GetCredentialResponse? = withTimeoutOrNull(timeoutMs) {
                     withContext(Dispatchers.Main) {
@@ -832,24 +840,50 @@ class AuthenticationRepository(
                         lastErrorMessage = signInResult.exceptionOrNull()?.localizedMessage
                             ?: "Google authentication could not complete with Firebase."
                     }
+                } else {
+                    lastErrorMessage = "Google Sign-In timed out. Please check your internet connection and try again."
                 }
             } catch (e: GetCredentialCancellationException) {
-                Log.w("Auth", "Google Sign-In cancelled or dismissed: ${e.message}", e)
+                Log.w("Auth", "Google Sign-In cancelled or dismissed (step=$index): ${e.message}", e)
+                val msgLower = (e.message ?: "").lowercase()
+                val looksLikeConfigOrReauthFailure =
+                    msgLower.contains("reauth") ||
+                        msgLower.contains("28436") ||
+                        msgLower.contains("[16]") ||
+                        msgLower.contains("16:") ||
+                        msgLower.contains("10:") ||
+                        msgLower.contains("developer") ||
+                        msgLower.contains("not authorized") ||
+                        msgLower.contains("not configured") ||
+                        msgLower.contains("caller") ||
+                        msgLower.contains("cannot find") ||
+                        msgLower.contains("play services") ||
+                        msgLower.contains("network")
+                if (looksLikeConfigOrReauthFailure) {
+                    lastErrorMessage =
+                        "Google Sign-In haikukamilika (uhakiki wa Google Play / SHA-1 umeshindikana). Tafadhali tumia Email au Namba ya Simu au sasisha SHA-1 kwenye Firebase Console."
+                    continue
+                }
                 return CredentialManagerOutcome.Cancelled
             } catch (e: NoCredentialException) {
-                Log.w("Auth", "No Google credentials found for request: ${e.message}")
-                lastErrorMessage = "No Google account found on this device. Add a Google account in Settings and try again."
+                Log.w("Auth", "No Google credentials found for request (step=$index): ${e.message}")
+                lastErrorMessage =
+                    "Hakuna akaunti ya Google iliyopatikana kwenye simu hii. Ongeza akaunti ya Google kwenye Settings au ingia kwa Email/Simu."
             } catch (e: GetCredentialException) {
                 Log.e("Auth", "CredentialManager GetCredentialException (${e.type}): ${e.message}", e)
-                lastErrorMessage = e.localizedMessage ?: "Google Sign-In failed (${e.type})."
+                lastErrorMessage = e.localizedMessage
+                    ?.takeIf { it.isNotBlank() }
+                    ?: "Google Sign-In imeshindikana (${e.type}). Tafadhali jaribu tena au tumia Email/Simu."
             } catch (e: Throwable) {
                 Log.e("Auth", "CredentialManager unexpected failure: ${e.message}", e)
-                lastErrorMessage = e.localizedMessage ?: "Google Sign-In failed."
+                lastErrorMessage = e.localizedMessage
+                    ?.takeIf { it.isNotBlank() }
+                    ?: "Google Sign-In imeshindikana. Tafadhali jaribu tena."
             }
         }
 
         return CredentialManagerOutcome.Failed(
-            lastErrorMessage ?: "Google Sign-In could not complete. Please try again."
+            lastErrorMessage ?: "Google Sign-In imeshindikana kukamilika. Tafadhali jaribu tena au tumia Email/Simu."
         )
     }
 
@@ -1048,15 +1082,9 @@ class AuthenticationRepository(
 
         fun resolveWebClientId(context: Context): String {
             return try {
-                val packagesToCheck = listOf(context.packageName, "com.example", "com.nelitv.app").distinct()
-                for (pkg in packagesToCheck) {
-                    val resId = context.resources.getIdentifier("default_web_client_id", "string", pkg)
-                    if (resId != 0) {
-                        val candidate = context.getString(resId).trim()
-                        if (candidate.isNotBlank()) return candidate
-                    }
-                }
-                DEFAULT_WEB_CLIENT_ID
+                context.getString(com.example.R.string.default_web_client_id)
+                    .trim()
+                    .ifBlank { DEFAULT_WEB_CLIENT_ID }
             } catch (_: Throwable) {
                 DEFAULT_WEB_CLIENT_ID
             }

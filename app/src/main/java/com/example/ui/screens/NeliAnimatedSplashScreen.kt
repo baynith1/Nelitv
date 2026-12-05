@@ -79,7 +79,7 @@ import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
 
-const val NELI_SPLASH_TOTAL_DURATION_MS = 5_000L
+const val NELI_SPLASH_TOTAL_DURATION_MS = 1_600L
 
 private data class SplashMovieItem(
     val imageUrl: String,
@@ -229,56 +229,56 @@ fun NeliAnimatedSplashScreen(
             )
         }
 
-        // Act 1 (0ms -> 600ms): Translucent orbiting movies + logo container emerge together
+        // Act 1 (0ms -> 260ms): Translucent orbiting movies + logo container emerge smoothly
         launch {
-            delay(80L)
-            backdropAlpha.animateTo(1f, animationSpec = tween(600, easing = FastOutSlowInEasing))
+            delay(30L)
+            backdropAlpha.animateTo(1f, animationSpec = tween(240, easing = FastOutSlowInEasing))
         }
         launch {
-            delay(100L)
-            logoContainerAlpha.animateTo(1f, animationSpec = tween(420, easing = FastOutSlowInEasing))
+            delay(40L)
+            logoContainerAlpha.animateTo(1f, animationSpec = tween(200, easing = FastOutSlowInEasing))
         }
         launch {
-            delay(100L)
-            logoScale.animateTo(1.0f, animationSpec = tween(680, easing = FastOutSlowInEasing))
+            delay(40L)
+            logoScale.animateTo(1.0f, animationSpec = tween(260, easing = FastOutSlowInEasing))
         }
         launch {
-            delay(100L)
-            borderTraceProgress.animateTo(1f, animationSpec = tween(1_900, easing = FastOutSlowInEasing))
+            delay(40L)
+            borderTraceProgress.animateTo(1f, animationSpec = tween(680, easing = FastOutSlowInEasing))
         }
 
-        delay(250L)
+        delay(100L)
 
         // Studio intro chime
         launch {
             NeliIntroAudioSynthesizer.playIntroChime()
         }
 
-        // Act 2 (250ms -> 2,850ms): Smooth bottom-to-top liquid refill of the NeliTv logo (2.6s)
+        // Act 2 (100ms -> 860ms): Crisp bottom-to-top liquid refill of the NeliTv logo
         logoRefillProgress.animateTo(
             targetValue = 1f,
-            animationSpec = tween(durationMillis = 2_600, easing = FastOutSlowInEasing)
+            animationSpec = tween(durationMillis = 760, easing = FastOutSlowInEasing)
         )
 
-        // Act 3 (2,850ms -> 4,580ms): Climax neon bloom + brand wordmark reveal while movies keep orbiting slowly
+        // Act 3 (860ms -> 1,360ms): Climax neon bloom + brand wordmark reveal
         launch {
-            logoScale.animateTo(1.055f, animationSpec = tween(220, easing = FastOutSlowInEasing))
-            logoScale.animateTo(1.0f, animationSpec = tween(320, easing = FastOutSlowInEasing))
+            logoScale.animateTo(1.045f, animationSpec = tween(120, easing = FastOutSlowInEasing))
+            logoScale.animateTo(1.0f, animationSpec = tween(160, easing = FastOutSlowInEasing))
         }
         launch {
-            climaxBurst.animateTo(1f, animationSpec = tween(850, easing = FastOutSlowInEasing))
+            climaxBurst.animateTo(1f, animationSpec = tween(320, easing = FastOutSlowInEasing))
         }
         launch {
-            textAlpha.animateTo(1f, animationSpec = tween(480, easing = FastOutSlowInEasing))
+            textAlpha.animateTo(1f, animationSpec = tween(220, easing = FastOutSlowInEasing))
         }
         launch {
-            textSlideY.animateTo(0f, animationSpec = tween(480, easing = FastOutSlowInEasing))
+            textSlideY.animateTo(0f, animationSpec = tween(220, easing = FastOutSlowInEasing))
         }
 
-        delay(1_730L)
+        delay(500L)
 
-        // Act 4 (4,580ms -> 5,000ms): Smooth cinema fade-out right at 5.0 seconds
-        exitFadeAlpha.animateTo(0f, animationSpec = tween(420, easing = FastOutSlowInEasing))
+        // Act 4 (1,360ms -> 1,600ms): Smooth fade-out right at 1.6 seconds
+        exitFadeAlpha.animateTo(0f, animationSpec = tween(240, easing = FastOutSlowInEasing))
         onSplashFinished()
     }
 

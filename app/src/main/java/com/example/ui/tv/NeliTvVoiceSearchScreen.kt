@@ -875,16 +875,19 @@ private fun TvVoiceChannelCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(106.dp)
-                    .background(Color(0xFF0A0E1A))
             ) {
-                if (channel.thumbnailUrl.isNotBlank()) {
-                    AsyncImage(
-                        model = channel.thumbnailUrl,
-                        contentDescription = channel.name,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
+                com.example.ui.components.LuminousChannelLogoStage(
+                    channel = channel,
+                    modifier = Modifier.fillMaxSize(),
+                    stageCornerRadius = 0.dp,
+                    plaqueCornerRadius = 11.dp,
+                    outerPadding = 8.dp,
+                    logoPadding = 7.dp,
+                    compact = false,
+                    decodeWidthPx = 420,
+                    decodeHeightPx = 240,
+                    tagPrefix = "tv_voice_channel_logo"
+                )
                 Surface(
                     color = Color(0xFFE11D48),
                     shape = RoundedCornerShape(6.dp),

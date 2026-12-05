@@ -2417,6 +2417,44 @@ class LivePlayerController(
         return isLocal
     }
 
+    @Volatile
+    private var streamZoneMintAttemptedForChannelId: String = ""
+
+    private val streamZoneWidevineRenewalRunnable = Runnable {
+        val currentCh = channel
+        if (!currentCh.isLiveBroadcast || !currentCh.isWidevine) return@Runnable
+        Thread({
+            val res = com.example.data.StreamZoneBackendClient.mintAfrozstreamPlaybackSync(
+                channel = currentCh,
+                forceRefresh = true
+            )
+            if (res is com.example.data.StreamZoneBackendClient.MintResult.Success) {
+                val p = res.playback
+                mainHandler.post {
+                    val activePlayer = exoPlayer ?: return@post
+                    if (channel.id != currentCh.id) return@post
+                    channel = channel.copy(
+                        streamUrl = p.mpdUrl,
+                        streamFormat = "dash",
+                        encryptionType = "widevine",
+                        widevineLicenseUrl = p.widevineLicenseServer,
+                        widevineAuthToken = p.authXmlToken
+                    )
+                    _currentChannel.value = channel
+                    scheduleStreamZoneWidevineRenewal(p)
+                    loadChannelStream(activePlayer, preserveVodPosition = false)
+                }
+            }
+        }, "NeliStreamZoneRenew").start()
+    }
+
+    private fun scheduleStreamZoneWidevineRenewal(
+        playback: com.example.data.StreamZoneBackendClient.MintedWidevinePlayback
+    ) {
+        mainHandler.removeCallbacks(streamZoneWidevineRenewalRunnable)
+        mainHandler.postDelayed(streamZoneWidevineRenewalRunnable, playback.renewalDelayMs())
+    }
+
     private fun loadChannelStream(player: ExoPlayer, preserveVodPosition: Boolean = false) {
         try {
             // Cleanly cancel any prior player load before setting the new stream
@@ -2431,71 +2469,68 @@ class LivePlayerController(
                 return
             }
 
-            // Server-driven channels (TBC 1, TBC 2, Tanzania Safari Channel) depend strictly on nelitv.online.
-            // If tapped on a brand-new cold install before bootstrap finishes, resolve live from nelitv.online now.
-            if (channel.isLiveBroadcast &&
-                com.example.data.ChannelRepository.isServerDrivenTbcChannel(channel.id, channel.name) &&
-                channel.streamUrl.isBlank()
-            ) {
-                val instantMatch = com.example.data.NeliTvRepository.findCachedChannel(channel)
-                    ?.takeIf { it.streamUrl.isNotBlank() }
-                if (instantMatch != null) {
-                    channel = channel.copy(
-                        slug = instantMatch.slug.ifBlank { channel.slug },
-                        streamUrl = instantMatch.streamUrl,
-                        backupStreamUrl = instantMatch.backupStreamUrl.ifBlank {
-                            com.example.data.NeliTvRepository.buildProxyStreamUrl(instantMatch.streamUrl)
-                        },
-                        proxyStreamUrl = instantMatch.proxyStreamUrl.ifBlank {
-                            com.example.data.NeliTvRepository.buildProxyStreamUrl(instantMatch.streamUrl)
-                        },
-                        streamFormat = instantMatch.streamFormat.ifBlank { channel.streamFormat },
-                        clearKeys = channel.clearKeys + instantMatch.clearKeys,
-                        isFromNeliTvServer = true
+            // StreamZone afrozstream Widevine minting for Azam DASH channels when a StreamZone viewer session is active.
+            // Without a viewer session, skip the unauthenticated 401 round-trip so playback starts immediately in 0ms.
+            val hasStreamZoneSession = com.example.data.StreamZoneBackendClient.configuredViewerId.isNotBlank() ||
+                com.example.data.StreamZoneBackendClient.configuredSessionCookie.isNotBlank()
+            val shouldTryStreamZoneMint = channel.isLiveBroadcast &&
+                channel.isDash &&
+                !channel.isWidevine &&
+                hasStreamZoneSession &&
+                streamZoneMintAttemptedForChannelId != channel.id &&
+                (channel.isAzamPriority || channel.streamZoneProvider.equals("afrozstream", ignoreCase = true)) &&
+                com.example.data.StreamZoneBackendClient.resolveProviderChannelId(channel) != null
+
+            if (shouldTryStreamZoneMint) {
+                val targetChannel = channel
+                streamZoneMintAttemptedForChannelId = targetChannel.id
+                _uiState.value = PlayerUiState.Loading
+                Thread({
+                    val mintResult = com.example.data.StreamZoneBackendClient.mintAfrozstreamPlaybackSync(
+                        channel = targetChannel,
+                        forceRefresh = false,
+                        preview = false
                     )
-                } else {
-                    _uiState.value = PlayerUiState.Loading
-                    val targetChannelSnapshot = channel
-                    Thread {
-                        try {
-                            com.example.data.NeliTvRepository.fetchAppBootstrapBlocking(forceRefresh = true)
-                            val refreshed = com.example.data.NeliTvRepository.findCachedChannel(targetChannelSnapshot)
-                                ?.takeIf { it.streamUrl.isNotBlank() }
-                            mainHandler.post {
-                                if (exoPlayer == null || channel.id != targetChannelSnapshot.id) return@post
-                                if (refreshed != null) {
-                                    channel = channel.copy(
-                                        slug = refreshed.slug.ifBlank { channel.slug },
-                                        streamUrl = refreshed.streamUrl,
-                                        backupStreamUrl = refreshed.backupStreamUrl.ifBlank {
-                                            com.example.data.NeliTvRepository.buildProxyStreamUrl(refreshed.streamUrl)
-                                        },
-                                        proxyStreamUrl = refreshed.proxyStreamUrl.ifBlank {
-                                            com.example.data.NeliTvRepository.buildProxyStreamUrl(refreshed.streamUrl)
-                                        },
-                                        streamFormat = refreshed.streamFormat.ifBlank { channel.streamFormat },
-                                        clearKeys = channel.clearKeys + refreshed.clearKeys,
-                                        isFromNeliTvServer = true
-                                    )
-                                    exoPlayer?.let { loadChannelStream(it, preserveVodPosition = false) }
-                                } else {
-                                    _uiState.value = PlayerUiState.Error(
-                                        userFriendlyMessage = "Link ya chaneli hii haijapatikana kwenye seva ya nelitv.online kwa sasa. Tafadhali bonyeza Jaribu Tena.",
-                                        technicalDetail = "No server streamUrl for ${targetChannelSnapshot.name}"
-                                    )
-                                }
-                            }
-                        } catch (t: Throwable) {
-                            mainHandler.post {
-                                if (exoPlayer == null || channel.id != targetChannelSnapshot.id) return@post
-                                _uiState.value = PlayerUiState.Error(
-                                    userFriendlyMessage = "Imeshindwa kupata link ya chaneli kutoka nelitv.online. Tafadhali jaribu tena.",
-                                    technicalDetail = t.message
+                    mainHandler.post {
+                        val activePlayer = exoPlayer ?: return@post
+                        if (channel.id != targetChannel.id) return@post
+                        when (mintResult) {
+                            is com.example.data.StreamZoneBackendClient.MintResult.Success -> {
+                                val p = mintResult.playback
+                                channel = channel.copy(
+                                    streamUrl = p.mpdUrl,
+                                    streamFormat = "dash",
+                                    encryptionType = "widevine",
+                                    widevineLicenseUrl = p.widevineLicenseServer,
+                                    widevineAuthToken = p.authXmlToken,
+                                    isFromNeliTvServer = true
                                 )
+                                _currentChannel.value = channel
+                                scheduleStreamZoneWidevineRenewal(p)
+                                loadChannelStream(activePlayer, preserveVodPosition = false)
+                            }
+                            else -> {
+                                // Fall through seamlessly to StreamZone /api/cdn-token + ClearKey DASH playback
+                                loadChannelStream(activePlayer, preserveVodPosition = false)
                             }
                         }
-                    }.start()
-                    return
+                    }
+                }, "NeliStreamZoneMint").start()
+                return
+            }
+
+            // Apply any live override from NeliTv's built-in in-app server / Firebase RTDB if available
+            if (channel.isLiveBroadcast && !channel.isWidevine) {
+                val serverOverride = com.example.data.NeliInAppLocalServer.getChannelUrlOverride(channel.id)
+                    ?: com.example.data.NeliTvRepository.findCachedChannel(channel)
+                        ?.streamUrl
+                        ?.takeIf { it.isNotBlank() && !it.contains("nelitv.online", ignoreCase = true) }
+                if (!serverOverride.isNullOrBlank() && (channel.streamUrl.isBlank() || channel.streamUrl.contains("nelitv.online", ignoreCase = true))) {
+                    channel = channel.copy(
+                        streamUrl = serverOverride,
+                        proxyStreamUrl = com.example.data.NeliInAppLocalServer.buildLocalProxyUrl(serverOverride),
+                        isFromNeliTvServer = true
+                    )
                 }
             }
 
@@ -2539,7 +2574,7 @@ class LivePlayerController(
     private fun createMediaSource(channel: LiveChannel): MediaSource {
         // 0ms Instant Open: enrich from in-memory NeliTvRepository cache without ever blocking on network
         val isProxyMode = channel.streamUrl.contains("/api/proxy-stream", ignoreCase = true)
-        val liveServerChannel = if (channel.isLiveBroadcast && !channel.id.startsWith("dl_") && !isProxyMode && liveFailoverStep == 0) {
+        val liveServerChannel = if (channel.isLiveBroadcast && !channel.id.startsWith("dl_") && !isProxyMode && !channel.isWidevine && liveFailoverStep == 0) {
             val cachedServer = com.example.data.NeliTvRepository.findCachedChannel(channel)
                 ?: com.example.data.ChannelRepository.getChannelById(channel.id)
             val baseChannel = if (cachedServer != null && cachedServer.streamUrl.isNotBlank()) {
@@ -2550,7 +2585,9 @@ class LivePlayerController(
                     backupStreamUrl = cachedServer.backupStreamUrl.ifBlank { channel.backupStreamUrl },
                     clearKeys = channel.clearKeys + cachedServer.clearKeys,
                     streamFormat = cachedServer.streamFormat.ifBlank { channel.streamFormat },
-                    isAzam = cachedServer.isAzam || channel.isAzam
+                    isAzam = cachedServer.isAzam || channel.isAzam,
+                    streamZoneProvider = cachedServer.streamZoneProvider.ifBlank { channel.streamZoneProvider },
+                    streamZoneProviderChannelId = cachedServer.streamZoneProviderChannelId.ifBlank { channel.streamZoneProviderChannelId }
                 )
             } else {
                 channel
@@ -2652,10 +2689,10 @@ class LivePlayerController(
             }
         }
 
-        // Always decrypt DASH ClearKey streams in-process via ClearKeyDecryptingDataSource + Mp4CencDecryptor
-        // (strips <ContentProtection> and decrypts CENC AES-128-CTR segments in Kotlin/Java) so ExoPlayer NEVER
-        // instantiates FrameworkMediaDrm / MediaCrypto or triggers DrmHalHidl / CryptoHalHidl errors on any device.
-        val needsClearKeyWrapper = !isLocalOfflineFile && (
+        // Always decrypt DASH ClearKey streams in-process via ClearKeyDecryptingDataSource + Mp4CencDecryptor.
+        // IMPORTANT: Bypass ClearKey wrapper for StreamZone Widevine DRM streams so <ContentProtection> stays intact
+        // for Media3's Widevine license session (`nv-authorizations`).
+        val needsClearKeyWrapper = !isLocalOfflineFile && !liveServerChannel.isWidevine && (
             useDash ||
                 (liveServerChannel.isClearKey && mergedClearKeys.isNotEmpty()) ||
                 effectiveStreamUrl.contains("/live/eds/", ignoreCase = true) ||
@@ -2715,6 +2752,21 @@ class LivePlayerController(
                     mediaItemBuilder.setLiveConfiguration(liveConfiguration)
                 }
 
+                if (liveServerChannel.isWidevine) {
+                    val licenseHeaders = linkedMapOf(
+                        "nv-authorizations" to liveServerChannel.widevineAuthToken,
+                        "Origin" to com.example.data.StreamZoneBackendClient.BASE_URL,
+                        "Referer" to "${com.example.data.StreamZoneBackendClient.BASE_URL}/"
+                    )
+                    mediaItemBuilder.setDrmConfiguration(
+                        MediaItem.DrmConfiguration.Builder(C.WIDEVINE_UUID)
+                            .setLicenseUri(liveServerChannel.widevineLicenseUrl)
+                            .setLicenseRequestHeaders(licenseHeaders)
+                            .setForceDefaultLicenseUri(true)
+                            .build()
+                    )
+                }
+
                 DashMediaSource.Factory(dataSourceFactory)
                     .setFallbackTargetLiveOffsetMs(targetLiveOffsetMs)
                     .setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
@@ -2770,6 +2822,7 @@ class LivePlayerController(
     fun retry() {
         autoReconnectAttempts = 0
         liveFailoverStep = 0
+        streamZoneMintAttemptedForChannelId = ""
         triedLiveFailoverUrls.clear()
         val player = exoPlayer ?: return initializePlayer().let { }
         _uiState.value = PlayerUiState.Loading

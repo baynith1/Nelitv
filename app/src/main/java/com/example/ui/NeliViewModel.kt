@@ -60,7 +60,7 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
     val activeDownloadTitles: StateFlow<Map<String, String>> = OfflineDownloadManager.activeDownloadTitles
     val downloadBannerMessage: StateFlow<String?> = OfflineDownloadManager.downloadBannerMessage
 
-    private val _isOfflineMode = MutableStateFlow(!OfflineDownloadManager.isDeviceOnline(appContext))
+    private val _isOfflineMode = MutableStateFlow(false)
     val isOfflineMode: StateFlow<Boolean> = _isOfflineMode.asStateFlow()
 
     // Navigation state: always start on Homepage (Azam TV Live Streaming)
@@ -273,16 +273,21 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     init {
-        registerConnectivityMonitor()
-
         com.example.data.NeliTvRepository.preloadOnStartup(appContext)
 
         viewModelScope.launch(Dispatchers.IO) {
+            _isOfflineMode.value = !OfflineDownloadManager.isDeviceOnline(appContext)
+            registerConnectivityMonitor()
             MediaContentRepository.initializeAndPrewarmFromCache(appContext)
             NeliAppUpdateManager.initialize(appContext)
             com.example.data.NeliSubscriptionManager.initialize(appContext)
             try {
                 com.example.data.NeliSubscriptionManager.restoreFromDatabaseByDeviceIp(appContext, dao)
+            } catch (_: Throwable) {
+            }
+            try {
+                // Restore active FirebaseAuth session into Room if Firebase is already signed in
+                authenticationRepository.getCurrentUser()
             } catch (_: Throwable) {
             }
             try {
@@ -751,6 +756,26 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
         displayName: String = "",
         uiContext: Context = appContext
     ) {
+        val cleanEmail = email.trim().lowercase()
+        if (cleanEmail.isNotBlank()) {
+            viewModelScope.launch {
+                val switched = authenticationRepository.switchActiveSession(cleanEmail).getOrNull()
+                if (switched != null) {
+                    _showGoogleSignInSheet.value = false
+                    _authError.value = null
+                    _savedGoogleAccounts.value = userManager.getSavedAccounts()
+                    NeliSubscriptionManager.switchActiveAccount(
+                        context = appContext,
+                        uid = switched.uid,
+                        email = switched.email,
+                        realName = switched.realName
+                    )
+                    return@launch
+                }
+                signInWithGoogle(uiContext)
+            }
+            return
+        }
         signInWithGoogle(uiContext)
     }
 

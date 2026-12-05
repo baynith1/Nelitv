@@ -471,7 +471,28 @@ object TokenManager {
         }
         lastNetworkRefreshAttemptMs = now
 
-        // Primary official NeliTv Server bootstrap (Single-Flight + Stale-While-Revalidate + permanent token)
+        // Primary StreamZone backend sync (handles ?fresh=1 HTTP 503 fallback to plain /api/cdn-token automatically)
+        val cleanExcludeFirst = excludeProvider?.trim()?.lowercase()?.takeIf { it == "aztv" || it == "mpingo" }
+        val szTokenInfo = com.example.data.StreamZoneBackendClient.fetchCdnTokenSync(
+            forceFresh = forceRefresh,
+            excludeProvider = cleanExcludeFirst
+        )
+        if (szTokenInfo != null && (szTokenInfo.token.isNotBlank() || szTokenInfo.cdnHost.isNotBlank())) {
+            val szPayload = org.json.JSONObject().apply {
+                if (szTokenInfo.token.isNotBlank()) put("token", szTokenInfo.token)
+                if (szTokenInfo.cdnHost.isNotBlank()) put("cdnHost", szTokenInfo.cdnHost)
+                if (szTokenInfo.exp > 0L) put("exp", szTokenInfo.exp)
+                put("source", szTokenInfo.source.ifBlank { "streamzone" })
+                put("provider", szTokenInfo.provider.ifBlank { "aztv" })
+            }.toString()
+            parseAndApplyTokenPayload(szPayload, isAuthoritative = true)
+            if (!ChannelRepository.isJwtTokenExpired(currentToken)) {
+                syncStateFromRepository()
+                return currentToken
+            }
+        }
+
+        // Also refresh combined NeliTvRepository + StreamZone bootstrap state
         val bootstrap = com.example.data.NeliTvRepository.fetchAppBootstrapBlocking(forceRefresh = forceRefresh)
         if (bootstrap != null && (bootstrap.token.isNotBlank() || bootstrap.channels.isNotEmpty())) {
             syncStateFromRepository()
@@ -538,9 +559,7 @@ object TokenManager {
                 add(ChannelRepository.NELITV_SERVER_STATUS_URL)
             }
             add(buildTokenApiUrl(ChannelRepository.FALLBACK_STREAMZONE_TOKEN_URL, forceRefresh = forceRefresh, excludeProvider = cleanExclude, nowMs = now + 4L))
-            add("https://neliplay-default-rtdb.firebaseio.com/config/azam_token.json")
-            add("https://neliplay-default-rtdb.firebaseio.com/azam_token.json")
-            add("https://neliplay-default-rtdb.firebaseio.com/cdn_token.json")
+            add(ChannelRepository.FALLBACK_STREAMZONE_TOKEN_URL)
         }.distinct().filterNot { it in raceEndpoints }
 
         if (fallbackEndpoints.isNotEmpty()) {

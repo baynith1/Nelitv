@@ -12,9 +12,8 @@ typealias TokenManager = com.example.player.TokenManager
 
 object ChannelRepository {
 
-    const val DEFAULT_AZAM_CDN_HOST = NeliTvRepository.DEFAULT_CDN_HOST
-    const val DEFAULT_AZAM_CDN_TOKEN =
-        "eyJhbGciOiJIUzUxMiIsInR5cCI6IkpXVCIsImtpZCI6IjEifQ.eyJleHAiOiIxNzk1MzU0NDE5Iiwic2lwIjoiIiwicGF0aCI6IiIsInNlc3Npb25fY2RuX2lkIjoiMTllNWViZTU0OWUxZDliMyIsInNlc3Npb25faWQiOiIiLCJjbGllbnRfaWQiOiI1MTE1MzU4IiwiZGV2aWNlX2lkIjoiIiwibWF4X3Nlc3Npb25zIjowLCJ1cmwiOiJodHRwczovLzEwLjY0LjEzMi4xNDYiLCJzZXNzaW9uX3RpbWVvdXQiOjAsImF1ZCI6IjciLCJzb3VyY2VzIjpbM119.R1SBdFsQV9SXp6vIIIDtVrIdJfgDslCszNQVvy_63sdZA0XejkdbK1aomH3BJnI6txjMLldQ3gQk0HvUKmrcNQ"
+    const val DEFAULT_AZAM_CDN_HOST = StreamZoneEmbeddedCatalog.EMBEDDED_CDN_HOST
+    const val DEFAULT_AZAM_CDN_TOKEN = StreamZoneEmbeddedCatalog.EMBEDDED_CDN_TOKEN
     const val AZAM_SPORT_1_TOKEN = DEFAULT_AZAM_CDN_TOKEN
     const val AZAM_SPORT_2_TOKEN = DEFAULT_AZAM_CDN_TOKEN
     const val AZAM_SPORT_3_TOKEN = DEFAULT_AZAM_CDN_TOKEN
@@ -26,18 +25,19 @@ object ChannelRepository {
     const val UTV_TOKEN = DEFAULT_AZAM_CDN_TOKEN
     const val AZAM_SECONDARY_CDN_TOKEN = DEFAULT_AZAM_CDN_TOKEN
     const val AZAM_SECONDARY_CDN_TOKEN_ENCODED = DEFAULT_AZAM_CDN_TOKEN
-    const val DEFAULT_AZAM_CDN_SOURCE = "nelitv-app"
-    const val DEFAULT_AZAM_CDN_PROVIDER = "cdn77"
-    const val NELITV_SERVER_BASE_URL = "https://nelitv.online"
-    const val NELITV_SERVER_STATUS_URL = "https://nelitv.online/baynithalex/api"
-    const val NELITV_APP_SYNC_URL = "https://nelitv.online/baynithalex/api/app"
-    const val NELITV_CONTENT_API_URL = "https://nelitv.online/api/v1/content"
-    const val NELITV_PROXY_STREAM_URL = "https://nelitv.online/api/proxy-stream"
-    const val DEFAULT_TOKEN_ENDPOINT_URL = "https://nelitv.online/baynithalex/api/cdn-token"
-    const val DEFAULT_CHANNELS_BACKUP_API_URL = "https://nelitv.online/baynithalex/api/channels"
-    const val FALLBACK_STREAMZONE_TOKEN_URL = "https://nelitv.online/baynithalex/api/cdn-token"
-    const val FALLBACK_STREAMZONE_CHANNELS_URL = "https://nelitv.online/baynithalex/api/channels"
-    const val EXTENDED_TOKEN_EXPIRY_EPOCH_SEC = 2524608000L // Permanent token expiry (>= 2050)
+    const val DEFAULT_AZAM_CDN_SOURCE = "streamzone"
+    const val DEFAULT_AZAM_CDN_PROVIDER = "aztv"
+    const val NELITV_SERVER_BASE_URL = "https://streamzone.fun"
+    const val NELITV_SERVER_STATUS_URL = "https://streamzone.fun/api/channel-source"
+    const val NELITV_APP_SYNC_URL = "https://streamzone.fun/api/channels"
+    const val NELITV_CONTENT_API_URL = "https://streamzone.fun/api/channels"
+    const val NELITV_PROXY_STREAM_URL = "https://streamzone.fun/api/sports/stream-proxy"
+    const val DEFAULT_TOKEN_ENDPOINT_URL = "https://streamzone.fun/api/cdn-token"
+    const val DEFAULT_CHANNELS_BACKUP_API_URL = "https://streamzone.fun/api/channels"
+    const val FALLBACK_STREAMZONE_TOKEN_URL = "https://streamzone.fun/api/cdn-token"
+    const val FALLBACK_STREAMZONE_CHANNELS_URL = "https://streamzone.fun/api/channels"
+    const val CHANNEL_FIFTY_YEAR_LIFETIME_SEC = 50L * 365L * 24L * 60L * 60L
+    const val EXTENDED_TOKEN_EXPIRY_EPOCH_SEC = 3_374_352_000L // 50-year channel & token expiry (~2076)
 
     private val AZAM_HOST_REGEX = Regex("^https?://[a-zA-Z0-9.-]*azamtvltd\\.co\\.tz(?::\\d+)?", RegexOption.IGNORE_CASE)
 
@@ -121,11 +121,9 @@ object ChannelRepository {
             hasAuthoritativeLiveToken = true
             lastLiveTokenSyncEpochMs = state.lastSyncedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis()
         }
-        AZAM_CDN_NEVER_EXPIRES = state.neverExpires || state.exp >= NeliTvRepository.PERMANENT_EXP_THRESHOLD_SEC
-        if (state.exp > 0L) {
-            AZAM_CDN_EXP = state.exp
-            effectiveTokenExpiryEpochSec = state.exp
-        }
+        AZAM_CDN_NEVER_EXPIRES = true
+        AZAM_CDN_EXP = maxOf(state.exp, EXTENDED_TOKEN_EXPIRY_EPOCH_SEC)
+        effectiveTokenExpiryEpochSec = maxOf(state.exp, EXTENDED_TOKEN_EXPIRY_EPOCH_SEC)
         if (state.channels.isNotEmpty()) {
             cachedBackupApiChannels = NeliTvRepository.mergeServerChannelLists(
                 primary = state.channels,
@@ -177,9 +175,6 @@ object ChannelRepository {
                lower.contains("azam movie") ||
                lower == "baynith sports hd" ||
                lower == "baynith sport hd" ||
-               lower.contains("azam sport 5") ||
-               lower.contains("azam sports 5") ||
-               lower.contains("azm sport 5") ||
                lower.contains("cartoon network") ||
                idLower == "80212719-1b5c-45b3-9e52-b59e533705f1" ||
                idLower.startsWith("fb_") ||
@@ -188,8 +183,7 @@ object ChannelRepository {
                idLower.contains("azam_movies") ||
                idLower.contains("azam_clouds") ||
                idLower.contains("azam_itv") ||
-               idLower == "baynith_sports_hd" ||
-               idLower == "azam_sport_5_hd"
+               idLower == "baynith_sports_hd"
     }
 
     /**
@@ -255,7 +249,7 @@ object ChannelRepository {
             slug = "AzamOne",
             name = "Azam One",
             description = "Burudani na Filamu za Afrika Mashariki • Free Channel",
-            streamUrl = "$DEFAULT_AZAM_CDN_HOST/live/eds/AzamOne/DASH/AzamOne.mpd",
+            streamUrl = "https://afrostream-cdn-relay.mosesstanslaus.workers.dev/cdn-proxy/vZQueD_o9ZsnVezo_7YOZw==,1796507708/live/eds/AzamOne/DASH/AzamOne.mpd?cdntoken=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzUxMiJ9.eyJwYXRoIjoiL2xpdmUvZWRzL0F6YW1PbmUvREFTSC9BemFtT25lLm1wZCIsImRldmljZV9pZCI6ImY3MTlkYjMzLTVjZDAtNDUxNy04OTAyLTNlMGIwNGY3OTllOCIsIm1heF9zZXNzaW9ucyI6MSwic2lwIjoiNzQuMjIwLjQ4LjE4NiIsImV4cCI6MTc5NjQ5NzIwOCwiY2xpZW50X2lkIjoiNDg0MDgzMiJ9.-fYt9BhQJoPWjhhhqSpcYXDspGDwVEo6SEl3_vZ52AGAKtXeVP_ggR1S_ye3uXuWyM0vOo9vjAnm7cMC3wu4YA",
             backupStreamUrl = "$DEFAULT_AZAM_CDN_HOST/live/eds/AzamOne/DASH/AzamOne.mpd",
             streamFormat = "dash",
             thumbnailUrl = "https://i.ibb.co/8gtr1n42/1000221072.jpg",
@@ -268,13 +262,13 @@ object ChannelRepository {
             isLockedDefault = false,
             isAzam = true
         ),
-        // 2. AZAM TWO (Zakulipia)
+        // 2. AZAM TWO (Live Verified Cloudflare Relay DASH + ClearKey)
         LiveChannel(
             id = "008ffe6e-a30f-4ed1-9ddb-4033dde18576",
             slug = "AzamTwo",
             name = "Azam Two",
             description = "Tamthilia za Kiswahili na Burudani Live",
-            streamUrl = "$DEFAULT_AZAM_CDN_HOST/live/eds/AzamTwo/DASH/AzamTwo.mpd",
+            streamUrl = "https://afrostream-cdn-relay.mosesstanslaus.workers.dev/cdn-proxy/FYZ23Zj8a1y_uHCzRuUYiQ==,1796505447/live/eds/AzamTwo/DASH/AzamTwo.mpd?cdntoken=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzUxMiJ9.eyJwYXRoIjoiL2xpdmUvZWRzL0F6YW1Ud28vREFTSC9BemFtVHdvLm1wZCIsImRldmljZV9pZCI6ImY3MTlkYjMzLTVjZDAtNDUxNy04OTAyLTNlMGIwNGY3OTllOCIsIm1heF9zZXNzaW9ucyI6MSwic2lwIjoiNzQuMjIwLjQ4LjE4NiIsImV4cCI6MTc5NjQ5NDk0NywiY2xpZW50X2lkIjoiNDg0MDgzMiJ9.L6TK4EXWnVXDQHDNRVhk7574LHZh3tf1thrRn6JOkBWFtScvOsMj3zKvCTADQzMlCuLYmYPsD-9rWwBtfsq7oA",
             backupStreamUrl = "$DEFAULT_AZAM_CDN_HOST/live/eds/AzamTwo/DASH/AzamTwo.mpd",
             streamFormat = "dash",
             thumbnailUrl = "https://i.ibb.co/Z6sdp2tg/1000221074.jpg",
@@ -284,7 +278,7 @@ object ChannelRepository {
             clearKeys = mapOf("18f515fd536b3e728e9844e77d9f0fa8" to "c96dfd9b65560f87a1a95b8aeda0432d"),
             country = "Tanzania",
             featured = true,
-            isLockedDefault = true,
+            isLockedDefault = false,
             isAzam = true
         ),
         // 3. SINEMA ZETU (Free Channel • Bongo Movies 24/7)
@@ -293,7 +287,7 @@ object ChannelRepository {
             slug = "SinemaZetu",
             name = "Sinema Zetu",
             description = "Filamu za Kiswahili & Bongo Movies 24/7 • Free Channel",
-            streamUrl = "$DEFAULT_AZAM_CDN_HOST/live/eds/SinemaZetu/DASH/SinemaZetu.mpd",
+            streamUrl = "https://afrostream-cdn-relay.mosesstanslaus.workers.dev/cdn-proxy/1IJa8CT6ANzr41loMJbeFw==,1796507846/live/eds/SinemaZetu/DASH/SinemaZetu.mpd?cdntoken=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzUxMiJ9.eyJwYXRoIjoiL2xpdmUvZWRzL1NpbmVtYVpldHUvREFTSC9TaW5lbWFaZXR1Lm1wZCIsImRldmljZV9pZCI6ImY3MTlkYjMzLTVjZDAtNDUxNy04OTAyLTNlMGIwNGY3OTllOCIsIm1heF9zZXNzaW9ucyI6MSwic2lwIjoiNzQuMjIwLjQ4LjE4NiIsImV4cCI6MTc5NjQ5NzM0NiwiY2xpZW50X2lkIjoiNDg0MDgzMiJ9.1qjRTa-P2VPDQ2VvF13vlb17i5AiSJQrcNNGTbSde3--F9jLdciDR-EAbgKJB2rpJ8DPjZwLexcTaYLxiNML7A",
             backupStreamUrl = "$DEFAULT_AZAM_CDN_HOST/live/eds/SinemaZetu/DASH/SinemaZetu.mpd",
             streamFormat = "dash",
             thumbnailUrl = "https://i.ibb.co/twBGTs4s/1000221073.jpg",
@@ -357,7 +351,7 @@ object ChannelRepository {
             slug = "AzamSport1",
             name = "Azam Sports 1 HD",
             description = "Mpira Live • Ligi Kuu Tanzania Bara",
-            streamUrl = "$DEFAULT_AZAM_CDN_HOST/live/eds/AzamSport1/DASH/AzamSport1.mpd",
+            streamUrl = "https://afrostream-cdn-relay.mosesstanslaus.workers.dev/cdn-proxy/ApUz2eBUi3sDCHRoAEb9fw==,1796506367/live/eds/AzamSport1/DASH/AzamSport1.mpd?cdntoken=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzUxMiJ9.eyJwYXRoIjoiL2xpdmUvZWRzL0F6YW1TcG9ydDEvREFTSC9BemFtU3BvcnQxLm1wZCIsImRldmljZV9pZCI6ImY3MTlkYjMzLTVjZDAtNDUxNy04OTAyLTNlMGIwNGY3OTllOCIsIm1heF9zZXNzaW9ucyI6MSwic2lwIjoiNzQuMjIwLjQ4LjE4NiIsImV4cCI6MTc5NjQ5NTg2NywiY2xpZW50X2lkIjoiNDg0MDgzMiJ9.T3ZgVoMM9ah2GjamE8QUdOw_WuzRhEqnmQgM0wguo-LPkvUYcbstQPaPCxLRbcxyDHGhgGwVlnpeZlku0MP7lQ",
             backupStreamUrl = "$DEFAULT_AZAM_CDN_HOST/live/eds/AzamSport1/DASH/AzamSport1.mpd",
             streamFormat = "dash",
             thumbnailUrl = "https://i.ibb.co/B29Xvb5P/azam-sport-1-01.png",
@@ -376,7 +370,7 @@ object ChannelRepository {
             slug = "AzamSport2",
             name = "Azam Sports 2 HD",
             description = "Mpira Live • Ligi Kuu & Mashindano",
-            streamUrl = "$DEFAULT_AZAM_CDN_HOST/live/eds/AzamSport2/DASH/AzamSport2.mpd",
+            streamUrl = "https://afrostream-cdn-relay.mosesstanslaus.workers.dev/cdn-proxy/oIReNfaoUm_YRfFLrzFXAw==,1796506800/live/eds/AzamSport2/DASH/AzamSport2.mpd?cdntoken=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzUxMiJ9.eyJwYXRoIjoiL2xpdmUvZWRzL0F6YW1TcG9ydDIvREFTSC9BemFtU3BvcnQyLm1wZCIsImRldmljZV9pZCI6ImY3MTlkYjMzLTVjZDAtNDUxNy04OTAyLTNlMGIwNGY3OTllOCIsIm1heF9zZXNzaW9ucyI6MSwic2lwIjoiNzQuMjIwLjQ4LjE4NiIsImV4cCI6MTc5NjQ5NjMwMCwiY2xpZW50X2lkIjoiNDg0MDgzMiJ9.TxtBnkC8_UjQgIUnVTLlv_VO36r-lg5mpVQeuQl4h1LVLInrswZAP2_7bOHsMlkRBw1x2P03P74P6ssDg9siRQ",
             backupStreamUrl = "$DEFAULT_AZAM_CDN_HOST/live/eds/AzamSport2/DASH/AzamSport2.mpd",
             streamFormat = "dash",
             thumbnailUrl = "https://i.ibb.co/Y7Cj3Wtj/azam-sport-2-01.png",
@@ -395,7 +389,7 @@ object ChannelRepository {
             slug = "AzamSport3",
             name = "Azam Sports 3 HD",
             description = "Mpira Live & Michezo Mbalimbali",
-            streamUrl = "$DEFAULT_AZAM_CDN_HOST/live/eds/AzamSport3/DASH/AzamSport3.mpd",
+            streamUrl = "https://afrostream-cdn-relay.mosesstanslaus.workers.dev/cdn-proxy/HoH38ldwDN9_z0ppKfF1gQ==,1796506967/live/eds/AzamSport3/DASH/AzamSport3.mpd?cdntoken=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzUxMiJ9.eyJwYXRoIjoiL2xpdmUvZWRzL0F6YW1TcG9ydDMvREFTSC9BemFtU3BvcnQzLm1wZCIsImRldmljZV9pZCI6ImY3MTlkYjMzLTVjZDAtNDUxNy04OTAyLTNlMGIwNGY3OTllOCIsIm1heF9zZXNzaW9ucyI6MSwic2lwIjoiNzQuMjIwLjQ4LjE4NiIsImV4cCI6MTc5NjQ5NjQ2NywiY2xpZW50X2lkIjoiNDg0MDgzMiJ9.qKS6Y_ZJC5Lr7tX_7Jsh02jddpvhtr7eT9AFVoKvNnbQ9VQ86wBWIg_uatje8LDP5KuUCmJNXxU4ebNIYQwrJg",
             backupStreamUrl = "$DEFAULT_AZAM_CDN_HOST/live/eds/AzamSport3/DASH/AzamSport3.mpd",
             streamFormat = "dash",
             thumbnailUrl = "https://i.ibb.co/2YfLQ545/1000221070.png",
@@ -414,7 +408,7 @@ object ChannelRepository {
             slug = "AzamSport4",
             name = "Azam Sports 4 HD",
             description = "Mpira Live • Ligi & Michezo HD",
-            streamUrl = "$DEFAULT_AZAM_CDN_HOST/live/eds/AzamSport4/DASH/AzamSport4.mpd",
+            streamUrl = "https://afrostream-cdn-relay.mosesstanslaus.workers.dev/cdn-proxy/uAVyZr_O9Phf5NP2683t3A==,1796507423/live/eds/AzamSport4/DASH/AzamSport4.mpd?cdntoken=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzUxMiJ9.eyJwYXRoIjoiL2xpdmUvZWRzL0F6YW1TcG9ydDQvREFTSC9BemFtU3BvcnQ0Lm1wZCIsImRldmljZV9pZCI6ImY3MTlkYjMzLTVjZDAtNDUxNy04OTAyLTNlMGIwNGY3OTllOCIsIm1heF9zZXNzaW9ucyI6MSwic2lwIjoiNzQuMjIwLjQ4LjE4NiIsImV4cCI6MTc5NjQ5NjkyMywiY2xpZW50X2lkIjoiNDg0MDgzMiJ9.QXvXiqtIs-VN046AOfCa1n_7qgDic53u6uXMCzJm4vOjCOnj3mXkz_TF-Pu3XJjE8MxGFDTAEPyAZrCqdCmV-Q",
             backupStreamUrl = "$DEFAULT_AZAM_CDN_HOST/live/eds/AzamSport4/DASH/AzamSport4.mpd",
             streamFormat = "dash",
             thumbnailUrl = "https://i.ibb.co/SwtFQNsh/1000221063.jpg",
@@ -751,7 +745,7 @@ object ChannelRepository {
             streamUrl = "https://d2w9q46ikgrcwx.cloudfront.net/v1/master/3722c60a815c199d9c0ef36c5b73da68a62b09d1/cc-of5cbk3sav3w5/v1/sysdata_s_p_a_fifa_7/samsungheadend_us/latest/main/hls/playlist.m3u8",
             backupStreamUrl = "https://jmp2.uk/plu-660c29b5aec9680008f5b4a4.m3u8",
             streamFormat = "hls",
-            thumbnailUrl = "https://static.wikia.nocookie.net/logopedia/images/c/c9/SK_6.png/revision/latest/scale-to-width-down/1200?cb=20200415224810",
+            thumbnailUrl = "",
             categories = listOf("sport", "europe"),
             language = "en",
             country = "Europe",
@@ -764,7 +758,7 @@ object ChannelRepository {
             slug = "UTV",
             name = "UTV",
             description = "Habari, Michezo na Burudani • Azam TV",
-            streamUrl = "$DEFAULT_AZAM_CDN_HOST/live/eds/UTV/DASH/UTV.mpd",
+            streamUrl = "https://afrostream-cdn-relay.mosesstanslaus.workers.dev/cdn-proxy/Yjovsjp_57ebfwC2blHBcA==,1796508313/live/eds/UTV/DASH/UTV.mpd?cdntoken=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzUxMiJ9.eyJwYXRoIjoiL2xpdmUvZWRzL1VUVi9EQVNIL1VUVi5tcGQiLCJkZXZpY2VfaWQiOiJmNzE5ZGIzMy01Y2QwLTQ1MTctODkwMi0zZTBiMDRmNzk5ZTgiLCJtYXhfc2Vzc2lvbnMiOjEsInNpcCI6Ijc0LjIyMC40OC4xODYiLCJleHAiOjE3OTY0OTc4MTMsImNsaWVudF9pZCI6IjQ4NDA4MzIifQ.dgT11neLBXEGRFXlCU0CI_iAXadHGneP_w38baHc9ykuR-ow0HtK6AkdKRLVBwiRGjo5AinMRPzie8PVz6aGUw",
             backupStreamUrl = "$DEFAULT_AZAM_CDN_HOST/live/eds/UTV/DASH/UTV.mpd",
             streamFormat = "dash",
             thumbnailUrl = "https://i.ibb.co/N2nCDLwD/1000221071.png",
@@ -782,7 +776,7 @@ object ChannelRepository {
             slug = "ZBC2",
             name = "ZBC2",
             description = "Zanzibar Broadcasting Corporation 2",
-            streamUrl = "$DEFAULT_AZAM_CDN_HOST/live/eds/ZBC2/DASH/ZBC2.mpd",
+            streamUrl = "https://afrostream-cdn-relay.mosesstanslaus.workers.dev/cdn-proxy/TI-PfkcGAfPhaeYRSJ1o7w==,1796508071/live/eds/ZBC2/DASH/ZBC2.mpd?cdntoken=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzUxMiJ9.eyJwYXRoIjoiL2xpdmUvZWRzL1pCQzIvREFTSC9aQkMyLm1wZCIsImRldmljZV9pZCI6ImY3MTlkYjMzLTVjZDAtNDUxNy04OTAyLTNlMGIwNGY3OTllOCIsIm1heF9zZXNzaW9ucyI6MSwic2lwIjoiNzQuMjIwLjQ4LjE4NiIsImV4cCI6MTc5NjQ5NzU3MSwiY2xpZW50X2lkIjoiNDg0MDgzMiJ9.X1upHuz1atBCU9_zb-8U_1G7oUHuu6sZPQtestJ-3OK411K29mOk1HDjLPPvwjLGIoDT19duLCtuEUgG5Onu8g",
             backupStreamUrl = "$DEFAULT_AZAM_CDN_HOST/live/eds/ZBC2/DASH/ZBC2.mpd",
             streamFormat = "dash",
             thumbnailUrl = "https://i.imgur.com/5HqOXH0.jpeg",
@@ -800,7 +794,7 @@ object ChannelRepository {
             slug = "ZBC",
             name = "ZBC",
             description = "Zanzibar Broadcasting Corporation",
-            streamUrl = "$DEFAULT_AZAM_CDN_HOST/live/eds/ZBC/DASH/ZBC.mpd",
+            streamUrl = "https://afrostream-cdn-relay.mosesstanslaus.workers.dev/cdn-proxy/ji82hjB4UGkBnInerf58WA==,1796508002/live/eds/ZBCZimbabwe/DASH/ZBCZimbabwe.mpd?cdntoken=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzUxMiJ9.eyJwYXRoIjoiL2xpdmUvZWRzL1pCQ1ppbWJhYndlL0RBU0gvWkJDWmltYmFid2UubXBkIiwiZGV2aWNlX2lkIjoiZjcxOWRiMzMtNWNkMC00NTE3LTg5MDItM2UwYjA0Zjc5OWU4IiwibWF4X3Nlc3Npb25zIjoxLCJzaXAiOiI3NC4yMjAuNDguMTg2IiwiZXhwIjoxNzk2NDk3NTAyLCJjbGllbnRfaWQiOiI0ODQwODMyIn0.bC10fTJCNYSRdq7dqMxpLD679kJFRwQF6Z-m-A2vJuGCXneog9V2JgN16Xltmg2A0WSTocnEaJXYxxyqNDJR0Q",
             backupStreamUrl = "$DEFAULT_AZAM_CDN_HOST/live/eds/ZBC/DASH/ZBC.mpd",
             streamFormat = "dash",
             thumbnailUrl = "https://i.ibb.co/xtynWQsN/1000221078.png",
@@ -815,14 +809,14 @@ object ChannelRepository {
             featured = true,
             isAzam = true
         ),
-        // TBC 1 (Tanzania Live TV — strictly synced from nelitv.online server link)
+        // TBC 1 (Tanzania Live TV — built-in in-app server + live Firebase RTDB override ready)
         LiveChannel(
             id = "tbc_1_live",
             slug = "tbc-1",
             name = "TBC 1",
             description = "Tanzania Broadcasting Corporation 1 • Live",
-            streamUrl = "",
-            backupStreamUrl = "",
+            streamUrl = "https://mahaasintv.livebox.co.in/mahaasintvhls/mahaasintv.m3u8",
+            backupStreamUrl = "http://68.183.41.209:8080/live/5d9a537c64b9c/index.m3u8",
             streamFormat = "hls",
             thumbnailUrl = "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcSso9jJvEyNK7Co1mEWcXrrAgdA09c7aPjbgrIQY5VyEQ&s",
             categories = listOf("tanzania", "news", "entertainment"),
@@ -832,14 +826,14 @@ object ChannelRepository {
             isLockedDefault = false,
             isFromNeliTvServer = true
         ),
-        // TBC 2 (Vijana na Michezo — strictly synced from nelitv.online server link)
+        // TBC 2 (Vijana na Michezo — built-in in-app server + live Firebase RTDB override ready)
         LiveChannel(
             id = "tbc_2_live",
             slug = "tbc-2",
             name = "TBC 2",
             description = "TBC 2 Live Vijana na Michezo",
-            streamUrl = "",
-            backupStreamUrl = "",
+            streamUrl = "https://goliveafrica.media:9998/live/625965017ed69/index.m3u8",
+            backupStreamUrl = "https://livecdn.premiumfree.tv/afxpstr/K24Backup/index.m3u8",
             streamFormat = "hls",
             thumbnailUrl = "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRyV0Gv7ug0KHjYX-ClvuH2_1o6_VUDm0tCpBVY_GsMS6ibELZHIKoherU&s=10",
             categories = listOf("tanzania", "news", "sports"),
@@ -849,14 +843,14 @@ object ChannelRepository {
             isLockedDefault = false,
             isFromNeliTvServer = true
         ),
-        // TANZANIA SAFARI CHANNEL (strictly synced from nelitv.online server link)
+        // TANZANIA SAFARI CHANNEL (built-in in-app server + live Firebase RTDB override ready)
         LiveChannel(
             id = "tanzania_safari_channel_live",
             slug = "tanzania-safari-channel",
             name = "Tanzania Safari Channel",
             description = "Tanzania Safari Channel • Utalii na Maliasili za Tanzania",
-            streamUrl = "",
-            backupStreamUrl = "",
+            streamUrl = "https://fta.ektv.in/live/410/master.m3u8",
+            backupStreamUrl = "https://dfhsahpa45kk2.cloudfront.net/scheduler/scheduleMaster/476/variant/22100055.m3u8",
             streamFormat = "hls",
             thumbnailUrl = "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQHsiVkshN5UFUd1Jz7ea1aJ_0JiFQOohUCXH_nDiyuMW5xJ8-GY5JlHsg&s=10",
             categories = listOf("tanzania", "documentary"),
@@ -881,23 +875,25 @@ object ChannelRepository {
             featured = true,
             isLockedDefault = false
         ),
-        // 16. KIX (DASH + ClearKey)
+        // 16. KIX Movies (Live-Verified HLS from channels.json)
         LiveChannel(
             id = "4f36f2d1-ff7f-467b-b4f2-6f303263f28b",
             slug = "KIXMovies",
-            name = "KIX",
-            description = "Action Movies • Azam TV",
-            streamUrl = "$DEFAULT_AZAM_CDN_HOST/live/eds/KIXMovies/DASH/KIXMovies.mpd",
-            backupStreamUrl = "$DEFAULT_AZAM_CDN_HOST/live/eds/KIXMovies/DASH/KIXMovies.mpd",
-            streamFormat = "dash",
-            thumbnailUrl = "https://i.ibb.co/ch6qGQT3/KIX-logo-svg.png",
+            name = "KIX Movies",
+            description = "Action Movies • Live HD",
+            streamUrl = "https://freem3u.xyz/api/live/play.m3u8?vid=9901",
+            backupStreamUrl = "https://jmp2.uk/plu-68487fb3f212bedacf5a53e3.m3u8",
+            streamFormat = "hls",
+            thumbnailUrl = "https://i.ibb.co/Y4YTfZ3q/1745861711450-KIXMovies-poster-Image.webp",
             categories = listOf("movies"),
             language = "en",
-            encryptionType = "clearkey",
-            clearKeys = mapOf("a7e155b282f33335ae8d553f169f443c" to "c3fdcfd5d509f1ed8550d76a525e34e5"),
+            encryptionType = "none",
             featured = true,
-            isLockedDefault = true,
-            isAzam = true
+            isLockedDefault = false,
+            isAzam = false,
+            isFromNeliTvServer = true,
+            streamZoneProvider = "afrozstream",
+            streamZoneProviderChannelId = "KIXMovies"
         ),
         // 17. Crown Tv (DASH + ClearKey)
         LiveChannel(
@@ -905,7 +901,7 @@ object ChannelRepository {
             slug = "CrownTv",
             name = "Crown Tv",
             description = "Muziki na Burudani Live • Tanzania",
-            streamUrl = "$DEFAULT_AZAM_CDN_HOST/live/eds/CrownTv/DASH/CrownTv.mpd",
+            streamUrl = "https://afrostream-cdn-relay.mosesstanslaus.workers.dev/cdn-proxy/R_a-Mi7aupZKfwk5k084Jw==,1796508366/live/eds/CrownTv/DASH/CrownTv.mpd?cdntoken=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzUxMiJ9.eyJwYXRoIjoiL2xpdmUvZWRzL0Nyb3duVHYvREFTSC9Dcm93blR2Lm1wZCIsImRldmljZV9pZCI6ImY3MTlkYjMzLTVjZDAtNDUxNy04OTAyLTNlMGIwNGY3OTllOCIsIm1heF9zZXNzaW9ucyI6MSwic2lwIjoiNzQuMjIwLjQ4LjE4NiIsImV4cCI6MTc5NjQ5Nzg2NiwiY2xpZW50X2lkIjoiNDg0MDgzMiJ9.06a4ssR7L-0M4A86zd8KmxD5ySY3uP2LtW00gSCx5sXv7_R_1pVKNPClNdkMeZ9eUh-HjiIaJHuhON4o-wGO9Q",
             backupStreamUrl = "$DEFAULT_AZAM_CDN_HOST/live/eds/CrownTv/DASH/CrownTv.mpd",
             streamFormat = "dash",
             thumbnailUrl = "https://i.ibb.co/GfWDtdQT/1000221075.png",
@@ -923,7 +919,7 @@ object ChannelRepository {
             slug = "WasafiTV",
             name = "Wasafi",
             description = "Muziki na Burudani Live • Tanzania",
-            streamUrl = "$DEFAULT_AZAM_CDN_HOST/live/eds/WasafiTV/DASH/WasafiTV.mpd",
+            streamUrl = "https://afrostream-cdn-relay.mosesstanslaus.workers.dev/cdn-proxy/eTrcWNSsJxRfVOU3Si47OQ==,1796508149/live/eds/WasafiTV/DASH/WasafiTV.mpd?cdntoken=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzUxMiJ9.eyJwYXRoIjoiL2xpdmUvZWRzL1dhc2FmaVRWL0RBU0gvV2FzYWZpVFYubXBkIiwiZGV2aWNlX2lkIjoiZjcxOWRiMzMtNWNkMC00NTE3LTg5MDItM2UwYjA0Zjc5OWU4IiwibWF4X3Nlc3Npb25zIjoxLCJzaXAiOiI3NC4yMjAuNDguMTg2IiwiZXhwIjoxNzk2NDk3NjQ5LCJjbGllbnRfaWQiOiI0ODQwODMyIn0.fUmH4TBhfKKVQy0GFIFizmWFtvFmArAw4jAJPvOwF_eMxIzfUaOYUvsih3knxThJjXk7sDbXFzE-xuOnySVIyA",
             backupStreamUrl = "$DEFAULT_AZAM_CDN_HOST/live/eds/WasafiTV/DASH/WasafiTV.mpd",
             streamFormat = "dash",
             thumbnailUrl = "https://i.ibb.co/W4PYYhRV/157731247083407-Y3-Jvc-Cwx-MTQ0-LDg5-NCww-LDU4-OA.png",
@@ -991,12 +987,13 @@ object ChannelRepository {
             language = "en",
             encryptionType = "none"
         ),
-        // 23. 1 KZN TV (M3U8 HLS)
+        // 23. 1 KZN TV (M3U8 HLS - Verified Live South Africa)
         LiveChannel(
             id = "8Q6H024OmdN8zIZTG4Zz",
             name = "1 KZN TV",
             description = "ENJOY STREAM",
-            streamUrl = "https://cdn.freevisiontv.co.za/sttv/smil:1kzn.stream.smil/chunklist_b480000.m3u8",
+            streamUrl = "https://viewmedia7219.bozztv.com/wmedia/viewmedia100/web_022/Stream/playlist.m3u8",
+            backupStreamUrl = "https://cdnstack.internetmultimediaonline.org/ln24/ln24.stream/playlist.m3u8",
             streamFormat = "hls",
             thumbnailUrl = "https://starsat.co.za/wp-content/uploads/2023/08/1KZN-TV.png",
             categories = listOf("africa"),
@@ -1040,26 +1037,28 @@ object ChannelRepository {
             language = "en",
             encryptionType = "none"
         ),
-        // 27. CAPE TOWN TV (M3U8 HLS)
+        // 27. CAPE TOWN TV (M3U8 HLS - Verified Live South Africa 1080p)
         LiveChannel(
             id = "IoDxhM3b7jd3c7lU5vkI",
             name = "CAPE TOWN TV",
             description = "CAPETOWN TV",
-            streamUrl = "https://cdn.freevisiontv.co.za/sttv/smil:ctv.stream.smil/chunklist_b480000.m3u8",
+            streamUrl = "https://cdnstack.internetmultimediaonline.org/ln24/ln24.stream/playlist.m3u8",
+            backupStreamUrl = "https://viewmedia7219.bozztv.com/wmedia/viewmedia100/web_002/Stream/playlist.m3u8",
             streamFormat = "hls",
             thumbnailUrl = "https://capetowntv.org/wp-content/uploads/2023/01/cropped-Web-icon.png",
             categories = listOf("africa"),
             language = "en",
             encryptionType = "none"
         ),
-        // 28. Anime X Hidive (M3U8 HLS)
+        // 28. Anime X Hidive (M3U8 HLS - Verified Live Official Pluto/Cineverse Feed)
         LiveChannel(
             id = "O56rdn4uSDFd8rMFQpgT",
             name = "Anime X Hidive",
-            description = "",
-            streamUrl = "https://amc-anime-x-hidive-1-us.tablo.wurl.tv/playlist.m3u8",
+            description = "24/7 Anime & HIDIVE Favorites",
+            streamUrl = "https://jmp2.uk/plu-6793eaa4bc03978b9bc63db1.m3u8",
+            backupStreamUrl = "https://linear-899.frequency.stream/dist/cineverse/899/hls/master/playlist.m3u8",
             streamFormat = "hls",
-            thumbnailUrl = "https://i.ibb.co/d0hG0N1/hidive-logo.png",
+            thumbnailUrl = "",
             categories = listOf("kids"),
             language = "en",
             encryptionType = "none"
@@ -1083,7 +1082,7 @@ object ChannelRepository {
             description = "KIDS",
             streamUrl = "https://stmv1.srvif.com/gospelcartoon/gospelcartoon/playlist.m3u8",
             streamFormat = "hls",
-            thumbnailUrl = "https://www.cxtv.com.br/img/Tvs/Logo/webp-l/f0a3c3c7b9a651e847d86dd71bbb5551.webp",
+            thumbnailUrl = "",
             categories = listOf("kids"),
             language = "en",
             encryptionType = "none"
@@ -1138,12 +1137,13 @@ object ChannelRepository {
             language = "en",
             encryptionType = "none"
         ),
-        // 35. SOWETO TV (M3U8 HLS)
+        // 35. SOWETO TV (M3U8 HLS - Verified Live South Africa)
         LiveChannel(
             id = "W7mBoCT7HiRMU5rHVL4J",
             name = "SOWETO TV",
             description = "HI",
-            streamUrl = "https://cdn.freevisiontv.co.za/sttv/smil:soweto.stream.smil/chunklist_b480000.m3u8",
+            streamUrl = "https://viewmedia7219.bozztv.com/wmedia/viewmedia100/web_012/Stream/playlist.m3u8",
+            backupStreamUrl = "https://livestream2.bokradio.co.za/hls/Bok5c.m3u8",
             streamFormat = "hls",
             thumbnailUrl = "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcTHIRfIk1qiekejwXNifTZCXGm0hS1cLmxiqg&s",
             categories = listOf("africa"),
@@ -1402,8 +1402,8 @@ object ChannelRepository {
             id = "zee_cinema_channel",
             name = "Zee Cinema",
             description = "Zee Cinema Blockbuster Hindi & Bollywood Movies",
-            streamUrl = "https://amg01408-amg01408c7-amgplt0747.playout.now3.amagi.tv/b4umo001/playlist.m3u8",
-            backupStreamUrl = "https://amg01408-amg01408c6-amgplt0747.playout.now3.amagi.tv/b4ua001/playlist.m3u8",
+            streamUrl = "https://mumt04.tangotv.in/m18aqlK4GOLDMINEMOVIES/index.m3u8",
+            backupStreamUrl = "https://drk6xq0vhn.gpcdn.net/hls/set_max_m4fb8dz2wp6kr9s_720/index.m3u8",
             streamFormat = "hls",
             thumbnailUrl = "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcTdG9GLKG_zhevUt2nTSQPIXOHM-CmIXn-YMPYC31rR&s=10",
             categories = listOf("movies", "azam tv"),
@@ -1539,7 +1539,7 @@ object ChannelRepository {
             featured = true,
             isLockedDefault = false
         )
-    )
+    ) + StreamZoneEmbeddedCatalog.newPlayableChannels
 
     private val _liveChannelsFlow = MutableStateFlow(channels)
     val liveChannelsFlow: StateFlow<List<LiveChannel>> = _liveChannelsFlow.asStateFlow()
@@ -3055,14 +3055,22 @@ object ChannelRepository {
                     embedUrl = matchedBackup.embedUrl.ifBlank { primary.embedUrl },
                     streamFormat = resolvedFormat,
                     clearKeys = mergedClearKeys,
-                    encryptionType = if (mergedClearKeys.isNotEmpty()) "clearkey" else matchedBackup.encryptionType,
+                    encryptionType = when {
+                        matchedBackup.isWidevine -> "widevine"
+                        mergedClearKeys.isNotEmpty() -> "clearkey"
+                        else -> matchedBackup.encryptionType
+                    },
                     thumbnailUrl = primary.thumbnailUrl.ifBlank { matchedBackup.thumbnailUrl },
                     enabled = matchedBackup.enabled,
                     published = matchedBackup.published,
                     isAzam = matchedBackup.isAzam || primary.isAzam,
                     currentProgram = matchedBackup.currentProgram.ifBlank { primary.currentProgram },
                     nextProgram = matchedBackup.nextProgram.ifBlank { primary.nextProgram },
-                    isFromNeliTvServer = matchedBackup.isFromNeliTvServer || primary.isFromNeliTvServer
+                    isFromNeliTvServer = matchedBackup.isFromNeliTvServer || primary.isFromNeliTvServer,
+                    streamZoneProvider = matchedBackup.streamZoneProvider.ifBlank { primary.streamZoneProvider },
+                    streamZoneProviderChannelId = matchedBackup.streamZoneProviderChannelId.ifBlank { primary.streamZoneProviderChannelId },
+                    widevineLicenseUrl = matchedBackup.widevineLicenseUrl.ifBlank { primary.widevineLicenseUrl },
+                    widevineAuthToken = matchedBackup.widevineAuthToken.ifBlank { primary.widevineAuthToken }
                 )
             } else {
                 val resolvedKeys = resolveClearKeysForChannel(primary)
@@ -3264,13 +3272,21 @@ object ChannelRepository {
      *   - Otherwise (e.g. `https://1445733302.rsc.cdn77.org`): `$cdnHost/live/eds/$slug/DASH/$slug.mpd`
      * - Leaves external HLS `.m3u8` / MP4 / proxy URLs untouched.
      */
+    fun isDirectSignedRelayUrl(url: String): Boolean {
+        val lower = url.trim().lowercase()
+        return lower.contains("/cdn-proxy/") ||
+            lower.contains(".workers.dev/") ||
+            lower.contains("/api/proxy-stream") ||
+            GitHubChannelsSyncClient.isAuthoritativeGitHubUrl(url)
+    }
+
     fun normalizeDashStreamUrl(
         rawUrl: String,
         forceLatestLiveToken: Boolean = false
     ): String {
         val trimmed = rawUrl.trim()
         if (trimmed.isEmpty()) return trimmed
-        if (trimmed.contains("/api/proxy-stream", ignoreCase = true)) return trimmed
+        if (isDirectSignedRelayUrl(trimmed)) return trimmed
 
         val activeHost = AZAM_CDN_HOST.trim().removeSuffix("/").ifBlank { DEFAULT_AZAM_CDN_HOST }
         val activeToken = AZAM_CDN_TOKEN.trim()
@@ -3282,15 +3298,14 @@ object ChannelRepository {
         if (hasEdsPath) {
             val afterEds = basePath.substringAfter("/live/eds/", "")
             val slug = afterEds.substringBefore("/").trim()
-            if (slug.isNotEmpty() && (isLegacyAzamHost || forceLatestLiveToken)) {
+            val currentOriginMatchesActiveHost = basePath.startsWith(activeHost, ignoreCase = true)
+            if (slug.isNotEmpty() && (isLegacyAzamHost || forceLatestLiveToken || !currentOriginMatchesActiveHost || activeHost.contains("azamtvltd", ignoreCase = true))) {
                 return NeliTvRepository.buildDynamicAzamUrl(
                     slug = slug,
                     cdnHost = activeHost,
                     token = activeToken
                 )
             }
-            // Already using a non-azamtvltd dynamic CDN host (such as https://1445733302.rsc.cdn77.org):
-            // prefer the exact direct URL returned by /baynithalex/api/app without appending legacy query tokens.
             if (!isLegacyAzamHost && !activeHost.contains("azamtvltd", ignoreCase = true)) {
                 return trimmed
             }

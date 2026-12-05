@@ -529,28 +529,27 @@ private fun SearchChannelCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(16f / 10f)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color.White),
+                    .aspectRatio(16f / 10f),
                 contentAlignment = Alignment.Center
             ) {
-                AsyncImage(
-                    model = ImageRequest.Builder(LocalContext.current)
-                        .data(channel.thumbnailUrl)
-                        .crossfade(true)
-                        .build(),
-                    contentDescription = channel.name,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(4.dp),
-                    contentScale = ContentScale.Fit
+                com.example.ui.components.LuminousChannelLogoStage(
+                    channel = channel,
+                    modifier = Modifier.fillMaxSize(),
+                    stageCornerRadius = 12.dp,
+                    plaqueCornerRadius = 9.dp,
+                    outerPadding = 6.dp,
+                    logoPadding = 6.dp,
+                    compact = true,
+                    decodeWidthPx = 420,
+                    decodeHeightPx = 260,
+                    tagPrefix = "search_channel_logo"
                 )
 
                 // Live Badge
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(4.dp)
+                        .padding(6.dp)
                         .clip(RoundedCornerShape(6.dp))
                         .background(Color(0xFFE50914))
                         .padding(horizontal = 5.dp, vertical = 2.dp)

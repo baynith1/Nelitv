@@ -81,18 +81,66 @@ object NeliFirebaseSyncManager {
         // 2. Listen for Admin Broadcast SMS / Notification
         setupAdminNotificationListener(appContext)
 
-        // 3. Listen for Azam 24/7 CDN tokens
-        setupTokenListener()
-
-        // 4. Listen for In-App Update configuration
+        // 3. Listen for In-App Update configuration
         setupAppUpdateListener(appContext)
 
-        // 5. Automatic background refresh service that fetches fresh tokens from Firebase every 30 minutes (24/7 stability)
-        setupPeriodicThirtyMinuteTokenRefreshService(appContext)
-
-        // 6. Initial REST sync fallback in case WebSocket takes time
+        // 4. Initial REST sync fallback (non-stream config only; streams & tokens live in code + streamzone.fun)
         scope.launch {
             syncFromRestEndpoints(appContext)
+        }
+    }
+
+    private fun setupStreamZoneConfigListener() {
+        try {
+            val db = rtdb ?: return
+            db.getReference("config").addValueEventListener(object : ValueEventListener {
+                override fun onDataChange(snapshot: DataSnapshot) {
+                    try {
+                        val viewerId = snapshot.child("streamzone_viewer_id").getValue(String::class.java)?.trim().orEmpty()
+                        val cookie = snapshot.child("streamzone_session_cookie").getValue(String::class.java)?.trim().orEmpty()
+                        if (viewerId.isNotEmpty() || cookie.isNotEmpty()) {
+                            StreamZoneBackendClient.updateViewerSession(viewerId, cookie.ifBlank { null })
+                        }
+                    } catch (e: Throwable) {
+                        Log.w(TAG, "Error parsing streamzone config: ${e.message}")
+                    }
+                }
+
+                override fun onCancelled(error: DatabaseError) {}
+            })
+        } catch (e: Throwable) {
+            Log.w(TAG, "setupStreamZoneConfigListener failed: ${e.message}")
+        }
+    }
+
+    private fun setupChannelUrlOverridesListener() {
+        try {
+            val db = rtdb ?: return
+            db.getReference("config/channel_urls").addValueEventListener(object : ValueEventListener {
+                override fun onDataChange(snapshot: DataSnapshot) {
+                    try {
+                        val overrides = LinkedHashMap<String, String>()
+                        for (child in snapshot.children) {
+                            val id = child.key?.trim().orEmpty()
+                            val url = child.getValue(String::class.java)?.trim()
+                                ?: child.child("streamUrl").getValue(String::class.java)?.trim()
+                                ?: ""
+                            if (id.isNotEmpty() && url.startsWith("http", ignoreCase = true)) {
+                                overrides[id] = url
+                            }
+                        }
+                        if (overrides.isNotEmpty()) {
+                            NeliInAppLocalServer.applyRemoteChannelUrlOverrides(overrides)
+                        }
+                    } catch (e: Throwable) {
+                        Log.w(TAG, "Error parsing channel_urls overrides: ${e.message}")
+                    }
+                }
+
+                override fun onCancelled(error: DatabaseError) {}
+            })
+        } catch (e: Throwable) {
+            Log.w(TAG, "setupChannelUrlOverridesListener failed: ${e.message}")
         }
     }
 
@@ -117,64 +165,19 @@ object NeliFirebaseSyncManager {
 
     suspend fun fetchAndApplyFreshFirebaseToken(): Boolean {
         return withContext(Dispatchers.IO) {
-            val tokenEndpoints = listOf(
-                "$RTDB_URL/config/azam_token.json",
-                "$RTDB_URL/azam_token.json",
-                "$RTDB_URL/cdn_token.json"
+            val info = StreamZoneBackendClient.fetchCdnTokenSync(forceFresh = true) ?: return@withContext false
+            if (info.token.isBlank() && info.cdnHost.isBlank()) return@withContext false
+            val payload = JSONObject().apply {
+                if (info.token.isNotBlank()) put("token", info.token)
+                if (info.cdnHost.isNotBlank()) put("cdnHost", info.cdnHost)
+                put("source", info.source.ifBlank { "streamzone" })
+            }.toString()
+            ChannelRepository.updateCdnAuthorizationToken(
+                jsonStr = payload,
+                isAuthoritativeTokenApi = true
             )
-            var tokenFetched: String? = null
-            var cdnHostFetched: String? = null
-
-            for (endpoint in tokenEndpoints) {
-                try {
-                    val resp = executeGet(endpoint)
-                    if (!resp.isNullOrBlank() && resp != "null") {
-                        if (resp.trim().startsWith("{")) {
-                            val obj = JSONObject(resp)
-                            val token = obj.optString("token").ifBlank { obj.optString("cdn_token") }
-                            if (token.isNotBlank()) {
-                                tokenFetched = token
-                                cdnHostFetched = obj.optString("cdnHost").ifBlank { null }
-                                break
-                            }
-                        } else if (!resp.contains("{") && resp.trim().length > 20) {
-                            tokenFetched = resp.replace("\"", "").trim()
-                            break
-                        }
-                    }
-                } catch (_: Throwable) {
-                }
-            }
-
-            if (tokenFetched.isNullOrBlank()) {
-                try {
-                    val resp = executeGet(ChannelRepository.DEFAULT_TOKEN_ENDPOINT_URL)
-                    if (!resp.isNullOrBlank() && resp != "null" && resp.trim().startsWith("{")) {
-                        val obj = JSONObject(resp)
-                        val token = obj.optString("token").ifBlank { obj.optString("cdn_token") }
-                        if (token.isNotBlank()) {
-                            tokenFetched = token
-                            cdnHostFetched = obj.optString("cdnHost").ifBlank { null }
-                        }
-                    }
-                } catch (_: Throwable) {
-                }
-            }
-
-            if (!tokenFetched.isNullOrBlank() && !ChannelRepository.isJwtTokenExpired(tokenFetched)) {
-                val host = cdnHostFetched ?: ChannelRepository.DEFAULT_AZAM_CDN_HOST
-                val applied = ChannelRepository.updateCdnAuthorizationToken(
-                    jsonStr = """{"token":"$tokenFetched","cdnHost":"$host"}""",
-                    isAuthoritativeTokenApi = false
-                )
-                if (applied) {
-                    TokenManager.syncStateFromRepository()
-                    Log.d(TAG, "24/7 background service refreshed Azam token successfully from Firebase")
-                }
-                applied
-            } else {
-                false
-            }
+            TokenManager.syncStateFromRepository()
+            true
         }
     }
 
@@ -387,31 +390,7 @@ object NeliFirebaseSyncManager {
                 }
             }
 
-            // 3. Tokens (config/azam_token or /azam_token or /cdn_token)
-            val tokenEndpoints = listOf(
-                "$RTDB_URL/config/azam_token.json",
-                "$RTDB_URL/azam_token.json",
-                "$RTDB_URL/cdn_token.json"
-            )
-            for (endpoint in tokenEndpoints) {
-                val resp = executeGet(endpoint)
-                if (!resp.isNullOrBlank() && resp != "null") {
-                    val token = if (resp.startsWith("{")) {
-                        val obj = JSONObject(resp)
-                        obj.optString("token", "")
-                    } else {
-                        resp.trim('"', ' ', '\n')
-                    }
-                    if (token.isNotBlank()) {
-                        ChannelRepository.updateCdnAuthorizationToken(
-                            jsonStr = """{"token":"$token"}""",
-                            isAuthoritativeTokenApi = true
-                        )
-                        TokenManager.syncStateFromRepository()
-                        break
-                    }
-                }
-            }
+            // Live TV streams and CDN tokens are managed strictly in code + streamzone.fun (never stored in Firebase)
 
             // 4. In-App Update config from REST
             val updateJson = executeGet("$RTDB_URL/config/app_update.json")
@@ -727,19 +706,17 @@ object NeliFirebaseSyncManager {
     }
 
     /**
-     * Pushes Azam CDN token to Firebase so all apps and website stay online 24/7.
+     * Streams & CDN tokens are kept strictly in code + streamzone.fun (never stored in Firebase).
+     * Applies updated token in-memory only.
      */
     fun pushCdnTokenToFirebase(token: String, cdnHost: String = ChannelRepository.DEFAULT_AZAM_CDN_HOST) {
-        scope.launch {
-            val json = JSONObject().apply {
-                put("token", token)
-                put("cdnHost", cdnHost)
-                put("updatedAt", System.currentTimeMillis())
-            }.toString()
-            executePut("$RTDB_URL/config/azam_token.json", json)
-            executePut("$RTDB_URL/azam_token.json", json)
-            executePut("$RTDB_URL/cdn_token.json", json)
-        }
+        if (token.isBlank()) return
+        val json = JSONObject().apply {
+            put("token", token)
+            put("cdnHost", cdnHost)
+        }.toString()
+        ChannelRepository.updateCdnAuthorizationToken(jsonStr = json, isAuthoritativeTokenApi = true)
+        TokenManager.syncStateFromRepository()
     }
 
     private fun executeGet(urlStr: String): String? {

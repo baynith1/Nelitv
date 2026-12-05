@@ -122,7 +122,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        com.example.ai.NeliAiSystemOverlayService.notifyAppForegroundState(this, inForeground = true)
+        if (com.example.ai.NeliAiFeatureFlags.IS_AI_ENABLED) {
+            com.example.ai.NeliAiSystemOverlayService.notifyAppForegroundState(this, inForeground = true)
+        } else {
+            com.example.ai.NeliAiSystemOverlayService.stop(this)
+        }
+        com.example.data.NeliAppUpdateManager.resumeInstallAfterPermissionGranted(this)
         // Expanding PiP back to full screen reaches onResume(); clear any pending PiP-exit timestamp
         lastExitedPipAtRealtimeMs = 0L
         if (!isFullScreenPlayerActive && systemBarsHiddenForPlayer) {
@@ -137,12 +142,23 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         super.onPause()
-        com.example.ai.NeliAiSystemOverlayService.notifyAppForegroundState(this, inForeground = false)
+        if (com.example.ai.NeliAiFeatureFlags.IS_AI_ENABLED) {
+            com.example.ai.NeliAiSystemOverlayService.notifyAppForegroundState(this, inForeground = false)
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         NativeLogSuppressor.suppressNonFatalNativeLogs()
         super.onCreate(savedInstanceState)
+        // Start NeliTv's built-in local server & preload bootstrap cache strictly off the main thread
+        // so MainActivity's initial SurfaceSyncGroup transactions commit well within the 1000ms budget.
+        lifecycleScope.launch(Dispatchers.IO) {
+            com.example.data.NeliInAppLocalServer.ensureStarted(this@MainActivity)
+            com.example.data.NeliTvRepository.preloadOnStartup(this@MainActivity)
+        }
+        if (!com.example.ai.NeliAiFeatureFlags.IS_AI_ENABLED) {
+            com.example.ai.NeliAiSystemOverlayService.stop(this)
+        }
         NeliThemeManager.initialize(this)
         val initialLightMode = NeliThemeManager.isLightMode
         val barStyle = if (initialLightMode) {
@@ -165,26 +181,31 @@ class MainActivity : ComponentActivity() {
 
         if (isTvEnvironment) {
             try {
-                if (requestedOrientation != ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE) {
-                    requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-                }
                 window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            } catch (_: Exception) {
-            }
-        } else if (isTabletDevice) {
-            // Never lock tablets to portrait so browsing adapts naturally and video opens smoothly in full landscape
-            try {
-                if (requestedOrientation != ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR) {
-                    requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+                if (resources.configuration.orientation != Configuration.ORIENTATION_LANDSCAPE &&
+                    requestedOrientation != ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                ) {
+                    requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
                 }
             } catch (_: Exception) {
             }
         } else {
-            try {
-                if (requestedOrientation != ActivityInfo.SCREEN_ORIENTATION_PORTRAIT) {
-                    requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            // Defer orientation lock until after initial SurfaceSyncGroup commits so onCreate never triggers
+            // an extra synchronous wmsSync-VRI[MainActivity] relayout transaction on launch.
+            val targetOrientation = if (isTabletDevice) {
+                ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            }
+            window.decorView.post {
+                try {
+                    if (!isFinishing && !isDestroyed && !isFullScreenPlayerActive &&
+                        requestedOrientation != targetOrientation
+                    ) {
+                        requestedOrientation = targetOrientation
+                    }
+                } catch (_: Exception) {
                 }
-            } catch (_: Exception) {
             }
         }
 
@@ -203,9 +224,6 @@ class MainActivity : ComponentActivity() {
         }
 
         extractDeepLinkFromIntent(intent)
-
-        // Preload /baynithalex/api/app silently during splash/startup (0ms disk cache + Single-Flight background refresh)
-        com.example.data.NeliTvRepository.preloadOnStartup(this)
 
         // Offload SharedPreferences JSON parsing, AdMob SDK init, notifications, Firebase sync, and update check
         // off the main thread AFTER initial window draw & SurfaceSyncGroup transactions settle cleanly.
@@ -416,7 +434,9 @@ class MainActivity : ComponentActivity() {
         if (channelId != null) pendingLaunchChannelId = channelId
         if (movieId != null) pendingLaunchMovieId = movieId
         if (tab != null) pendingLaunchTab = tab
-        if (intent.getBooleanExtra(com.example.ai.NeliAiAssistActivity.EXTRA_START_NELI_AI_VOICE, false)) {
+        if (com.example.ai.NeliAiFeatureFlags.IS_AI_ENABLED &&
+            intent.getBooleanExtra(com.example.ai.NeliAiAssistActivity.EXTRA_START_NELI_AI_VOICE, false)
+        ) {
             assistVoiceTriggerTick += 1
         }
     }
@@ -747,7 +767,9 @@ fun NeliApp(
                     openPremiumAfterPlayerExit = false
                 },
                 onOpenNeliAi = {
-                    isNeliAiOpen = true
+                    if (com.example.ai.NeliAiFeatureFlags.IS_AI_ENABLED) {
+                        isNeliAiOpen = true
+                    }
                 },
                 externalTvVoiceSearchTick = tvRemoteVoiceSearchTick
             )
@@ -913,29 +935,31 @@ fun NeliApp(
             )
         }
 
-        // Global Hands-Free Neli AI Assistant Host (Mobile, Tablet, Smart TV & In-Player)
-        val neliSubState by com.example.data.NeliSubscriptionManager.subscriptionState.collectAsState()
-        val isUserPremium = neliSubState.isActiveNow ||
-            com.example.data.NeliFreeForeverAccountsManager.isSpecialAdFreeUser(currentUser)
-        com.example.ai.NeliAiGlobalHost(
-            isOpen = isNeliAiOpen,
-            onSetOpen = { isNeliAiOpen = it },
-            neliViewModel = neliViewModel,
-            activeChannel = activeChannel,
-            playerController = sharedPlayerController,
-            isSmartTv = isTvMode,
-            isPremiumActive = isUserPremium,
-            onPlayChannel = { ch -> startOrSwitchChannel(ch) },
-            onClosePlayer = { closeAndReleasePlayback() },
-            onOpenPremium = {
-                if (activeChannel != null) closeAndReleasePlayback()
-                openPremiumAfterPlayerExit = true
-            },
-            onAiActiveInPlayerChanged = { active ->
-                isNeliAiActiveInPlayer = active
-            },
-            assistVoiceTriggerTick = assistVoiceTriggerTick
-        )
+        // Global Hands-Free Neli AI Assistant Host (hidden when IS_AI_ENABLED == false)
+        if (com.example.ai.NeliAiFeatureFlags.IS_AI_ENABLED) {
+            val neliSubState by com.example.data.NeliSubscriptionManager.subscriptionState.collectAsState()
+            val isUserPremium = neliSubState.isActiveNow ||
+                com.example.data.NeliFreeForeverAccountsManager.isSpecialAdFreeUser(currentUser)
+            com.example.ai.NeliAiGlobalHost(
+                isOpen = isNeliAiOpen,
+                onSetOpen = { isNeliAiOpen = it },
+                neliViewModel = neliViewModel,
+                activeChannel = activeChannel,
+                playerController = sharedPlayerController,
+                isSmartTv = isTvMode,
+                isPremiumActive = isUserPremium,
+                onPlayChannel = { ch -> startOrSwitchChannel(ch) },
+                onClosePlayer = { closeAndReleasePlayback() },
+                onOpenPremium = {
+                    if (activeChannel != null) closeAndReleasePlayback()
+                    openPremiumAfterPlayerExit = true
+                },
+                onAiActiveInPlayerChanged = { active ->
+                    isNeliAiActiveInPlayer = active
+                },
+                assistVoiceTriggerTick = assistVoiceTriggerTick
+            )
+        }
 
         // Mandatory In-App Update popup renders over EVERY screen and blocks until updated
         NeliHomepageAutoUpdatePopupDialog()

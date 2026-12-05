@@ -93,93 +93,123 @@ object NeliThemeManager {
     }
 }
 
-// Logo Signature Colors (Pink mix Orange and Pale Blue)
-val NeliPink = Color(0xFFFF2E7E)
+// Pure OLED Black Cinema Surfaces + NeliTv App Logo Brand Palette
+val NeliCinemaBlack = Color(0xFF000000)
+val NeliCinemaSurface = Color(0xFF111111)
+val NeliCinemaSurfaceElevated = Color(0xFF181818)
+val NeliCinemaBorder = Color(0xFF262626)
+val NeliCinemaRed = Color(0xFFFF007F)
+val NeliCinemaRedDark = Color(0xFFD6006B)
+
+// Exact NeliTv App Logo Signature Colors (Gold -> Orange -> Magenta -> Violet -> Blue -> Cyan)
+val NeliGold = Color(0xFFFFC400)
 val NeliWarmOrange = Color(0xFFFF7A00)
-val NeliPaleBlue = Color(0xFF70C4FF)
+val NeliPink = Color(0xFFFF0099)
 val NeliNeonPurple = Color(0xFF8B00FF)
+val NeliNeonBlue = Color(0xFF0066FF)
+val NeliPaleBlue = Color(0xFF38BDF8)
 val NeliNeonCyan = Color(0xFF00E5FF)
 
-// Reactive White with Pink Cream Style <-> Dark Cinema Palette
+// Reactive Clean Light <-> Pure OLED Black Cinema Palette
 val NeliBackground: Color
-    get() = if (NeliThemeManager.isLightMode) Color(0xFFFFF7F6) else Color(0xFF070913)
+    get() = if (NeliThemeManager.isLightMode) Color(0xFFFFF7F6) else Color(0xFF000000)
 
 val NeliBackgroundDeep: Color
-    get() = if (NeliThemeManager.isLightMode) Color(0xFFFFF0EE) else Color(0xFF04050A)
+    get() = if (NeliThemeManager.isLightMode) Color(0xFFFFF0EE) else Color(0xFF000000)
 
 val NeliBackgroundMid: Color
-    get() = if (NeliThemeManager.isLightMode) Color(0xFFFFFDFC) else Color(0xFF0C1020)
+    get() = if (NeliThemeManager.isLightMode) Color(0xFFFFFDFC) else Color(0xFF0B0B0B)
 
 val NeliBackgroundLight: Color
-    get() = if (NeliThemeManager.isLightMode) Color(0xFFFDEAE7) else Color(0xFF141A33)
+    get() = if (NeliThemeManager.isLightMode) Color(0xFFFDEAE7) else Color(0xFF161616)
 
 val NeliSurface: Color
-    get() = if (NeliThemeManager.isLightMode) Color(0xFFFFFFFF) else Color(0xFF0E1326)
+    get() = if (NeliThemeManager.isLightMode) Color(0xFFFFFFFF) else Color(0xFF121212)
 
 val NeliSurfaceVariant: Color
-    get() = if (NeliThemeManager.isLightMode) Color(0xFFFFF2F0) else Color(0xFF141B36)
+    get() = if (NeliThemeManager.isLightMode) Color(0xFFFFF2F0) else Color(0xFF1A1A1A)
 
 val NeliSurfaceHighlight: Color
-    get() = if (NeliThemeManager.isLightMode) Color(0xFFFFE8E4) else Color(0xFF1D264A)
+    get() = if (NeliThemeManager.isLightMode) Color(0xFFFFE8E4) else Color(0xFF242424)
 
 val NeliCardPurple: Color
-    get() = if (NeliThemeManager.isLightMode) Color(0xFFFFF5F4) else Color(0xFF0F1428)
+    get() = if (NeliThemeManager.isLightMode) Color(0xFFFFF5F4) else Color(0xFF111111)
 
 val NeliCardPurpleLight: Color
-    get() = if (NeliThemeManager.isLightMode) Color(0xFFFFF0EE) else Color(0xFF151C38)
+    get() = if (NeliThemeManager.isLightMode) Color(0xFFFFF0EE) else Color(0xFF1A1A1A)
 
-// 3D Neon Logo Signature Colors (Pink -> Orange -> Violet -> Pale Blue -> Neon Cyan)
+// Legacy Logo Accent Aliases
 val NeliNeonOrange = Color(0xFFFF7A00)
-val NeliNeonMagenta = Color(0xFFFF2E7E)
-val NeliNeonBlue = Color(0xFF0055FF)
+val NeliNeonMagenta = Color(0xFFFF0099)
 
 val NeliLogoGradientColors = listOf(
-    NeliPink,
+    NeliGold,
     NeliWarmOrange,
+    NeliPink,
     NeliNeonPurple,
-    NeliPaleBlue,
+    NeliNeonBlue,
     NeliNeonCyan
 )
 
 val NeliLogoGradientBrush: Brush
     get() = Brush.horizontalGradient(NeliLogoGradientColors)
 
-val NeliLogoSweepBrush: Brush
-    get() = Brush.sweepGradient(NeliLogoGradientColors + NeliPink)
+val NeliLogoButtonBrush: Brush
+    get() = Brush.horizontalGradient(
+        colors = listOf(
+            Color(0xFFFF7A00),
+            Color(0xFFFF0099),
+            Color(0xFF8B00FF),
+            Color(0xFF0077FF)
+        )
+    )
 
-// Cinema Crimson / Rose Accent updated to Vivid Neon Magenta
-val NeliMagenta = Color(0xFFFF007A)
-val NeliMagentaDark = Color(0xFFC7005F)
-val NeliMagentaLight = Color(0xFFFF409E)
-val NeliMagentaGlow = Color(0x66FF007A)
+val NeliLogoVerticalBarBrush: Brush
+    get() = Brush.verticalGradient(
+        colors = listOf(
+            NeliGold,
+            NeliPink,
+            NeliNeonPurple,
+            NeliNeonCyan
+        )
+    )
+
+val NeliLogoSweepBrush: Brush
+    get() = Brush.sweepGradient(NeliLogoGradientColors + NeliGold)
+
+// Primary Streaming Accent (NeliTv Signature Logo Magenta)
+val NeliMagenta = Color(0xFFFF0099)
+val NeliMagentaDark = Color(0xFFD6007A)
+val NeliMagentaLight = Color(0xFFFF5EC4)
+val NeliMagentaGlow = Color(0x55FF0099)
 
 // Pill Badge Accents
 val NeliGenreCyan: Color
     get() = if (NeliThemeManager.isLightMode) Color(0xFF0077B6) else Color(0xFF00E5FF)
 
-val NeliDurationViolet = Color(0xFF8B00FF)
-val NeliRatingPink = Color(0xFFFF007A)
+val NeliDurationViolet = Color(0xFFB388FF)
+val NeliRatingPink = Color(0xFFFF0099)
 
 // Aliases used across components
 val NeliCyan = Color(0xFF00E5FF)
-val NeliCyanDark = Color(0xFF0055FF)
-val NeliLiveRed = Color(0xFFFF0055)
-val NeliLiveRedGlow = Color(0x66FF0055)
+val NeliCyanDark = Color(0xFF0077FF)
+val NeliLiveRed = Color(0xFFFF006E)
+val NeliLiveRedGlow = Color(0x66FF006E)
 
 val NeliTextPrimary: Color
-    get() = if (NeliThemeManager.isLightMode) Color(0xFF201526) else Color(0xFFF8FAFC)
+    get() = if (NeliThemeManager.isLightMode) Color(0xFF18181B) else Color(0xFFFFFFFF)
 
 val NeliTextSecondary: Color
-    get() = if (NeliThemeManager.isLightMode) Color(0xFF6B5875) else Color(0xFFB4C2DC)
+    get() = if (NeliThemeManager.isLightMode) Color(0xFF52525B) else Color(0xFFB3B3B3)
 
 val NeliTextMuted: Color
-    get() = if (NeliThemeManager.isLightMode) Color(0xFF9885A3) else Color(0xFF7E8B9F)
+    get() = if (NeliThemeManager.isLightMode) Color(0xFF71717A) else Color(0xFF808080)
 
-val NeliAccentGreen = Color(0xFF00E676)
+val NeliAccentGreen = Color(0xFF22C55E)
 val NeliAccentPurple = Color(0xFF8B00FF)
 
 val NeliBorder: Color
-    get() = if (NeliThemeManager.isLightMode) Color(0xFFFFDED9) else Color(0xFF281E40)
+    get() = if (NeliThemeManager.isLightMode) Color(0xFFE4E4E7) else Color(0xFF262626)
 
 val NeliMainBackgroundBrush: Brush
     get() = if (NeliThemeManager.isLightMode) {
@@ -191,16 +221,12 @@ val NeliMainBackgroundBrush: Brush
             )
         )
     } else {
-        Brush.linearGradient(
+        Brush.verticalGradient(
             colors = listOf(
-                Color(0xFF150928),
-                Color(0xFF090E26),
-                Color(0xFF070B1D),
-                Color(0xFF160A1F),
-                Color(0xFF050712)
-            ),
-            start = androidx.compose.ui.geometry.Offset(0f, 0f),
-            end = androidx.compose.ui.geometry.Offset(1000f, 2200f)
+                Color(0xFF000000),
+                Color(0xFF050505),
+                Color(0xFF000000)
+            )
         )
     }
 
@@ -213,10 +239,10 @@ val NeliCardGradientBrush: Brush
             )
         )
     } else {
-        Brush.horizontalGradient(
+        Brush.verticalGradient(
             colors = listOf(
-                Color(0xFF161026),
-                Color(0xFF1E1634)
+                Color(0xFF151515),
+                Color(0xFF0D0D0D)
             )
         )
     }

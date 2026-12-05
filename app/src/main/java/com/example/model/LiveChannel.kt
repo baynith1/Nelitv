@@ -90,8 +90,16 @@ data class LiveChannel(
     val isAzam: Boolean = false,
     val currentProgram: String = "",
     val nextProgram: String = "",
-    val isFromNeliTvServer: Boolean = false
+    val isFromNeliTvServer: Boolean = false,
+    val streamZoneProvider: String = "",
+    val streamZoneProviderChannelId: String = "",
+    val widevineLicenseUrl: String = "",
+    val widevineAuthToken: String = ""
 ) {
+    val isWidevine: Boolean
+        get() = widevineLicenseUrl.isNotBlank() &&
+            (encryptionType.equals("widevine", ignoreCase = true) || widevineAuthToken.isNotBlank())
+
     val isEmbedded: Boolean
         get() = embeddedHtml.isNotBlank() ||
             embedUrl.isNotBlank() && streamFormat.equals("embed", ignoreCase = true) ||
@@ -116,7 +124,7 @@ data class LiveChannel(
         get() = cleanUrlPath.contains("/live/eds/") && cleanUrlPath.contains("/dash/")
 
     val isDash: Boolean
-        get() = isAzamDashSegmentPath || (
+        get() = isAzamDashSegmentPath || isWidevine || (
                 !cleanUrlPath.endsWith(".m3u8") &&
                 !cleanUrlPath.endsWith(".mp4") &&
                 !cleanUrlPath.endsWith(".ts") &&
@@ -162,7 +170,7 @@ data class LiveChannel(
                 !id.startsWith("ser_", ignoreCase = true)
 
     val isClearKey: Boolean
-        get() = encryptionType.equals("clearkey", ignoreCase = true) && clearKeys.isNotEmpty()
+        get() = !isWidevine && encryptionType.equals("clearkey", ignoreCase = true) && clearKeys.isNotEmpty()
 
     val isAzamPriority: Boolean
         get() = isAzam ||
@@ -242,7 +250,6 @@ data class LiveChannel(
             // Excluded channels (User prompt 1, 6, 9)
             id == "baynith_sports_hd" ||
                 (id != "baynith_sport_1" && id != "baynith_sport_2" && name.equals("baynith sports hd", ignoreCase = true)) ||
-                id == "azam_sport_5_hd" || name.contains("azam sport 5", ignoreCase = true) || name.contains("azm sport 5", ignoreCase = true) ||
                 id.contains("azam_xtra") || id.contains("azam_movies") || id.contains("azam_clouds") || id.contains("azam_itv") ||
                 name.contains("itv tanzania", ignoreCase = true) || name.contains("azam xtra", ignoreCase = true) ||
                 name.contains("clouds tv", ignoreCase = true) || name.contains("azam movie", ignoreCase = true) ||
@@ -263,6 +270,7 @@ data class LiveChannel(
             id == "f74ba826-f031-4e64-9ec1-f7ffa4e6ec0f" || name.contains("Azam Sport 2", ignoreCase = true) || name.contains("Azam Sports 2", ignoreCase = true) -> 2700
             id == "1c976127-e8a4-4bd6-8e73-5da0edce369b" || name.contains("Azam Sport 3", ignoreCase = true) || name.contains("Azam Sports 3", ignoreCase = true) -> 2650
             id == "244bcd50-b3bf-4d5e-8419-08cc7bad1a7c" || name.contains("Azam Sport 4", ignoreCase = true) || name.contains("Azam Sports 4", ignoreCase = true) -> 2600
+            id == "afrozstream:AzamSport5" || name.contains("Azam Sport 5", ignoreCase = true) || name.contains("Azam Sports 5", ignoreCase = true) -> 2598
 
             // New User Requested Sports Channels right under Azam Sports 1-4
             id == "bein_sports_official_live" || name.equals("beIN Sports", ignoreCase = true) -> 2595

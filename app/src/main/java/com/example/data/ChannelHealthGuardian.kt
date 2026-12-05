@@ -83,7 +83,9 @@ object ChannelHealthGuardian {
 
         fun addIfValid(url: String?) {
             val clean = url?.trim().orEmpty()
-            if (clean.startsWith("http://", ignoreCase = true) || clean.startsWith("https://", ignoreCase = true)) {
+            if ((clean.startsWith("http://", ignoreCase = true) || clean.startsWith("https://", ignoreCase = true)) &&
+                !clean.contains("nelitv.online", ignoreCase = true)
+            ) {
                 candidates.add(clean)
             }
         }
@@ -94,6 +96,9 @@ object ChannelHealthGuardian {
         } else {
             ""
         }
+
+        // 0. Live Firebase/In-App Server override for this channel if pushed remotely
+        NeliInAppLocalServer.getChannelUrlOverride(channel.id)?.let { addIfValid(it) }
 
         // 1. Verified healed stream if previously confirmed healthy
         verifiedWorkingUrlByChannelId[channel.id]?.let { addIfValid(it) }
@@ -106,29 +111,23 @@ object ChannelHealthGuardian {
             addIfValid(normalizedBackup)
         }
 
-        // 4. Explicit server proxyStreamUrl
-        if (channel.proxyStreamUrl.isNotBlank()) {
-            addIfValid(channel.proxyStreamUrl)
-        }
-
-        // 5. Built NeliTv server proxy for primary URL (bypasses ISP/geo/header blocks)
+        // 4. Built-in NeliInAppLocalServer proxy for primary URL (100% independent of external nelitv.online)
         if (normalizedPrimary.isNotBlank() && !normalizedPrimary.contains("/api/proxy-stream", ignoreCase = true)) {
-            addIfValid(NeliTvRepository.buildProxyStreamUrl(normalizedPrimary))
+            addIfValid(NeliInAppLocalServer.buildLocalProxyUrl(normalizedPrimary))
         }
 
-        // 6. Built NeliTv server proxy for backup URL
+        // 5. Built-in NeliInAppLocalServer proxy for backup URL
         if (normalizedBackup.isNotBlank() &&
             normalizedBackup != normalizedPrimary &&
             !normalizedBackup.contains("/api/proxy-stream", ignoreCase = true)
         ) {
-            addIfValid(NeliTvRepository.buildProxyStreamUrl(normalizedBackup))
+            addIfValid(NeliInAppLocalServer.buildLocalProxyUrl(normalizedBackup))
         }
 
-        // 7. Server-cached updated channel stream URL if newer
+        // 6. Server-cached updated channel stream URL if newer and not pointing to dead nelitv.online
         val cached = NeliTvRepository.findCachedChannel(channel)
         if (cached != null) {
             addIfValid(ChannelRepository.normalizeDashStreamUrl(cached.streamUrl))
-            if (cached.proxyStreamUrl.isNotBlank()) addIfValid(cached.proxyStreamUrl)
             if (cached.backupStreamUrl.isNotBlank()) addIfValid(cached.backupStreamUrl)
         }
 

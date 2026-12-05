@@ -2503,26 +2503,20 @@ fun PlayerScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Box(
+                        com.example.ui.components.LuminousChannelLogoStage(
+                            channel = ch,
                             modifier = Modifier
-                                .width(84.dp)
-                                .aspectRatio(16f / 9f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(NeliSurfaceVariant),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (ch.thumbnailUrl.isNotBlank()) {
-                                SubcomposeAsyncImage(
-                                    model = ImageRequest.Builder(context)
-                                        .data(ch.thumbnailUrl)
-                                        .crossfade(true)
-                                        .build(),
-                                    contentDescription = ch.name,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            }
-                        }
+                                .width(88.dp)
+                                .aspectRatio(16f / 10f),
+                            stageCornerRadius = 10.dp,
+                            plaqueCornerRadius = 8.dp,
+                            outerPadding = 4.dp,
+                            logoPadding = 4.dp,
+                            compact = true,
+                            decodeWidthPx = 280,
+                            decodeHeightPx = 180,
+                            tagPrefix = "switcher_channel_logo"
+                        )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = ch.name,

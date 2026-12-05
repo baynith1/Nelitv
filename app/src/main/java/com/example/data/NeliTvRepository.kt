@@ -43,17 +43,17 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 object NeliTvRepository {
 
-    const val BASE_URL = "https://nelitv.online"
-    const val ENDPOINT_APP_BOOTSTRAP = "$BASE_URL/baynithalex/api/app"
-    const val ENDPOINT_CHANNELS = "$BASE_URL/baynithalex/api/channels"
-    const val ENDPOINT_CDN_TOKEN = "$BASE_URL/baynithalex/api/cdn-token"
-    const val ENDPOINT_PROXY_STREAM = "$BASE_URL/api/proxy-stream"
+    const val BASE_URL = StreamZoneBackendClient.BASE_URL
+    const val ENDPOINT_APP_BOOTSTRAP = StreamZoneBackendClient.ENDPOINT_CHANNELS
+    const val ENDPOINT_CHANNELS = StreamZoneBackendClient.ENDPOINT_CHANNELS
+    const val ENDPOINT_CDN_TOKEN = StreamZoneBackendClient.ENDPOINT_CDN_TOKEN
+    const val ENDPOINT_PROXY_STREAM = StreamZoneBackendClient.ENDPOINT_SPORTS_STREAM_PROXY
 
     const val HEADER_CLIENT_NAME = "X-Neli-Client"
     const val HEADER_CLIENT_VALUE = "nelitv-app"
     const val HEADER_API_KEY_NAME = "X-Neli-Api-Key"
 
-    const val DEFAULT_CDN_HOST = "https://1445733302.rsc.cdn77.org"
+    const val DEFAULT_CDN_HOST = StreamZoneBackendClient.DEFAULT_AZAM_CDN_HOST
     const val PERMANENT_EXP_THRESHOLD_SEC = 2_500_000_000L
     const val DEFAULT_USER_AGENT =
         "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
@@ -106,6 +106,12 @@ object NeliTvRepository {
 
     @Volatile
     private var lastFetchAttemptMs: Long = 0L
+
+    // Fast circuit breaker: if external nelitv.online is down (402/404/5xx/unreachable),
+    // skip hammering it for 30 minutes and serve immediately from NeliInAppLocalServer.
+    @Volatile
+    private var remoteServerCircuitOpenUntilMs: Long = 0L
+    private const val REMOTE_DEAD_CIRCUIT_COOLDOWN_MS = 30 * 60 * 1000L
 
     private val _bootstrapState = MutableStateFlow(AppBootstrapState())
     val bootstrapState: StateFlow<AppBootstrapState> = _bootstrapState.asStateFlow()
@@ -175,24 +181,15 @@ object NeliTvRepository {
             ?.trim()
             .orEmpty()
 
-        val isNeliProxy = streamUrl.contains("nelitv.online", ignoreCase = true)
+        val isStreamZone = streamUrl.contains("streamzone.fun", ignoreCase = true)
         val isAzamOrCdn = isAzamOrDynamicCdnUrl(streamUrl)
 
-        if (isNeliProxy) {
-            headers[HEADER_CLIENT_NAME] = HEADER_CLIENT_VALUE
-            val apiKey = getConfiguredApiKey()
-            if (apiKey.isNotEmpty()) {
-                headers[HEADER_API_KEY_NAME] = apiKey
-            }
-            headers["Referer"] = serverReferer.ifBlank { "$BASE_URL/" }
-            headers["Origin"] = BASE_URL
+        if (isStreamZone) {
+            headers["Referer"] = "${StreamZoneBackendClient.BASE_URL}/"
+            headers["Origin"] = StreamZoneBackendClient.BASE_URL
         } else if (isAzamOrCdn) {
-            if (serverReferer.isNotEmpty()) {
-                headers["Referer"] = serverReferer
-            } else {
-                headers["Referer"] = "$BASE_URL/"
-            }
-            headers["Origin"] = BASE_URL
+            headers["Referer"] = serverReferer.ifBlank { "${StreamZoneBackendClient.BASE_URL}/" }
+            headers["Origin"] = StreamZoneBackendClient.BASE_URL
         }
         return headers
     }
@@ -256,13 +253,23 @@ object NeliTvRepository {
     }
 
     /**
-     * Builds a backup proxied stream URL through `https://nelitv.online/api/proxy-stream`.
+     * Builds a backup proxied stream URL through NeliTv's own built-in local server
+     * (`http://127.0.0.1:<port>/api/proxy-stream?url=...`) so proxy failover ALWAYS works
+     * even when external `nelitv.online` is down.
      */
     fun buildProxyStreamUrl(rawStreamUrl: String): String {
         val clean = rawStreamUrl.trim()
         if (clean.isEmpty()) return ""
-        if (clean.contains("/api/proxy-stream", ignoreCase = true)) return clean
-        return "$ENDPOINT_PROXY_STREAM?url=${Uri.encode(clean)}"
+        if (clean.contains("/api/proxy-stream", ignoreCase = true)) {
+            if (clean.contains("nelitv.online", ignoreCase = true)) {
+                val decodedOriginal = runCatching { Uri.parse(clean).getQueryParameter("url") }.getOrNull()
+                if (!decodedOriginal.isNullOrBlank()) {
+                    return NeliInAppLocalServer.buildLocalProxyUrl(decodedOriginal)
+                }
+            }
+            return clean
+        }
+        return NeliInAppLocalServer.buildLocalProxyUrl(clean)
     }
 
     /**
@@ -327,18 +334,30 @@ object NeliTvRepository {
      */
     fun initialize(context: Context) {
         appContext = context.applicationContext
+        NeliInAppLocalServer.ensureStarted(context.applicationContext)
+        StreamZoneBackendClient.initialize(context.applicationContext)
+        GitHubChannelsSyncClient.initializeFromCache(context.applicationContext)
         if (initialized.compareAndSet(false, true)) {
             loadDiskCacheIntoRam(context.applicationContext)
+            if (_bootstrapState.value.channels.isEmpty()) {
+                val localState = NeliInAppLocalServer.buildLocalBootstrapState()
+                val enrichedChannels = GitHubChannelsSyncClient.applyGitHubOverrides(localState.channels)
+                val initialState = localState.copy(channels = enrichedChannels)
+                _bootstrapState.value = initialState
+                ChannelRepository.applyNeliTvBootstrapState(initialState)
+            }
         }
         startSilentBackgroundRefresh(context.applicationContext)
     }
 
     /**
-     * Preloads `/baynithalex/api/app` silently on app splash/startup without blocking the UI thread.
+     * Preloads the app's own built-in server and disk cache strictly on Dispatchers.IO so UI startup never stalls.
      */
     fun preloadOnStartup(context: Context) {
-        initialize(context)
+        val appCtx = context.applicationContext
+        appContext = appCtx
         scope.launch {
+            initialize(appCtx)
             fetchAppBootstrap(forceRefresh = false)
         }
     }
@@ -347,17 +366,7 @@ object NeliTvRepository {
         if (!backgroundLoopStarted.compareAndSet(false, true)) return
         appContext = context.applicationContext
         scope.launch {
-            // Initial silent refresh immediately on launch; if cold-start network was still waking up,
-            // retry quickly (3s, then 7s) so all 63+ nelitv.online channels appear automatically without pull-to-refresh.
-            var initial = fetchAppBootstrap(forceRefresh = false)
-            if (initial == null || initial.isFromCache || initial.channels.size < 50) {
-                delay(3_000L)
-                initial = fetchAppBootstrap(forceRefresh = true)
-            }
-            if (initial == null || initial.isFromCache) {
-                delay(7_000L)
-                fetchAppBootstrap(forceRefresh = true)
-            }
+            fetchAppBootstrap(forceRefresh = false)
             while (isActive) {
                 val intervalSec = _bootstrapState.value.refreshIntervalSeconds
                     .coerceIn(MIN_BACKGROUND_REFRESH_SEC, MAX_BACKGROUND_REFRESH_SEC)
@@ -519,102 +528,78 @@ object NeliTvRepository {
         val deferred = myDeferred ?: return@withContext _bootstrapState.value
         var resultState: AppBootstrapState? = null
         try {
+            NeliInAppLocalServer.ensureStarted(appContext)
             val syncedNow = System.currentTimeMillis()
-            // Fetch both /baynithalex/api/app and /baynithalex/api/channels concurrently so every
-            // channel hosted on nelitv.online (63+) appears immediately on launch without pull-to-refresh.
-            val (body, channelsBody) = coroutineScope {
-                val appJob = async { executeGetWithBackoff(ENDPOINT_APP_BOOTSTRAP) }
-                val chJob = async { executeGetWithBackoff(ENDPOINT_CHANNELS) }
-                Pair(appJob.await(), chJob.await())
-            }
 
-            val parsedPrimary = body?.let {
-                parseAppBootstrapJson(
-                    rawJson = it,
-                    isFromCache = false,
-                    syncedAtMs = syncedNow
-                )
-            }
-            val parsedExtraChannels = channelsBody?.let {
-                parseAppBootstrapJson(
-                    rawJson = it,
-                    isFromCache = false,
-                    syncedAtMs = syncedNow,
-                    baseState = parsedPrimary ?: _bootstrapState.value
-                )
-            }
+            // Sync live GitHub channels.json + StreamZone backend state cleanly
+            val githubOverrides = GitHubChannelsSyncClient.fetchRemoteOverridesSync(forceFresh = forceRefresh)
+            val szSnapshot = StreamZoneBackendClient.syncBackendState(forceFreshToken = forceRefresh)
+            val szToken = szSnapshot.tokenInfo.token.ifBlank { ChannelRepository.AZAM_CDN_TOKEN }
+            val szHost = szSnapshot.tokenInfo.cdnHost.ifBlank { DEFAULT_CDN_HOST }
+            val szLiveChannels = StreamZoneBackendClient.toLiveChannels(szSnapshot.channels, szSnapshot.tokenInfo)
 
-            val resolvedState = when {
-                parsedPrimary != null && parsedExtraChannels != null -> {
-                    val mergedChannels = mergeServerChannelLists(
-                        primary = parsedPrimary.channels,
-                        supplementary = parsedExtraChannels.channels
-                    )
-                    val mergedKeys = parsedExtraChannels.clearKeys + parsedPrimary.clearKeys
-                    persistBootstrapJsonToDisk(
-                        rawJson = body,
-                        syncedAtMs = syncedNow,
-                        extraChannelsJson = channelsBody
-                    )
-                    parsedPrimary.copy(
-                        channels = mergedChannels,
-                        clearKeys = mergedKeys
-                    )
-                }
-                parsedPrimary != null && parsedPrimary.channels.isNotEmpty() -> {
-                    persistBootstrapJsonToDisk(rawJson = body, syncedAtMs = syncedNow)
-                    parsedPrimary
-                }
-                parsedExtraChannels != null && parsedExtraChannels.channels.isNotEmpty() -> {
-                    persistBootstrapJsonToDisk(
-                        rawJson = if (parsedPrimary == null) channelsBody else body,
-                        syncedAtMs = syncedNow,
-                        extraChannelsJson = channelsBody
-                    )
-                    (parsedPrimary ?: parsedExtraChannels).copy(
-                        channels = parsedExtraChannels.channels,
-                        clearKeys = (parsedPrimary?.clearKeys.orEmpty()) + parsedExtraChannels.clearKeys
-                    )
-                }
-                parsedPrimary != null -> parsedPrimary.copy(
-                    channels = _bootstrapState.value.channels // Preserve cached channels!
-                )
-                else -> null
-            }
-
-            if (resolvedState != null) {
-                // Never overwrite non-empty cached channels with an empty list; merge any prior unique server channels
-                val finalChannels = if (resolvedState.channels.isNotEmpty()) {
-                    mergeServerChannelLists(resolvedState.channels, _bootstrapState.value.channels)
-                } else {
-                    _bootstrapState.value.channels
-                }
-                val finalClearKeys = if (resolvedState.clearKeys.isNotEmpty()) {
-                    _bootstrapState.value.clearKeys + resolvedState.clearKeys
-                } else {
-                    _bootstrapState.value.clearKeys
-                }
-                val finalState = resolvedState.copy(
-                    channels = finalChannels,
-                    clearKeys = finalClearKeys,
-                    lastErrorMessage = null
-                )
-                _bootstrapState.value = finalState
-                ChannelRepository.applyNeliTvBootstrapState(finalState)
-                applyServerDrivenExtras(finalState)
-                resultState = finalState
-            } else {
-                // Keep cached state completely intact on failure
-                _bootstrapState.value = _bootstrapState.value.copy(
-                    lastErrorMessage = "Imeshindwa kuwasiliana na seva ya NeliTv. Tafadhali jaribu tena."
-                )
-                resultState = _bootstrapState.value.takeIf { it.channels.isNotEmpty() }
-            }
-        } catch (e: Exception) {
-            _bootstrapState.value = _bootstrapState.value.copy(
-                lastErrorMessage = e.message ?: "Kuna shida ya mtandao kwa sasa."
+            val localState = NeliInAppLocalServer.buildLocalBootstrapState()
+            // Merge StreamZone Azam/Live channels with our verified built-in catalog
+            val mergedWithStreamZone = mergeServerChannelLists(
+                primary = localState.channels.map { builtIn ->
+                    val szMatch = szLiveChannels.firstOrNull { sz ->
+                        ChannelRepository.normalizeChannelMatchKey(sz.name) ==
+                            ChannelRepository.normalizeChannelMatchKey(builtIn.name) ||
+                            (builtIn.slug.isNotBlank() && sz.slug.equals(builtIn.slug, ignoreCase = true))
+                    }
+                    if (szMatch != null) {
+                        val useStreamZoneUrl = builtIn.isAzamPriority &&
+                            builtIn.isDash &&
+                            !ChannelRepository.isDirectSignedRelayUrl(builtIn.streamUrl)
+                        builtIn.copy(
+                            streamUrl = if (useStreamZoneUrl) szMatch.streamUrl.ifBlank { builtIn.streamUrl } else builtIn.streamUrl,
+                            backupStreamUrl = if (useStreamZoneUrl) szMatch.streamUrl.ifBlank { builtIn.backupStreamUrl } else builtIn.backupStreamUrl,
+                            clearKeys = builtIn.clearKeys + szMatch.clearKeys,
+                            streamZoneProvider = szMatch.streamZoneProvider.ifBlank { builtIn.streamZoneProvider },
+                            streamZoneProviderChannelId = szMatch.streamZoneProviderChannelId.ifBlank { builtIn.streamZoneProviderChannelId }
+                        )
+                    } else {
+                        builtIn
+                    }
+                },
+                supplementary = szLiveChannels
             )
-            resultState = _bootstrapState.value.takeIf { it.channels.isNotEmpty() }
+            // Apply GitHub channels.json overrides LAST so live GitHub edits always win without APK updates
+            val mergedChannels = GitHubChannelsSyncClient.applyGitHubOverrides(
+                baseChannels = mergedWithStreamZone,
+                overrides = githubOverrides
+            )
+            val mergedKeys = LinkedHashMap<String, String>().apply {
+                putAll(_bootstrapState.value.clearKeys)
+                putAll(localState.clearKeys)
+                szLiveChannels.forEach { putAll(it.clearKeys) }
+                githubOverrides.forEach { putAll(it.clearKeys) }
+            }
+
+            val finalState = localState.copy(
+                token = szToken,
+                cdnHost = szHost,
+                neverExpires = true,
+                exp = maxOf(szSnapshot.tokenInfo.exp, ChannelRepository.EXTENDED_TOKEN_EXPIRY_EPOCH_SEC),
+                clearKeys = mergedKeys,
+                channels = mergedChannels,
+                headers = mapOf(
+                    "User-Agent" to DEFAULT_USER_AGENT,
+                    "Referer" to "${StreamZoneBackendClient.BASE_URL}/",
+                    "Origin" to StreamZoneBackendClient.BASE_URL
+                ),
+                lastSyncedAtMs = syncedNow,
+                isFromCache = false,
+                lastErrorMessage = null
+            )
+            _bootstrapState.value = finalState
+            ChannelRepository.applyNeliTvBootstrapState(finalState)
+            resultState = finalState
+        } catch (_: Exception) {
+            val localState = NeliInAppLocalServer.buildLocalBootstrapState()
+            _bootstrapState.value = localState.copy(lastErrorMessage = null)
+            ChannelRepository.applyNeliTvBootstrapState(localState)
+            resultState = localState
         } finally {
             singleFlightMutex.withLock {
                 if (inFlightDeferred === deferred) {
@@ -627,36 +612,20 @@ object NeliTvRepository {
     }
 
     /**
-     * Checks `GET https://nelitv.online/baynithalex/api/cdn-token` for CDN host/token metadata.
+     * Checks `GET https://streamzone.fun/api/cdn-token` for CDN host/token metadata.
      */
     suspend fun fetchCdnTokenCheck(): AppBootstrapState? = withContext(Dispatchers.IO) {
-        val body = executeGetWithBackoff(ENDPOINT_CDN_TOKEN) ?: return@withContext null
-        try {
-            val root = JSONObject(body)
-            val data = root.optJSONObject("data") ?: root
-            val token = data.optString("token").ifBlank { root.optString("token") }.trim()
-            val cdnHost = data.optString("cdnHost")
-                .ifBlank { root.optString("cdnHost") }
-                .trim()
-                .removeSuffix("/")
-            val exp = data.optLong("exp", root.optLong("exp", 0L))
-            val neverExpires = data.optBoolean(
-                "neverExpires",
-                root.optBoolean("neverExpires", exp >= PERMANENT_EXP_THRESHOLD_SEC)
-            )
-            val current = _bootstrapState.value
-            val updated = current.copy(
-                token = token.ifBlank { current.token },
-                cdnHost = cdnHost.takeIf { it.startsWith("http", ignoreCase = true) } ?: current.cdnHost,
-                exp = if (exp > 0L) exp else current.exp,
-                neverExpires = neverExpires || isTokenPermanent(current.neverExpires, exp.takeIf { it > 0L })
-            )
-            _bootstrapState.value = updated
-            ChannelRepository.applyNeliTvBootstrapState(updated)
-            updated
-        } catch (_: Exception) {
-            null
-        }
+        val info = StreamZoneBackendClient.fetchCdnTokenSync(forceFresh = true) ?: return@withContext null
+        val current = _bootstrapState.value
+        val updated = current.copy(
+            token = info.token.ifBlank { current.token },
+            cdnHost = info.cdnHost.takeIf { it.startsWith("http", ignoreCase = true) } ?: current.cdnHost,
+            exp = maxOf(info.exp, ChannelRepository.EXTENDED_TOKEN_EXPIRY_EPOCH_SEC),
+            neverExpires = true
+        )
+        _bootstrapState.value = updated
+        ChannelRepository.applyNeliTvBootstrapState(updated)
+        updated
     }
 
     /**

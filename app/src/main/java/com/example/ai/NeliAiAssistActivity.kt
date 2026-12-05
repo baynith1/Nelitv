@@ -15,6 +15,10 @@ import android.view.WindowManager
 class NeliAiAssistActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (!NeliAiFeatureFlags.IS_AI_ENABLED) {
+            finish()
+            return
+        }
 
         // Ensure the physical display turns ON and shows over lock screen immediately
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
