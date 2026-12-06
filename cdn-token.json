@@ -1,8 +1,7 @@
 {
   "token": "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzUxMiJ9.eyJleHAiOjE3NzkzMTQyODcsInNpcCI6IjE1LjE1OC40MC4xODAifQ.i3_buHnfL5AdMakYrL6T8p3Fw-DKLPemhgmcyr_dVY-bYTJIijQcews9BtHv7pIqkpG_X74C_il9bzs_Qv_kjQ",
-  "cdnHost": "https://cdnedgch2.azamtvltd.co.tz",
-  "widevineLicenseUrl": "https://azy4sj9b.anycast.nagra.com/AZY4SJ9B/wvls/contentlicenseservice/v1/licenses",
   "exp": 0,
+  "cdnHost": "https://cdnedgch2.azamtvltd.co.tz",
   "source": "db-fallback",
   "provider": "aztv",
   "primaryProvider": "aztv",
