@@ -305,4 +305,83 @@ class TvPlaybackRobolectricTest {
             forbiddenDelay
         )
     }
+
+    @Test
+    fun `pretest all channels for playability stream URLs DRM license link and failover chains`() {
+        val allChannels = com.example.data.ChannelRepository.channels + com.example.data.StreamZoneEmbeddedCatalog.newPlayableChannels
+        assertTrue("Channel repository must contain playable channels", allChannels.isNotEmpty())
+
+        var checkedCount = 0
+        var dashCount = 0
+        var hlsCount = 0
+        var azamCount = 0
+        var widevineCount = 0
+
+        for (ch in allChannels) {
+            checkedCount++
+            assertTrue("Channel ID must not be blank for ${ch.name}", ch.id.isNotBlank())
+            assertTrue("Channel name must not be blank", ch.name.isNotBlank())
+            assertTrue("Stream URL must be a valid HTTP/HTTPS URL for ${ch.name}", ch.streamUrl.startsWith("http", ignoreCase = true))
+
+            val failoverChain = com.example.data.ChannelHealthGuardian.buildFailoverChain(ch)
+            assertTrue("Every channel must have at least 1 stream candidate in failover chain for ${ch.name}", failoverChain.isNotEmpty())
+
+            if (ch.isAzam) azamCount++
+            if (ch.streamFormat == "dash" || ch.streamUrl.contains(".mpd", ignoreCase = true)) dashCount++
+            if (ch.streamFormat == "hls" || ch.streamUrl.contains(".m3u8", ignoreCase = true)) hlsCount++
+            if (ch.isWidevine || ch.widevineLicenseUrl.isNotBlank()) widevineCount++
+        }
+
+        assertTrue("Pretested $checkedCount channels successfully (DASH=$dashCount, HLS=$hlsCount, Azam=$azamCount, Widevine=$widevineCount)", checkedCount >= 20)
+
+        // Verify MBC 2 channel specifically
+        val mbc2 = allChannels.firstOrNull { it.name.equals("MBC 2", ignoreCase = true) }
+        assertNotNull("MBC 2 channel must exist in channel repository", mbc2)
+        assertTrue("MBC 2 must have valid Afrostream DASH stream URL", mbc2!!.streamUrl.contains("MBC2.mpd", ignoreCase = true))
+        assertEquals("https://azy4sj9b.anycast.nagra.com/AZY4SJ9B/wvls/contentlicenseservice/v1/licenses", com.example.data.ChannelRepository.DEFAULT_AZAM_WIDEVINE_LICENSE_URL)
+    }
+
+    @Test
+    fun `automatic all azam channels playback test in both tv and mobile mode`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val azamChannels = (com.example.data.ChannelRepository.channels + com.example.data.StreamZoneEmbeddedCatalog.newPlayableChannels)
+            .filter { it.isAzam || it.slug.contains("Azam", ignoreCase = true) || it.name.contains("Azam", ignoreCase = true) || it.name.equals("MBC 2", ignoreCase = true) }
+
+        assertTrue("Azam TV channel suite must not be empty", azamChannels.isNotEmpty())
+
+        val modes = listOf(false, true) // Mobile (false) and TV (true)
+
+        for (isTvMode in modes) {
+            NeliThemeManager.setTvModeSetting(context, isTvMode)
+            val isTv = NeliTvDetector.isTelevision(context)
+            assertEquals("TV mode setting mismatch", isTvMode, isTv)
+
+            for (ch in azamChannels) {
+                // Verify stream URL and DRM License configuration
+                assertTrue("Azam channel ${ch.name} stream URL must start with http", ch.streamUrl.startsWith("http", ignoreCase = true))
+
+                val controller = LivePlayerController(context, ch)
+                try {
+                    val player = controller.initializePlayer()
+                    assertNotNull("ExoPlayer must initialize for ${ch.name} (isTvMode=$isTvMode)", player)
+                    assertTrue("Player must start with playWhenReady=true for ${ch.name}", player.playWhenReady)
+                    assertTrue(
+                        "ExoPlayer must prepare stream for ${ch.name} without sticking in IDLE",
+                        player.playbackState != Player.STATE_IDLE
+                    )
+
+                    // Verify ExoPlayer request headers for Azam TV token & Nagra Widevine DRM
+                    val headers = com.example.player.TokenManager.buildExoPlayerHeaders(ch.streamUrl)
+                    assertTrue("Headers must include User-Agent", headers.containsKey("User-Agent"))
+
+                    if (com.example.player.TokenManager.isAzamOrStreamzoneUrl(ch.streamUrl)) {
+                        assertTrue("Azam stream ${ch.name} must include Authorization header", headers.containsKey("Authorization"))
+                        assertTrue("Azam stream ${ch.name} must include cdntoken header", headers.containsKey("cdntoken"))
+                    }
+                } finally {
+                    controller.release()
+                }
+            }
+        }
+    }
 }

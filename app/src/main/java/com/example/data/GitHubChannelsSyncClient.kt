@@ -23,6 +23,8 @@ object GitHubChannelsSyncClient {
 
     const val GITHUB_CHANNELS_RAW_URL =
         "https://raw.githubusercontent.com/baynith1/Nelitv/refs/heads/main/channels.json"
+    const val GITHUB_CDN_TOKEN_RAW_URL =
+        "https://raw.githubusercontent.com/baynith1/Nelitv/refs/heads/main/cdn-token.json"
 
     private const val PREFS_NAME = "neli_github_channels_cache_v1"
     private const val KEY_CACHED_JSON = "cached_channels_json"
@@ -39,7 +41,9 @@ object GitHubChannelsSyncClient {
         val thumbnailUrl: String = "",
         val clearKeys: Map<String, String> = emptyMap(),
         val categories: List<String> = emptyList(),
-        val language: String = ""
+        val language: String = "",
+        val widevineLicenseUrl: String = "",
+        val widevineAuthToken: String = ""
     )
 
     private val httpClient: OkHttpClient by lazy {
@@ -132,6 +136,37 @@ object GitHubChannelsSyncClient {
     }
 
     /**
+     * Fetches `cdn-token.json` directly from GitHub Raw URL. Updates active CDN host, token,
+     * and Nagra Widevine DRM license link dynamically when edited on GitHub.
+     */
+    fun fetchRemoteCdnTokenSync(forceFresh: Boolean = false): Boolean {
+        val now = System.currentTimeMillis()
+        val cacheBucket = if (forceFresh) now else (now / 30_000L)
+        val targetUrl = "$GITHUB_CDN_TOKEN_RAW_URL?t=$cacheBucket"
+
+        return try {
+            val request = Request.Builder()
+                .url(targetUrl)
+                .get()
+                .header("User-Agent", "NeliTv-Android/1.0")
+                .header("Accept", "application/json, text/plain, */*")
+                .header("Cache-Control", "no-cache")
+                .build()
+
+            httpClient.newCall(request).execute().use { resp ->
+                if (!resp.isSuccessful) return@use false
+                val body = resp.body?.string()?.trim().orEmpty()
+                if (body.isBlank() || !body.startsWith("{")) return@use false
+
+                TokenManager.parseAndApplyTokenPayload(body, isAuthoritative = true)
+            }
+        } catch (t: Throwable) {
+            runCatching { Log.w(TAG, "GitHub cdn-token.json sync failed: ${t.message}") }
+            false
+        }
+    }
+
+    /**
      * Parses either `{"channels": [...]}` or a top-level JSON array `[...]` from GitHub `channels.json`.
      */
     fun parseGitHubChannelsPayload(rawJson: String): List<RemoteChannelOverride> {
@@ -176,6 +211,8 @@ object GitHubChannelsSyncClient {
                     .trim()
                 val desc = obj.optString("description", "").trim()
                 val lang = obj.optString("language", "").trim()
+                val widevineUrl = obj.optString("widevineLicenseUrl", obj.optString("licenseUrl", "")).trim()
+                val widevineTok = obj.optString("widevineAuthToken", obj.optString("authToken", "")).trim()
 
                 val clearKeys = LinkedHashMap<String, String>()
                 val ckObj = obj.optJSONObject("clearKeys") ?: obj.optJSONObject("clear_keys")
@@ -214,7 +251,9 @@ object GitHubChannelsSyncClient {
                         thumbnailUrl = thumb,
                         clearKeys = clearKeys,
                         categories = categories,
-                        language = lang
+                        language = lang,
+                        widevineLicenseUrl = widevineUrl,
+                        widevineAuthToken = widevineTok
                     )
                 )
             }
@@ -225,7 +264,7 @@ object GitHubChannelsSyncClient {
     /**
      * Merges GitHub `channels.json` entries on top of the app's built-in channels:
      * - Updates matching channels' `streamUrl`, `backupStreamUrl`, `streamFormat`, `thumbnailUrl`,
-     *   and `clearKeys` immediately (GitHub values always win).
+     *   `clearKeys`, and `widevineLicenseUrl` immediately (GitHub values always win).
      * - Appends any brand-new channels added to GitHub `channels.json` automatically.
      */
     fun applyGitHubOverrides(
@@ -260,6 +299,7 @@ object GitHubChannelsSyncClient {
                     channel.clearKeys
                 }
                 val resolvedEnc = when {
+                    ov.widevineLicenseUrl.isNotBlank() -> "widevine"
                     mergedKeys.isNotEmpty() -> "clearkey"
                     resolvedFormat == "hls" -> "none"
                     else -> channel.encryptionType
@@ -274,6 +314,8 @@ object GitHubChannelsSyncClient {
                     language = ov.language.ifBlank { channel.language },
                     clearKeys = mergedKeys,
                     encryptionType = resolvedEnc,
+                    widevineLicenseUrl = ov.widevineLicenseUrl.ifBlank { channel.widevineLicenseUrl },
+                    widevineAuthToken = ov.widevineAuthToken.ifBlank { channel.widevineAuthToken },
                     isFromNeliTvServer = true
                 )
             }
@@ -301,8 +343,10 @@ object GitHubChannelsSyncClient {
                 thumbnailUrl = ov.thumbnailUrl,
                 categories = ov.categories.ifEmpty { listOf("entertainment") },
                 language = ov.language.ifBlank { "sw" },
-                encryptionType = if (ov.clearKeys.isNotEmpty()) "clearkey" else "none",
+                encryptionType = if (ov.widevineLicenseUrl.isNotBlank()) "widevine" else if (ov.clearKeys.isNotEmpty()) "clearkey" else "none",
                 clearKeys = ov.clearKeys,
+                widevineLicenseUrl = ov.widevineLicenseUrl,
+                widevineAuthToken = ov.widevineAuthToken,
                 featured = true,
                 isLockedDefault = false,
                 isAzam = displayName.contains("azam", ignoreCase = true),

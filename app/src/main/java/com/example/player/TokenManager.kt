@@ -471,6 +471,13 @@ object TokenManager {
         }
         lastNetworkRefreshAttemptMs = now
 
+        // Check live GitHub cdn-token.json update if edited remotely
+        val ghTokenFetched = com.example.data.GitHubChannelsSyncClient.fetchRemoteCdnTokenSync(forceFresh = forceRefresh)
+        if (ghTokenFetched && !ChannelRepository.isJwtTokenExpired(currentToken)) {
+            syncStateFromRepository()
+            return currentToken
+        }
+
         // Primary StreamZone backend sync (handles ?fresh=1 HTTP 503 fallback to plain /api/cdn-token automatically)
         val cleanExcludeFirst = excludeProvider?.trim()?.lowercase()?.takeIf { it == "aztv" || it == "mpingo" }
         val szTokenInfo = com.example.data.StreamZoneBackendClient.fetchCdnTokenSync(

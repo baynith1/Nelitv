@@ -36,6 +36,7 @@ object ChannelRepository {
     const val DEFAULT_CHANNELS_BACKUP_API_URL = "https://streamzone.fun/api/channels"
     const val FALLBACK_STREAMZONE_TOKEN_URL = "https://streamzone.fun/api/cdn-token"
     const val FALLBACK_STREAMZONE_CHANNELS_URL = "https://streamzone.fun/api/channels"
+    const val DEFAULT_AZAM_WIDEVINE_LICENSE_URL = "https://azy4sj9b.anycast.nagra.com/AZY4SJ9B/wvls/contentlicenseservice/v1/licenses"
     const val CHANNEL_FIFTY_YEAR_LIFETIME_SEC = 50L * 365L * 24L * 60L * 60L
     const val EXTENDED_TOKEN_EXPIRY_EPOCH_SEC = 3_374_352_000L // 50-year channel & token expiry (~2076)
 
@@ -1442,17 +1443,23 @@ object ChannelRepository {
         ),
         LiveChannel(
             id = "mbc_2_channel",
+            slug = "MBC2",
             name = "MBC 2",
             description = "MBC 2 24 Hours Non-stop Blockbusters",
-            streamUrl = "https://moviesphereuk-samsunguk.amagi.tv/playlist.m3u8",
-            backupStreamUrl = "https://amg00353-lionsgatestudio-moviesphere-xumo-zh5u0.amagi.tv/playlist.m3u8",
-            streamFormat = "hls",
+            streamUrl = "https://afrostream-cdn-relay.mosesstanslaus.workers.dev/cdn-proxy/LyEgv-tmimdmLpF3ic8Q_A==,1796520159/live/eds/MBC2/DASH/MBC2.mpd?cdntoken=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzUxMiJ9.eyJwYXRoIjoiL2xpdmUvZWRzL01CQzIvREFTSC9NQkMyLm1wZCIsImRldmljZV9pZCI6ImY3MTlkYjMzLTVjZDAtNDUxNy04OTAyLTNlMGIwNGY3OTllOCIsIm1heF9zZXNzaW9ucyI6MSwic2lwIjoiNzQuMjIwLjQ4LjE4NiIsImV4cCI6MTc5NjUwOTY1OSwiY2xpZW50X2lkIjoiNDg0MDgzMiJ9.JqJ8Mwee_F7fZ_xztXfjCc464TVMjW6C5yDsaqUcBg8bw6YIrkhdYTHgmG4lxg2HOsQoYq4w-vuBHML17xXisQ",
+            backupStreamUrl = "$DEFAULT_AZAM_CDN_HOST/live/eds/MBC2/DASH/MBC2.mpd",
+            streamFormat = "dash",
             thumbnailUrl = "https://upload.wikimedia.org/wikipedia/commons/5/50/MBC2_Logo.png?utm_source=commons.wikimedia.org&utm_campaign=index&utm_content=original",
             categories = listOf("movies", "azam tv"),
             language = "en",
             country = "International",
             featured = true,
-            isLockedDefault = true
+            isLockedDefault = true,
+            isAzam = true,
+            isFromNeliTvServer = true,
+            streamZoneProvider = "afrozstream",
+            streamZoneProviderChannelId = "MBC2",
+            widevineLicenseUrl = DEFAULT_AZAM_WIDEVINE_LICENSE_URL
         ),
         LiveChannel(
             id = "movie_sphere_channel",
@@ -1941,11 +1948,14 @@ object ChannelRepository {
                 else -> payloadBase64
             }
             val decodedBytes = try {
-                java.util.Base64.getUrlDecoder().decode(padded)
+                android.util.Base64.decode(
+                    padded,
+                    android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING
+                )
             } catch (_: Throwable) {
                 android.util.Base64.decode(
                     padded,
-                    android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP
+                    android.util.Base64.DEFAULT
                 )
             }
             val payloadJson = JSONObject(String(decodedBytes, Charsets.UTF_8))

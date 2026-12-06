@@ -2753,14 +2753,22 @@ class LivePlayerController(
                 }
 
                 if (liveServerChannel.isWidevine) {
+                    val activeWidevineToken = liveServerChannel.widevineAuthToken.ifBlank {
+                        com.example.player.TokenManager.currentToken
+                    }
+                    val licenseUrl = liveServerChannel.widevineLicenseUrl.ifBlank {
+                        com.example.data.ChannelRepository.DEFAULT_AZAM_WIDEVINE_LICENSE_URL
+                    }
                     val licenseHeaders = linkedMapOf(
-                        "nv-authorizations" to liveServerChannel.widevineAuthToken,
+                        "nv-authorizations" to activeWidevineToken,
+                        "Authorization" to "Bearer $activeWidevineToken",
+                        "cdntoken" to activeWidevineToken,
                         "Origin" to com.example.data.StreamZoneBackendClient.BASE_URL,
                         "Referer" to "${com.example.data.StreamZoneBackendClient.BASE_URL}/"
                     )
                     mediaItemBuilder.setDrmConfiguration(
                         MediaItem.DrmConfiguration.Builder(C.WIDEVINE_UUID)
-                            .setLicenseUri(liveServerChannel.widevineLicenseUrl)
+                            .setLicenseUri(licenseUrl)
                             .setLicenseRequestHeaders(licenseHeaders)
                             .setForceDefaultLicenseUri(true)
                             .build()

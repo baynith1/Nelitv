@@ -24,6 +24,26 @@ object StreamZoneEmbeddedCatalog {
      * verified live-playing streams and backups.
      */
     val newPlayableChannels: List<LiveChannel> = listOf(
+        // MBC 2 (DASH + DRM)
+        LiveChannel(
+            id = "afrozstream:MBC2",
+            slug = "MBC2",
+            name = "MBC 2",
+            description = "MBC 2 24 Hours Non-stop Blockbusters HD",
+            streamUrl = "https://afrostream-cdn-relay.mosesstanslaus.workers.dev/cdn-proxy/LyEgv-tmimdmLpF3ic8Q_A==,1796520159/live/eds/MBC2/DASH/MBC2.mpd?cdntoken=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzUxMiJ9.eyJwYXRoIjoiL2xpdmUvZWRzL01CQzIvREFTSC9NQkMyLm1wZCIsImRldmljZV9pZCI6ImY3MTlkYjMzLTVjZDAtNDUxNy04OTAyLTNlMGIwNGY3OTllOCIsIm1heF9zZXNzaW9ucyI6MSwic2lwIjoiNzQuMjIwLjQ4LjE4NiIsImV4cCI6MTc5NjUwOTY1OSwiY2xpZW50X2lkIjoiNDg0MDgzMiJ9.JqJ8Mwee_F7fZ_xztXfjCc464TVMjW6C5yDsaqUcBg8bw6YIrkhdYTHgmG4lxg2HOsQoYq4w-vuBHML17xXisQ",
+            backupStreamUrl = "$EMBEDDED_CDN_HOST/live/eds/MBC2/DASH/MBC2.mpd?cdntoken=$EMBEDDED_CDN_TOKEN",
+            streamFormat = "dash",
+            thumbnailUrl = "https://upload.wikimedia.org/wikipedia/commons/5/50/MBC2_Logo.png?utm_source=commons.wikimedia.org&utm_campaign=index&utm_content=original",
+            categories = listOf("movies", "azam tv"),
+            language = "en",
+            country = "International",
+            featured = true,
+            isAzam = true,
+            isFromNeliTvServer = true,
+            streamZoneProvider = "afrozstream",
+            streamZoneProviderChannelId = "MBC2",
+            widevineLicenseUrl = ChannelRepository.DEFAULT_AZAM_WIDEVINE_LICENSE_URL
+        ),
         // Azam Sport 5 (order 4 in channels.json)
         LiveChannel(
             id = "afrozstream:AzamSport5",

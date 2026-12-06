@@ -1104,9 +1104,12 @@ class AuthenticationRepository(
 
         fun resolveWebClientId(context: Context): String {
             return try {
-                context.getString(com.example.R.string.default_web_client_id)
-                    .trim()
-                    .ifBlank { DEFAULT_WEB_CLIENT_ID }
+                val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
+                if (resId != 0) {
+                    val candidate = context.getString(resId).trim()
+                    if (candidate.isNotBlank()) return candidate
+                }
+                DEFAULT_WEB_CLIENT_ID
             } catch (_: Throwable) {
                 DEFAULT_WEB_CLIENT_ID
             }
