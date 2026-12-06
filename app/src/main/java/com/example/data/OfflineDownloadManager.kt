@@ -225,7 +225,8 @@ object OfflineDownloadManager {
      */
     suspend fun saveDownloadedMovieToPhone(
         context: Context,
-        item: DownloadedItemEntity
+        item: DownloadedItemEntity,
+        onProgress: (percent: Int, copiedBytes: Long, totalBytes: Long) -> Unit = { _, _, _ -> }
     ): SaveToPhoneResult = withContext(Dispatchers.IO) {
         try {
             val appContext = context.applicationContext
@@ -274,6 +275,24 @@ object OfflineDownloadManager {
                 return@withContext SaveToPhoneResult.Failed("Video haina data ya kutosha kuhifadhiwa.")
             }
 
+            var lastReportedPercent = -1
+            var lastReportTimeMs = 0L
+            suspend fun reportProgress(copiedBytes: Long, force: Boolean = false) {
+                val pct = if (totalBytes > 0L) {
+                    ((copiedBytes * 100L) / totalBytes).toInt().coerceIn(0, 100)
+                } else {
+                    0
+                }
+                val nowMs = System.currentTimeMillis()
+                if (force || pct > lastReportedPercent || (nowMs - lastReportTimeMs) >= 120L) {
+                    lastReportedPercent = pct
+                    lastReportTimeMs = nowMs
+                    withContext(Dispatchers.Main) {
+                        onProgress(pct, copiedBytes.coerceAtMost(totalBytes), totalBytes)
+                    }
+                }
+            }
+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val resolver = appContext.contentResolver
                 val relativePath = "${Environment.DIRECTORY_MOVIES}/$PUBLIC_PHONE_MOVIE_FOLDER/"
@@ -309,14 +328,18 @@ object OfflineDownloadManager {
                     ?: return@withContext SaveToPhoneResult.Failed("Imeshindikana kutengeneza faili kwenye $displayFolder.")
 
                 try {
+                    reportProgress(0L, force = true)
+                    var copiedBytes = 0L
                     resolver.openOutputStream(insertedUri)?.use { outStream ->
-                        val buffer = ByteArray(64 * 1024)
+                        val buffer = ByteArray(128 * 1024)
                         for (seg in orderedSegments) {
                             FileInputStream(seg).use { input ->
                                 while (true) {
                                     val read = input.read(buffer)
                                     if (read <= 0) break
                                     outStream.write(buffer, 0, read)
+                                    copiedBytes += read.toLong()
+                                    reportProgress(copiedBytes)
                                 }
                             }
                         }
@@ -327,6 +350,7 @@ object OfflineDownloadManager {
                         put(MediaStore.Video.Media.IS_PENDING, 0)
                     }
                     resolver.update(insertedUri, finalizeValues, null, null)
+                    reportProgress(totalBytes, force = true)
                     SaveToPhoneResult.Saved(displayFolder, displayName)
                 } catch (writeErr: Throwable) {
                     runCatching { resolver.delete(insertedUri, null, null) }
@@ -342,14 +366,18 @@ object OfflineDownloadManager {
                 if (targetFile.exists() && targetFile.length() > MIN_VALID_VIDEO_BYTES) {
                     return@withContext SaveToPhoneResult.AlreadyExists(displayFolder, displayName)
                 }
+                reportProgress(0L, force = true)
+                var copiedBytes = 0L
                 FileOutputStream(targetFile).use { outStream ->
-                    val buffer = ByteArray(64 * 1024)
+                    val buffer = ByteArray(128 * 1024)
                     for (seg in orderedSegments) {
                         FileInputStream(seg).use { input ->
                             while (true) {
                                 val read = input.read(buffer)
                                 if (read <= 0) break
                                 outStream.write(buffer, 0, read)
+                                copiedBytes += read.toLong()
+                                reportProgress(copiedBytes)
                             }
                         }
                     }
@@ -363,6 +391,7 @@ object OfflineDownloadManager {
                         null
                     )
                 }
+                reportProgress(totalBytes, force = true)
                 SaveToPhoneResult.Saved(displayFolder, displayName)
             }
         } catch (e: Throwable) {

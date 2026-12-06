@@ -2612,6 +2612,9 @@ fun DownloadTabContent(
 
     var selectedOptionsDownloadItem by remember { mutableStateOf<DownloadedItemEntity?>(null) }
     var isSavingToPhone by remember { mutableStateOf(false) }
+    var saveToPhonePercent by remember { mutableStateOf(0) }
+    var saveToPhoneCopiedBytes by remember { mutableStateOf(0L) }
+    var saveToPhoneTotalBytes by remember { mutableStateOf(0L) }
     var openedSeriesFolderKey by rememberSaveable { mutableStateOf<String?>(null) }
 
     val (seriesFolders, standaloneMovies) = remember(downloads) {
@@ -3247,7 +3250,7 @@ fun DownloadTabContent(
                 HorizontalDivider(color = NeliBorder.copy(alpha = 0.45f))
 
                 // Option 1: Save to phone (Movies/NeliTv Movie — single copy, no duplicates, independent of in-app delete)
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
@@ -3255,10 +3258,18 @@ fun DownloadTabContent(
                         .border(1.dp, NeliGenreCyan.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
                         .clickable(enabled = !isSavingToPhone) {
                             isSavingToPhone = true
+                            saveToPhonePercent = 0
+                            saveToPhoneCopiedBytes = 0L
+                            saveToPhoneTotalBytes = 0L
                             coroutineScope.launch {
                                 val result = OfflineDownloadManager.saveDownloadedMovieToPhone(
                                     context = context,
-                                    item = targetItem
+                                    item = targetItem,
+                                    onProgress = { pct, copied, total ->
+                                        saveToPhonePercent = pct
+                                        saveToPhoneCopiedBytes = copied
+                                        saveToPhoneTotalBytes = total
+                                    }
                                 )
                                 isSavingToPhone = false
                                 val toastText = when (result) {
@@ -3275,34 +3286,89 @@ fun DownloadTabContent(
                         }
                         .padding(horizontal = 14.dp, vertical = 14.dp)
                         .testTag("download_option_save_to_phone"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    if (isSavingToPhone) {
-                        CircularProgressIndicator(
-                            color = NeliGenreCyan,
-                            strokeWidth = 2.5.dp,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Default.PhoneAndroid,
-                            contentDescription = "Save to phone",
-                            tint = NeliGenreCyan,
-                            modifier = Modifier.size(22.dp)
-                        )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        if (isSavingToPhone) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    progress = { (saveToPhonePercent / 100f).coerceIn(0f, 1f) },
+                                    color = NeliGenreCyan,
+                                    trackColor = NeliGenreCyan.copy(alpha = 0.2f),
+                                    strokeWidth = 3.dp,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                Text(
+                                    text = "${saveToPhonePercent}%",
+                                    color = NeliGenreCyan,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Black
+                                )
+                            }
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.PhoneAndroid,
+                                contentDescription = "Save to phone",
+                                tint = NeliGenreCyan,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (isSavingToPhone) "Inahifadhi kwenye simu..." else "Save to phone",
+                                    color = NeliTextPrimary,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                if (isSavingToPhone) {
+                                    Text(
+                                        text = "${saveToPhonePercent}%",
+                                        color = NeliGenreCyan,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        modifier = Modifier.testTag("save_to_phone_progress_text")
+                                    )
+                                }
+                            }
+                            val subtitleText = if (isSavingToPhone && saveToPhoneTotalBytes > 0L) {
+                                val copiedMb = saveToPhoneCopiedBytes / (1024.0 * 1024.0)
+                                val totalMb = saveToPhoneTotalBytes / (1024.0 * 1024.0)
+                                String.format(java.util.Locale.US, "%.1f MB / %.1f MB • Movies/%s", copiedMb, totalMb, OfflineDownloadManager.PUBLIC_PHONE_MOVIE_FOLDER)
+                            } else {
+                                "Movies/${OfflineDownloadManager.PUBLIC_PHONE_MOVIE_FOLDER} • No duplicates"
+                            }
+                            Text(
+                                text = subtitleText,
+                                color = NeliTextSecondary,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (isSavingToPhone) "Saving to phone..." else "Save to phone",
-                            color = NeliTextPrimary,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "Movies/${OfflineDownloadManager.PUBLIC_PHONE_MOVIE_FOLDER} • No duplicates",
-                            color = NeliTextSecondary,
-                            fontSize = 11.sp
+
+                    if (isSavingToPhone) {
+                        LinearProgressIndicator(
+                            progress = { (saveToPhonePercent / 100f).coerceIn(0f, 1f) },
+                            color = NeliGenreCyan,
+                            trackColor = NeliBorder.copy(alpha = 0.4f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .testTag("save_to_phone_progress_bar")
                         )
                     }
                 }
