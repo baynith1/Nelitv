@@ -506,7 +506,7 @@ fun NeliTvCinematicSplashScreen(
 
                             Spacer(modifier = Modifier.width(3.dp))
 
-                            // Glowing hollow outlined neon magenta-pink "TV" (matching Image 2)
+                            // Glowing hollow outlined neon magenta-pink "PLAY"
                             val neonGlow = (0.35f + 0.65f * tvNeonIgnition.value).coerceIn(0f, 1f)
                             val outerStrokePx = with(density) { 4.8.dp.toPx() }
                             val midStrokePx = with(density) { 2.8.dp.toPx() }
@@ -515,12 +515,12 @@ fun NeliTvCinematicSplashScreen(
                             Box(contentAlignment = Alignment.Center) {
                                 // Pass 1: Wide outer neon magenta aura
                                 Text(
-                                    text = "TV",
+                                    text = "play",
                                     style = TextStyle(
                                         color = Color(0xFFFF008C).copy(alpha = 0.46f * neonGlow),
                                         fontSize = wordFontSizeSp.sp,
                                         fontWeight = FontWeight.ExtraBold,
-                                        letterSpacing = 1.5.sp,
+                                        letterSpacing = 0.5.sp,
                                         drawStyle = Stroke(
                                             width = outerStrokePx,
                                             join = StrokeJoin.Round,
@@ -535,12 +535,12 @@ fun NeliTvCinematicSplashScreen(
                                 )
                                 // Pass 2: Vivid hot-pink neon outline body
                                 Text(
-                                    text = "TV",
+                                    text = "play",
                                     style = TextStyle(
                                         color = Color(0xFFFF24A4).copy(alpha = 0.95f * neonGlow),
                                         fontSize = wordFontSizeSp.sp,
                                         fontWeight = FontWeight.ExtraBold,
-                                        letterSpacing = 1.5.sp,
+                                        letterSpacing = 0.5.sp,
                                         drawStyle = Stroke(
                                             width = midStrokePx,
                                             join = StrokeJoin.Round,
@@ -555,12 +555,12 @@ fun NeliTvCinematicSplashScreen(
                                 )
                                 // Pass 3: Razor-sharp bright pink-white neon core highlight
                                 Text(
-                                    text = "TV",
+                                    text = "play",
                                     style = TextStyle(
                                         color = Color(0xFFFFA6DF).copy(alpha = 0.92f * neonGlow),
                                         fontSize = wordFontSizeSp.sp,
                                         fontWeight = FontWeight.ExtraBold,
-                                        letterSpacing = 1.5.sp,
+                                        letterSpacing = 0.5.sp,
                                         drawStyle = Stroke(
                                             width = coreStrokePx,
                                             join = StrokeJoin.Round,

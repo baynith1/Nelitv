@@ -1,6 +1,14 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -8,8 +16,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -23,22 +29,25 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
@@ -48,9 +57,11 @@ import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.filled.ThumbUp
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
@@ -68,8 +79,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -82,32 +97,35 @@ import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.ads.AdMobBannerAd
-import com.example.ads.AdMobNativeCardAd
 import com.example.ads.NeliAdManager
 import com.example.data.MediaContentRepository
+import com.example.data.TitleTranslationService
 import com.example.data.TmdbRepository
+import com.example.model.AudioTrackOption
 import com.example.model.CastMember
 import com.example.model.DownloadQualityOption
 import com.example.model.EpisodeItem
 import com.example.model.LiveChannel
 import com.example.model.MediaContent
+import com.example.model.PlaybackSourceOption
+import com.example.model.TmdbMatchStatus
 import com.example.ui.theme.NeliBackground
-import com.example.ui.theme.NeliCardPurple
 import com.example.ui.theme.NeliGenreCyan
+import com.example.ui.theme.NeliGold
+import com.example.ui.theme.NeliLogoButtonBrush
+import com.example.ui.theme.NeliLogoGradientBrush
 import com.example.ui.theme.NeliMagenta
+import com.example.ui.theme.NeliNeonCyan
 import com.example.ui.theme.NeliSurface
 import com.example.ui.theme.NeliSurfaceVariant
 import com.example.ui.theme.NeliTextPrimary
 import com.example.ui.theme.NeliTextSecondary
 import com.example.ui.theme.NeliWarmOrange
 import com.example.ui.theme.rememberNeliScreenProfile
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import com.example.ui.tv.LocalTvConfiguration
 import com.example.ui.tv.NeliTvDetector
 import com.example.ui.tv.tvGeminiFocusable
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MediaDetailScreen(
     media: MediaContent,
@@ -126,6 +144,7 @@ fun MediaDetailScreen(
     onDownloadMediaWithQuality: (MediaContent, DownloadQualityOption) -> Unit = { m, _ -> onDownloadMedia(m) },
     onDownloadEpisodeWithQuality: (EpisodeItem, DownloadQualityOption) -> Unit = { ep, _ -> onDownloadEpisode(ep) },
     onSelectRecommendedMedia: (MediaContent) -> Unit = {},
+    onOpenGenre: (String) -> Unit = {},
     onOpenDownloadsTab: () -> Unit = {},
     onDismissDownloadBanner: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -135,17 +154,48 @@ fun MediaDetailScreen(
     var showQualityDialogForMedia by remember { mutableStateOf(false) }
     var pendingEpisodeForQualityDialog by remember { mutableStateOf<EpisodeItem?>(null) }
     var selectedQualityOption by remember { mutableStateOf(DownloadQualityOption.HIGH_720P) }
+    var showSourceSelectorPanel by remember(media.id) { mutableStateOf(false) }
+    var showAudioSelectorPanel by remember(media.id) { mutableStateOf(false) }
+    var isSynopsisExpanded by remember(media.id) { mutableStateOf(false) }
 
     var tmdbEnrichedMedia by remember(media) { mutableStateOf(media) }
+    var tmdbEnrichedEpisodes by remember(media.id, episodes) { mutableStateOf(episodes) }
+
     LaunchedEffect(media.id) {
-        val enriched = TmdbRepository.enrichMediaContent(media)
-        if (enriched != media) {
+        // 1. Hydrate full provider details (episodes & playback servers)
+        val (hydratedMedia, hydratedEpisodes) = MediaContentRepository.hydrateHongniuDetailIfNeeded(media)
+        if (hydratedMedia != media) {
+            tmdbEnrichedMedia = hydratedMedia
+        }
+        if (hydratedEpisodes.isNotEmpty() && hydratedEpisodes != episodes) {
+            tmdbEnrichedEpisodes = hydratedEpisodes
+        }
+
+        // 2. Auto-match & approve TMDB English metadata + auto-translate any Chinese title/synopsis to English
+        val workingMedia = hydratedMedia
+        val workingEpisodes = hydratedEpisodes.ifEmpty { episodes }
+        val enriched = TmdbRepository.enrichMediaContent(workingMedia, translateSynopsis = true)
+        if (enriched != workingMedia) {
             tmdbEnrichedMedia = enriched
             MediaContentRepository.updateSingleEnrichedMedia(enriched)
         }
+        if (enriched.isSeries && workingEpisodes.isNotEmpty()) {
+            val enrichedEps = TmdbRepository.enrichSeriesEpisodes(enriched, workingEpisodes)
+            if (enrichedEps != workingEpisodes) {
+                tmdbEnrichedEpisodes = enrichedEps
+                MediaContentRepository.updateSeriesEpisodes(enriched.id, enrichedEps)
+            }
+        }
     }
+
     @Suppress("NAME_SHADOWING")
     val media = tmdbEnrichedMedia
+    @Suppress("NAME_SHADOWING")
+    val episodes = tmdbEnrichedEpisodes
+
+    var selectedAudioTrack by remember(media.id, media.audioTracks) {
+        mutableStateOf<AudioTrackOption?>(media.audioTracks.firstOrNull())
+    }
 
     val availableSeasons = remember(media.seasons, episodes) {
         if (media.seasons.isNotEmpty()) {
@@ -156,12 +206,13 @@ fun MediaDetailScreen(
     }
 
     var selectedSeasonNumber by remember(media.id, availableSeasons) {
-        mutableIntStateOf(availableSeasons.lastOrNull() ?: 1)
+        mutableIntStateOf(availableSeasons.firstOrNull() ?: 1)
     }
 
     val filteredEpisodes = remember(episodes, selectedSeasonNumber, availableSeasons) {
         val bySeason = episodes.filter { it.seasonNumber == selectedSeasonNumber }
-        bySeason.ifEmpty { episodes }
+            .sortedBy { it.episodeNumber }
+        bySeason.ifEmpty { episodes.sortedBy { it.episodeNumber } }
     }
 
     var activeEpisodeIndex by remember(media.id, selectedSeasonNumber, filteredEpisodes) {
@@ -171,6 +222,24 @@ fun MediaDetailScreen(
     val currentVodEpisode = filteredEpisodes.getOrNull(
         activeEpisodeIndex.coerceIn(0, (filteredEpisodes.size - 1).coerceAtLeast(0))
     )
+
+    val activePlaybackSources = remember(media.id, media.playbackSources, currentVodEpisode?.id, currentVodEpisode?.playbackSources) {
+        val epSources = if (media.isSeries) currentVodEpisode?.playbackSources.orEmpty() else emptyList()
+        epSources.ifEmpty { media.playbackSources }.filter { it.isAuthorized }
+    }
+    var selectedPlaybackSource by remember(media.id, currentVodEpisode?.id, activePlaybackSources) {
+        mutableStateOf<PlaybackSourceOption?>(
+            activePlaybackSources.firstOrNull { it.isDirectPlayable } ?: activePlaybackSources.firstOrNull()
+        )
+    }
+
+    val hasPlayableStream = remember(media.streamUrl, currentVodEpisode?.streamUrl, activePlaybackSources, selectedAudioTrack) {
+        (selectedAudioTrack?.streamUrl?.isNotBlank() == true) ||
+            activePlaybackSources.any { it.streamUrl.isNotBlank() } ||
+            (media.isSeries && currentVodEpisode?.streamUrl?.isNotBlank() == true) ||
+            media.streamUrl.isNotBlank()
+    }
+    var playbackErrorNotice by remember(media.id) { mutableStateOf<String?>(null) }
 
     val mediaDownloadingPct = if (media.isSeries && currentVodEpisode != null) {
         downloadProgress[currentVodEpisode.id] ?: downloadProgress[media.id]
@@ -183,6 +252,10 @@ fun MediaDetailScreen(
         isDownloaded || downloadedIds.contains(media.id)
     }
 
+    val safeRecommended = remember(recommendedMedia) {
+        recommendedMedia.filter { !it.isSportsCategory }
+    }
+
     val detailContext = LocalContext.current
     val screenProfile = rememberNeliScreenProfile()
     val isNarrow = screenProfile.isSmallPhone || screenProfile.widthDp < 380
@@ -191,13 +264,19 @@ fun MediaDetailScreen(
 
     val cutoutTop = WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val floatingHeaderTopPadding = if (isTvDevice) 14.dp else maxOf(cutoutTop, statusTop, 20.dp) + 8.dp
+    val floatingHeaderTopPadding = if (isTvDevice) 16.dp else maxOf(cutoutTop, statusTop, 16.dp) + 8.dp
+    val sidePadding = if (isNarrow) 16.dp else 20.dp
 
     val triggerPrimaryPlay: () -> Unit = {
-        if (media.isSeries && currentVodEpisode != null) {
-            onPlayChannel(currentVodEpisode.toPlayableChannel(media.title))
+        if (!hasPlayableStream) {
+            playbackErrorNotice = "No playback server is currently available for this title."
         } else {
-            onPlayChannel(media.toPlayableChannel())
+            playbackErrorNotice = null
+            if (media.isSeries && currentVodEpisode != null) {
+                onPlayChannel(currentVodEpisode.toPlayableChannel(media.title, selectedPlaybackSource))
+            } else {
+                onPlayChannel(media.toPlayableChannel(selectedAudioTrack, selectedPlaybackSource))
+            }
         }
     }
 
@@ -208,545 +287,700 @@ fun MediaDetailScreen(
         }
     }
 
+    val backdropImageUrl = remember(media.id, media.backdropUrl, media.posterUrl, media.streamUrl) {
+        MediaContentRepository.resolveGuaranteedMediaImageUrl(
+            media.backdropUrl.ifBlank { media.posterUrl },
+            media.posterUrl,
+            media.streamUrl
+        )
+    }
+    val posterImageUrl = remember(media.id, media.posterUrl, media.backdropUrl, media.streamUrl) {
+        MediaContentRepository.resolveGuaranteedMediaImageUrl(
+            media.posterUrl.ifBlank { media.backdropUrl },
+            media.backdropUrl,
+            media.streamUrl
+        )
+    }
+
+    val clickableGenres = remember(media.primaryGenre, media.subGenres, media.genre) {
+        val list = linkedSetOf<String>()
+        if (media.primaryGenre.isNotBlank() && !media.primaryGenre.equals("Popular", true)) {
+            list.add(media.primaryGenre.trim())
+        }
+        media.subGenres.forEach { g ->
+            val clean = g.trim()
+            if (clean.isNotBlank() &&
+                !clean.equals("Popular", true) &&
+                !clean.equals("Movies", true) &&
+                !clean.equals("Series", true) &&
+                !clean.contains("sport", true) &&
+                list.none { it.equals(clean, true) }
+            ) {
+                list.add(clean)
+            }
+        }
+        if (list.isEmpty() && media.genre.isNotBlank()) {
+            media.genre.split(",", "•", "/").map { it.trim() }.filter { it.isNotBlank() }.forEach { list.add(it) }
+        }
+        list.take(3).toList()
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(NeliBackground)
+            .background(Color.Black)
             .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
             .windowInsetsPadding(WindowInsets.navigationBars)
             .testTag("media_detail_screen")
     ) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 84.dp)
+            contentPadding = PaddingValues(bottom = 64.dp)
         ) {
-            // 1. Full-Bleed Cinema Hero Artwork with Floating Glass Top Controls & Overlapping Circular Play Trigger
+            // 1. Cinematic Widescreen Backdrop + Floating 2:3 Poster & Editorial Header Lockup
             item(key = "detail_cinema_hero") {
                 BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                    val isTablet = maxWidth >= 600.dp
-                    val heroHeight = if (isTablet) 360.dp else (maxWidth * 0.78f).coerceIn(275.dp, 345.dp)
-                    val heroBackdropUrl = remember(media.id, media.backdropUrl, media.posterUrl, media.streamUrl) {
-                        MediaContentRepository.resolveGuaranteedMediaImageUrl(
-                            media.backdropUrl,
-                            media.posterUrl,
-                            media.streamUrl
-                        )
-                    }
-                    val heroRequest = remember(media.id, heroBackdropUrl) {
+                    val isWide = maxWidth >= 600.dp
+                    val backdropHeight = if (isWide) 340.dp else 285.dp
+                    val backdropRequest = remember(media.id, backdropImageUrl) {
                         ImageRequest.Builder(detailContext)
-                            .data(heroBackdropUrl)
+                            .data(backdropImageUrl)
+                            .crossfade(true)
+                            .build()
+                    }
+                    val posterRequest = remember(media.id, posterImageUrl) {
+                        ImageRequest.Builder(detailContext)
+                            .data(posterImageUrl)
                             .crossfade(true)
                             .build()
                     }
 
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(heroHeight + 28.dp)
-                    ) {
-                        // Rounded bottom-edge Cinema Backdrop
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        // Top Cinematic Backdrop Layer
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(heroHeight)
-                                .clip(RoundedCornerShape(bottomStart = 30.dp, bottomEnd = 30.dp))
-                                .background(NeliSurfaceVariant)
+                                .height(backdropHeight)
+                                .background(Color(0xFF0A0A0C))
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Movie,
                                 contentDescription = null,
-                                tint = NeliMagenta.copy(alpha = 0.35f),
+                                tint = Color.White.copy(alpha = 0.08f),
                                 modifier = Modifier
                                     .align(Alignment.Center)
                                     .size(64.dp)
                             )
                             AsyncImage(
-                                model = heroRequest,
+                                model = backdropRequest,
                                 contentDescription = media.title,
                                 contentScale = ContentScale.Crop,
+                                alignment = Alignment.TopCenter,
                                 modifier = Modifier.fillMaxSize()
                             )
-
-                            // Atmospheric top + bottom gradient scrim for effortless readability
+                            // Multi-stop cinema vignette merging seamlessly into OLED black
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .background(
                                         Brush.verticalGradient(
                                             colorStops = arrayOf(
-                                                0.0f to Color(0x88070913),
+                                                0.0f to Color.Black.copy(alpha = 0.58f),
                                                 0.28f to Color.Transparent,
-                                                0.68f to Color(0x55070913),
-                                                1.0f to NeliBackground
+                                                0.55f to Color.Black.copy(alpha = 0.35f),
+                                                0.82f to Color.Black.copy(alpha = 0.88f),
+                                                1.0f to Color.Black
                                             )
                                         )
                                     )
                             )
+                        }
 
-                            // Floating Glass Back & Bookmark Buttons over Full-Bleed Artwork
-                            Row(
+                        // Minimal Frosted Floating Top Bar (Back + Watchlist)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = floatingHeaderTopPadding)
+                                .padding(horizontal = sidePadding),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(
+                                onClick = onBack,
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = floatingHeaderTopPadding)
-                                    .padding(horizontal = 16.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                IconButton(
-                                    onClick = onBack,
-                                    modifier = Modifier
-                                        .testTag("detail_back_button")
-                                        .tvGeminiFocusable(shape = CircleShape, focusScale = 1.12f, onClick = onBack)
-                                        .size(44.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(0x880D1226))
-                                        .border(1.dp, Color(0x44FFFFFF), CircleShape)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                        contentDescription = "Back",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                }
-
-                                IconButton(
-                                    onClick = { onToggleWatchlist(media) },
-                                    modifier = Modifier
-                                        .testTag("detail_watchlist_button")
-                                        .tvGeminiFocusable(
-                                            shape = CircleShape,
-                                            focusScale = 1.12f,
-                                            onClick = { onToggleWatchlist(media) }
-                                        )
-                                        .size(44.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(0x880D1226))
-                                        .border(
-                                            width = 1.dp,
-                                            color = if (isInWatchlist) NeliMagenta else Color(0x44FFFFFF),
-                                            shape = CircleShape
-                                        )
-                                ) {
-                                    Icon(
-                                        imageVector = if (isInWatchlist) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                                        contentDescription = if (isInWatchlist) "Remove from Watchlist" else "Add to Watchlist",
-                                        tint = if (isInWatchlist) NeliMagenta else Color.White,
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                }
-                            }
-                        }
-
-                        // Centered Overlapping Circular Play Button (TV D-pad focusable)
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .tvGeminiFocusable(shape = CircleShape, focusScale = 1.12f, onClick = triggerPrimaryPlay)
-                                .size(66.dp)
-                                .shadow(
-                                    elevation = 16.dp,
-                                    shape = CircleShape,
-                                    ambientColor = NeliMagenta,
-                                    spotColor = NeliMagenta
-                                )
-                                .clip(CircleShape)
-                                .background(
-                                    Brush.linearGradient(
-                                        listOf(NeliMagenta, NeliWarmOrange)
-                                    )
-                                )
-                                .border(3.dp, NeliBackground, CircleShape)
-                                .clickable(onClick = triggerPrimaryPlay),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.PlayArrow,
-                                contentDescription = "Play Now",
-                                tint = Color.White,
-                                modifier = Modifier.size(36.dp)
-                            )
-                        }
-                    }
-                }
-            }
-
-            // 2. Clean Structured Metadata Header: Release Year, Title, Pill Chips, Rating Row & Gradient CTA
-            item(key = "detail_metadata_header") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = if (isNarrow) 16.dp else 20.dp)
-                        .padding(top = 8.dp)
-                ) {
-                    // Eyebrow release date / original title
-                    val eyebrowText = buildString {
-                        if (media.releaseYear.isNotBlank()) append(media.releaseYear)
-                        if (media.originalTitle.isNotBlank() && media.originalTitle != media.title) {
-                            if (isNotEmpty()) append("  •  ")
-                            append(media.originalTitle)
-                        }
-                    }
-                    if (eyebrowText.isNotBlank()) {
-                        Text(
-                            text = eyebrowText,
-                            color = NeliTextSecondary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                    }
-
-                    // Bold Cinema Title
-                    Text(
-                        text = media.title,
-                        color = NeliTextPrimary,
-                        fontSize = if (isNarrow) 23.sp else 27.sp,
-                        lineHeight = if (isNarrow) 28.sp else 33.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    // Sleek Wrapped Metadata Pills (never overflows on Samsung narrow screens!)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        if (media.duration.isNotBlank()) {
-                            DetailMetadataPill(label = media.duration)
-                        }
-                        if (media.primaryGenre.isNotBlank()) {
-                            DetailMetadataPill(label = media.primaryGenre)
-                        }
-                        DetailMetadataPill(label = if (media.isSeries) "Series" else "Movie")
-                        if (media.narrated && media.narrationLanguage.isNotBlank()) {
-                            DetailMetadataPill(
-                                label = media.narrationLanguage,
-                                accentColor = Color(0xFF10B981),
-                                leadingIcon = Icons.Default.GraphicEq
-                            )
-                        } else {
-                            DetailMetadataPill(label = "HD")
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    // Rating & Social Proof Strip (Image 1 & 2 right inspired)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(NeliSurface.copy(alpha = 0.85f))
-                            .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(16.dp))
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Star,
-                                contentDescription = null,
-                                tint = Color(0xFFFFC107),
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Text(
-                                text = "${media.rating}/10",
-                                color = NeliTextPrimary,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                            Text(
-                                text = "IMDb",
-                                color = NeliTextSecondary,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
-
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    .testTag("detail_back_button")
+                                    .tvGeminiFocusable(shape = CircleShape, focusScale = 1.12f, onClick = onBack)
+                                    .size(42.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.48f))
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.ThumbUp,
-                                    contentDescription = null,
-                                    tint = NeliGenreCyan,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Text(
-                                    text = if (media.narrated) "Swahili DJ" else "Top Pick",
-                                    color = NeliTextSecondary,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    // Primary Full-Width Neli Gradient CTA + Sleek Download Pill
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .focusRequester(tvPrimaryPlayFocusRequester)
-                                .tvGeminiFocusable(
-                                    shape = RoundedCornerShape(26.dp),
-                                    focusScale = 1.06f,
-                                    borderWidth = 2.5.dp,
-                                    onClick = triggerPrimaryPlay
-                                )
-                                .heightIn(min = 52.dp)
-                                .clip(RoundedCornerShape(26.dp))
-                                .background(
-                                    Brush.horizontalGradient(
-                                        listOf(NeliMagenta, NeliWarmOrange)
-                                    )
-                                )
-                                .clickable(onClick = triggerPrimaryPlay)
-                                .padding(horizontal = 16.dp, vertical = 12.dp)
-                                .testTag("detail_play_button"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.PlayArrow,
-                                    contentDescription = null,
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Back",
                                     tint = Color.White,
-                                    modifier = Modifier.size(22.dp)
+                                    modifier = Modifier.size(20.dp)
                                 )
-                                Text(
-                                    text = when {
-                                        isMediaAlreadyDownloaded -> "Watch Offline"
-                                        media.isSeries && currentVodEpisode != null -> "Watch S${currentVodEpisode.seasonNumber}E${currentVodEpisode.episodeNumber}"
-                                        media.isSeries -> "Watch Series"
-                                        else -> "Watch Movie"
-                                    },
-                                    color = Color.White,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 14.sp,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
+                            }
+
+                            IconButton(
+                                onClick = { onToggleWatchlist(media) },
+                                modifier = Modifier
+                                    .testTag("detail_watchlist_button")
+                                    .tvGeminiFocusable(
+                                        shape = CircleShape,
+                                        focusScale = 1.12f,
+                                        onClick = { onToggleWatchlist(media) }
+                                    )
+                                    .size(42.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (isInWatchlist) NeliMagenta.copy(alpha = 0.25f)
+                                        else Color.Black.copy(alpha = 0.48f)
+                                    )
+                            ) {
+                                Icon(
+                                    imageVector = if (isInWatchlist) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                                    contentDescription = if (isInWatchlist) "Remove from Watchlist" else "Add to Watchlist",
+                                    tint = if (isInWatchlist) NeliMagenta else Color.White,
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
                         }
 
-                        if (media.isDownloadPermitted && !isTvDevice) {
-                            val isActivelyDownloadingThis = !isMediaAlreadyDownloaded && mediaDownloadingPct != null && mediaDownloadingPct < 100
+                        // Overlapping Floating 2:3 Poster + Editorial Title Lockup
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = backdropHeight - 108.dp)
+                                .padding(horizontal = sidePadding),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            verticalAlignment = Alignment.Bottom
+                        ) {
+                            // 2:3 Cinema Poster Card with Subtle Elevation
                             Box(
                                 modifier = Modifier
-                                    .heightIn(min = 52.dp)
-                                    .clip(RoundedCornerShape(26.dp))
-                                    .background(NeliSurfaceVariant)
-                                    .border(
-                                        width = 1.dp,
-                                        color = if (isMediaAlreadyDownloaded) NeliMagenta else NeliGenreCyan.copy(alpha = 0.55f),
-                                        shape = RoundedCornerShape(26.dp)
+                                    .width(if (isWide) 136.dp else if (isNarrow) 104.dp else 116.dp)
+                                    .aspectRatio(2f / 3f)
+                                    .shadow(
+                                        elevation = 20.dp,
+                                        shape = RoundedCornerShape(14.dp),
+                                        ambientColor = Color.Black,
+                                        spotColor = Color.Black
                                     )
-                                    .clickable(enabled = !isActivelyDownloadingThis) {
-                                        if (isMediaAlreadyDownloaded) {
-                                            triggerPrimaryPlay()
-                                        } else if (!isActivelyDownloadingThis) {
-                                            if (media.isSeries && currentVodEpisode != null) {
-                                                pendingEpisodeForQualityDialog = currentVodEpisode
-                                            } else {
-                                                showQualityDialogForMedia = true
-                                            }
-                                        }
-                                    }
-                                    .padding(horizontal = if (isNarrow) 14.dp else 18.dp, vertical = 12.dp)
-                                    .testTag("detail_download_button"),
-                                contentAlignment = Alignment.Center
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color(0xFF141418))
+                                    .border(0.75.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(14.dp))
                             ) {
+                                AsyncImage(
+                                    model = posterRequest,
+                                    contentDescription = media.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                // Crisp subtle quality corner tag
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(6.dp)
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(Color.Black.copy(alpha = 0.72f))
+                                        .padding(horizontal = 5.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = if (media.contentTypeTag == "mature_romance") "18+" else "HD",
+                                        color = if (media.contentTypeTag == "mature_romance") NeliWarmOrange else NeliGold,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Black
+                                    )
+                                }
+                            }
+
+                            // Right-Hand Editorial Title & Metadata Stack
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(bottom = 4.dp),
+                                verticalArrangement = Arrangement.spacedBy(7.dp)
+                            ) {
+                                // Type + TMDB Verification Eyebrow
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = when {
-                                            isMediaAlreadyDownloaded -> Icons.Default.CheckCircle
-                                            isActivelyDownloadingThis -> Icons.Default.Downloading
-                                            else -> Icons.Default.Download
-                                        },
-                                        contentDescription = null,
-                                        tint = if (isMediaAlreadyDownloaded) Color(0xFFFF4DA6) else NeliGenreCyan,
-                                        modifier = Modifier.size(18.dp)
-                                    )
                                     Text(
                                         text = when {
-                                            isActivelyDownloadingThis -> "$mediaDownloadingPct%"
-                                            isMediaAlreadyDownloaded -> "Offline"
-                                            else -> "Download"
+                                            media.isVerticalShortDrama -> "SHORT DRAMA"
+                                            media.isSeries -> "SERIES"
+                                            else -> "MOVIE"
                                         },
-                                        color = NeliTextPrimary,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis
+                                        color = NeliMagenta,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Black,
+                                        letterSpacing = 1.1.sp
                                     )
+                                    if (media.tmdbMatchStatus == TmdbMatchStatus.MATCHED && media.tmdbId > 0L) {
+                                        Icon(
+                                            imageVector = Icons.Default.Verified,
+                                            contentDescription = "TMDB Verified",
+                                            tint = NeliNeonCyan,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                    }
+                                    if (media.narrated && media.narrationLanguage.isNotBlank()) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .background(Color(0xFF10B981).copy(alpha = 0.2f))
+                                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                                        ) {
+                                            Text(
+                                                text = media.narrationLanguage,
+                                                color = Color(0xFF34D399),
+                                                fontSize = 9.5.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
+
+                                // Crisp English Cinema Display Title
+                                Text(
+                                    text = media.title,
+                                    color = Color.White,
+                                    fontSize = if (isWide) 28.sp else if (isNarrow) 21.sp else 24.sp,
+                                    lineHeight = if (isWide) 33.sp else if (isNarrow) 26.sp else 29.sp,
+                                    fontWeight = FontWeight.Black,
+                                    letterSpacing = (-0.5).sp,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+
+                                // Rating Star + Year + Runtime / Seasons Line
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    if (media.rating.isNotBlank()) {
+                                        Icon(
+                                            imageVector = Icons.Default.Star,
+                                            contentDescription = null,
+                                            tint = NeliGold,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = media.rating,
+                                            color = Color.White,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                        Text(
+                                            text = "•",
+                                            color = Color.White.copy(alpha = 0.35f),
+                                            fontSize = 12.sp
+                                        )
+                                    }
+
+                                    val metaSummary = listOfNotNull(
+                                        media.releaseYear.takeIf { it.isNotBlank() },
+                                        if (media.isSeries) {
+                                            val sCount = media.seasons.size.coerceAtLeast(media.numberOfSeasons).coerceAtLeast(1)
+                                            if (sCount == 1) "${filteredEpisodes.size.coerceAtLeast(1)} Eps" else "$sCount Seasons"
+                                        } else {
+                                            media.duration.takeIf { it.isNotBlank() && !TitleTranslationService.containsCjk(it) }
+                                        }
+                                    ).joinToString("  •  ")
+
+                                    if (metaSummary.isNotBlank()) {
+                                        Text(
+                                            text = metaSummary,
+                                            color = Color.White.copy(alpha = 0.76f),
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+
+                                // Subtle Tappable Genre Breadcrumbs (No Heavy Boxy Borders)
+                                if (clickableGenres.isNotEmpty()) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        clickableGenres.forEachIndexed { idx, genreName ->
+                                            Text(
+                                                text = genreName,
+                                                color = Color.White.copy(alpha = 0.88f),
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(Color.White.copy(alpha = 0.09f))
+                                                    .clickable { onOpenGenre(genreName) }
+                                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. Clean Primary Play CTA + Minimalist Utility Action Row
+            item(key = "detail_action_command_bar") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = sidePadding)
+                        .padding(top = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    if (!playbackErrorNotice.isNullOrBlank()) {
+                        Text(
+                            text = playbackErrorNotice.orEmpty(),
+                            color = Color(0xFFFCA5A5),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(0x28EF4444))
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+
+                    // Signature Full-Width Cinema Play Button (NeliPlay Logo Gradient)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 520.dp)
+                            .focusRequester(tvPrimaryPlayFocusRequester)
+                            .tvGeminiFocusable(
+                                shape = RoundedCornerShape(14.dp),
+                                focusScale = 1.03f,
+                                borderWidth = 2.dp,
+                                onClick = triggerPrimaryPlay
+                            )
+                            .height(52.dp)
+                            .shadow(
+                                elevation = 16.dp,
+                                shape = RoundedCornerShape(14.dp),
+                                ambientColor = NeliMagenta.copy(alpha = 0.55f),
+                                spotColor = NeliMagenta.copy(alpha = 0.55f)
+                            )
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(NeliLogoButtonBrush)
+                            .clickable(onClick = triggerPrimaryPlay)
+                            .testTag("detail_play_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PlayArrow,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(24.dp)
+                            )
+                            Text(
+                                text = when {
+                                    isMediaAlreadyDownloaded -> "Watch Offline"
+                                    media.isSeries && currentVodEpisode != null -> "Play S${currentVodEpisode.seasonNumber} E${currentVodEpisode.episodeNumber}"
+                                    media.isSeries -> "Play Series"
+                                    else -> "Play Now"
+                                },
+                                color = Color.White,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 15.5.sp,
+                                letterSpacing = 0.2.sp,
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    // Minimalist Cinema Utility Strip (My List • Download • Server • Audio — NO Like/Dislike/Share)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CinemaActionTile(
+                            icon = if (isInWatchlist) Icons.Default.Check else Icons.Default.BookmarkBorder,
+                            label = if (isInWatchlist) "Saved" else "Watchlist",
+                            isActive = isInWatchlist,
+                            activeColor = NeliMagenta,
+                            onClick = { onToggleWatchlist(media) },
+                            testTag = "detail_action_watchlist"
+                        )
+
+                        if (media.isDownloadPermitted && !isTvDevice) {
+                            val isActivelyDownloading = !isMediaAlreadyDownloaded && mediaDownloadingPct != null && mediaDownloadingPct < 100
+                            CinemaActionTile(
+                                icon = when {
+                                    isMediaAlreadyDownloaded -> Icons.Default.CheckCircle
+                                    isActivelyDownloading -> Icons.Default.Downloading
+                                    else -> Icons.Default.Download
+                                },
+                                label = when {
+                                    isActivelyDownloading -> "$mediaDownloadingPct%"
+                                    isMediaAlreadyDownloaded -> "Offline"
+                                    else -> "Download"
+                                },
+                                isActive = isMediaAlreadyDownloaded || isActivelyDownloading,
+                                activeColor = if (isMediaAlreadyDownloaded) Color(0xFF10B981) else NeliNeonCyan,
+                                enabled = !isActivelyDownloading,
+                                onClick = {
+                                    if (isMediaAlreadyDownloaded) {
+                                        triggerPrimaryPlay()
+                                    } else if (media.isSeries && currentVodEpisode != null) {
+                                        pendingEpisodeForQualityDialog = currentVodEpisode
+                                    } else {
+                                        showQualityDialogForMedia = true
+                                    }
+                                },
+                                testTag = "detail_download_button"
+                            )
+                        }
+
+                        if (activePlaybackSources.size > 1) {
+                            CinemaActionTile(
+                                icon = Icons.Default.Tune,
+                                label = selectedPlaybackSource?.label?.substringBefore(" (") ?: "Server",
+                                isActive = showSourceSelectorPanel,
+                                activeColor = NeliNeonCyan,
+                                onClick = {
+                                    showSourceSelectorPanel = !showSourceSelectorPanel
+                                    if (showSourceSelectorPanel) showAudioSelectorPanel = false
+                                },
+                                testTag = "detail_toggle_servers"
+                            )
+                        }
+
+                        if (media.audioTracks.size > 1) {
+                            CinemaActionTile(
+                                icon = Icons.Default.GraphicEq,
+                                label = selectedAudioTrack?.label ?: "Audio",
+                                isActive = showAudioSelectorPanel,
+                                activeColor = NeliGold,
+                                onClick = {
+                                    showAudioSelectorPanel = !showAudioSelectorPanel
+                                    if (showAudioSelectorPanel) showSourceSelectorPanel = false
+                                },
+                                testTag = "detail_toggle_audio"
+                            )
+                        }
+                    }
+
+                    // Collapsible Server Picker (clean, only appears when tapped)
+                    AnimatedVisibility(
+                        visible = showSourceSelectorPanel && activePlaybackSources.size > 1,
+                        enter = expandVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeIn(),
+                        exit = shrinkVertically() + fadeOut()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color(0xFF121216))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Select Streaming Server",
+                                color = Color.White.copy(alpha = 0.7f),
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(activePlaybackSources, key = { "${it.sourceName}_${it.streamUrl}" }) { src ->
+                                    val isChosen = selectedPlaybackSource?.streamUrl == src.streamUrl &&
+                                        selectedPlaybackSource?.sourceName == src.sourceName
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(
+                                                if (isChosen) NeliLogoButtonBrush
+                                                else SolidColor(Color.White.copy(alpha = 0.07f))
+                                            )
+                                            .clickable {
+                                                selectedPlaybackSource = src
+                                                showSourceSelectorPanel = false
+                                            }
+                                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                                            .testTag("detail_source_${src.sourceName.lowercase()}")
+                                    ) {
+                                        Text(
+                                            text = src.label,
+                                            color = Color.White,
+                                            fontSize = 12.sp,
+                                            fontWeight = if (isChosen) FontWeight.Bold else FontWeight.Medium
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
 
-                    // Google AdMob Banner Ad in Movie Details page (skipped on Smart TV for silky performance)
-                    if (!isTvDevice) {
-                        AdMobBannerAd(
-                            adTag = "detail_page_banner",
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 10.dp)
-                        )
-                    }
-                }
-            }
-
-            // 3. Cast & Crew Horizontal Rounded Portrait Cards (matching Reference Image 1 right)
-            if (media.cast.isNotEmpty()) {
-                item(key = "detail_cast_section_item") {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 8.dp)
-                            .testTag("detail_cast_section")
+                    // Collapsible Audio Track Picker (clean, only appears when tapped)
+                    AnimatedVisibility(
+                        visible = showAudioSelectorPanel && media.audioTracks.size > 1,
+                        enter = expandVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeIn(),
+                        exit = shrinkVertically() + fadeOut()
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = if (isNarrow) 16.dp else 20.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color(0xFF121216))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                text = "Cast",
-                                color = NeliTextPrimary,
-                                fontSize = 19.sp,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                            Text(
-                                text = "${media.cast.size} Credits",
-                                color = NeliTextSecondary,
-                                fontSize = 12.sp,
+                                text = "Select Audio Track",
+                                color = Color.White.copy(alpha = 0.7f),
+                                fontSize = 11.5.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
-                        }
-
-                        Spacer(modifier = Modifier.height(12.dp))
-
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = if (isNarrow) 16.dp else 20.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            items(media.cast, key = { it.id }) { member ->
-                                CastMemberCard(member = member)
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(media.audioTracks, key = { "${it.lang}_${it.label}" }) { track ->
+                                    val isChosen = selectedAudioTrack?.lang == track.lang &&
+                                        selectedAudioTrack?.label == track.label
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(
+                                                if (isChosen) NeliLogoButtonBrush
+                                                else SolidColor(Color.White.copy(alpha = 0.07f))
+                                            )
+                                            .clickable {
+                                                selectedAudioTrack = track
+                                                showAudioSelectorPanel = false
+                                            }
+                                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                                            .testTag("detail_audio_track_${track.lang.lowercase()}")
+                                    ) {
+                                        Text(
+                                            text = track.label,
+                                            color = Color.White,
+                                            fontSize = 12.sp,
+                                            fontWeight = if (isChosen) FontWeight.Bold else FontWeight.Medium
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
 
-            // 4. Synopsis Section (clean cinema typography like Reference Image 1 & 2 right)
+            // 3. Clean Collapsible Storyline / Overview
             item(key = "detail_synopsis_section") {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = if (isNarrow) 16.dp else 20.dp)
-                        .padding(top = 20.dp)
+                        .padding(horizontal = sidePadding)
+                        .padding(top = 18.dp)
+                        .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))
                 ) {
+                    val cleanSynopsis = remember(media.synopsis, media.title, media.releaseYear, media.primaryGenre) {
+                        val s = media.synopsis.trim()
+                        if (s.isNotBlank()) s
+                        else "Watch ${media.title} (${media.releaseYear.ifBlank { "Latest" }}) in ${media.primaryGenre.ifBlank { "HD" }}."
+                    }
+
                     Text(
-                        text = "Synopsis",
-                        color = NeliTextPrimary,
-                        fontSize = 19.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = media.synopsis,
-                        color = NeliTextSecondary,
-                        fontSize = 14.sp,
-                        lineHeight = 22.sp
+                        text = cleanSynopsis,
+                        color = Color(0xFFD4D4D8),
+                        fontSize = 13.5.sp,
+                        lineHeight = 20.5.sp,
+                        maxLines = if (isSynopsisExpanded) Int.MAX_VALUE else 3,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.clickable { isSynopsisExpanded = !isSynopsisExpanded }
                     )
 
-                    if (media.productionCountries.isNotEmpty()) {
+                    if (cleanSynopsis.length > 130) {
+                        Text(
+                            text = if (isSynopsisExpanded) "Show less" else "Read more",
+                            color = NeliNeonCyan,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .padding(top = 4.dp)
+                                .clickable { isSynopsisExpanded = !isSynopsisExpanded }
+                        )
+                    }
+
+                    val creditsLine = remember(media.director, media.productionCountries, media.production) {
+                        val parts = mutableListOf<String>()
+                        if (media.director.isNotBlank() &&
+                            !media.director.equals("Neli Studios", true) &&
+                            !media.director.equals("International Cinema", true) &&
+                            !TitleTranslationService.containsCjk(media.director)
+                        ) {
+                            parts.add("Director: ${media.director}")
+                        }
+                        val region = media.productionCountries.firstOrNull()
+                            ?: media.production.takeIf { it.isNotBlank() && !it.equals("International", true) }
+                        if (!region.isNullOrBlank() && !TitleTranslationService.containsCjk(region)) {
+                            parts.add(region)
+                        }
+                        parts.joinToString("  •  ")
+                    }
+
+                    if (creditsLine.isNotBlank()) {
                         Spacer(modifier = Modifier.height(10.dp))
                         Text(
-                            text = "Production • ${media.productionCountries.joinToString(", ")}",
-                            color = NeliGenreCyan,
+                            text = creditsLine,
+                            color = Color.White.copy(alpha = 0.52f),
                             fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.Medium
                         )
                     }
                 }
             }
 
-            // 5. Google AdMob Native Advanced Ad Card in Media Details
-            item(key = "detail_native_sponsored_card") {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = if (isNarrow) 16.dp else 20.dp, vertical = 12.dp)
-                ) {
-                    AdMobNativeCardAd(
-                        adTag = "detail_page",
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            }
-
-            // 6. Series Seasons & Episodes Section
-            if (media.isSeries) {
+            // 4. MovieBox-Style Seasons & Episodes Section (for Series, Anime, Dramas)
+            if (media.isSeries && (filteredEpisodes.isNotEmpty() || media.seasons.isNotEmpty())) {
                 item(key = "detail_seasons_header") {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 12.dp)
+                            .padding(top = 24.dp)
                     ) {
+                        HorizontalDivider(
+                            color = Color.White.copy(alpha = 0.08f),
+                            modifier = Modifier.padding(horizontal = sidePadding)
+                        )
+                        Spacer(modifier = Modifier.height(18.dp))
+
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = if (isNarrow) 16.dp else 20.dp),
+                                .padding(horizontal = sidePadding),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
                                 text = "Episodes",
-                                color = NeliTextPrimary,
-                                fontSize = 19.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                modifier = Modifier.weight(1f)
+                                color = Color.White,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.ExtraBold
                             )
 
                             val downloadableEpisodes = filteredEpisodes.filter { it.isDownloadPermitted }
-                            if (downloadableEpisodes.size > 1) {
+                            if (downloadableEpisodes.size > 1 && !isTvDevice) {
                                 Row(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(NeliCardPurple)
-                                        .border(1.dp, NeliGenreCyan.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(Color.White.copy(alpha = 0.08f))
                                         .clickable {
                                             val act = detailContext as? android.app.Activity
                                             val batchAction = {
@@ -770,116 +1004,158 @@ fun MediaDetailScreen(
                                     Icon(
                                         imageVector = Icons.Default.Download,
                                         contentDescription = "Download All Season Episodes",
-                                        tint = NeliGenreCyan,
-                                        modifier = Modifier.size(15.dp)
+                                        tint = NeliNeonCyan,
+                                        modifier = Modifier.size(14.dp)
                                     )
                                     Text(
-                                        text = "Download All (${filteredEpisodes.size})",
-                                        color = NeliGenreCyan,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        maxLines = 1,
-                                        softWrap = false
+                                        text = "Download Season (${filteredEpisodes.size})",
+                                        color = NeliNeonCyan,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
                                     )
                                 }
                             }
                         }
 
-                        if (media.seasons.isNotEmpty()) {
-                            Spacer(modifier = Modifier.height(10.dp))
+                        // Season Selector Tabs
+                        if (media.seasons.size > 1 || availableSeasons.size > 1) {
+                            Spacer(modifier = Modifier.height(12.dp))
                             LazyRow(
-                                contentPadding = PaddingValues(horizontal = if (isNarrow) 16.dp else 20.dp),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                contentPadding = PaddingValues(horizontal = sidePadding),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                items(media.seasons, key = { it.seasonNumber }) { season ->
-                                    val isSelected = season.seasonNumber == selectedSeasonNumber
+                                items(availableSeasons, key = { "season_tab_$it" }) { sNum ->
+                                    val isSelected = sNum == selectedSeasonNumber
+                                    val seasonLabel = media.seasons.firstOrNull { it.seasonNumber == sNum }?.name
+                                        ?.takeIf { it.isNotBlank() && !TitleTranslationService.containsCjk(it) }
+                                        ?: "Season $sNum"
                                     Box(
                                         modifier = Modifier
                                             .tvGeminiFocusable(
-                                                shape = RoundedCornerShape(20.dp),
-                                                focusScale = 1.08f,
-                                                onClick = { selectedSeasonNumber = season.seasonNumber }
+                                                shape = RoundedCornerShape(10.dp),
+                                                focusScale = 1.06f,
+                                                onClick = { selectedSeasonNumber = sNum }
                                             )
-                                            .clip(RoundedCornerShape(20.dp))
+                                            .clip(RoundedCornerShape(10.dp))
                                             .background(
-                                                if (isSelected) {
-                                                    Brush.horizontalGradient(listOf(NeliMagenta, NeliWarmOrange))
-                                                } else {
-                                                    androidx.compose.ui.graphics.SolidColor(NeliSurfaceVariant)
-                                                }
+                                                if (isSelected) NeliLogoButtonBrush
+                                                else SolidColor(Color(0xFF141418))
                                             )
-                                            .border(
-                                                width = 1.dp,
-                                                color = if (isSelected) Color.Transparent else Color(0x33FFFFFF),
-                                                shape = RoundedCornerShape(20.dp)
-                                            )
-                                            .clickable { selectedSeasonNumber = season.seasonNumber }
+                                            .clickable { selectedSeasonNumber = sNum }
                                             .padding(horizontal = 16.dp, vertical = 8.dp)
                                     ) {
                                         Text(
-                                            text = "${season.name} (${season.episodeCount})",
-                                            color = if (isSelected) Color.White else NeliTextPrimary,
-                                            fontSize = 12.sp,
-                                            fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium,
-                                            maxLines = 1,
-                                            softWrap = false
+                                            text = seasonLabel,
+                                            color = if (isSelected) Color.White else Color.White.copy(alpha = 0.72f),
+                                            fontSize = 12.5.sp,
+                                            fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                            maxLines = 1
                                         )
                                     }
                                 }
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(10.dp))
+                        // Quick Episode Number Selector Pills (MovieBox-style fast jump)
+                        if (filteredEpisodes.size > 3) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = sidePadding),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                itemsIndexed(filteredEpisodes, key = { _, ep -> "ep_num_${ep.id}" }) { idx, ep ->
+                                    val isSelectedEp = idx == activeEpisodeIndex
+                                    Box(
+                                        modifier = Modifier
+                                            .size(width = 44.dp, height = 38.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(
+                                                if (isSelectedEp) NeliMagenta.copy(alpha = 0.22f)
+                                                else Color(0xFF141418)
+                                            )
+                                            .border(
+                                                width = if (isSelectedEp) 1.2.dp else 0.dp,
+                                                color = if (isSelectedEp) NeliMagenta else Color.Transparent,
+                                                shape = RoundedCornerShape(10.dp)
+                                            )
+                                            .clickable {
+                                                activeEpisodeIndex = idx
+                                                val preferredSource = selectedPlaybackSource?.let { sel ->
+                                                    ep.playbackSources.firstOrNull {
+                                                        it.sourceName.equals(sel.sourceName, ignoreCase = true) && it.isAuthorized
+                                                    }
+                                                }
+                                                onPlayChannel(ep.toPlayableChannel(media.title, preferredSource))
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = ep.episodeNumber.toString().padStart(2, '0'),
+                                            color = if (isSelectedEp) Color.White else Color.White.copy(alpha = 0.78f),
+                                            fontSize = 12.5.sp,
+                                            fontWeight = if (isSelectedEp) FontWeight.Black else FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
                     }
                 }
 
-                items(filteredEpisodes, key = { it.id }) { ep ->
+                // Clean Borderless Episode Rows
+                itemsIndexed(filteredEpisodes, key = { _, ep -> ep.id }) { idx, ep ->
                     val isEpDownloaded = downloadedIds.contains(ep.id)
                     val epProgress = downloadProgress[ep.id]
+                    val isSelectedEp = idx == activeEpisodeIndex
                     val playEpisodeAction = {
-                        val idx = filteredEpisodes.indexOfFirst { it.id == ep.id }
-                        if (idx >= 0) activeEpisodeIndex = idx
-                        onPlayChannel(ep.toPlayableChannel(media.title))
+                        activeEpisodeIndex = idx
+                        val preferredSource = selectedPlaybackSource?.let { sel ->
+                            ep.playbackSources.firstOrNull { it.sourceName.equals(sel.sourceName, ignoreCase = true) && it.isAuthorized }
+                        }
+                        onPlayChannel(ep.toPlayableChannel(media.title, preferredSource))
+                    }
+
+                    val epThumbUrl = remember(ep.id, ep.stillPath, media.backdropUrl, ep.streamUrl) {
+                        MediaContentRepository.resolveGuaranteedMediaImageUrl(
+                            ep.stillPath,
+                            media.backdropUrl,
+                            ep.streamUrl
+                        )
+                    }
+                    val epThumbRequest = remember(ep.id, epThumbUrl) {
+                        ImageRequest.Builder(detailContext)
+                            .data(epThumbUrl)
+                            .size(320, 180)
+                            .crossfade(false)
+                            .build()
                     }
 
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = if (isNarrow) 16.dp else 20.dp, vertical = 6.dp)
+                            .padding(horizontal = sidePadding, vertical = 5.dp)
                             .tvGeminiFocusable(
-                                shape = RoundedCornerShape(18.dp),
-                                focusScale = 1.03f,
+                                shape = RoundedCornerShape(14.dp),
+                                focusScale = 1.02f,
                                 borderWidth = 2.dp,
                                 onClick = playEpisodeAction
                             )
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(NeliSurface)
-                            .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(18.dp))
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (isSelectedEp) Color(0xFF17131D) else Color(0xFF0E0E12))
                             .clickable(onClick = playEpisodeAction)
                             .padding(10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        val epThumbUrl = remember(ep.id, ep.stillPath, media.backdropUrl, ep.streamUrl) {
-                            MediaContentRepository.resolveGuaranteedMediaImageUrl(
-                                ep.stillPath,
-                                media.backdropUrl,
-                                ep.streamUrl
-                            )
-                        }
-                        val epThumbRequest = remember(ep.id, epThumbUrl) {
-                            ImageRequest.Builder(detailContext)
-                                .data(epThumbUrl)
-                                .size(320, 180)
-                                .crossfade(false)
-                                .build()
-                        }
                         Box(
                             modifier = Modifier
-                                .width(if (isNarrow) 104.dp else 120.dp)
+                                .width(if (isNarrow) 108.dp else 124.dp)
                                 .aspectRatio(16f / 9f)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(NeliSurfaceVariant),
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(0xFF1C1C22)),
                             contentAlignment = Alignment.Center
                         ) {
                             AsyncImage(
@@ -890,69 +1166,86 @@ fun MediaDetailScreen(
                             )
                             Box(
                                 modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(Color.Black.copy(alpha = 0.25f))
+                            )
+                            Box(
+                                modifier = Modifier
                                     .size(32.dp)
                                     .clip(CircleShape)
-                                    .background(NeliMagenta.copy(alpha = 0.92f)),
+                                    .background(Color.Black.copy(alpha = 0.62f))
+                                    .border(1.dp, Color.White.copy(alpha = 0.7f), CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.PlayArrow,
                                     contentDescription = "Play Episode",
                                     tint = Color.White,
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
+                            }
+                            if (ep.durationLabel.isNotBlank()) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(5.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(Color.Black.copy(alpha = 0.74f))
+                                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                                ) {
+                                    Text(
+                                        text = ep.durationLabel,
+                                        color = Color.White,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
                             }
                         }
 
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = "S${ep.seasonNumber} • E${ep.episodeNumber}",
-                                    color = NeliGenreCyan,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                                Text(
-                                    text = "• ${ep.durationLabel}",
-                                    color = NeliTextSecondary,
-                                    fontSize = 11.sp,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            val cleanEpTitle = if (TitleTranslationService.containsCjk(ep.name)) {
+                                "Episode ${ep.episodeNumber}"
+                            } else {
+                                ep.name.ifBlank { "Episode ${ep.episodeNumber}" }
                             }
-
                             Text(
-                                text = ep.name,
-                                color = NeliTextPrimary,
-                                fontSize = 14.sp,
+                                text = "${ep.episodeNumber}. $cleanEpTitle",
+                                color = if (isSelectedEp) NeliGold else Color.White,
+                                fontSize = 13.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
 
-                            if (ep.overview.isNotBlank()) {
+                            val cleanEpOverview = ep.overview.takeIf { it.isNotBlank() && !TitleTranslationService.containsCjk(it) }
+                            if (!cleanEpOverview.isNullOrBlank()) {
                                 Text(
-                                    text = ep.overview,
-                                    color = NeliTextSecondary,
-                                    fontSize = 11.sp,
+                                    text = cleanEpOverview,
+                                    color = Color.White.copy(alpha = 0.56f),
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 16.sp,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
+                                )
+                            } else {
+                                Text(
+                                    text = "Season ${ep.seasonNumber} • Episode ${ep.episodeNumber}",
+                                    color = Color.White.copy(alpha = 0.50f),
+                                    fontSize = 11.5.sp
                                 )
                             }
                         }
 
-                        if (ep.isDownloadPermitted) {
+                        if (ep.isDownloadPermitted && !isTvDevice) {
                             val isEpActivelyDownloading = !isEpDownloaded && epProgress != null && epProgress < 100
                             IconButton(
                                 onClick = {
                                     if (isEpDownloaded) {
-                                        val idx = filteredEpisodes.indexOfFirst { it.id == ep.id }
-                                        if (idx >= 0) activeEpisodeIndex = idx
+                                        activeEpisodeIndex = idx
                                         onPlayChannel(ep.toPlayableChannel(media.title))
                                     } else if (!isEpActivelyDownloading) {
                                         pendingEpisodeForQualityDialog = ep
@@ -969,8 +1262,13 @@ fun MediaDetailScreen(
                                         isEpActivelyDownloading -> Icons.Default.Downloading
                                         else -> Icons.Default.Download
                                     },
-                                    contentDescription = if (isEpDownloaded) "Play Downloaded Episode Offline" else "Download Episode",
-                                    tint = if (isEpDownloaded) Color(0xFF10B981) else NeliGenreCyan
+                                    contentDescription = if (isEpDownloaded) "Play Downloaded Episode" else "Download Episode",
+                                    tint = when {
+                                        isEpDownloaded -> Color(0xFF10B981)
+                                        isEpActivelyDownloading -> NeliNeonCyan
+                                        else -> Color.White.copy(alpha = 0.7f)
+                                    },
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
                         }
@@ -978,43 +1276,111 @@ fun MediaDetailScreen(
                 }
             }
 
-            // 7. Recommended Movies & Series ("For You")
-            if (recommendedMedia.isNotEmpty()) {
-                item(key = "detail_recommended_section_item") {
+            // 5. Sleek Circular Cast & Crew Strip (prioritizes real TMDB cast with real actor photos)
+            val realTmdbCast = media.cast.filter {
+                it.name.isNotBlank() && (it.avatarUrl.isNotBlank() || it.id.startsWith("tmdb_cast_"))
+            }
+            val cleanNamedCast = media.cast.filter { it.name.isNotBlank() && !TitleTranslationService.containsCjk(it.name) }
+            val displayableCast = (realTmdbCast + cleanNamedCast)
+                .distinctBy { it.name.lowercase() }
+                .ifEmpty { media.cast.take(10) }
+                .take(16)
+            if (displayableCast.isNotEmpty()) {
+                item(key = "detail_cast_section_item") {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = 24.dp)
+                            .testTag("detail_cast_section")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = sidePadding),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Top Cast",
+                                color = Color.White,
+                                fontSize = 17.5.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            if (media.director.isNotBlank() && !TitleTranslationService.containsCjk(media.director)) {
+                                Text(
+                                    text = "Dir. ${media.director}",
+                                    color = Color.White.copy(alpha = 0.56f),
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(12.dp))
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = sidePadding),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            items(displayableCast, key = { it.id }) { member ->
+                                CinemaCastAvatarItem(member = member)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 6. Curated "More Like This" Poster Rail
+            if (safeRecommended.isNotEmpty()) {
+                item(key = "detail_recommended_section_item") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 26.dp)
                             .testTag("detail_recommended_section")
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = if (isNarrow) 16.dp else 20.dp),
+                                .padding(horizontal = sidePadding),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "For You",
-                                color = NeliTextPrimary,
-                                fontSize = 19.sp,
+                                text = "More Like This",
+                                color = Color.White,
+                                fontSize = 17.5.sp,
                                 fontWeight = FontWeight.ExtraBold
                             )
-                            Text(
-                                text = "More Like This",
-                                color = NeliGenreCyan,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { onOpenGenre(media.primaryGenre.ifBlank { "Movies" }) }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = "See all",
+                                    color = Color.White.copy(alpha = 0.68f),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                    contentDescription = null,
+                                    tint = Color.White.copy(alpha = 0.68f),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
                         }
 
                         Spacer(modifier = Modifier.height(12.dp))
 
                         LazyRow(
-                            contentPadding = PaddingValues(horizontal = if (isNarrow) 16.dp else 20.dp),
+                            contentPadding = PaddingValues(horizontal = sidePadding),
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            items(recommendedMedia, key = { "rec_${it.id}" }) { recItem ->
+                            items(safeRecommended, key = { "rec_${it.id}" }) { recItem ->
                                 MediaPosterCard(
                                     media = recItem,
                                     onClick = { onSelectRecommendedMedia(recItem) }
@@ -1022,6 +1388,18 @@ fun MediaDetailScreen(
                             }
                         }
                     }
+                }
+            }
+
+            // 7. Unobtrusive Bottom Ad Banner (mobile only, below content so hero stays pure cinema)
+            if (!isTvDevice) {
+                item(key = "detail_bottom_ad") {
+                    AdMobBannerAd(
+                        adTag = "detail_page_banner",
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 22.dp)
+                    )
                 }
             }
         }
@@ -1078,38 +1456,35 @@ fun MediaDetailScreen(
 }
 
 @Composable
-private fun DetailMetadataPill(
+private fun CinemaActionTile(
+    icon: ImageVector,
     label: String,
-    accentColor: Color? = null,
-    leadingIcon: androidx.compose.ui.graphics.vector.ImageVector? = null
+    isActive: Boolean,
+    activeColor: Color,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+    testTag: String
 ) {
-    Row(
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(5.dp),
         modifier = Modifier
-            .clip(RoundedCornerShape(20.dp))
-            .background(
-                accentColor?.copy(alpha = 0.22f) ?: NeliSurfaceVariant
-            )
-            .border(
-                width = 1.dp,
-                color = accentColor?.copy(alpha = 0.55f) ?: Color(0x33FFFFFF),
-                shape = RoundedCornerShape(20.dp)
-            )
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .tvGeminiFocusable(shape = RoundedCornerShape(12.dp), focusScale = 1.08f, onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 8.dp)
+            .testTag(testTag)
     ) {
-        if (leadingIcon != null) {
-            Icon(
-                imageVector = leadingIcon,
-                contentDescription = null,
-                tint = accentColor ?: NeliTextPrimary,
-                modifier = Modifier.size(13.dp)
-            )
-        }
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = if (isActive) activeColor else Color.White.copy(alpha = 0.88f),
+            modifier = Modifier.size(22.dp)
+        )
         Text(
             text = label,
-            color = accentColor ?: NeliTextPrimary,
-            fontSize = 12.sp,
+            color = if (isActive) activeColor else Color.White.copy(alpha = 0.72f),
+            fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             softWrap = false,
@@ -1119,32 +1494,32 @@ private fun DetailMetadataPill(
 }
 
 @Composable
-private fun CastMemberCard(member: CastMember) {
+private fun CinemaCastAvatarItem(member: CastMember) {
     Column(
-        modifier = Modifier.width(102.dp),
+        modifier = Modifier.width(74.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+        verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         Box(
             modifier = Modifier
-                .size(96.dp)
-                .clip(RoundedCornerShape(22.dp))
-                .background(NeliCardPurple)
-                .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(22.dp)),
+                .size(66.dp)
+                .clip(CircleShape)
+                .background(Color(0xFF18181E))
+                .border(0.75.dp, Color.White.copy(alpha = 0.14f), CircleShape),
             contentAlignment = Alignment.Center
         ) {
             Text(
                 text = member.name.take(1).uppercase(),
-                color = Color.White,
-                fontSize = 24.sp,
-                fontWeight = FontWeight.ExtraBold
+                color = Color.White.copy(alpha = 0.7f),
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold
             )
             if (member.avatarUrl.isNotBlank()) {
                 val castContext = LocalContext.current
                 val avatarReq = remember(member.id, member.avatarUrl) {
                     ImageRequest.Builder(castContext)
                         .data(member.avatarUrl)
-                        .size(220, 220)
+                        .size(180, 180)
                         .crossfade(false)
                         .build()
                 }
@@ -1159,20 +1534,19 @@ private fun CastMemberCard(member: CastMember) {
 
         Text(
             text = member.name,
-            color = NeliTextPrimary,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Bold,
+            color = Color.White.copy(alpha = 0.92f),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center
         )
 
-        if (member.role.isNotBlank()) {
+        if (member.role.isNotBlank() && !member.role.equals("Cast", true)) {
             Text(
                 text = member.role,
-                color = NeliTextSecondary,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Medium,
+                color = Color.White.copy(alpha = 0.50f),
+                fontSize = 9.5.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center
@@ -1194,9 +1568,9 @@ fun DownloadQualityDialog(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(22.dp))
-                .background(NeliSurface)
-                .border(1.5.dp, NeliMagenta.copy(alpha = 0.7f), RoundedCornerShape(22.dp))
+                .clip(RoundedCornerShape(20.dp))
+                .background(Color(0xFF101014))
+                .border(1.dp, NeliLogoGradientBrush, RoundedCornerShape(20.dp))
                 .padding(20.dp)
                 .testTag("download_quality_dialog"),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -1214,21 +1588,20 @@ fun DownloadQualityDialog(
                     Icon(
                         imageVector = Icons.Default.HighQuality,
                         contentDescription = null,
-                        tint = NeliGenreCyan,
-                        modifier = Modifier.size(24.dp)
+                        tint = NeliNeonCyan,
+                        modifier = Modifier.size(22.dp)
                     )
                     Column {
                         Text(
-                            text = "Select Download Quality",
+                            text = "Download Quality",
                             color = NeliTextPrimary,
                             fontSize = 17.sp,
                             fontWeight = FontWeight.ExtraBold
                         )
                         Text(
                             text = title,
-                            color = NeliGenreCyan,
+                            color = Color.White.copy(alpha = 0.65f),
                             fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -1247,12 +1620,6 @@ fun DownloadQualityDialog(
                 }
             }
 
-            Text(
-                text = "Choose video quality to save directly to your phone's internal storage for offline viewing without internet:",
-                color = NeliTextSecondary,
-                fontSize = 12.sp
-            )
-
             DownloadQualityOption.entries.forEach { option ->
                 val isSelected = option == selectedQuality
                 val sizeEstimate = if (isEpisode) option.estimatedEpisodeSize else option.estimatedMovieSize
@@ -1260,16 +1627,14 @@ fun DownloadQualityDialog(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(if (isSelected) NeliCardPurple else NeliSurfaceVariant)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (isSelected) Color(0xFF1B1522) else Color(0xFF17171D))
                         .border(
                             width = 1.dp,
-                            color = if (isSelected) NeliMagenta else Color(0x33A855F7),
-                            shape = RoundedCornerShape(14.dp)
+                            color = if (isSelected) NeliMagenta else Color.White.copy(alpha = 0.08f),
+                            shape = RoundedCornerShape(12.dp)
                         )
-                        .clickable {
-                            onSelectQuality(option)
-                        }
+                        .clickable { onSelectQuality(option) }
                         .padding(horizontal = 12.dp, vertical = 10.dp)
                         .testTag("quality_option_${option.qualityKey}"),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1298,22 +1663,22 @@ fun DownloadQualityDialog(
                             Text(
                                 text = option.description,
                                 color = NeliTextSecondary,
-                                fontSize = 10.sp
+                                fontSize = 10.5.sp
                             )
                         }
                     }
 
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (isSelected) NeliMagenta else Color(0x552B1055))
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (isSelected) NeliMagenta.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.07f))
                             .padding(horizontal = 8.dp, vertical = 4.dp)
                     ) {
                         Text(
                             text = sizeEstimate,
-                            color = Color.White,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.ExtraBold,
+                            color = if (isSelected) Color.White else Color.White.copy(alpha = 0.78f),
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             softWrap = false
                         )

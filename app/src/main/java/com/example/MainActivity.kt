@@ -94,6 +94,11 @@ class MainActivity : ComponentActivity() {
                 if (forceShowSystemBars) {
                     systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
                     show(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars())
+                } else {
+                    // Full-experience sticky immersive mode: hide status bar & phone navigation bar cleanly;
+                    // swipe from edge reveals transient bars that auto-hide again.
+                    systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    hide(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars())
                 }
                 val isLight = NeliThemeManager.isLightMode
                 if (isAppearanceLightStatusBars != isLight) {
@@ -109,11 +114,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus && !isFullScreenPlayerActive && systemBarsHiddenForPlayer) {
-            systemBarsHiddenForPlayer = false
+        if (hasFocus) {
             window.decorView.post {
-                if (!isFinishing && !isDestroyed && !isFullScreenPlayerActive) {
-                    configureBrowseWindowSystemBars(forceShowSystemBars = true)
+                if (!isFinishing && !isDestroyed) {
+                    configureBrowseWindowSystemBars(forceShowSystemBars = false)
                 }
             }
         }
@@ -129,12 +133,9 @@ class MainActivity : ComponentActivity() {
         com.example.data.NeliAppUpdateManager.resumeInstallAfterPermissionGranted(this)
         // Expanding PiP back to full screen reaches onResume(); clear any pending PiP-exit timestamp
         lastExitedPipAtRealtimeMs = 0L
-        if (!isFullScreenPlayerActive && systemBarsHiddenForPlayer) {
-            systemBarsHiddenForPlayer = false
-            window.decorView.post {
-                if (!isFinishing && !isDestroyed && !isFullScreenPlayerActive) {
-                    configureBrowseWindowSystemBars(forceShowSystemBars = true)
-                }
+        window.decorView.post {
+            if (!isFinishing && !isDestroyed) {
+                configureBrowseWindowSystemBars(forceShowSystemBars = false)
             }
         }
     }
@@ -175,7 +176,7 @@ class MainActivity : ComponentActivity() {
             pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||
             pm.hasSystemFeature("android.software.leanback") ||
             (getSystemService(android.content.Context.UI_MODE_SERVICE) as? android.app.UiModeManager)?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
-        isTvEnvironment = isHardwareTv || NeliThemeManager.forceTvMode == true
+        isTvEnvironment = isHardwareTv
         isTabletDevice = resources.configuration.smallestScreenWidthDp >= 600
 
         if (isTvEnvironment) {
@@ -230,6 +231,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch(Dispatchers.IO) {
             kotlinx.coroutines.delay(450L)
             com.example.data.NeliWatchProgressManager.initialize(this@MainActivity)
+            com.example.data.UserLocationManager.initialize(this@MainActivity)
         }
         if (!isTvEnvironment) {
             lifecycleScope.launch(Dispatchers.IO) {
@@ -239,16 +241,25 @@ class MainActivity : ComponentActivity() {
         }
         lifecycleScope.launch(Dispatchers.IO) {
             kotlinx.coroutines.delay(1_800L)
+            com.example.data.NeliWebBackendClient.initializeAndSync(this@MainActivity)
             com.example.data.NeliFirebaseSyncManager.initialize(this@MainActivity)
             NeliNotificationScheduler.scheduleAllDailyNotifications(this@MainActivity)
             NeliHomeWidgetProvider.ensureWidgetAutomaticallyPinnedAndUpdated(this@MainActivity)
             com.example.data.NeliAppUpdateManager.checkForUpdates(this@MainActivity)
+            kotlinx.coroutines.delay(4_500L)
+            com.example.data.MediaContentRepository.syncDailyFreshCatalog(
+                context = this@MainActivity,
+                force = false
+            )
+            NeliNotificationScheduler.notifyNewCatalogReleases(
+                context = this@MainActivity,
+                freshItems = com.example.data.MediaContentRepository.mediaCatalog.value
+            )
         }
 
         setContent {
             val isLightMode = NeliThemeManager.isLightMode
-            val forceTv = NeliThemeManager.forceTvMode
-            val tvConfig = remember(isHardwareTv, forceTv) {
+            val tvConfig = remember(isHardwareTv) {
                 com.example.ui.tv.NeliTvDetector.resolveConfiguration(this@MainActivity)
             }
 
@@ -309,7 +320,7 @@ class MainActivity : ComponentActivity() {
                                     systemBarsHiddenForPlayer = false
                                     window.decorView.post {
                                         if (!isFullScreenPlayerActive) {
-                                            configureBrowseWindowSystemBars(forceShowSystemBars = true)
+                                            configureBrowseWindowSystemBars(forceShowSystemBars = false)
                                         }
                                     }
                                 }
@@ -585,6 +596,47 @@ fun NeliApp(
 ) {
     val context = LocalContext.current
 
+    // Request least-privilege coarse location (for country-based slider & TZ/KE Swahili personalization)
+    // and Android 13+ notification permission cleanly via Compose runtime launcher.
+    val runtimePermissionsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        if (grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true) {
+            com.example.data.UserLocationManager.refreshLocation(context)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            grants[Manifest.permission.POST_NOTIFICATIONS] == true
+        ) {
+            NeliNotificationScheduler.scheduleAllDailyNotifications(context)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        com.example.data.UserLocationManager.initialize(context)
+        val isTv = com.example.ui.tv.NeliTvDetector.isTelevision(context)
+        val permissionsToAsk = buildList {
+            if (!isTv && ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+                ) != PackageManager.PERMISSION_GRANTED
+            ) {
+                add(Manifest.permission.ACCESS_COARSE_LOCATION)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) != PackageManager.PERMISSION_GRANTED
+            ) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+        if (permissionsToAsk.isNotEmpty()) {
+            kotlinx.coroutines.delay(1_200L)
+            runCatching { runtimePermissionsLauncher.launch(permissionsToAsk.toTypedArray()) }
+        }
+    }
+
     // Active channel currently playing in full-screen PlayerScreen or outside-app OS PiP
     var activeChannel by remember { mutableStateOf<LiveChannel?>(null) }
 
@@ -757,8 +809,8 @@ fun NeliApp(
                             decor.scrollTo(0, 0)
                             decor.translationY = 0f
                             WindowCompat.getInsetsController(act.window, decor).apply {
-                                systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
-                                show(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars())
+                                systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                                hide(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars())
                                 val isLight = NeliThemeManager.isLightMode
                                 isAppearanceLightStatusBars = isLight
                                 isAppearanceLightNavigationBars = isLight
@@ -774,7 +826,18 @@ fun NeliApp(
         var isNeliAiOpen by remember { mutableStateOf(false) }
         var isNeliAiActiveInPlayer by remember { mutableStateOf(false) }
 
+        val watchlistIds by neliViewModel.watchlistIds.collectAsState()
+        val downloadedIds by neliViewModel.downloadedIds.collectAsState()
         if (currentChan != null && currentCtrl != null) {
+            val activePlayerChan by currentCtrl.currentChannel.collectAsState()
+            val activeLookupId = remember(activePlayerChan.seriesId, activePlayerChan.id) {
+                activePlayerChan.seriesId.ifBlank {
+                    activePlayerChan.id.removePrefix("ep_").removePrefix("dl_")
+                }
+            }
+            val isSavedInWatchlist = remember(watchlistIds, activeLookupId) {
+                activeLookupId.isNotBlank() && activeLookupId in watchlistIds
+            }
             val playerGrowScale by androidx.compose.animation.core.animateFloatAsState(
                 targetValue = if (isNeliAiActiveInPlayer) 1.035f else 1.0f,
                 animationSpec = androidx.compose.animation.core.tween(durationMillis = 320),
@@ -804,6 +867,63 @@ fun NeliApp(
                     },
                     onOpenPremium = {
                         openPremiumAfterPlayerExit = true
+                    },
+                    isSavedToWatchLater = isSavedInWatchlist,
+                    downloadedIds = downloadedIds,
+                    onToggleWatchLater = { resolvedMedia ->
+                        val fallbackMedia = resolvedMedia ?: com.example.model.MediaContent(
+                            id = activeLookupId.ifBlank { activePlayerChan.id },
+                            title = activePlayerChan.name.substringBefore(" •").trim(),
+                            type = if (activePlayerChan.seriesId.isNotBlank()) "series" else "movie",
+                            posterUrl = activePlayerChan.thumbnailUrl,
+                            backdropUrl = activePlayerChan.thumbnailUrl,
+                            streamUrl = activePlayerChan.streamUrl,
+                            genre = activePlayerChan.categories.firstOrNull().orEmpty().ifBlank { "Drama" },
+                            duration = "HD",
+                            rating = "8.0",
+                            synopsis = activePlayerChan.description
+                        )
+                        neliViewModel.toggleWatchlist(fallbackMedia)
+                    },
+                    onDownloadMedia = { resolvedMedia ->
+                        val targetMedia = resolvedMedia ?: com.example.model.MediaContent(
+                            id = activeLookupId.ifBlank { activePlayerChan.id },
+                            title = activePlayerChan.name.substringBefore(" •").trim(),
+                            type = "movie",
+                            posterUrl = activePlayerChan.thumbnailUrl,
+                            backdropUrl = activePlayerChan.thumbnailUrl,
+                            streamUrl = activePlayerChan.streamUrl,
+                            genre = activePlayerChan.categories.firstOrNull().orEmpty().ifBlank { "Movies" },
+                            duration = "HD",
+                            rating = "8.0",
+                            synopsis = activePlayerChan.description,
+                            downloadEnabled = true,
+                            allowDownload = true,
+                            downloadUrl = activePlayerChan.streamUrl
+                        )
+                        neliViewModel.addDownload(targetMedia)
+                    },
+                    onDownloadEpisode = { episode ->
+                        val targetTitle = com.example.data.MediaContentRepository.getMediaById(episode.seriesId)?.title
+                            ?: activePlayerChan.name.substringBefore(" •").trim()
+                        val targetPoster = com.example.data.MediaContentRepository.getMediaById(episode.seriesId)?.posterUrl
+                            ?: activePlayerChan.thumbnailUrl
+                        neliViewModel.addEpisodeDownload(
+                            episode = episode,
+                            seriesTitle = targetTitle,
+                            seriesPoster = targetPoster
+                        )
+                    },
+                    onDownloadWholeSeries = { resolvedMedia, episodes ->
+                        val targetTitle = resolvedMedia?.title?.takeIf { it.isNotBlank() }
+                            ?: activePlayerChan.name.substringBefore(" •").trim()
+                        val targetPoster = resolvedMedia?.posterUrl?.takeIf { it.isNotBlank() }
+                            ?: activePlayerChan.thumbnailUrl
+                        neliViewModel.addMultipleEpisodeDownloads(
+                            episodes = episodes,
+                            seriesTitle = targetTitle,
+                            seriesPoster = targetPoster
+                        )
                     }
                 )
             }

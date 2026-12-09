@@ -488,23 +488,521 @@ object MediaContentRepository {
         "adult_velvet_temptation_hd"
     )
 
-    private val _mediaCatalog = MutableStateFlow<List<MediaContent>>(initialProductionCatalog)
+    private val _mediaCatalog = MutableStateFlow<List<MediaContent>>(emptyList())
     val mediaCatalog: StateFlow<List<MediaContent>> = _mediaCatalog.asStateFlow()
 
-    private val _episodesCatalog = MutableStateFlow<List<EpisodeItem>>(initialProductionEpisodes)
+    private val _episodesCatalog = MutableStateFlow<List<EpisodeItem>>(emptyList())
     val episodesCatalog: StateFlow<List<EpisodeItem>> = _episodesCatalog.asStateFlow()
 
-    private val _catalogRotationSeed = MutableStateFlow(System.currentTimeMillis())
+    private val _catalogRotationSeed = MutableStateFlow(System.nanoTime() xor Random.Default.nextLong())
     val catalogRotationSeed: StateFlow<Long> = _catalogRotationSeed.asStateFlow()
 
     private val _hasSyncedRealFirebaseMovies = MutableStateFlow(false)
     val hasSyncedRealFirebaseMovies: StateFlow<Boolean> = _hasSyncedRealFirebaseMovies.asStateFlow()
 
-    private val _firebaseSyncStatus = MutableStateFlow("Online • Live & On-Demand Catalog Ready")
+    private val _firebaseSyncStatus = MutableStateFlow("Connecting to Neliplay Catalog...")
     val firebaseSyncStatus: StateFlow<String> = _firebaseSyncStatus.asStateFlow()
 
+    @Volatile
+    private var hasSyncedInitialCatalog = false
+
+    @Volatile
+    private var hasLoadedSwahiliMoviesJson = false
+
     fun initializeAndPrewarmFromCache(context: Context) {
-        // Catalog is prewarmed in memory immediately without blocking UI
+        TitleTranslationService.initPersistentCache(context)
+        rotateMovieCatalogOrder()
+        loadSwahiliMoviesFromAssetIfNeeded(context)
+    }
+
+    /**
+     * Loads ONLY the uploaded Swahili Bunny Stream films from `movie.json` first on startup
+     * so all 78 Swahili films are immediately visible and play directly via Bunny CDN (`b-cdn.net`).
+     */
+    fun loadSwahiliMoviesFromAssetIfNeeded(context: Context): Int {
+        if (hasLoadedSwahiliMoviesJson && _mediaCatalog.value.any { it.narrated && it.streamUrl.contains("b-cdn.net", true) }) {
+            return _mediaCatalog.value.count { it.narrated }
+        }
+        return try {
+            val rawJson = context.assets.open("movie.json").bufferedReader().use { it.readText() }
+            val swahiliMovies = CatalogJsonLoader.parseMoviesJson(rawJson)
+            if (swahiliMovies.isNotEmpty()) {
+                mergeProviderRecordsSafely(swahiliMovies, emptyMap())
+                hasLoadedSwahiliMoviesJson = true
+                _hasSyncedRealFirebaseMovies.value = true
+            }
+            swahiliMovies.size
+        } catch (_: Exception) {
+            0
+        }
+    }
+
+    fun updateSeriesEpisodes(seriesId: String, enrichedEpisodes: List<EpisodeItem>) {
+        if (enrichedEpisodes.isEmpty()) return
+        val others = _episodesCatalog.value.filterNot { it.seriesId == seriesId }
+        _episodesCatalog.value = others + enrichedEpisodes
+    }
+
+    /**
+     * Loads the 78 Swahili Bunny Stream films from `movie.json` first, then synchronizes full
+     * multi-page `ac=videolist` (`pagesize=100`) pages from Hongniu + translates Chinese titles to English via TMDB.
+     */
+    suspend fun syncLocalJsonCatalogWithTmdb(
+        context: Context,
+        forceRefresh: Boolean = false
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        catalogSyncMutex.withLock {
+            try {
+                // 1. Always initialize English title cache and load Swahili Bunny Stream films first
+                TitleTranslationService.initPersistentCache(context)
+                loadSwahiliMoviesFromAssetIfNeeded(context)
+
+                // 2. Fetch full multi-page Hongniu catalog (`ac=videolist&pagesize=100`)
+                if (forceRefresh || !hasSyncedInitialCatalog || _mediaCatalog.value.none { it.providerName == HongniuApiService.PROVIDER_NAME }) {
+                    rotateMovieCatalogOrder()
+                    syncHongniuInitialCatalogLocked(forceRefresh = forceRefresh)
+                    hasSyncedInitialCatalog = _mediaCatalog.value.any { it.providerName == HongniuApiService.PROVIDER_NAME }
+                }
+
+                // 3. Auto-translate all Chinese titles to English immediately, then auto-match & approve TMDB links
+                translateCatalogCjkTitlesToEnglish(context = context)
+                if (TmdbRepository.resolveTmdbApiKey().isNotBlank()) {
+                    enrichAllCatalogItemsWithTmdb()
+                }
+
+                _hasSyncedRealFirebaseMovies.value = _mediaCatalog.value.isNotEmpty()
+                _firebaseSyncStatus.value =
+                    "Neliplay Catalog • ${_mediaCatalog.value.size} Titles Ready"
+                Result.success(_mediaCatalog.value.size)
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+    }
+
+    /**
+     * Synchronizes fresh multi-page batches from the live Hongniu API (`ac=videolist&pagesize=100`).
+     * Preserves existing Swahili Bunny films and never deletes stored records on partial/failed syncs.
+     */
+    suspend fun syncHongniuProviderNow(forceRefresh: Boolean = true): Result<Int> = withContext(Dispatchers.IO) {
+        catalogSyncMutex.withLock {
+            try {
+                rotateMovieCatalogOrder()
+                val count = syncHongniuInitialCatalogLocked(forceRefresh = forceRefresh)
+                hasSyncedInitialCatalog = _mediaCatalog.value.any { it.providerName == HongniuApiService.PROVIDER_NAME }
+                translateCatalogCjkTitlesToEnglish()
+                if (TmdbRepository.resolveTmdbApiKey().isNotBlank()) {
+                    enrichAllCatalogItemsWithTmdb()
+                }
+                Result.success(count)
+            } catch (e: Exception) {
+                HongniuApiService.updateSyncProgress(isSyncing = false, error = e.localizedMessage ?: "Sync error")
+                Result.failure(e)
+            }
+        }
+    }
+
+    /**
+     * Admin Sync: progressively crawls the next [pagesToFetch] full `ac=videolist` pages (`pagesize=100`)
+     * starting from `lastPageFetched + 1`, protected by `catalogSyncMutex` to prevent concurrent jobs.
+     */
+    suspend fun syncMoreHongniuPages(pagesToFetch: Int = 3, pageSize: Int = 100): Result<Int> = withContext(Dispatchers.IO) {
+        catalogSyncMutex.withLock {
+            HongniuApiService.updateSyncProgress(isSyncing = true)
+            var imported = 0
+            try {
+                val metrics = HongniuApiService.pipelineMetrics.value
+                val startPage = (metrics.lastPageFetched + 1).coerceAtLeast(1)
+                val maxKnownPages = metrics.apiPageCount.takeIf { it > 0 } ?: 1199
+                for (offset in 0 until pagesToFetch.coerceIn(1, 20)) {
+                    val targetPage = startPage + offset
+                    if (targetPage > maxKnownPages) break
+                    val pageRes = HongniuApiService.fetchCatalogPage(
+                        typeId = null,
+                        page = targetPage,
+                        pageSize = pageSize,
+                        forceRefresh = true
+                    )
+                    if (pageRes.errorMessage.isNotBlank()) {
+                        recordPageMetricsLocked(pageRes, MergeCounts(), syncMode = "all", failedPage = targetPage)
+                        continue
+                    }
+                    val counts = mergeProviderRecordsSafely(pageRes.items, pageRes.episodesBySeriesId)
+                    recordPageMetricsLocked(pageRes, counts, syncMode = "all")
+                    imported += counts.savedNew + counts.updated
+                    if (pageRes.items.isEmpty() && pageRes.rawReceivedCount == 0) break
+                }
+                translateCatalogCjkTitlesToEnglish()
+                HongniuApiService.updateSyncProgress(
+                    isSyncing = false,
+                    importedCount = _mediaCatalog.value.count { it.providerName == HongniuApiService.PROVIDER_NAME },
+                    error = ""
+                )
+                Result.success(imported)
+            } catch (e: Exception) {
+                HongniuApiService.updateSyncProgress(isSyncing = false, error = e.localizedMessage ?: "Sync error")
+                Result.failure(e)
+            }
+        }
+    }
+
+    /**
+     * Admin Sync: syncs recent updates (`h = hours`, default 24h) via `ac=videolist`.
+     */
+    suspend fun syncHongniuRecentUpdates(hours: Int = 24): Result<Int> = withContext(Dispatchers.IO) {
+        catalogSyncMutex.withLock {
+            HongniuApiService.updateSyncProgress(isSyncing = true)
+            try {
+                val pageRes = HongniuApiService.fetchCatalogPage(
+                    typeId = null,
+                    page = 1,
+                    pageSize = 100,
+                    hoursRecent = hours,
+                    forceRefresh = true
+                )
+                val counts = if (pageRes.errorMessage.isBlank()) {
+                    mergeProviderRecordsSafely(pageRes.items, pageRes.episodesBySeriesId)
+                } else MergeCounts()
+                translateCatalogCjkTitlesToEnglish(targetIds = pageRes.items.map { it.id }.toSet())
+                recordPageMetricsLocked(pageRes, counts, syncMode = "recent", failedPage = if (pageRes.errorMessage.isNotBlank()) 1 else null)
+                HongniuApiService.updateSyncProgress(
+                    isSyncing = false,
+                    importedCount = _mediaCatalog.value.count { it.providerName == HongniuApiService.PROVIDER_NAME },
+                    error = pageRes.errorMessage
+                )
+                Result.success(counts.savedNew + counts.updated)
+            } catch (e: Exception) {
+                HongniuApiService.updateSyncProgress(isSyncing = false, error = e.localizedMessage ?: "Recent sync error")
+                Result.failure(e)
+            }
+        }
+    }
+
+    /**
+     * Admin Sync: retries any pages that previously failed during multi-page import.
+     */
+    suspend fun retryFailedHongniuPages(): Result<Int> = withContext(Dispatchers.IO) {
+        catalogSyncMutex.withLock {
+            val failed = HongniuApiService.pipelineMetrics.value.failedPages.toList()
+            if (failed.isEmpty()) return@withContext Result.success(0)
+            HongniuApiService.updateSyncProgress(isSyncing = true)
+            var recovered = 0
+            try {
+                for (pg in failed) {
+                    val pageRes = HongniuApiService.fetchCatalogPage(
+                        typeId = null,
+                        page = pg,
+                        pageSize = 100,
+                        forceRefresh = true
+                    )
+                    if (pageRes.errorMessage.isBlank()) {
+                        val counts = mergeProviderRecordsSafely(pageRes.items, pageRes.episodesBySeriesId)
+                        recordPageMetricsLocked(pageRes, counts, syncMode = "retry_failed")
+                        recovered += counts.savedNew + counts.updated
+                    }
+                }
+                HongniuApiService.updateSyncProgress(
+                    isSyncing = false,
+                    importedCount = _mediaCatalog.value.count { it.providerName == HongniuApiService.PROVIDER_NAME },
+                    error = ""
+                )
+                Result.success(recovered)
+            } catch (e: Exception) {
+                HongniuApiService.updateSyncProgress(isSyncing = false, error = e.localizedMessage ?: "Retry failed")
+                Result.failure(e)
+            }
+        }
+    }
+
+    /**
+     * Production Daily Auto-Pull:
+     * Automatically pulls the last 24h of newly uploaded Hongniu movies/series + 3 fresh catalog pages
+     * once every 24 hours so NeliPlay continuously grows its catalog every day without manual action.
+     */
+    suspend fun syncDailyFreshCatalog(context: Context, force: Boolean = false): Int = withContext(Dispatchers.IO) {
+        val prefs = context.applicationContext.getSharedPreferences("neli_daily_catalog_prefs", Context.MODE_PRIVATE)
+        val lastSyncMs = prefs.getLong("last_daily_sync_epoch_ms", 0L)
+        val nowMs = System.currentTimeMillis()
+        val oneDayMs = 24L * 60L * 60L * 1000L
+        if (!force && lastSyncMs > 0L && (nowMs - lastSyncMs) < oneDayMs) {
+            return@withContext 0
+        }
+
+        var totalAdded = 0
+        runCatching {
+            totalAdded += syncHongniuRecentUpdates(hours = 24).getOrDefault(0)
+        }
+        runCatching {
+            totalAdded += syncMoreHongniuPages(pagesToFetch = 3, pageSize = 100).getOrDefault(0)
+        }
+        if (totalAdded > 0 || _mediaCatalog.value.any { it.providerName == HongniuApiService.PROVIDER_NAME }) {
+            prefs.edit().putLong("last_daily_sync_epoch_ms", nowMs).apply()
+            runCatching {
+                com.example.notifications.NeliNotificationScheduler.notifyNewCatalogReleases(
+                    context = context.applicationContext,
+                    freshItems = _mediaCatalog.value
+                )
+            }
+        }
+        totalAdded
+    }
+
+    private suspend fun syncHongniuInitialCatalogLocked(forceRefresh: Boolean): Int {
+        HongniuApiService.updateSyncProgress(isSyncing = true)
+        var importedTotal = 0
+        val sessionRandom = Random(System.nanoTime() xor System.currentTimeMillis())
+        try {
+            // 1. PRODUCTION FULL-SCALE MULTI-PAGE IMPORT: Fetch 5 full `ac=videolist` pages (`pagesize=100`)
+            //    (500 full Hongniu movies, series, anime, mature romance & short dramas immediately alongside the 78 Swahili films!)
+            val startSeedPage = if (forceRefresh) sessionRandom.nextInt(1, 8) else 1
+            for (offset in 0 until 5) {
+                val targetPage = startSeedPage + offset
+                val pageRes = HongniuApiService.fetchCatalogPage(
+                    typeId = null,
+                    page = targetPage,
+                    pageSize = 100,
+                    forceRefresh = forceRefresh
+                )
+                if (pageRes.errorMessage.isNotBlank()) {
+                    recordPageMetricsLocked(pageRes, MergeCounts(), syncMode = "all", failedPage = targetPage)
+                    continue
+                }
+                if (pageRes.items.isNotEmpty()) {
+                    val counts = mergeProviderRecordsSafely(
+                        pageRes.items.shuffled(sessionRandom),
+                        pageRes.episodesBySeriesId
+                    )
+                    recordPageMetricsLocked(pageRes, counts, syncMode = "all")
+                    importedTotal += counts.savedNew + counts.updated
+                    _hasSyncedRealFirebaseMovies.value = true
+                    if (offset == 0) rotateMovieCatalogOrder()
+                }
+            }
+
+            // 2. Populate dynamic category list
+            HongniuApiService.fetchCategories(forceRefresh = false)
+
+            HongniuApiService.updateSyncProgress(
+                isSyncing = false,
+                importedCount = _mediaCatalog.value.count { it.providerName == HongniuApiService.PROVIDER_NAME },
+                error = ""
+            )
+            return importedTotal
+        } catch (e: Exception) {
+            HongniuApiService.updateSyncProgress(
+                isSyncing = false,
+                error = e.localizedMessage ?: "Provider sync interrupted"
+            )
+            return importedTotal
+        }
+    }
+
+    private fun recordPageMetricsLocked(
+        page: com.example.model.HongniuCatalogPage,
+        counts: MergeCounts,
+        syncMode: String,
+        failedPage: Int? = null
+    ) {
+        val allProvider = _mediaCatalog.value.filter { it.providerName == HongniuApiService.PROVIDER_NAME }
+        val unmatched = allProvider.count { it.tmdbMatchStatus != com.example.model.TmdbMatchStatus.MATCHED }
+        val withSrc = allProvider.count { it.playbackSources.isNotEmpty() || it.streamUrl.isNotBlank() }
+        val withoutSrc = allProvider.size - withSrc
+        HongniuApiService.recordPipelinePageOutcome(
+            page = page,
+            savedNew = counts.savedNew,
+            updated = counts.updated,
+            duplicates = counts.duplicates,
+            catalogTotal = _mediaCatalog.value.size,
+            unmatchedTmdb = unmatched,
+            withSources = withSrc,
+            withoutSources = withoutSrc,
+            syncMode = syncMode,
+            failedPageNumber = failedPage
+        )
+    }
+
+    /**
+     * Loads a specific page for a Hongniu category or full catalogue (`typeId == null`) using `ac=videolist`.
+     */
+    suspend fun loadHongniuCategoryPage(
+        typeId: Int?,
+        page: Int,
+        pageSize: Int = 60
+    ): com.example.model.HongniuCatalogPage = withContext(Dispatchers.IO) {
+        val result = HongniuApiService.fetchCatalogPage(
+            typeId = typeId,
+            page = page,
+            pageSize = pageSize
+        )
+        if (result.items.isNotEmpty()) {
+            val translatedItems = translateItemListTitlesToEnglish(result.items)
+            val counts = mergeProviderRecordsSafely(translatedItems, result.episodesBySeriesId)
+            recordPageMetricsLocked(result, counts, syncMode = if (typeId != null) "category" else "all")
+            return@withContext result.copy(items = translatedItems)
+        }
+        result
+    }
+
+    /**
+     * Runs remote provider search (`wd=keyword`) and merges matching titles into the repository cache
+     * so tapping any search result opens full details & playback smoothly.
+     */
+    suspend fun searchHongniuRemote(
+        keyword: String,
+        page: Int = 1
+    ): com.example.model.HongniuCatalogPage = withContext(Dispatchers.IO) {
+        val result = HongniuApiService.searchProvider(keyword = keyword, page = page, pageSize = 40)
+        if (result.items.isNotEmpty()) {
+            val translatedItems = translateItemListTitlesToEnglish(result.items)
+            val counts = mergeProviderRecordsSafely(translatedItems, result.episodesBySeriesId)
+            recordPageMetricsLocked(result, counts, syncMode = "search")
+            return@withContext result.copy(items = translatedItems)
+        }
+        result
+    }
+
+    /**
+     * Hydrates complete provider detail (all episodes + playback sources) on-demand when opening Details.
+     */
+    suspend fun hydrateHongniuDetailIfNeeded(media: MediaContent): Pair<MediaContent, List<EpisodeItem>> =
+        withContext(Dispatchers.IO) {
+            if (media.providerName != HongniuApiService.PROVIDER_NAME || media.providerId.isBlank()) {
+                return@withContext media to getEpisodesForSeries(media.id)
+            }
+            val existingEps = getEpisodesForSeries(media.id)
+            if (media.playbackSources.isNotEmpty() && (!media.isSeries || existingEps.isNotEmpty())) {
+                return@withContext media to existingEps
+            }
+            val (freshMedia, freshEps) = HongniuApiService.fetchDetailByProviderId(media.providerId)
+            if (freshMedia != null) {
+                val merged = freshMedia.copy(
+                    id = media.id, // Preserve stable NeliPlay ID
+                    title = if (media.tmdbMatchStatus == com.example.model.TmdbMatchStatus.MATCHED) media.title else freshMedia.title,
+                    tmdbId = if (media.tmdbId > 0L) media.tmdbId else freshMedia.tmdbId,
+                    tmdbUrl = media.tmdbUrl.ifBlank { freshMedia.tmdbUrl },
+                    tmdbMatchStatus = if (media.tmdbMatchStatus == com.example.model.TmdbMatchStatus.MATCHED) {
+                        media.tmdbMatchStatus
+                    } else freshMedia.tmdbMatchStatus,
+                    cast = preferRicherCast(media.cast, freshMedia.cast),
+                    productionCountries = media.productionCountries.ifEmpty { freshMedia.productionCountries },
+                    director = media.director.ifBlank { freshMedia.director },
+                    playbackSources = freshMedia.playbackSources.ifEmpty { media.playbackSources }
+                )
+                mergeProviderRecordsSafely(
+                    listOf(merged),
+                    if (freshEps.isNotEmpty()) mapOf(merged.id to freshEps) else emptyMap()
+                )
+                return@withContext merged to (freshEps.ifEmpty { existingEps })
+            }
+            media to existingEps
+        }
+
+    private data class MergeCounts(
+        val savedNew: Int = 0,
+        val updated: Int = 0,
+        val duplicates: Int = 0
+    )
+
+    /**
+     * Deduplicates incoming provider records safely:
+     * 1. Match by `providerId` first (preserving existing stable `neliplay_id` across domain switches).
+     * 2. Match by `id` second; never accidentally collapse distinct Hongniu records that share empty year/title.
+     * 3. Never deletes existing Swahili or Hongniu records on partial/failed syncs.
+     */
+    private fun mergeProviderRecordsSafely(
+        incomingMedia: List<MediaContent>,
+        incomingEpisodes: Map<String, List<EpisodeItem>>
+    ): MergeCounts {
+        if (incomingMedia.isEmpty()) return MergeCounts()
+        val current = _mediaCatalog.value.toMutableList()
+        val byProviderId = current.withIndex()
+            .filter { it.value.providerId.isNotBlank() }
+            .associate { "${it.value.providerName}:${it.value.providerId}" to it.index }
+            .toMutableMap()
+        val byId = current.withIndex().associate { it.value.id to it.index }.toMutableMap()
+
+        var savedNew = 0
+        var updated = 0
+        var duplicates = 0
+
+        incomingMedia.forEach { item ->
+            if (item.isAdult) return@forEach
+            val provKey = if (item.providerId.isNotBlank()) "${item.providerName}:${item.providerId}" else ""
+
+            val existingIdx = when {
+                provKey.isNotBlank() && byProviderId.containsKey(provKey) -> byProviderId[provKey]
+                byId.containsKey(item.id) -> byId[item.id]
+                else -> null
+            }
+
+            if (existingIdx != null && existingIdx in current.indices) {
+                val old = current[existingIdx]
+                duplicates++
+                updated++
+                // Preserve stable NeliPlay ID, TMDB/auto-translated English titles, approved TMDB link, and playback sources
+                val keepOldEnglishTitle = old.title.isNotBlank() && (
+                    old.tmdbMatchStatus == com.example.model.TmdbMatchStatus.MATCHED ||
+                        (!TitleTranslationService.containsCjk(old.title) && TitleTranslationService.containsCjk(item.title))
+                    )
+                current[existingIdx] = item.copy(
+                    id = old.id,
+                    title = if (keepOldEnglishTitle) old.title else item.title,
+                    originalTitle = old.originalTitle.ifBlank { item.originalTitle.ifBlank { item.title } },
+                    tmdbId = if (old.tmdbId > 0L) old.tmdbId else item.tmdbId,
+                    tmdbUrl = old.tmdbUrl.ifBlank { item.tmdbUrl },
+                    tmdbMatchStatus = if (old.tmdbMatchStatus == com.example.model.TmdbMatchStatus.MATCHED) {
+                        old.tmdbMatchStatus
+                    } else item.tmdbMatchStatus,
+                    posterUrl = if (old.tmdbId > 0L && old.posterUrl.contains("tmdb.org")) old.posterUrl else item.posterUrl.ifBlank { old.posterUrl },
+                    backdropUrl = if (old.tmdbId > 0L && old.backdropUrl.contains("tmdb.org")) old.backdropUrl else item.backdropUrl.ifBlank { old.backdropUrl },
+                    cast = preferRicherCast(old.cast, item.cast),
+                    productionCountries = old.productionCountries.ifEmpty { item.productionCountries },
+                    production = if (old.productionCountries.isNotEmpty()) old.production.ifBlank { item.production } else item.production.ifBlank { old.production },
+                    director = old.director.ifBlank { item.director },
+                    streamUrl = item.streamUrl.ifBlank { old.streamUrl },
+                    playbackSources = item.playbackSources.ifEmpty { old.playbackSources }
+                )
+            } else {
+                val newIdx = current.size
+                current.add(item)
+                byId[item.id] = newIdx
+                if (provKey.isNotBlank()) byProviderId[provKey] = newIdx
+                savedNew++
+            }
+        }
+        _mediaCatalog.value = current
+
+        if (incomingEpisodes.isNotEmpty()) {
+            val epsMutable = _episodesCatalog.value.toMutableList()
+            incomingEpisodes.forEach { (seriesId, epList) ->
+                if (epList.isNotEmpty()) {
+                    epsMutable.removeAll { it.seriesId == seriesId }
+                    epsMutable.addAll(epList)
+                }
+            }
+            _episodesCatalog.value = epsMutable
+        }
+        return MergeCounts(savedNew = savedNew, updated = updated, duplicates = duplicates)
+    }
+
+    /**
+     * Always prefers real TMDB cast records (containing verified `tmdb.org` actor photos)
+     * over raw text-only actor strings from upstream VOD feeds.
+     */
+    internal fun preferRicherCast(
+        existingCast: List<CastMember>,
+        incomingCast: List<CastMember>
+    ): List<CastMember> {
+        if (existingCast.isEmpty()) return incomingCast
+        if (incomingCast.isEmpty()) return existingCast
+        val existingPhotoCount = existingCast.count { it.avatarUrl.contains("tmdb.org", ignoreCase = true) || it.avatarUrl.startsWith("http", ignoreCase = true) }
+        val incomingPhotoCount = incomingCast.count { it.avatarUrl.contains("tmdb.org", ignoreCase = true) || it.avatarUrl.startsWith("http", ignoreCase = true) }
+        return when {
+            incomingPhotoCount > existingPhotoCount -> incomingCast
+            existingPhotoCount > incomingPhotoCount -> existingCast
+            incomingCast.size > existingCast.size -> incomingCast
+            else -> existingCast
+        }
     }
 
     fun rotateMovieCatalogOrder(): Long {
@@ -1118,8 +1616,8 @@ object MediaContentRepository {
     fun defaultDownloadsSeed(): List<DownloadedItemEntity> = emptyList()
 
     /**
-     * Syncs both Cloud (`movies`, `series`, `episodes`, `tvChannels`) and
-     * Realtime Database (`live_streams`, `channels`) in parallel for `neliplay`.
+     * Compatibility entry point: Movies & Series are now strictly sourced from `movie.json` and `series.json`
+     * with TMDB API enrichment (never overwritten or dropped by Firebase).
      */
     suspend fun syncFromFirebaseEndpoint(
         databaseUrl: String = DEFAULT_DATABASE_URL,
@@ -1128,64 +1626,109 @@ object MediaContentRepository {
         forceRefresh: Boolean = false
     ): Result<Int> = withContext(Dispatchers.IO) {
         catalogSyncMutex.withLock {
-            if (!forceRefresh && _hasSyncedRealFirebaseMovies.value) {
-                return@withLock Result.success(_mediaCatalog.value.size)
-            }
-            val cleanUrl = databaseUrl.trim().removeSuffix("/").ifEmpty { DEFAULT_DATABASE_URL }
-            val cleanProjectId = projectId.trim().ifEmpty {
-                extractProjectIdFromUrl(cleanUrl).ifEmpty { DEFAULT_PROJECT_ID }
-            }
-            val cleanKey = if (apiKey.trim() == "YOUR_FIREBASE_API_KEY") "" else apiKey.trim()
-
             try {
-                _firebaseSyncStatus.value = "Updating live catalog..."
-                var totalSynced = 0
-
-                coroutineScope {
-                    val firestoreDeferred = async {
-                        if (cleanProjectId.isNotEmpty()) {
-                            syncFromCloudFirestore(cleanProjectId, cleanKey).getOrDefault(0)
-                        } else 0
-                    }
-
-                    val rtdbDeferred = async {
-                        if (cleanUrl.contains(".firebaseio.com") || cleanUrl.endsWith(".json")) {
-                            syncFromRealtimeDatabase(cleanUrl, cleanKey).getOrDefault(0)
-                        } else 0
-                    }
-
-                    val backupChannelsDeferred = async {
-                        syncChannelsFromBackupApi().size
-                    }
-
-                    totalSynced = firestoreDeferred.await() + rtdbDeferred.await() + backupChannelsDeferred.await()
-                }
-
-                if (totalSynced > 0) {
-                    _hasSyncedRealFirebaseMovies.value = true
-                }
-
-                // Enrich top featured movies/series with real TMDB casters & posters
-                enrichTopCatalogItemsWithTmdb()
-
+                enrichAllCatalogItemsWithTmdb()
+                _hasSyncedRealFirebaseMovies.value = true
                 _firebaseSyncStatus.value =
-                    "Online • ${_mediaCatalog.value.size} Titles & ${ChannelRepository.liveChannelsFlow.value.size} Live Channels (10M Scale Ready)"
-                Result.success(totalSynced.coerceAtLeast(_mediaCatalog.value.size))
+                    "Neliplay Catalog • ${_mediaCatalog.value.size} Titles Ready"
+                Result.success(_mediaCatalog.value.size)
             } catch (e: Exception) {
-                _firebaseSyncStatus.value = "Online • Catalog Ready"
+                _firebaseSyncStatus.value = "Neliplay Catalog Ready"
                 Result.failure(e)
             }
         }
     }
 
-    private suspend fun enrichTopCatalogItemsWithTmdb(maxItems: Int = 8) {
+    /**
+     * Fast batched Chinese-to-English title translator for an explicit list of incoming items.
+     */
+    private suspend fun translateItemListTitlesToEnglish(
+        items: List<MediaContent>,
+        context: Context? = null
+    ): List<MediaContent> {
+        val cjkTitles = items.mapNotNull { item ->
+            item.title.takeIf { TitleTranslationService.containsCjk(it) }
+        }.distinct()
+        if (cjkTitles.isEmpty()) return items
+        val translatedMap = TitleTranslationService.translateTitlesBatchToEnglish(cjkTitles, context)
+        if (translatedMap.isEmpty()) return items
+        return items.map { item ->
+            val eng = translatedMap[item.title.trim()]
+            if (!eng.isNullOrBlank() && !TitleTranslationService.containsCjk(eng)) {
+                item.copy(
+                    title = eng,
+                    originalTitle = item.originalTitle.ifBlank { item.title }
+                )
+            } else {
+                item
+            }
+        }
+    }
+
+    /**
+     * Automatically translates any remaining Chinese/CJK titles in `_mediaCatalog` into crisp English
+     * in fast parallel batches, updating the UI live as each batch finishes.
+     */
+    suspend fun translateCatalogCjkTitlesToEnglish(
+        context: Context? = null,
+        targetIds: Set<String>? = null
+    ) = coroutineScope {
         try {
-            val candidates = _mediaCatalog.value.take(maxItems)
-            for (item in candidates) {
-                val enriched = TmdbRepository.enrichMediaContent(item)
-                if (enriched != item) {
-                    updateSingleEnrichedMedia(enriched)
+            if (context != null) TitleTranslationService.initPersistentCache(context)
+            val snapshot = _mediaCatalog.value.filter { item ->
+                (targetIds == null || item.id in targetIds) && TitleTranslationService.containsCjk(item.title)
+            }
+            if (snapshot.isEmpty()) return@coroutineScope
+
+            for (group in snapshot.chunked(36)) {
+                val jobs = group.chunked(12).map { subBatch ->
+                    async(Dispatchers.IO) {
+                        val rawTitles = subBatch.map { it.title }.distinct()
+                        TitleTranslationService.translateTitlesBatchToEnglish(rawTitles, context)
+                    }
                 }
+                val mergedMap = linkedMapOf<String, String>()
+                jobs.forEach { mergedMap.putAll(it.await()) }
+                if (mergedMap.isNotEmpty()) {
+                    val updatedList = _mediaCatalog.value.map { item ->
+                        val eng = mergedMap[item.title.trim()]
+                        if (!eng.isNullOrBlank() && !TitleTranslationService.containsCjk(eng)) {
+                            item.copy(
+                                title = eng,
+                                originalTitle = item.originalTitle.ifBlank { item.title }
+                            )
+                        } else {
+                            item
+                        }
+                    }
+                    _mediaCatalog.value = updatedList
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private suspend fun enrichAllCatalogItemsWithTmdb() = coroutineScope {
+        try {
+            if (TmdbRepository.resolveTmdbApiKey().isBlank()) return@coroutineScope
+            val candidates = _mediaCatalog.value.toList()
+            for (batch in candidates.chunked(4)) {
+                val jobs = batch.map { item ->
+                    async(Dispatchers.IO) {
+                        val enriched = TmdbRepository.enrichMediaContent(item)
+                        if (enriched != item) {
+                            updateSingleEnrichedMedia(enriched)
+                        }
+                        if (enriched.isSeries) {
+                            val seriesEps = getEpisodesForSeries(enriched.id)
+                            if (seriesEps.isNotEmpty()) {
+                                val enrichedEps = TmdbRepository.enrichSeriesEpisodes(enriched, seriesEps)
+                                updateSeriesEpisodes(enriched.id, enrichedEps)
+                            }
+                        }
+                    }
+                }
+                jobs.forEach { it.await() }
             }
         } catch (_: Exception) {
         }
@@ -1512,7 +2055,7 @@ object MediaContentRepository {
                     } else media
                 } else media
             }
-            _mediaCatalog.value = (enrichedMedia + initialProductionCatalog).distinctBy { it.id }
+            _mediaCatalog.value = enrichedMedia.distinctBy { it.id }
         }
 
         if (parsedChannels.isNotEmpty()) {

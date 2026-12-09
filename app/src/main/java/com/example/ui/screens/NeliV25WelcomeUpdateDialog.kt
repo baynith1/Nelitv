@@ -21,21 +21,19 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Cast
-import androidx.compose.material.icons.filled.ChildCare
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.NotificationsActive
-import androidx.compose.material.icons.filled.Tv
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,31 +41,30 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.notifications.NeliNotificationScheduler
-import com.example.ui.theme.NeliGenreCyan
+import com.example.ui.theme.NeliGold
+import com.example.ui.theme.NeliLogoButtonBrush
+import com.example.ui.theme.NeliLogoGradientBrush
 import com.example.ui.theme.NeliMagenta
-import com.example.ui.theme.NeliTextPrimary
+import com.example.ui.theme.NeliNeonCyan
 import com.example.ui.theme.NeliTextSecondary
 
 private const val PREFS_WELCOME = "neli_v25_welcome_prefs"
-private const val KEY_SEEN_V25_DIALOG = "seen_v25_update_popup_v1"
+private const val KEY_SEEN_WELCOME_DIALOG = "seen_neliplay_welcome_popup_v2"
 
 /**
- * First-time launch & v2.5 New Update Popup Dialog:
- * - Informs users of the major new release (100% Free Forever with Ads, Smart Casting, Kids Channels).
- * - Asks user to allow Notifications for live matches & new movies.
- * - Explains clearly that even if declined, automatic scheduled notifications still arrive safely.
+ * First-time launch Welcome Popup Dialog for NeliPlay:
+ * - Greets first-time users with clean NeliPlay branding.
+ * - Prompts for notification permission so sound-enabled new movie, AI drama & Swahili alerts arrive smoothly.
  */
 @Composable
 fun NeliV25WelcomeUpdateDialog() {
@@ -75,7 +72,7 @@ fun NeliV25WelcomeUpdateDialog() {
     val prefs = remember(context) { context.getSharedPreferences(PREFS_WELCOME, Context.MODE_PRIVATE) }
 
     var isVisible by remember {
-        mutableStateOf(!prefs.getBoolean(KEY_SEEN_V25_DIALOG, false))
+        mutableStateOf(!prefs.getBoolean(KEY_SEEN_WELCOME_DIALOG, false))
     }
     var notificationPermissionRequested by remember { mutableStateOf(false) }
 
@@ -89,7 +86,7 @@ fun NeliV25WelcomeUpdateDialog() {
     if (!isVisible) return
 
     val dismissDialog = {
-        prefs.edit().putBoolean(KEY_SEEN_V25_DIALOG, true).apply()
+        prefs.edit().putBoolean(KEY_SEEN_WELCOME_DIALOG, true).apply()
         NeliNotificationScheduler.scheduleAllDailyNotifications(context)
         isVisible = false
     }
@@ -105,22 +102,20 @@ fun NeliV25WelcomeUpdateDialog() {
                 .widthIn(max = 460.dp)
                 .testTag("neli_v25_welcome_dialog"),
             shape = RoundedCornerShape(24.dp),
-            color = Color(0xFF0C1024)
+            color = Color(0xFF0A0A0E)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .border(
                         width = 1.5.dp,
-                        brush = Brush.linearGradient(
-                            listOf(Color(0xFFFF2E7E), Color(0xFF00E5FF))
-                        ),
+                        brush = NeliLogoGradientBrush,
                         shape = RoundedCornerShape(24.dp)
                     )
                     .padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // Header with glowing icon and close button
+                // Header with NeliPlay logo accent & close button
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -128,38 +123,34 @@ fun NeliV25WelcomeUpdateDialog() {
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(42.dp)
+                                .size(44.dp)
                                 .clip(CircleShape)
-                                .background(
-                                    Brush.linearGradient(
-                                        listOf(Color(0xFFFF2E7E), Color(0xFF00E5FF))
-                                    )
-                                ),
+                                .background(NeliLogoButtonBrush),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Tv,
+                                imageVector = Icons.Default.PlayArrow,
                                 contentDescription = null,
                                 tint = Color.White,
-                                modifier = Modifier.size(24.dp)
+                                modifier = Modifier.size(26.dp)
                             )
                         }
                         Column {
                             Text(
-                                text = "Karibu NeliTv 2.5!",
+                                text = "Karibu NeliPlay!",
                                 color = Color.White,
-                                fontSize = 18.sp,
+                                fontSize = 20.sp,
                                 fontWeight = FontWeight.Black
                             )
                             Text(
-                                text = "New Major Update • 100% Bure!",
-                                color = NeliGenreCyan,
+                                text = "Movies, Series, AI Dramas & Live TV",
+                                color = NeliNeonCyan,
                                 fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.SemiBold
                             )
                         }
                     }
@@ -178,39 +169,39 @@ fun NeliV25WelcomeUpdateDialog() {
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
-                        .background(Color(0xFF131A36))
+                        .background(Color(0xFF13131A))
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     FeatureHighlightRow(
+                        icon = Icons.Default.Movie,
+                        iconTint = NeliMagenta,
+                        title = "International Movies & 9:16 AI Dramas",
+                        subtitle = "Fresh English-titled blockbusters, trending series, and vertical short dramas updated daily."
+                    )
+                    FeatureHighlightRow(
                         icon = Icons.Default.CheckCircle,
-                        iconTint = Color(0xFF10B981),
-                        title = "100% Free Forever with Ads",
-                        subtitle = "Hakuna subscription, malipo au kadi inayohitajika!"
+                        iconTint = NeliGold,
+                        title = "100% Free Cinema & Live TV",
+                        subtitle = "Stream smoothly on Mobile and Android TV with zero subscription required."
                     )
                     FeatureHighlightRow(
-                        icon = Icons.Default.Cast,
-                        iconTint = Color(0xFF00E5FF),
-                        title = "Smart Casting & Watch on PC",
-                        subtitle = "Tazama kwenye Smart TV, Chromecast, na browser ya PC."
-                    )
-                    FeatureHighlightRow(
-                        icon = Icons.Default.ChildCare,
-                        iconTint = Color(0xFFFF2E7E),
-                        title = "Watoto & Cartoons 24/7",
-                        subtitle = "Tom & Jerry, POP Animation na Tiny PoP mubashara."
+                        icon = Icons.Default.Download,
+                        iconTint = NeliNeonCyan,
+                        title = "Offline Downloads Anytime",
+                        subtitle = "Save movies and short drama episodes directly to watch offline."
                     )
                 }
 
-                // Notification Notice
+                // Notification Permission Callout
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
-                        .background(Color(0x2200E5FF))
-                        .border(1.dp, Color(0x4400E5FF), RoundedCornerShape(14.dp))
+                        .background(Color(0xFF141824))
+                        .border(1.dp, NeliNeonCyan.copy(alpha = 0.28f), RoundedCornerShape(14.dp))
                         .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -219,25 +210,25 @@ fun NeliV25WelcomeUpdateDialog() {
                         Icon(
                             imageVector = Icons.Default.NotificationsActive,
                             contentDescription = null,
-                            tint = Color(0xFFFBBF24),
+                            tint = NeliGold,
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            text = "Ruhusu Arifa za Mechi na Movies",
+                            text = "Allow NeliPlay Alerts",
                             color = Color.White,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
                     Text(
-                        text = "Pata taarifa mechi ikianza au movie mpya ikitoka. Hata ukikataa au kuruka, arifa zitaendelea kukufikia moja kwa moja ndani ya simu yako bila tatizo.",
+                        text = "Get instant sound alerts whenever new movies, Swahili narrated releases, and AI dramas drop on NeliPlay.",
                         color = Color(0xFFB4C2DC),
-                        fontSize = 11.sp,
-                        lineHeight = 15.sp
+                        fontSize = 11.5.sp,
+                        lineHeight = 15.5.sp
                     )
                 }
 
-                // Buttons: Allow Notification & Start Watching
+                // Action Buttons
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -247,13 +238,11 @@ fun NeliV25WelcomeUpdateDialog() {
                             onClick = {
                                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                             },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFF0077FF)
-                            ),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0066FF)),
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(46.dp)
+                                .height(48.dp)
                                 .testTag("welcome_allow_notification_button")
                         ) {
                             Icon(
@@ -264,9 +253,9 @@ fun NeliV25WelcomeUpdateDialog() {
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "Ruhusu Arifa (Allow Notification)",
+                                text = "Allow Notifications",
                                 color = Color.White,
-                                fontSize = 13.sp,
+                                fontSize = 13.5.sp,
                                 fontWeight = FontWeight.Bold
                             )
                         }
@@ -274,20 +263,18 @@ fun NeliV25WelcomeUpdateDialog() {
 
                     Button(
                         onClick = dismissDialog,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = NeliMagenta
-                        ),
+                        colors = ButtonDefaults.buttonColors(containerColor = NeliMagenta),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(46.dp)
+                            .height(48.dp)
                             .testTag("welcome_get_started_button")
                     ) {
                         Text(
-                            text = "Anza Kutazama (Get Started)",
+                            text = "Start Watching on NeliPlay",
                             color = Color.White,
                             fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.ExtraBold
                         )
                     }
                 }

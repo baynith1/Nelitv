@@ -52,10 +52,26 @@ object NeliWatchProgressManager {
     private const val KEY_NOTIF_MOVIES = "notif_daily_movies_enabled"
     private const val KEY_NOTIF_SPORTS = "notif_live_sports_enabled"
     private const val KEY_NOTIF_SOUND = "notif_sound_enabled"
-    private const val MAX_CONTINUE_ITEMS = 12
+    private const val MAX_CONTINUE_ITEMS = 40
+    const val HOME_CONTINUE_WATCHING_TTL_MS = 24L * 60L * 60L * 1000L
 
     private val _continueWatching = MutableStateFlow<List<ContinueWatchingEntry>>(emptyList())
     val continueWatching: StateFlow<List<ContinueWatchingEntry>> = _continueWatching.asStateFlow()
+
+    /**
+     * Home Page Continue Watching auto-hides entries older than 1 day (24h),
+     * while the full history remains preserved inside Watch History (Library -> Watched).
+     */
+    fun filterRecentForHomeContinueWatching(
+        entries: List<ContinueWatchingEntry>,
+        nowMs: Long = System.currentTimeMillis()
+    ): List<ContinueWatchingEntry> {
+        return entries.filter { entry ->
+            !entry.isLiveBroadcast &&
+                entry.updatedAtMs > 0L &&
+                (nowMs - entry.updatedAtMs) <= HOME_CONTINUE_WATCHING_TTL_MS
+        }
+    }
 
     private val _userRatings = MutableStateFlow<List<UserMediaRating>>(emptyList())
     val userRatings: StateFlow<List<UserMediaRating>> = _userRatings.asStateFlow()

@@ -286,8 +286,13 @@ data class PlayerPlaybackInfo(
     val languageSwitchNotice: String? = null,
     val liveAutoFixCount: Int = 0,
     val isLiveAutoFixEnabled: Boolean = true,
-    val lastAutoFixReason: String? = null
-)
+    val lastAutoFixReason: String? = null,
+    val videoWidth: Int = 0,
+    val videoHeight: Int = 0
+) {
+    val isPortraitVideo: Boolean
+        get() = videoHeight > 0 && videoWidth > 0 && videoHeight > videoWidth
+}
 
 private enum class ForcedContainerMode {
     NONE,
@@ -1131,6 +1136,10 @@ class LivePlayerController(
         override fun onVideoSizeChanged(videoSize: VideoSize) {
             if (videoSize.height > 0) {
                 activeTrackResolutionLabel = formatResolutionLabel(videoSize.height, C.INDEX_UNSET)
+                _playbackInfo.value = _playbackInfo.value.copy(
+                    videoWidth = videoSize.width,
+                    videoHeight = videoSize.height
+                )
                 updatePlaybackInfo()
             }
         }

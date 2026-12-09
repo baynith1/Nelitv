@@ -18,10 +18,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
@@ -57,9 +57,9 @@ data class TvNavItem(
 
 val TvNavItems = listOf(
     TvNavItem(BottomNavTab.HOME, "Home", Icons.Default.Home, "tv_nav_home"),
+    TvNavItem(BottomNavTab.LIVE_TV, "Live TV", Icons.Default.LiveTv, "tv_nav_live_tv"),
     TvNavItem(BottomNavTab.DISCOVERY, "Discovery", Icons.Default.Explore, "tv_nav_discovery"),
-    TvNavItem(BottomNavTab.SEARCH, "Search", Icons.Default.Search, "tv_nav_search"),
-    TvNavItem(BottomNavTab.DOWNLOAD, "Downloads", Icons.Default.Download, "tv_nav_downloads")
+    TvNavItem(BottomNavTab.LIBRARY, "Library", Icons.Default.VideoLibrary, "tv_nav_library")
 )
 
 /**
@@ -75,27 +75,27 @@ fun NeliTvSideNavigationRail(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        color = Color(0xFF050505),
+        color = Color(0xFF06080F),
         modifier = modifier
-            .width(220.dp)
+            .width(232.dp)
             .fillMaxHeight()
             .border(
-                width = 0.5.dp,
+                width = 0.75.dp,
                 color = Color.White.copy(alpha = 0.12f),
-                shape = RoundedCornerShape(topEnd = 16.dp, bottomEnd = 16.dp)
+                shape = RoundedCornerShape(topEnd = 18.dp, bottomEnd = 18.dp)
             )
             .testTag("tv_side_navigation_rail")
     ) {
         Column(
             modifier = Modifier
                 .fillMaxHeight()
-                .padding(vertical = 24.dp, horizontal = 12.dp),
+                .padding(vertical = 24.dp, horizontal = 14.dp),
             verticalArrangement = Arrangement.SpaceBetween,
             horizontalAlignment = Alignment.Start
         ) {
             Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 // TV Brand Header
                 Row(
@@ -103,50 +103,50 @@ fun NeliTvSideNavigationRail(
                         .fillMaxWidth()
                         .padding(horizontal = 8.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Image(
                         painter = painterResource(id = R.drawable.neli_logo),
-                        contentDescription = "NeliTv Logo",
+                        contentDescription = "Neliplay Logo",
                         modifier = Modifier
-                            .size(38.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .border(1.dp, NeliLogoGradientBrush, RoundedCornerShape(8.dp))
+                            .size(42.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .border(1.2.dp, NeliLogoGradientBrush, RoundedCornerShape(10.dp))
                     )
                     Column {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 text = "Neli",
                                 color = Color.White,
-                                fontSize = 18.sp,
+                                fontSize = 20.sp,
                                 fontWeight = FontWeight.Black
                             )
                             Text(
-                                text = "Tv",
+                                text = "play",
                                 style = TextStyle(
                                     brush = NeliLogoGradientBrush,
-                                    fontSize = 18.sp,
+                                    fontSize = 20.sp,
                                     fontWeight = FontWeight.Black
                                 )
                             )
                         }
                         Text(
-                            text = "SMART TV",
+                            text = "ANDROID TV • HD",
                             color = NeliGenreCyan,
                             fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 1.sp
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 1.2.sp
                         )
                     }
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(14.dp))
 
-                // Navigation Items: Home, Discovery, Search, Downloads
+                // Navigation Items: Home, Live TV, Discovery, Library
                 TvNavItems.forEach { item ->
                     val isSelected = selectedTab == item.tab
                     val itemBgColor by animateColorAsState(
-                        targetValue = if (isSelected) Color(0x26FF0080) else Color.Transparent,
+                        targetValue = if (isSelected) Color(0x30FF0080) else Color.White.copy(alpha = 0.03f),
                         label = "tv_nav_bg"
                     )
                     val iconTint by animateColorAsState(
@@ -157,31 +157,42 @@ fun NeliTvSideNavigationRail(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(14.dp))
                             .background(itemBgColor)
                             .then(
                                 if (isSelected) {
                                     Modifier.border(
-                                        width = 1.dp,
-                                        color = NeliMagenta.copy(alpha = 0.45f),
-                                        shape = RoundedCornerShape(12.dp)
+                                        width = 1.2.dp,
+                                        color = NeliMagenta.copy(alpha = 0.55f),
+                                        shape = RoundedCornerShape(14.dp)
                                     )
                                 } else {
-                                    Modifier
+                                    Modifier.border(
+                                        width = 0.5.dp,
+                                        color = Color.White.copy(alpha = 0.06f),
+                                        shape = RoundedCornerShape(14.dp)
+                                    )
                                 }
                             )
                             .tvGeminiFocusable(
-                                shape = RoundedCornerShape(12.dp),
-                                focusScale = 1.05f,
+                                shape = RoundedCornerShape(14.dp),
+                                focusScale = 1.06f,
                                 onClick = { onTabSelected(item.tab) }
                             )
                             .clickable { onTabSelected(item.tab) }
-                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                            .padding(horizontal = 14.dp, vertical = 13.dp)
                             .testTag(item.tag),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        if (item.tab == BottomNavTab.DOWNLOAD && activeDownloadCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .width(3.dp)
+                                .height(22.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(if (isSelected) NeliMagenta else Color.Transparent)
+                        )
+                        if (item.tab == BottomNavTab.LIBRARY && activeDownloadCount > 0) {
                             BadgedBox(
                                 badge = {
                                     Badge(containerColor = NeliMagenta) {
@@ -214,23 +225,33 @@ fun NeliTvSideNavigationRail(
                             text = item.title,
                             color = if (isSelected) NeliTextPrimary else NeliTextSecondary,
                             fontSize = 15.sp,
-                            fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium
+                            fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold
                         )
                     }
                 }
             }
 
             // Bottom TV status footer
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.White.copy(alpha = 0.04f))
+                    .border(0.6.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
-                    text = "NeliTv • Remote Ready",
-                    color = NeliGenreCyan.copy(alpha = 0.78f),
-                    fontSize = 11.sp,
+                    text = "Neliplay Cinema TV",
+                    color = Color.White,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "D-Pad Remote Ready",
+                    color = NeliGenreCyan.copy(alpha = 0.85f),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold
                 )
             }
         }

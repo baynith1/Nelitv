@@ -81,6 +81,12 @@ data class CastMember(
     val avatarUrl: String
 )
 
+data class AudioTrackOption(
+    val lang: String,
+    val label: String,
+    val streamUrl: String
+)
+
 /**
  * Represents a category inside the Firestore `categories` collection.
  */
@@ -143,7 +149,12 @@ data class EpisodeItem(
     val youtubeVideoId: String = "",
     val youtubeUrl: String = "",
     val channelName: String = "",
-    val qualityUrls: Map<String, String> = emptyMap()
+    val qualityUrls: Map<String, String> = emptyMap(),
+    val audioTracks: List<AudioTrackOption> = emptyList(),
+    val playbackSources: List<PlaybackSourceOption> = emptyList(),
+    val providerId: String = "",
+    val providerName: String = "",
+    val tmdbUrl: String = ""
 ) {
     val title: String
         get() = name
@@ -165,14 +176,22 @@ data class EpisodeItem(
     val isDownloadPermitted: Boolean
         get() = downloadEnabled && allowDownload
 
-    fun toPlayableChannel(seriesTitle: String = ""): LiveChannel {
-        val rawStreamUrl = streamUrl.ifBlank { playbackUrl }.ifBlank { downloadUrl }
+    fun toPlayableChannel(
+        seriesTitle: String = "",
+        selectedSource: PlaybackSourceOption? = null
+    ): LiveChannel {
+        val chosenSource = selectedSource
+            ?: playbackSources.firstOrNull { it.isAuthorized && it.isDirectPlayable }
+            ?: playbackSources.firstOrNull { it.isAuthorized }
+        val rawStreamUrl = chosenSource?.streamUrl?.takeIf { it.isNotBlank() }
+            ?: streamUrl.ifBlank { playbackUrl }.ifBlank { downloadUrl }
         val displayTitle = if (seriesTitle.isNotBlank()) {
             "$seriesTitle • S${seasonNumber}E${episodeNumber}: $name"
         } else {
             "S${seasonNumber}E${episodeNumber} • $name"
         }
-        val isEmbedSource = isYoutubeSource ||
+        val isEmbedSource = chosenSource?.format.equals("embed", ignoreCase = true) ||
+            isYoutubeSource ||
             playbackType.equals("embedded", ignoreCase = true) ||
             playbackType.equals("embed", ignoreCase = true) ||
             rawStreamUrl.contains("baynith-tv.base44.app/embed", ignoreCase = true)
@@ -284,7 +303,21 @@ data class MediaContent(
     val youtubeVideoId: String = "",
     val youtubeUrl: String = "",
     val channelName: String = "",
-    val qualityUrls: Map<String, String> = emptyMap()
+    val qualityUrls: Map<String, String> = emptyMap(),
+    val audioTracks: List<AudioTrackOption> = emptyList(),
+    val tmdbUrl: String = "",
+    // Normalized Provider & Traceability Fields (Hongniu / Multi-provider architecture)
+    val providerId: String = "",
+    val providerName: String = "",
+    val providerCategoryId: Int = 0,
+    val providerCategoryName: String = "",
+    val alternativeTitle: String = "",
+    val contentTypeTag: String = type, // "movie", "series", "anime", "short_drama", "documentary", "variety"
+    val playbackSources: List<PlaybackSourceOption> = emptyList(),
+    val tmdbMatchStatus: TmdbMatchStatus = TmdbMatchStatus.UNMATCHED,
+    val lastSyncedAtMs: Long = 0L,
+    val updatedAtMs: Long = 0L,
+    val remarks: String = ""
 ) {
     val isYoutubeSource: Boolean
         get() = com.example.player.NeliEmbedPlayerHelper.isYoutubeOrEmbedNeliSource(
@@ -300,7 +333,49 @@ data class MediaContent(
     val isSeries: Boolean =
         type.equals("series", ignoreCase = true) ||
             type.equals("tv_show", ignoreCase = true) ||
-            categoryId.equals("series", ignoreCase = true)
+            categoryId.equals("series", ignoreCase = true) ||
+            contentTypeTag.equals("series", ignoreCase = true) ||
+            contentTypeTag.equals("short_drama", ignoreCase = true)
+
+    val isAnime: Boolean
+        get() = contentTypeTag.equals("anime", ignoreCase = true) ||
+            genre.contains("anime", ignoreCase = true) ||
+            subGenres.any { it.contains("anime", ignoreCase = true) }
+
+    val isDocumentary: Boolean
+        get() = contentTypeTag.equals("documentary", ignoreCase = true) ||
+            genre.contains("documentary", ignoreCase = true) ||
+            subGenres.any { it.contains("documentary", ignoreCase = true) }
+
+    val isShortDrama: Boolean
+        get() = contentTypeTag.equals("short_drama", ignoreCase = true) ||
+            genre.contains("short drama", ignoreCase = true) ||
+            genre.contains("ai drama", ignoreCase = true) ||
+            genre.contains("ai anime drama", ignoreCase = true) ||
+            genre.contains("短剧") ||
+            subGenres.any {
+                it.contains("short drama", ignoreCase = true) ||
+                    it.contains("ai drama", ignoreCase = true) ||
+                    it.contains("短剧")
+            }
+
+    val isVerticalShortDrama: Boolean
+        get() = isShortDrama ||
+            providerCategoryId == 30 ||
+            providerCategoryId in 43..49 ||
+            providerCategoryId == 51 ||
+            title.contains("9:16", ignoreCase = true) ||
+            originalTitle.contains("短剧")
+
+    val isSportsCategory: Boolean
+        get() = contentTypeTag.equals("sports_vod", ignoreCase = true) ||
+            providerCategoryId == 29 ||
+            providerCategoryId in 32..35 ||
+            genre.contains("sport", ignoreCase = true) ||
+            genre.contains("football", ignoreCase = true) ||
+            genre.contains("soccer", ignoreCase = true) ||
+            genre.contains("体育") ||
+            subGenres.any { it.contains("sport", ignoreCase = true) || it.contains("体育") }
 
     val isAdult: Boolean by lazy(LazyThreadSafetyMode.PUBLICATION) {
         type.equals("adult", ignoreCase = true) ||
@@ -350,10 +425,19 @@ data class MediaContent(
     val overview: String
         get() = synopsis
 
-    fun toPlayableChannel(): LiveChannel {
-        val rawStreamUrl = streamUrl.ifBlank { playbackUrl }.ifBlank { downloadUrl }
+    fun toPlayableChannel(
+        selectedTrack: AudioTrackOption? = null,
+        selectedSource: PlaybackSourceOption? = null
+    ): LiveChannel {
+        val chosenSource = selectedSource
+            ?: playbackSources.firstOrNull { it.isAuthorized && it.isDirectPlayable }
+            ?: playbackSources.firstOrNull { it.isAuthorized }
+        val rawStreamUrl = selectedTrack?.streamUrl?.takeIf { it.isNotBlank() }
+            ?: chosenSource?.streamUrl?.takeIf { it.isNotBlank() }
+            ?: streamUrl.ifBlank { playbackUrl }.ifBlank { downloadUrl }
         val cleanPath = rawStreamUrl.substringBefore("?").lowercase()
-        val isEmbedSource = isYoutubeSource ||
+        val isEmbedSource = chosenSource?.format.equals("embed", ignoreCase = true) ||
+            isYoutubeSource ||
             streamFormat.equals("embedded", ignoreCase = true) ||
             streamFormat.equals("embed", ignoreCase = true) ||
             rawStreamUrl.contains("baynith-tv.base44.app/embed", ignoreCase = true)

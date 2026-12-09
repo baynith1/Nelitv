@@ -17,21 +17,20 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.LiveTv
 import androidx.compose.material.icons.outlined.Person
-import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -60,17 +59,22 @@ enum class BottomNavTab(
     val tag: String
 ) {
     HOME("Home", Icons.Filled.Home, Icons.Outlined.Home, "nav_tab_home"),
+    LIVE_TV("Live TV", Icons.Filled.LiveTv, Icons.Outlined.LiveTv, "nav_tab_live_tv"),
     DISCOVERY("Discovery", Icons.Filled.Explore, Icons.Outlined.Explore, "nav_tab_discovery"),
-    SEARCH("Search", Icons.Filled.Search, Icons.Outlined.Search, "nav_tab_search"),
-    DOWNLOAD("Downloads", Icons.Filled.Download, Icons.Outlined.Download, "nav_tab_download"),
-    ACCOUNT("Account", Icons.Filled.Person, Icons.Outlined.Person, "nav_tab_account")
+    LIBRARY("Library", Icons.Filled.VideoLibrary, Icons.Outlined.VideoLibrary, "nav_tab_library"),
+    ACCOUNT("Account", Icons.Filled.Person, Icons.Outlined.Person, "nav_tab_account");
+
+    companion object {
+        val SEARCH: BottomNavTab get() = DISCOVERY
+        val DOWNLOAD: BottomNavTab get() = LIBRARY
+    }
 }
 
 /**
- * Full-Width Docked Mobile Bottom Navigation Bar:
- * - Pure OLED black surface with NeliTv logo-gradient active underline
- * - Background extends cleanly behind Android system navigation area
- *   via internal [WindowInsets.navigationBars] padding
+ * Full-Width Docked Mobile Bottom Navigation Bar for Neliplay:
+ * - Tabs: Home (Movies), Live TV, Discovery (Instagram Explore/Search), Library (Downloads/Watched/My List), Account.
+ * - Pure OLED black surface with Neliplay logo-gradient active underline.
+ * - Background extends cleanly behind Android system navigation area via internal [WindowInsets.navigationBars] padding.
  */
 @Composable
 fun NeliBottomBar(
@@ -145,7 +149,7 @@ fun NeliBottomBar(
                                     tint = itemColor,
                                     modifier = Modifier.size(23.dp)
                                 )
-                                if (tab == BottomNavTab.DOWNLOAD && activeDownloadCount > 0) {
+                                if (tab == BottomNavTab.LIBRARY && activeDownloadCount > 0) {
                                     Box(
                                         modifier = Modifier
                                             .align(Alignment.TopEnd)
@@ -157,9 +161,9 @@ fun NeliBottomBar(
                             }
 
                             Text(
-                                text = if (tab == BottomNavTab.DOWNLOAD && isNarrow) "Saved" else tab.label,
+                                text = tab.label,
                                 color = itemColor,
-                                fontSize = if (isNarrow) 10.sp else 10.5.sp,
+                                fontSize = if (isNarrow) 9.5.sp else 10.5.sp,
                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                 maxLines = 1,
                                 softWrap = false,

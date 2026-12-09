@@ -1,0 +1,41 @@
+{
+  "streamDomains": {
+    "hongniu": "https://hn.bfvvs.com"
+  },
+  "series": [
+    {
+      "name": "Squid Game",
+      "tmdbLink": "https://www.themoviedb.org/tv/93405",
+      "season": 1,
+      "genre": "Action & Adventure",
+      "country": "South Korea",
+      "year": 2021,
+      "lang": "sw",
+      "episodes": [
+        "ep 01 (https://vz-1bb50f2e-8ea.b-cdn.net/9af12e30-1b3f-469f-9bfe-db895030c77a/playlist.m3u8)"
+      ]
+    },
+    {
+      "name": "Squid Game",
+      "tmdbLink": "https://www.themoviedb.org/tv/93405",
+      "season": 2,
+      "lang": "sw",
+      "episodes": [
+        "ep 01 (https://vz-1bb50f2e-8ea.b-cdn.net/9af12e30-1b3f-469f-9bfe-db895030c77a/playlist.m3u8)"
+      ]
+    },
+    {
+      "name": "Squid Game",
+      "tmdbLink": "https://www.themoviedb.org/tv/93405",
+      "season": 3,
+      "lang": "sw",
+      "episodes": [
+        "ep 01 (https://vz-1bb50f2e-8ea.b-cdn.net/9af12e30-1b3f-469f-9bfe-db895030c77a/playlist.m3u8)",
+        "ep 02 (https://vz-1bb50f2e-8ea.b-cdn.net/9af12e30-1b3f-469f-9bfe-db895030c77a/playlist.m3u8)"
+      ]
+    }
+  ],
+  "cvEntries": [
+    "Mama ana\nseason 1\ntmdb link (https://www.themoviedb.org/tv/93405)\nep 01 (https://vz-1bb50f2e-8ea.b-cdn.net/9af12e30-1b3f-469f-9bfe-db895030c77a/playlist.m3u8)\nep 02 (https://vz-1bb50f2e-8ea.b-cdn.net/9af12e30-1b3f-469f-9bfe-db895030c77a/playlist.m3u8)"
+  ]
+}

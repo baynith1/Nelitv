@@ -65,6 +65,21 @@ android {
     includeInApk = false
     includeInBundle = true
   }
+  sourceSets {
+    getByName("main") {
+      assets.srcDir(layout.buildDirectory.dir("generated/neliplayAssets").get().asFile)
+    }
+  }
+}
+
+val syncCatalogJsonToAssets by tasks.registering(Copy::class) {
+  from(rootProject.file("movie.json"))
+  from(rootProject.file("series.json"))
+  into(layout.buildDirectory.dir("generated/neliplayAssets"))
+}
+
+tasks.named("preBuild") {
+  dependsOn(syncCatalogJsonToAssets)
 }
 
 // Configure the Secrets Gradle Plugin to use .env and .env.example files

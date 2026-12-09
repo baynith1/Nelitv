@@ -888,7 +888,7 @@ fun NeliWatchOnPcAccountSection(
         }
 
         Text(
-            text = "Nelitv inapatikana pia kwenye Kompyuta (PC & Laptop), Desktop na Web Browser! Fungua Chrome, Edge au Firefox na tembelea Nelitv.online ili kutazama Live TV na Movies kwenye skrini kubwa.",
+            text = "Nelitv inapatikana pia kwenye Kompyuta (PC & Laptop), Desktop na Web Browser! Fungua Chrome, Edge au Firefox na tembelea nelitv.web.app ili kutazama kwenye skrini kubwa.",
             color = Color(0xFFCBD5E1),
             fontSize = 12.5.sp,
             lineHeight = 18.sp
@@ -897,7 +897,7 @@ fun NeliWatchOnPcAccountSection(
         Button(
             onClick = {
                 try {
-                    val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://nelitv.online"))
+                    val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse(com.example.data.NeliWebBackendClient.BASE_URL))
                     context.startActivity(webIntent)
                 } catch (_: Throwable) {
                 }
@@ -917,7 +917,7 @@ fun NeliWatchOnPcAccountSection(
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = "Fungua Nelitv.online (PC Web App)",
+                text = "Fungua nelitv.web.app (PC Web App)",
                 color = Color.Black,
                 fontWeight = FontWeight.Black,
                 fontSize = 13.5.sp

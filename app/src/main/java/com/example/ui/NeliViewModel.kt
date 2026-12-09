@@ -293,6 +293,9 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
             _isOfflineMode.value = !OfflineDownloadManager.isDeviceOnline(appContext)
             registerConnectivityMonitor()
             MediaContentRepository.initializeAndPrewarmFromCache(appContext)
+            viewModelScope.launch(Dispatchers.IO) {
+                MediaContentRepository.syncLocalJsonCatalogWithTmdb(appContext, forceRefresh = false)
+            }
             NeliAppUpdateManager.initialize(appContext)
             com.example.data.NeliSubscriptionManager.initialize(appContext)
             try {
@@ -400,11 +403,8 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
             } catch (_: Exception) {
                 ChannelRepository.refreshLiveChannels()
             }
-            val apiKey = AuthRepository.resolveApiKey(appContext)
-            MediaContentRepository.syncFromFirebaseEndpoint(
-                databaseUrl = MediaContentRepository.DEFAULT_DATABASE_URL,
-                apiKey = apiKey,
-                projectId = MediaContentRepository.DEFAULT_PROJECT_ID,
+            MediaContentRepository.syncLocalJsonCatalogWithTmdb(
+                context = appContext,
                 forceRefresh = false
             )
             com.example.notifications.NeliNotificationScheduler.scheduleAllDailyNotifications(appContext)
@@ -436,7 +436,7 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
         _isOfflineMode.value = isOffline
         if (isOffline) {
             _selectedMediaId.value = null
-            _selectedTab.value = BottomNavTab.DOWNLOAD
+            _selectedTab.value = BottomNavTab.LIBRARY
         }
     }
 
@@ -454,14 +454,10 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openMediaDetails(mediaId: String?) {
         _selectedMediaId.value = mediaId
-        if (mediaId != null) {
-            _selectedTab.value = BottomNavTab.DISCOVERY
-        }
     }
 
     fun navigateBackFromMediaDetails() {
         _selectedMediaId.value = null
-        _selectedTab.value = BottomNavTab.DISCOVERY
     }
 
     fun onReturnFromWatchPage(watchedChannel: LiveChannel) {
@@ -469,13 +465,12 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
             val resolvedMedia = MediaContentRepository.resolveMediaForPlaybackChannel(watchedChannel)
             if (resolvedMedia != null) {
                 _selectedMediaId.value = resolvedMedia.id
-                _selectedTab.value = BottomNavTab.DISCOVERY
                 return
             }
         }
         _selectedMediaId.value = null
-        if (_selectedTab.value != BottomNavTab.SEARCH && _selectedTab.value != BottomNavTab.ACCOUNT) {
-            _selectedTab.value = BottomNavTab.HOME
+        if (watchedChannel.isLiveBroadcast) {
+            _selectedTab.value = BottomNavTab.LIVE_TV
         }
     }
 
@@ -674,6 +669,12 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 )
             }
+        }
+    }
+
+    fun removeWatchlistById(mediaId: String) {
+        viewModelScope.launch {
+            dao.deleteWatchlistById(mediaId)
         }
     }
 
@@ -1061,13 +1062,7 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
         if (!forceNetworkSync) {
             viewModelScope.launch(Dispatchers.IO) {
                 try {
-                    val apiKey = AuthRepository.resolveApiKey(appContext)
-                    MediaContentRepository.syncFromFirebaseEndpoint(
-                        databaseUrl = MediaContentRepository.DEFAULT_DATABASE_URL,
-                        apiKey = apiKey,
-                        projectId = MediaContentRepository.DEFAULT_PROJECT_ID,
-                        forceRefresh = false
-                    )
+                    MediaContentRepository.syncLocalJsonCatalogWithTmdb(appContext, forceRefresh = false)
                 } catch (_: Exception) {
                 }
             }
@@ -1077,16 +1072,10 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
         _isRefreshingDiscovery.value = true
         viewModelScope.launch {
             try {
-                val apiKey = AuthRepository.resolveApiKey(appContext)
-                MediaContentRepository.syncFromFirebaseEndpoint(
-                    databaseUrl = MediaContentRepository.DEFAULT_DATABASE_URL,
-                    apiKey = apiKey,
-                    projectId = MediaContentRepository.DEFAULT_PROJECT_ID,
-                    forceRefresh = true
-                )
+                MediaContentRepository.syncLocalJsonCatalogWithTmdb(appContext, forceRefresh = true)
                 MediaContentRepository.rotateMovieCatalogOrder()
                 com.example.widget.NeliHomeWidgetProvider.updateAllWidgets(appContext)
-                delay(300)
+                delay(250)
             } catch (_: Exception) {
             } finally {
                 _isRefreshingDiscovery.value = false

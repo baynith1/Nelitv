@@ -155,7 +155,7 @@ fun TopNavBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            // Left: Clean Brand Logo (NeliTv)
+            // Left: Clean Brand Logo (Neliplay)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -167,7 +167,7 @@ fun TopNavBar(
             ) {
                 Image(
                     painter = painterResource(id = R.drawable.neli_logo),
-                    contentDescription = "NeliTV Logo",
+                    contentDescription = "Neliplay Logo",
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .size(34.dp)
@@ -183,11 +183,13 @@ fun TopNavBar(
                         letterSpacing = (-0.5).sp
                     )
                     Text(
-                        text = "Tv",
-                        color = NeliMagenta,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Black,
-                        letterSpacing = (-0.5).sp
+                        text = "play",
+                        style = androidx.compose.ui.text.TextStyle(
+                            brush = com.example.ui.theme.NeliLogoGradientBrush,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = (-0.5).sp
+                        )
                     )
                 }
             }
@@ -214,7 +216,7 @@ fun TopNavBar(
                         .testTag("search_text_field"),
                     placeholder = {
                         Text(
-                            text = "Search NeliTV",
+                            text = "Search Neliplay movies & series...",
                             color = NeliTextSecondary,
                             fontSize = 14.sp
                         )

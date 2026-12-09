@@ -25,6 +25,7 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.GoogleAuthProvider
+import com.google.firebase.auth.OAuthProvider
 import com.google.firebase.auth.UserProfileChangeRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -883,30 +884,114 @@ class AuthenticationRepository(
                     )
                 if (looksLikeConfigOrReauthFailure) {
                     lastErrorMessage =
-                        "Google Sign-In haikukamilika (uhakiki wa Google Play / SHA-1 umeshindikana). Tafadhali jaribu tena au tumia Email/Simu."
+                        "Google Play Services verification failed. Opening Google Sign-In via browser..."
                     continue
                 }
                 return CredentialManagerOutcome.Cancelled
             } catch (e: NoCredentialException) {
                 Log.w("Auth", "No Google credentials found for request (step=$index): ${e.message}")
-                lastErrorMessage =
-                    "Hakuna akaunti ya Google iliyopatikana kwenye simu hii. Ongeza akaunti ya Google kwenye Settings au ingia kwa Email/Simu."
+                lastErrorMessage = "No cached Google account in Credential Manager."
             } catch (e: GetCredentialException) {
                 Log.e("Auth", "CredentialManager GetCredentialException (${e.type}): ${e.message}", e)
                 lastErrorMessage = e.localizedMessage
                     ?.takeIf { it.isNotBlank() }
-                    ?: "Google Sign-In imeshindikana (${e.type}). Tafadhali jaribu tena au tumia Email/Simu."
+                    ?: "Google Sign-In error (${e.type})."
             } catch (e: Throwable) {
                 Log.e("Auth", "CredentialManager unexpected failure: ${e.message}", e)
                 lastErrorMessage = e.localizedMessage
                     ?.takeIf { it.isNotBlank() }
-                    ?: "Google Sign-In imeshindikana. Tafadhali jaribu tena."
+                    ?: "Google Sign-In failed."
+            }
+        }
+
+        // Reliable real Google OAuth fallback via FirebaseAuth web flow (works even if Play Services SHA-1 / Credential Manager fails)
+        if (forceInteractive) {
+            val oauthOutcome = tryFirebaseOAuthGoogleSignIn(activity)
+            if (oauthOutcome is CredentialManagerOutcome.Success || oauthOutcome is CredentialManagerOutcome.Cancelled) {
+                return oauthOutcome
+            }
+            if (oauthOutcome is CredentialManagerOutcome.Failed && oauthOutcome.message.isNotBlank()) {
+                lastErrorMessage = oauthOutcome.message
             }
         }
 
         return CredentialManagerOutcome.Failed(
-            lastErrorMessage ?: "Google Sign-In imeshindikana kukamilika. Tafadhali jaribu tena au tumia Email/Simu."
+            lastErrorMessage ?: "Google Sign-In could not complete. Please check your internet connection and try again."
         )
+    }
+
+    /**
+     * Real Google OAuth flow via Firebase Auth (`OAuthProvider("google.com")`).
+     * Automatically handles Chrome Custom Tabs / Google Account picker and signs into Firebase Auth directly.
+     */
+    private suspend fun tryFirebaseOAuthGoogleSignIn(activity: Activity): CredentialManagerOutcome {
+        val auth = getFirebaseAuthOrNull()
+            ?: return CredentialManagerOutcome.Failed("Firebase Auth is not initialized on this device.")
+        return try {
+            val provider = OAuthProvider.newBuilder("google.com")
+                .addCustomParameter("prompt", "select_account")
+                .build()
+
+            val authResult = withTimeoutOrNull(90_000L) {
+                withContext(Dispatchers.Main) {
+                    suspendCancellableCoroutine<Result<com.google.firebase.auth.AuthResult>> { cont ->
+                        val pending = auth.pendingAuthResult
+                        val task = pending ?: auth.startActivityForSignInWithProvider(activity, provider)
+                        task.addOnSuccessListener { res ->
+                            if (cont.isActive) cont.resume(Result.success(res))
+                        }.addOnFailureListener { err ->
+                            if (cont.isActive) cont.resume(Result.failure(err))
+                        }
+                    }
+                }
+            }
+
+            if (authResult == null) {
+                return CredentialManagerOutcome.Failed("Google Sign-In timed out. Please try again.")
+            }
+
+            if (authResult.isFailure) {
+                val err = authResult.exceptionOrNull()
+                val msg = (err?.message ?: "").lowercase()
+                if (msg.contains("cancel") || msg.contains("closed") || msg.contains("dismissed")) {
+                    return CredentialManagerOutcome.Cancelled
+                }
+                return CredentialManagerOutcome.Failed(
+                    err?.localizedMessage?.takeIf { it.isNotBlank() }
+                        ?: "Google Sign-In failed. Please check your internet connection and try again."
+                )
+            }
+
+            val fbUser = authResult.getOrNull()?.user ?: auth.currentUser
+                ?: return CredentialManagerOutcome.Failed("Google Sign-In completed without a user profile.")
+
+            val email = fbUser.email?.trim()?.lowercase().orEmpty()
+                .ifBlank { "${fbUser.uid.take(12)}@google.neliplay.app" }
+            val displayName = fbUser.displayName?.trim().orEmpty()
+                .ifBlank { AuthRepository.deriveDisplayNameFromEmail(email) }
+            val idToken = fetchFirebaseUserIdToken(fbUser, forceRefresh = false).orEmpty()
+
+            val synced = AuthRepository.signInWithGoogleAccount(
+                context = context,
+                dao = dao,
+                email = email,
+                displayName = displayName,
+                googleIdToken = idToken,
+                firebaseUidOverride = fbUser.uid,
+                authenticatedFirebaseIdToken = idToken
+            ).getOrNull()
+
+            if (synced != null) {
+                CredentialManagerOutcome.Success(synced)
+            } else {
+                CredentialManagerOutcome.Failed("Could not save Google profile locally. Please try again.")
+            }
+        } catch (e: Throwable) {
+            Log.e("Auth", "Firebase Google OAuth fallback error: ${e.message}", e)
+            CredentialManagerOutcome.Failed(
+                e.localizedMessage ?: "Google Sign-In failed. Please try again."
+            )
+        }
     }
 
     data class DeviceGoogleProfile(
@@ -917,7 +1002,7 @@ class AuthenticationRepository(
     private suspend fun signInFirebaseWithGoogleIdToken(idToken: String): String? {
         val auth = getFirebaseAuthOrNull() ?: return null
         return try {
-            withTimeoutOrNull(5_000L) {
+            withTimeoutOrNull(15_000L) {
                 suspendCancellableCoroutine<String?> { cont ->
                     val credential = GoogleAuthProvider.getCredential(idToken, null)
                     auth.signInWithCredential(credential)
@@ -1104,10 +1189,13 @@ class AuthenticationRepository(
 
         fun resolveWebClientId(context: Context): String {
             return try {
-                val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
-                if (resId != 0) {
-                    val candidate = context.getString(resId).trim()
-                    if (candidate.isNotBlank()) return candidate
+                val packagesToCheck = listOf(context.packageName, "com.example", "com.nelitv.app").distinct()
+                for (pkg in packagesToCheck) {
+                    val resId = context.resources.getIdentifier("default_web_client_id", "string", pkg)
+                    if (resId != 0) {
+                        val candidate = context.getString(resId).trim()
+                        if (candidate.isNotBlank()) return candidate
+                    }
                 }
                 DEFAULT_WEB_CLIENT_ID
             } catch (_: Throwable) {

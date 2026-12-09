@@ -49,22 +49,30 @@ import java.util.TimeZone
  */
 object NeliNotificationScheduler {
 
-    // Fresh channel ID ensures Android applies sound + vibration even on devices that previously had silent v1 channel
-    const val DAILY_NOTIFICATION_CHANNEL_ID = "neli_daily_schedule_sound_v2"
-    const val DAILY_NOTIFICATION_CHANNEL_NAME = "Neli TV Movies & Live Alerts (Sound)"
+    // Fresh v3 channel ID guarantees Android refreshes notification sound + vibration on existing installs
+    const val DAILY_NOTIFICATION_CHANNEL_ID = "neliplay_alerts_sound_v3"
+    const val DAILY_NOTIFICATION_CHANNEL_NAME = "NeliPlay Movies, AI Drama & Swahili Alerts"
 
     const val ACTION_DAILY_NOTIFICATION = "com.example.notifications.ACTION_DAILY_NOTIFICATION"
     const val EXTRA_SLOT_ID = "extra_slot_id"
+    private const val PREFS_NEW_RELEASE_NOTIFS = "neli_new_release_notif_prefs"
+    private const val KEY_NOTIFIED_MEDIA_IDS = "notified_media_ids_csv"
+    private const val KEY_LAST_NEW_RELEASE_AT_MS = "last_new_release_notif_ms"
+    private const val NEW_RELEASE_COOLDOWN_MS = 2L * 60L * 60L * 1000L
+    const val NOTIFICATION_ID_NEW_RELEASE = 310
 
-    const val SLOT_MORNING_NEWS = 101                   // Saa 12:30 Asubuhi (06:30 EAT) -> News (TBC 1, BBC, CNN, UTV)
-    const val SLOT_MORNING_MOVIE = 102                  // Saa 4:00 Asubuhi (10:00 EAT) -> Movie #1
-    const val SLOT_MIDDAY_MOVIE = 103                   // Saa 7:00 Mchana (13:00 EAT) -> Movie #2
-    const val SLOT_AFTERNOON_SPORTS = 104               // Saa 10:00 Jioni (16:00 EAT) -> Azam Sports 1 & 3 HD
-    const val SLOT_NIGHT_MOVIE_AZAM_TWO = 105           // Saa 2:00 Usiku (20:00 EAT) -> Movie #3 & Azam Two
-    const val SLOT_LATE_NIGHT_SINEMA_ZETU = 106         // Saa 4:00 Usiku (22:00 EAT) -> Sinema Zetu & Azam Two
+    const val SLOT_MORNING_NEWS = 101                   // 07:00 -> Morning New Movies
+    const val SLOT_AI_DRAMA_MORNING = 111               // 09:00 -> 9:16 AI Drama & Short Series
+    const val SLOT_MORNING_MOVIE = 102                  // 10:30 -> Country-Matched Blockbuster #1
+    const val SLOT_SWAHILI_MIDDAY = 112                 // 12:30 -> Swahili Narrated Movie (TZ/KE) or Regional Hit
+    const val SLOT_MIDDAY_MOVIE = 103                   // 14:30 -> Trending Series & Drama Spotlight
+    const val SLOT_AFTERNOON_SPORTS = 104               // 16:30 -> Afternoon Action Blockbuster
+    const val SLOT_AI_DRAMA_EVENING = 113               // 18:30 -> Evening 9:16 AI Drama Spotlight
+    const val SLOT_NIGHT_MOVIE_AZAM_TWO = 105           // 20:00 -> Prime Time Movie & Series
+    const val SLOT_SWAHILI_NIGHT = 114                  // 21:15 -> Swahili Cinema Night (TZ/KE) or Regional Thriller
+    const val SLOT_LATE_NIGHT_SINEMA_ZETU = 106         // 22:30 -> Late Night Cinema & Short Dramas
 
-    // Missed Movie Popup Fallback Notification Slots (15 minutes after each EAT popup window:
-    // Saa 4 Asubuhi [10:15], Saa 8 Mchana [14:15], Saa 10 Jioni [16:15], Saa 2 Usiku [20:15])
+    // Missed Movie Popup Fallback Notification Slots
     const val SLOT_MISSED_MOVIE_POPUP_10_EAT = 210
     const val SLOT_MISSED_MOVIE_POPUP_14_EAT = 214
     const val SLOT_MISSED_MOVIE_POPUP_16_EAT = 216
@@ -189,64 +197,88 @@ object NeliNotificationScheduler {
     val dailySlots: List<DailySlotSpec> = listOf(
         DailySlotSpec(
             slotId = SLOT_MORNING_NEWS,
-            hour24Eat = 6,
-            minuteEat = 30,
-            swahiliLabel = "Saa 12:30 Asubuhi (EAT) • Habari: TBC 1, BBC, CNN, UTV"
+            hour24Eat = 7,
+            minuteEat = 0,
+            swahiliLabel = "07:00 • NeliPlay Morning New Movies"
+        ),
+        DailySlotSpec(
+            slotId = SLOT_AI_DRAMA_MORNING,
+            hour24Eat = 9,
+            minuteEat = 0,
+            swahiliLabel = "09:00 • Morning AI Drama & 9:16 Short Series"
         ),
         DailySlotSpec(
             slotId = SLOT_MORNING_MOVIE,
             hour24Eat = 10,
-            minuteEat = 0,
-            swahiliLabel = "Saa 4:00 Asubuhi (EAT) • Movie #1 ya Siku"
+            minuteEat = 30,
+            swahiliLabel = "10:30 • Top Featured Movie"
+        ),
+        DailySlotSpec(
+            slotId = SLOT_SWAHILI_MIDDAY,
+            hour24Eat = 12,
+            minuteEat = 30,
+            swahiliLabel = "12:30 • Swahili Narrated & Regional Cinema"
         ),
         DailySlotSpec(
             slotId = SLOT_MIDDAY_MOVIE,
-            hour24Eat = 13,
-            minuteEat = 0,
-            swahiliLabel = "Saa 7:00 Mchana (EAT) • Movie #2 ya Mchana"
+            hour24Eat = 14,
+            minuteEat = 30,
+            swahiliLabel = "14:30 • Trending Series & Drama"
         ),
         DailySlotSpec(
             slotId = SLOT_AFTERNOON_SPORTS,
             hour24Eat = 16,
-            minuteEat = 0,
-            swahiliLabel = "Saa 10:00 Jioni (EAT) • Azam Sports 1 & 3 HD Live"
+            minuteEat = 30,
+            swahiliLabel = "16:30 • Afternoon Action Blockbuster"
+        ),
+        DailySlotSpec(
+            slotId = SLOT_AI_DRAMA_EVENING,
+            hour24Eat = 18,
+            minuteEat = 30,
+            swahiliLabel = "18:30 • Evening AI Drama & Vertical Shorts"
         ),
         DailySlotSpec(
             slotId = SLOT_NIGHT_MOVIE_AZAM_TWO,
             hour24Eat = 20,
             minuteEat = 0,
-            swahiliLabel = "Saa 2:00 Usiku (EAT) • Movie #3 & Azam Two Tamthilia"
+            swahiliLabel = "20:00 • Prime Time Cinema Night"
+        ),
+        DailySlotSpec(
+            slotId = SLOT_SWAHILI_NIGHT,
+            hour24Eat = 21,
+            minuteEat = 15,
+            swahiliLabel = "21:15 • Swahili Movies & Prime Thriller"
         ),
         DailySlotSpec(
             slotId = SLOT_LATE_NIGHT_SINEMA_ZETU,
             hour24Eat = 22,
-            minuteEat = 0,
-            swahiliLabel = "Saa 4:00 Usiku (EAT) • Sinema Zetu & Azam Two Usiku"
+            minuteEat = 30,
+            swahiliLabel = "22:30 • Late Night Movies & Short Dramas"
         ),
-        // Missed Movie Popup fallback notifications (only fire if user did NOT open app during that EAT window)
+        // Missed Movie Popup fallback notifications
         DailySlotSpec(
             slotId = SLOT_MISSED_MOVIE_POPUP_10_EAT,
             hour24Eat = 10,
             minuteEat = 15,
-            swahiliLabel = "Saa 4:15 Asubuhi (EAT) • Missed Movie Popup Alert"
+            swahiliLabel = "10:15 • Recommended Movie Alert"
         ),
         DailySlotSpec(
             slotId = SLOT_MISSED_MOVIE_POPUP_14_EAT,
             hour24Eat = 14,
             minuteEat = 15,
-            swahiliLabel = "Saa 8:15 Mchana (EAT) • Missed Movie Popup Alert"
+            swahiliLabel = "14:15 • Recommended Movie Alert"
         ),
         DailySlotSpec(
             slotId = SLOT_MISSED_MOVIE_POPUP_16_EAT,
             hour24Eat = 16,
             minuteEat = 15,
-            swahiliLabel = "Saa 10:15 Jioni (EAT) • Missed Movie Popup Alert"
+            swahiliLabel = "16:15 • Recommended Movie Alert"
         ),
         DailySlotSpec(
             slotId = SLOT_MISSED_MOVIE_POPUP_20_EAT,
             hour24Eat = 20,
             minuteEat = 15,
-            swahiliLabel = "Saa 2:15 Usiku (EAT) • Missed Movie Popup Alert"
+            swahiliLabel = "20:15 • Recommended Movie Alert"
         )
     )
 
@@ -375,60 +407,185 @@ object NeliNotificationScheduler {
         NeliWatchProgressManager.initialize(appContext)
         // Always prewarm cached movie catalog first so background alarms have real TMDB posters ready!
         MediaContentRepository.initializeAndPrewarmFromCache(appContext)
+        // Automatically pull new movies & series once every 24h in background production mode
+        notificationScope.launch {
+            runCatching { MediaContentRepository.syncDailyFreshCatalog(appContext, force = false) }
+        }
 
         val notifPrefs = NeliWatchProgressManager.preferences.value
+        com.example.data.UserLocationManager.initialize(appContext)
+        val regionInfo = com.example.data.UserLocationManager.regionInfo.value
         val isMissedPopupSlot = slotId == SLOT_MISSED_MOVIE_POPUP_10_EAT ||
             slotId == SLOT_MISSED_MOVIE_POPUP_14_EAT ||
             slotId == SLOT_MISSED_MOVIE_POPUP_16_EAT ||
             slotId == SLOT_MISSED_MOVIE_POPUP_20_EAT
         val isMovieSlot = isMissedPopupSlot ||
-            slotId == SLOT_MORNING_MOVIE || slotId == SLOT_MIDDAY_MOVIE || slotId == SLOT_NIGHT_MOVIE_AZAM_TWO
-        val isSportsSlot = slotId == SLOT_AFTERNOON_SPORTS
-        if ((isMovieSlot && !notifPrefs.dailyMovieNotificationsEnabled) ||
-            (isSportsSlot && !notifPrefs.liveSportsNotificationsEnabled)
-        ) {
+            slotId == SLOT_MORNING_NEWS ||
+            slotId == SLOT_AI_DRAMA_MORNING ||
+            slotId == SLOT_MORNING_MOVIE ||
+            slotId == SLOT_SWAHILI_MIDDAY ||
+            slotId == SLOT_MIDDAY_MOVIE ||
+            slotId == SLOT_AFTERNOON_SPORTS ||
+            slotId == SLOT_AI_DRAMA_EVENING ||
+            slotId == SLOT_NIGHT_MOVIE_AZAM_TWO ||
+            slotId == SLOT_SWAHILI_NIGHT ||
+            slotId == SLOT_LATE_NIGHT_SINEMA_ZETU
+        if (isMovieSlot && !notifPrefs.dailyMovieNotificationsEnabled) {
             dailySlots.find { it.slotId == slotId }?.let { spec -> scheduleSingleSlot(appContext, spec) }
             onComplete?.invoke()
             return
         }
 
         val dayOfYear = Calendar.getInstance(EAT_TIME_ZONE).get(Calendar.DAY_OF_YEAR)
+        val baseCatalog = MediaContentRepository.mediaCatalog.value.filter {
+            it.published && !it.isAdultContent && !it.isSportsCategory &&
+                (regionInfo.isSwahiliRegion || (!it.narrated && !it.isSwahiliNarratedMovie))
+        }
+        val countryRankedMovies = com.example.data.UserLocationManager.prioritizeByCountry(
+            baseCatalog.filter { it.isMovie && !it.narrated && it.posterUrl.isNotBlank() }
+                .ifEmpty { baseCatalog.filter { it.isMovie && !it.narrated } },
+            regionInfo.countryCode
+        )
 
         when (slotId) {
             SLOT_MORNING_NEWS -> {
-                // 1. Saa 12:30 Asubuhi (06:30 EAT): News on TBC 1, BBC, CNN, UTV & Now Global
+                // 1. 07:00: Morning Fresh Movie Arrival (Country-Matched)
+                val pick = if (countryRankedMovies.isNotEmpty()) {
+                    countryRankedMovies[(dayOfYear * 2) % countryRankedMovies.size]
+                } else null
+                val poster = pick?.posterUrl?.ifBlank { pick.backdropUrl }.orEmpty()
                 postRichMediaNotification(
                     context = appContext,
                     notificationId = SLOT_MORNING_NEWS,
-                    title = "📺 Habari za Asubuhi: TBC 1, BBC & UTV Live!",
-                    message = "Fuatilia matukio ya kitaifa na kimataifa moja kwa moja kupitia TBC 1, BBC News na UTV hewani sasa!",
-                    badgeLabel = "HABARI ZA ASUBUHI • 24/7 LIVE",
-                    subtitleLabel = "TBC 1 • BBC • CNN • UTV • NOW GLOBAL",
-                    primaryImageUrl = "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcSso9jJvEyNK7Co1mEWcXrrAgdA09c7aPjbgrIQY5VyEQ&s",
-                    backdropImageUrl = "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcSso9jJvEyNK7Co1mEWcXrrAgdA09c7aPjbgrIQY5VyEQ&s",
+                    title = if (pick != null) "Morning Pick on NeliPlay: ${pick.title}" else "NeliPlay: Fresh Movies Ready Today",
+                    message = if (pick != null) {
+                        pick.synopsis.takeIf { it.isNotBlank() }?.take(105)
+                            ?: "Start your day with ${pick.title} (${pick.releaseYear}) in HD on NeliPlay."
+                    } else {
+                        "New movies, AI dramas and trending series are streaming now on NeliPlay!"
+                    },
+                    badgeLabel = "MORNING CINEMA • NELIPLAY",
+                    subtitleLabel = pick?.let { "${it.primaryGenre} • ${it.releaseYear} • ★ ${it.rating}" } ?: "NeliPlay HD",
+                    primaryImageUrl = poster,
+                    backdropImageUrl = pick?.backdropUrl.orEmpty(),
                     primaryColorHex = 0xFF0A1B2A.toInt(),
                     secondaryColorHex = 0xFF0284C7.toInt(),
-                    accentColorHex = 0xFF38BDF8.toInt(),
-                    isChannelLogo = true,
-                    launchMediaId = null,
-                    launchChannelId = "tbc_1_live"
+                    accentColorHex = 0xFFFF007A.toInt(),
+                    isChannelLogo = false,
+                    launchMediaId = pick?.id,
+                    launchChannelId = null
                 )
             }
 
+            SLOT_AI_DRAMA_MORNING,
+            SLOT_AI_DRAMA_EVENING -> {
+                // 9:16 AI Drama & Short Drama Spotlight (Morning 09:00 & Evening 18:30)
+                val aiDramas = baseCatalog
+                    .filter { it.isVerticalShortDrama && it.posterUrl.isNotBlank() }
+                    .ifEmpty { baseCatalog.filter { it.isVerticalShortDrama || it.isSeries } }
+                val offset = if (slotId == SLOT_AI_DRAMA_MORNING) 0 else 1
+                val dramaPick = if (aiDramas.isNotEmpty()) {
+                    aiDramas[(dayOfYear * 3 + offset) % aiDramas.size]
+                } else null
+                val poster = dramaPick?.posterUrl?.ifBlank { dramaPick.backdropUrl }.orEmpty()
+                postRichMediaNotification(
+                    context = appContext,
+                    notificationId = slotId,
+                    title = if (dramaPick != null) "AI Short Drama: ${dramaPick.title}" else "New 9:16 AI Dramas on NeliPlay",
+                    message = if (dramaPick != null) {
+                        "Binge ${dramaPick.title} in vertical 9:16 cinema with instant auto-next episodes!"
+                    } else {
+                        "Swipe through trending 9:16 AI short dramas now on NeliPlay."
+                    },
+                    badgeLabel = "AI DRAMA • 9:16 SHORTS",
+                    subtitleLabel = dramaPick?.let { "${it.primaryGenre} • ${it.releaseYear}" } ?: "Vertical Cinema",
+                    primaryImageUrl = poster,
+                    backdropImageUrl = dramaPick?.backdropUrl.orEmpty(),
+                    primaryColorHex = 0xFF1A0826.toInt(),
+                    secondaryColorHex = 0xFFDB2777.toInt(),
+                    accentColorHex = 0xFF00E5FF.toInt(),
+                    isChannelLogo = false,
+                    launchMediaId = dramaPick?.id,
+                    launchChannelId = null
+                )
+            }
+
+            SLOT_SWAHILI_MIDDAY,
+            SLOT_SWAHILI_NIGHT -> {
+                // Swahili Narrated Movies for TZ & KE users ONLY; country-matched cinema for other regions
+                val offset = if (slotId == SLOT_SWAHILI_MIDDAY) 0 else 2
+                if (regionInfo.isSwahiliRegion) {
+                    val swahiliMovies = baseCatalog
+                        .filter { (it.narrated || it.isSwahiliNarratedMovie) && it.posterUrl.isNotBlank() }
+                        .ifEmpty { baseCatalog.filter { it.narrated || it.isSwahiliNarratedMovie } }
+                    val swPick = if (swahiliMovies.isNotEmpty()) {
+                        swahiliMovies[(dayOfYear * 3 + offset) % swahiliMovies.size]
+                    } else null
+                    val poster = swPick?.posterUrl?.ifBlank { swPick.backdropUrl }.orEmpty()
+                    postRichMediaNotification(
+                        context = appContext,
+                        notificationId = slotId,
+                        title = if (swPick != null) "Movie ya Kiswahili: ${swPick.title}" else "NeliPlay: Filamu za Kiswahili Leo",
+                        message = if (swPick != null) {
+                            "Tazama ${swPick.title} (Imetafsiriwa kwa Kiswahili) sasa kwenye NeliPlay!"
+                        } else {
+                            "Filamu mpya zilizotafsiriwa kwa Kiswahili zinakusubiri kwenye NeliPlay."
+                        },
+                        badgeLabel = "SWAHILI CINEMA • NELIPLAY",
+                        subtitleLabel = swPick?.let { "${it.primaryGenre} • ${it.releaseYear} • ★ ${it.rating}" } ?: "Imetafsiriwa Kiswahili",
+                        primaryImageUrl = poster,
+                        backdropImageUrl = swPick?.backdropUrl.orEmpty(),
+                        primaryColorHex = 0xFF140B29.toInt(),
+                        secondaryColorHex = 0xFF8B00FF.toInt(),
+                        accentColorHex = 0xFFFF007A.toInt(),
+                        isChannelLogo = false,
+                        launchMediaId = swPick?.id,
+                        launchChannelId = null
+                    )
+                } else {
+                    val regionalPick = if (countryRankedMovies.isNotEmpty()) {
+                        countryRankedMovies[(dayOfYear * 4 + offset + 1) % countryRankedMovies.size]
+                    } else null
+                    val poster = regionalPick?.posterUrl?.ifBlank { regionalPick.backdropUrl }.orEmpty()
+                    postRichMediaNotification(
+                        context = appContext,
+                        notificationId = slotId,
+                        title = if (regionalPick != null) "Top in ${regionInfo.countryName}: ${regionalPick.title}" else "Trending Movies on NeliPlay",
+                        message = if (regionalPick != null) {
+                            "Popular right now in ${regionInfo.countryName} — stream ${regionalPick.title} in HD!"
+                        } else {
+                            "Watch top-rated movies handpicked for ${regionInfo.countryName} on NeliPlay."
+                        },
+                        badgeLabel = "TRENDING IN ${regionInfo.countryCode} • HD",
+                        subtitleLabel = regionalPick?.let { "${it.primaryGenre} • ★ ${it.rating}" } ?: "NeliPlay Cinema",
+                        primaryImageUrl = poster,
+                        backdropImageUrl = regionalPick?.backdropUrl.orEmpty(),
+                        primaryColorHex = 0xFF120C24.toInt(),
+                        secondaryColorHex = 0xFF7C3AED.toInt(),
+                        accentColorHex = 0xFFFF007A.toInt(),
+                        isChannelLogo = false,
+                        launchMediaId = regionalPick?.id,
+                        launchChannelId = null
+                    )
+                }
+            }
+
             SLOT_MORNING_MOVIE -> {
-                // 2. Saa 4:00 Asubuhi (10:00 EAT): Movie #1 ya Siku (Non-repeating)
-                val nonAdultCatalog = MediaContentRepository.mediaCatalog.value
-                    .filter { it.published && !it.isAdultContent && it.posterUrl.isNotBlank() }
-                    .ifEmpty { MediaContentRepository.mediaCatalog.value.filter { it.published && !it.isAdultContent } }
-                val movie1 = if (nonAdultCatalog.isNotEmpty()) {
-                    nonAdultCatalog[(dayOfYear * 3) % nonAdultCatalog.size]
+                // 2. 10:00 EAT: New International Movie Spotlight
+                val movies = MediaContentRepository.mediaCatalog.value
+                    .filter { it.published && !it.isAdultContent && !it.isSportsCategory && it.isMovie && it.posterUrl.isNotBlank() }
+                    .ifEmpty { MediaContentRepository.mediaCatalog.value.filter { it.published && !it.isAdultContent && !it.isSportsCategory } }
+                val movie1 = if (movies.isNotEmpty()) {
+                    movies[(dayOfYear * 3) % movies.size]
                 } else null
 
-                val title = if (movie1 != null) "🎬 Movie ya Asubuhi: ${movie1.title}" else "🎬 NeliTv: Movie Mpya ya Asubuhi"
+                val title = if (movie1 != null) "New Movie on Neliplay: ${movie1.title}" else "Neliplay: Fresh Movies Added Today"
                 val body = if (movie1 != null) {
-                    "Tazama ${movie1.title} (${movie1.releaseYear}) sasa bure ndani ya NeliTv!"
+                    val syn = movie1.synopsis.takeIf { it.isNotBlank() }?.take(110)
+                        ?: "Stream ${movie1.title} (${movie1.releaseYear}) in crisp HD now on Neliplay."
+                    syn
                 } else {
-                    "Fungua NeliTv kutazama movie mpya za leo zilizotafsiriwa!"
+                    "Discover new international action, drama & sci-fi movies added today on Neliplay."
                 }
                 val poster = movie1?.posterUrl?.ifBlank { movie1.backdropUrl }.orEmpty()
                 postRichMediaNotification(
@@ -436,8 +593,8 @@ object NeliNotificationScheduler {
                     notificationId = SLOT_MORNING_MOVIE,
                     title = title,
                     message = body,
-                    badgeLabel = "MOVIE #1 YA LEO • SWAHILI",
-                    subtitleLabel = movie1?.let { "${it.genre} • ★ ${it.rating}" } ?: "Cinema",
+                    badgeLabel = "NEW MOVIE • NELIPLAY",
+                    subtitleLabel = movie1?.let { "${it.primaryGenre} • ${it.releaseYear} • ★ ${it.rating}" } ?: "Cinema HD",
                     primaryImageUrl = poster,
                     backdropImageUrl = movie1?.backdropUrl.orEmpty(),
                     primaryColorHex = 0xFF140D26.toInt(),
@@ -450,111 +607,132 @@ object NeliNotificationScheduler {
             }
 
             SLOT_MIDDAY_MOVIE -> {
-                // 3. Saa 7:00 Mchana (13:00 EAT): Movie #2 ya Mchana (Non-repeating)
-                val nonAdultCatalog = MediaContentRepository.mediaCatalog.value
-                    .filter { it.published && !it.isAdultContent && it.posterUrl.isNotBlank() }
-                    .ifEmpty { MediaContentRepository.mediaCatalog.value.filter { it.published && !it.isAdultContent } }
-                val movie2 = if (nonAdultCatalog.isNotEmpty()) {
-                    nonAdultCatalog[(dayOfYear * 3 + 1) % nonAdultCatalog.size]
+                // 3. 13:00 EAT: New Series & Drama Spotlight
+                val seriesPool = MediaContentRepository.mediaCatalog.value
+                    .filter { it.published && !it.isAdultContent && !it.isSportsCategory && (it.isSeries || it.isVerticalShortDrama) && it.posterUrl.isNotBlank() }
+                    .ifEmpty { MediaContentRepository.mediaCatalog.value.filter { it.published && !it.isAdultContent && !it.isSportsCategory } }
+                val seriesPick = if (seriesPool.isNotEmpty()) {
+                    seriesPool[(dayOfYear * 3 + 1) % seriesPool.size]
                 } else null
 
-                val title = if (movie2 != null) "🍿 Movie ya Mchana: ${movie2.title}" else "🍿 NeliTv: Burudika na Movie Mchana Huu"
-                val body = if (movie2 != null) {
-                    "Mchana mwema! Pata burudani ya ${movie2.title} (${movie2.genre} • ★ ${movie2.rating})!"
+                val title = if (seriesPick != null) "New Series Drop: ${seriesPick.title}" else "Neliplay: Binge-Worthy New Series"
+                val body = if (seriesPick != null) {
+                    "New episodes streaming now — ${seriesPick.title} (${seriesPick.primaryGenre} • ★ ${seriesPick.rating}). Tap to watch!"
                 } else {
-                    "Tazama filamu bora za leo kwenye NeliTv bila bando kubwa!"
+                    "Fresh dramas, anime & 9:16 vertical short series are waiting on Neliplay."
                 }
-                val poster = movie2?.posterUrl?.ifBlank { movie2.backdropUrl }.orEmpty()
+                val poster = seriesPick?.posterUrl?.ifBlank { seriesPick.backdropUrl }.orEmpty()
                 postRichMediaNotification(
                     context = appContext,
                     notificationId = SLOT_MIDDAY_MOVIE,
                     title = title,
                     message = body,
-                    badgeLabel = "MOVIE #2 YA LEO • BURUDANI",
-                    subtitleLabel = movie2?.let { "${it.genre} • ${it.releaseYear}" } ?: "NeliTv Movies",
+                    badgeLabel = "NEW SERIES • NELIPLAY",
+                    subtitleLabel = seriesPick?.let { "${it.primaryGenre} • ${it.releaseYear}" } ?: "Neliplay Series",
                     primaryImageUrl = poster,
-                    backdropImageUrl = movie2?.backdropUrl.orEmpty(),
+                    backdropImageUrl = seriesPick?.backdropUrl.orEmpty(),
                     primaryColorHex = 0xFF1F0D1E.toInt(),
                     secondaryColorHex = 0xFFDB2777.toInt(),
                     accentColorHex = 0xFFFF7A00.toInt(),
                     isChannelLogo = false,
-                    launchMediaId = movie2?.id,
+                    launchMediaId = seriesPick?.id,
                     launchChannelId = null
                 )
             }
 
             SLOT_AFTERNOON_SPORTS -> {
-                // 4. Saa 10:00 Jioni (16:00 EAT): Azam Sports 1 & 3 HD Live Matches + ZBC2
-                val azamSport1Spec = liveChannelLogoSpecs[0]
-                val logo = ChannelRepository.getChannelById(azamSport1Spec.channelId)?.thumbnailUrl ?: azamSport1Spec.logoUrl
+                // 4. 16:00 EAT: Afternoon Action Blockbuster Movie (sports notifications removed)
+                val actionMovies = MediaContentRepository.mediaCatalog.value
+                    .filter {
+                        it.published && !it.isAdultContent && !it.isSportsCategory &&
+                            it.isMovie && !it.narrated && it.posterUrl.isNotBlank()
+                    }
+                    .ifEmpty { MediaContentRepository.mediaCatalog.value.filter { it.published && !it.isAdultContent && !it.isSportsCategory } }
+                val pick = if (actionMovies.isNotEmpty()) {
+                    actionMovies[(dayOfYear * 5 + 2) % actionMovies.size]
+                } else null
+                val poster = pick?.posterUrl?.ifBlank { pick.backdropUrl }.orEmpty()
                 postRichMediaNotification(
                     context = appContext,
                     notificationId = SLOT_AFTERNOON_SPORTS,
-                    title = "⚽ Azam Sports 1 & 3 HD Live Now!",
-                    message = "Soka mbashara limeanza saa 10 jioni hii! Tazama mechi za ligi na kombe live bila kukwama.",
-                    badgeLabel = "AZAM SPORTS LIVE • SAA 10 JIONI",
-                    subtitleLabel = "LIGI KUU & MECHI LIVE",
-                    primaryImageUrl = logo,
-                    backdropImageUrl = logo,
-                    primaryColorHex = azamSport1Spec.primaryColorHex,
-                    secondaryColorHex = azamSport1Spec.secondaryColorHex,
-                    accentColorHex = azamSport1Spec.accentColorHex,
-                    isChannelLogo = true,
-                    launchMediaId = null,
-                    launchChannelId = azamSport1Spec.channelId
+                    title = if (pick != null) "Featured Pick: ${pick.title}" else "Neliplay: Trending Action & Cinema",
+                    message = if (pick != null) {
+                        "Ready to stream in HD: ${pick.title} (${pick.primaryGenre}, ${pick.releaseYear}). Tap to watch now!"
+                    } else {
+                        "Explore trending action blockbusters and new arrivals now on Neliplay."
+                    },
+                    badgeLabel = "TRENDING MOVIE • HD",
+                    subtitleLabel = pick?.let { "${it.primaryGenre} • ★ ${it.rating}" } ?: "Neliplay Cinema",
+                    primaryImageUrl = poster,
+                    backdropImageUrl = pick?.backdropUrl.orEmpty(),
+                    primaryColorHex = 0xFF120C24.toInt(),
+                    secondaryColorHex = 0xFFE11D48.toInt(),
+                    accentColorHex = 0xFFFF007A.toInt(),
+                    isChannelLogo = false,
+                    launchMediaId = pick?.id,
+                    launchChannelId = null
                 )
             }
 
             SLOT_NIGHT_MOVIE_AZAM_TWO -> {
-                // 5. Saa 2:00 Usiku (20:00 EAT): Movie #3 ya Usiku (Non-repeating) + Azam Two Tamthilia
+                // 5. 20:00 EAT: Prime Time Movie & Series Night
                 val nonAdultCatalog = MediaContentRepository.mediaCatalog.value
-                    .filter { it.published && !it.isAdultContent && it.posterUrl.isNotBlank() }
-                    .ifEmpty { MediaContentRepository.mediaCatalog.value.filter { it.published && !it.isAdultContent } }
+                    .filter { it.published && !it.isAdultContent && !it.isSportsCategory && it.posterUrl.isNotBlank() }
+                    .ifEmpty { MediaContentRepository.mediaCatalog.value.filter { it.published && !it.isAdultContent && !it.isSportsCategory } }
                 val movie3 = if (nonAdultCatalog.isNotEmpty()) {
                     nonAdultCatalog[(dayOfYear * 3 + 2) % nonAdultCatalog.size]
                 } else null
 
-                val title = if (movie3 != null) "📺 Azam Two & Movie ya Usiku: ${movie3.title}" else "📺 Azam Two Tamthilia Live Usiku"
-                val body = "Tamthilia za Azam Two ziko hewani, pamoja na filamu ya ${movie3?.title ?: "usiku"}. Bonyeza kutazama live!"
-                val azamTwoSpec = liveChannelLogoSpecs[2]
-                val logo = ChannelRepository.getChannelById(azamTwoSpec.channelId)?.thumbnailUrl ?: azamTwoSpec.logoUrl
+                val title = if (movie3 != null) "Prime Time Cinema: ${movie3.title}" else "Neliplay Prime Time Movie Night"
+                val body = if (movie3 != null) {
+                    "Tonight's top pick: ${movie3.title} (${movie3.primaryGenre} • ${movie3.releaseYear}). Start streaming now!"
+                } else {
+                    "Unwind with tonight's top trending movies & series on Neliplay."
+                }
+                val poster = movie3?.posterUrl?.ifBlank { movie3.backdropUrl }.orEmpty()
                 postRichMediaNotification(
                     context = appContext,
                     notificationId = SLOT_NIGHT_MOVIE_AZAM_TWO,
                     title = title,
                     message = body,
-                    badgeLabel = "AZAM TWO & MOVIE #3 • USIKU",
-                    subtitleLabel = "TAMTHILIA & FILAMU",
-                    primaryImageUrl = logo,
+                    badgeLabel = "PRIME TIME • NELIPLAY",
+                    subtitleLabel = movie3?.let { "${it.primaryGenre} • ★ ${it.rating}" } ?: "Neliplay Tonight",
+                    primaryImageUrl = poster,
                     backdropImageUrl = movie3?.backdropUrl.orEmpty(),
-                    primaryColorHex = azamTwoSpec.primaryColorHex,
-                    secondaryColorHex = azamTwoSpec.secondaryColorHex,
-                    accentColorHex = azamTwoSpec.accentColorHex,
-                    isChannelLogo = true,
+                    primaryColorHex = 0xFF17103A.toInt(),
+                    secondaryColorHex = 0xFF3730A3.toInt(),
+                    accentColorHex = 0xFFFF007A.toInt(),
+                    isChannelLogo = false,
                     launchMediaId = movie3?.id,
-                    launchChannelId = azamTwoSpec.channelId
+                    launchChannelId = null
                 )
             }
 
             SLOT_LATE_NIGHT_SINEMA_ZETU -> {
-                // 6. Saa 4:00 Usiku (22:00 EAT): Sinema Zetu & Azam Two Late Night Cinema
-                val sinemaZetuSpec = liveChannelLogoSpecs[1]
-                val logo = ChannelRepository.getChannelById(sinemaZetuSpec.channelId)?.thumbnailUrl ?: sinemaZetuSpec.logoUrl
+                // 6. 22:00 EAT: Late Night Short Dramas & Cinema
+                val latePool = MediaContentRepository.mediaCatalog.value
+                    .filter { it.published && !it.isAdultContent && !it.isSportsCategory && it.posterUrl.isNotBlank() }
+                val latePick = if (latePool.isNotEmpty()) latePool[(dayOfYear * 7 + 4) % latePool.size] else null
+                val poster = latePick?.posterUrl?.ifBlank { latePick.backdropUrl }.orEmpty()
                 postRichMediaNotification(
                     context = appContext,
                     notificationId = SLOT_LATE_NIGHT_SINEMA_ZETU,
-                    title = "🎭 Sinema Zetu & Azam Two Live!",
-                    message = "Filamu kali za Bongo na vipindi bora vya usiku viko hewani sasa kwenye Sinema Zetu!",
-                    badgeLabel = "SINEMA ZETU • USIKU 24/7",
-                    subtitleLabel = "BONGO MOVIES & BURUDANI",
-                    primaryImageUrl = logo,
-                    backdropImageUrl = logo,
-                    primaryColorHex = sinemaZetuSpec.primaryColorHex,
-                    secondaryColorHex = sinemaZetuSpec.secondaryColorHex,
-                    accentColorHex = sinemaZetuSpec.accentColorHex,
-                    isChannelLogo = true,
-                    launchMediaId = null,
-                    launchChannelId = sinemaZetuSpec.channelId
+                    title = if (latePick != null) "Tonight on Neliplay: ${latePick.title}" else "Late Night Cinema on Neliplay",
+                    message = if (latePick != null) {
+                        "Watch ${latePick.title} and more late-night hits in crisp HD."
+                    } else {
+                        "Stream movies, series & vertical short dramas tonight on Neliplay."
+                    },
+                    badgeLabel = "LATE NIGHT • NELIPLAY",
+                    subtitleLabel = latePick?.let { "${it.primaryGenre} • ${it.releaseYear}" } ?: "Movies & Series",
+                    primaryImageUrl = poster,
+                    backdropImageUrl = latePick?.backdropUrl.orEmpty(),
+                    primaryColorHex = 0xFF0E111E.toInt(),
+                    secondaryColorHex = 0xFF7C3AED.toInt(),
+                    accentColorHex = 0xFFFF007A.toInt(),
+                    isChannelLogo = false,
+                    launchMediaId = latePick?.id,
+                    launchChannelId = null
                 )
             }
 
@@ -619,6 +797,97 @@ object NeliNotificationScheduler {
     }
 
     /**
+     * Sends a high-craft rich poster notification when fresh Movies or Series arrive from the catalog sync.
+     * Enforces smart deduplication (never notifies the same title twice) and a 6-hour anti-spam cooldown.
+     */
+    fun notifyNewCatalogReleases(
+        context: Context,
+        freshItems: List<com.example.model.MediaContent>,
+        bypassCooldown: Boolean = false
+    ) {
+        val appContext = context.applicationContext
+        NeliWatchProgressManager.initialize(appContext)
+        if (!NeliWatchProgressManager.preferences.value.dailyMovieNotificationsEnabled) return
+        if (freshItems.isEmpty()) return
+
+        val prefs = appContext.getSharedPreferences(PREFS_NEW_RELEASE_NOTIFS, Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        val lastAt = prefs.getLong(KEY_LAST_NEW_RELEASE_AT_MS, 0L)
+        if (!bypassCooldown && lastAt > 0L && (now - lastAt) < NEW_RELEASE_COOLDOWN_MS) return
+
+        val alreadyNotified = prefs.getString(KEY_NOTIFIED_MEDIA_IDS, "").orEmpty()
+            .split(",")
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .toMutableSet()
+
+        com.example.data.UserLocationManager.initialize(appContext)
+        val regionInfo = com.example.data.UserLocationManager.regionInfo.value
+        val eligible = com.example.data.UserLocationManager.prioritizeByCountry(
+            freshItems.filter { item ->
+                item.published &&
+                    !item.isAdultContent &&
+                    !item.isSportsCategory &&
+                    (regionInfo.isSwahiliRegion || (!item.narrated && !item.isSwahiliNarratedMovie)) &&
+                    !alreadyNotified.contains(item.id) &&
+                    (item.posterUrl.isNotBlank() || item.backdropUrl.isNotBlank())
+            },
+            regionInfo.countryCode
+        )
+        val featured = eligible.firstOrNull { it.isMovie && !it.narrated }
+            ?: eligible.firstOrNull { it.isVerticalShortDrama }
+            ?: eligible.firstOrNull { it.isSeries }
+            ?: eligible.firstOrNull()
+            ?: return
+
+        alreadyNotified.add(featured.id)
+        prefs.edit()
+            .putString(KEY_NOTIFIED_MEDIA_IDS, alreadyNotified.toList().takeLast(80).joinToString(","))
+            .putLong(KEY_LAST_NEW_RELEASE_AT_MS, now)
+            .apply()
+
+        val extraCount = (eligible.size - 1).coerceAtLeast(0)
+        val kindLabel = when {
+            featured.isVerticalShortDrama -> "NEW 9:16 SHORT DRAMA"
+            featured.isSeries -> "NEW SERIES"
+            else -> "NEW MOVIE"
+        }
+        val title = if (extraCount > 0) {
+            "New on Neliplay: ${featured.title} (+$extraCount more)"
+        } else {
+            "New on Neliplay: ${featured.title}"
+        }
+        val body = buildString {
+            append(featured.primaryGenre.ifBlank { "Cinema" })
+            if (featured.releaseYear.isNotBlank()) append(" • ${featured.releaseYear}")
+            if (featured.rating.isNotBlank()) append(" • ★ ${featured.rating}")
+            if (featured.synopsis.isNotBlank()) {
+                append(" — ")
+                append(featured.synopsis.take(100))
+            } else {
+                append(" — Tap to watch now in crisp HD.")
+            }
+        }
+        ensureNotificationChannel(appContext)
+        postRichMediaNotification(
+            context = appContext,
+            notificationId = NOTIFICATION_ID_NEW_RELEASE,
+            title = title,
+            message = body,
+            badgeLabel = "$kindLabel • NELIPLAY",
+            subtitleLabel = "${featured.primaryGenre.ifBlank { "Featured" }} • ${featured.releaseYear.ifBlank { "New" }}",
+            primaryImageUrl = featured.posterUrl.ifBlank { featured.backdropUrl },
+            backdropImageUrl = featured.backdropUrl.ifBlank { featured.posterUrl },
+            primaryColorHex = 0xFF140B29.toInt(),
+            secondaryColorHex = 0xFF7C3AED.toInt(),
+            accentColorHex = 0xFFFF007A.toInt(),
+            isChannelLogo = false,
+            launchMediaId = featured.id,
+            launchChannelId = null
+        )
+    }
+
+    /**
      * Triggers an immediate notification preview and ensures all daily EAT alarms are scheduled.
      */
     fun triggerInstantPreviewNotification(context: Context) {
@@ -628,7 +897,7 @@ object NeliNotificationScheduler {
         if (activeAdminSms != null && activeAdminSms.message.isNotBlank()) {
             sendAdminBroadcastNotification(appContext, activeAdminSms.message)
         }
-        dispatchNotificationForSlot(appContext, SLOT_AFTERNOON_AZAM_LIVE)
+        dispatchNotificationForSlot(appContext, SLOT_MORNING_MOVIE)
     }
 
     /**
@@ -684,9 +953,9 @@ object NeliNotificationScheduler {
         postRichMediaNotification(
             context = appContext,
             notificationId = NOTIFICATION_ID_ADMIN_SMS,
-            title = "📢 Taarifa Muhimu • Nelitv",
+            title = "Taarifa Muhimu • NeliPlay",
             message = cleanMsg,
-            badgeLabel = "NELITV ADMIN • TAARIFA MPYA",
+            badgeLabel = "NELIPLAY ADMIN • TAARIFA MPYA",
             subtitleLabel = cleanMsg.take(48),
             primaryImageUrl = "",
             backdropImageUrl = "",

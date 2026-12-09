@@ -91,10 +91,10 @@ object NeliTvDetector {
     }
 
     /**
-     * Returns true if running on a Smart TV, or if the user enabled Smart TV Mode in Account settings.
+     * Automatically detects whether the running device is a Smart TV / TV Box or a Mobile Phone/Tablet.
      */
     fun isTelevision(context: Context): Boolean {
-        return com.example.ui.theme.NeliThemeManager.forceTvMode ?: isHardwareTelevision(context)
+        return isHardwareTelevision(context)
     }
 
     /**

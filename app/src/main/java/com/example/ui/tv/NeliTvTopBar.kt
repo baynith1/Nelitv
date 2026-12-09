@@ -12,12 +12,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -25,7 +23,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material3.Icon
@@ -51,15 +48,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.theme.NeliGenreCyan
 import com.example.ui.theme.NeliMagenta
-import com.example.ui.theme.NeliSurface
 import com.example.ui.theme.NeliTextPrimary
 import com.example.ui.theme.NeliTextSecondary
 
 /**
- * TV Header Bar for Android Smart TV:
- * - NO Cast Button (Smart TV is the primary playback screen).
- * - Displays active tab label, Admin Announcement Ticker, and D-Pad focusable Search.
- * - Supports growing animation and Gemini gradient halo on remote focus.
+ * Simple, smooth Smart TV Header Bar for Android TV:
+ * - Zero voice search clutter, zero cast button.
+ * - Clean section indicator, optional notice pill, and single D-Pad Search button.
  */
 @Composable
 fun NeliTvTopBar(
@@ -68,7 +63,6 @@ fun NeliTvTopBar(
     onSearchQueryChange: (String) -> Unit,
     isSearchOpen: Boolean,
     onToggleSearch: () -> Unit,
-    onVoiceSearchClick: () -> Unit = onToggleSearch,
     adminSmsMessage: String = "",
     modifier: Modifier = Modifier
 ) {
@@ -77,38 +71,35 @@ fun NeliTvTopBar(
 
     LaunchedEffect(isSearchOpen) {
         if (isSearchOpen) {
-            try {
-                focusRequester.requestFocus()
-            } catch (_: Exception) {
-            }
+            runCatching { focusRequester.requestFocus() }
         }
     }
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(Color(0xFF050505))
-            .padding(horizontal = 24.dp, vertical = 14.dp)
+            .background(Color.Transparent)
+            .padding(horizontal = 24.dp, vertical = 12.dp)
             .testTag("tv_top_nav_bar")
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp),
+                .height(54.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            // Left: Current TV Section Indicator
+            // Left: Clean TV Section Title
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF1E1433))
-                        .border(1.dp, NeliMagenta.copy(alpha = 0.5f), RoundedCornerShape(10.dp)),
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color.White.copy(alpha = 0.09f))
+                        .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(12.dp)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -123,24 +114,25 @@ fun NeliTvTopBar(
                     Text(
                         text = activeTabLabel,
                         color = NeliTextPrimary,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Black,
                         letterSpacing = (-0.3).sp
                     )
                     Text(
-                        text = "Smart TV Edition • Use D-Pad remote to navigate",
-                        color = NeliTextSecondary.copy(alpha = 0.7f),
-                        fontSize = 11.sp
+                        text = "Neliplay Cinema • International HD",
+                        color = NeliTextSecondary.copy(alpha = 0.78f),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
             }
 
-            // Center: Admin SMS Ticker if available
+            // Center: Optional Admin Notice Ticker
             if (adminSmsMessage.isNotBlank()) {
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(20.dp))
-                        .background(Color(0xFF261808))
+                        .background(Color(0xFF261808).copy(alpha = 0.85f))
                         .border(1.dp, Color(0xFFF59E0B), RoundedCornerShape(20.dp))
                         .padding(horizontal = 14.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -150,7 +142,7 @@ fun NeliTvTopBar(
                         imageVector = Icons.Default.Info,
                         contentDescription = "Notice",
                         tint = Color(0xFFFBBF24),
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(15.dp)
                     )
                     Text(
                         text = adminSmsMessage,
@@ -163,76 +155,47 @@ fun NeliTvTopBar(
                 }
             }
 
-            // Right: D-Pad Focusable Voice Search & Text Search Buttons
+            // Right: Larger Growing D-Pad Focusable Search Pill (No Voice Search)
             Row(
+                modifier = Modifier
+                    .tvGeminiFocusable(
+                        shape = RoundedCornerShape(26.dp),
+                        focusScale = 1.09f,
+                        borderWidth = 2.dp,
+                        onClick = onToggleSearch
+                    )
+                    .height(48.dp)
+                    .clip(RoundedCornerShape(26.dp))
+                    .background(
+                        if (isSearchOpen) NeliMagenta.copy(alpha = 0.28f) else Color(0xFF141826).copy(alpha = 0.92f)
+                    )
+                    .clickable { onToggleSearch() }
+                    .border(
+                        width = 1.4.dp,
+                        color = if (isSearchOpen) NeliMagenta else Color.White.copy(alpha = 0.26f),
+                        shape = RoundedCornerShape(26.dp)
+                    )
+                    .padding(horizontal = 20.dp)
+                    .testTag("tv_search_button"),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .tvGeminiFocusable(
-                            shape = CircleShape,
-                            focusScale = 1.12f,
-                            borderWidth = 2.dp,
-                            onClick = onVoiceSearchClick
-                        )
-                        .height(44.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFF1D1235))
-                        .clickable { onVoiceSearchClick() }
-                        .border(1.dp, NeliGenreCyan.copy(alpha = 0.65f), CircleShape)
-                        .padding(horizontal = 14.dp)
-                        .testTag("tv_topbar_voice_search_button"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Mic,
-                            contentDescription = "TV Remote Voice Search",
-                            tint = NeliGenreCyan,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = "Voice Search",
-                            color = Color.White,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-
-                Box(
-                    modifier = Modifier
-                        .tvGeminiFocusable(
-                            shape = CircleShape,
-                            focusScale = 1.12f,
-                            borderWidth = 2.dp,
-                            onClick = onToggleSearch
-                        )
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (isSearchOpen) NeliMagenta.copy(alpha = 0.25f) else Color(0xFF171B26)
-                        )
-                        .clickable { onToggleSearch() }
-                        .border(1.dp, Color(0xFF2D3748), CircleShape)
-                        .testTag("tv_search_button"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (isSearchOpen) Icons.Default.Clear else Icons.Default.Search,
-                        contentDescription = if (isSearchOpen) "Close TV Search" else "Open TV Search",
-                        tint = if (isSearchOpen) NeliMagenta else Color.White,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
+                Icon(
+                    imageVector = if (isSearchOpen) Icons.Default.Clear else Icons.Default.Search,
+                    contentDescription = if (isSearchOpen) "Close TV Search" else "Open TV Search",
+                    tint = if (isSearchOpen) NeliMagenta else NeliGenreCyan,
+                    modifier = Modifier.size(22.dp)
+                )
+                Text(
+                    text = if (isSearchOpen) "Close Search" else "Search Movies & Series",
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
 
-        // Animated Search Input for Remote / Keyboard typing
+        // Animated Text Search Input for Remote / Keyboard typing
         AnimatedVisibility(
             visible = isSearchOpen,
             enter = fadeIn() + expandVertically(),
@@ -253,7 +216,7 @@ fun NeliTvTopBar(
                         .testTag("tv_search_text_field"),
                     placeholder = {
                         Text(
-                            text = "Search channels, sports, movies, or series...",
+                            text = "Search movies, series, or live channels...",
                             color = NeliTextSecondary,
                             fontSize = 14.sp
                         )

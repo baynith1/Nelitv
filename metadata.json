@@ -1,6 +1,6 @@
 {
-  "name": "Nelitv",
-  "description": "NeliTV by Nairobi Broadcast Company - Official Live TV, Azam TV Sports, Swahili Cinema, and Offline Streaming App for Tanzania and Kenya.",
+  "name": "Neliplay",
+  "description": "Neliplay - Full Movies, Series, Live TV, Instagram-style Discovery, Offline Library, and Cinema Streaming App.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

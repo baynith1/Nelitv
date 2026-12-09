@@ -266,18 +266,27 @@ object NeliAppUpdateManager {
     }
 
     fun dismissHomepageUpdatePopup(versionTag: String = _releaseInfo.value.versionTag, forceDismiss: Boolean = true) {
-        if (!forceDismiss && _isMandatoryUpdateRequired.value) {
-            // Update is strictly mandatory across all screens! User must update to continue using.
-            _showHomepageUpdatePopup.value = true
-            return
-        }
         _isMandatoryUpdateRequired.value = false
         dismissedPopupTagInSession = versionTag.trim()
         _showHomepageUpdatePopup.value = false
     }
 
+    /**
+     * Dismisses the update prompt for the current session only ("Update Later").
+     * Does NOT persist dismissal so the user is gently reminded again every time they reopen the app.
+     */
+    fun deferUpdateUntilNextLaunch() {
+        _isMandatoryUpdateRequired.value = false
+        dismissedPopupTagInSession = _releaseInfo.value.versionTag.trim()
+        _showHomepageUpdatePopup.value = false
+    }
+
     fun triggerHomepageUpdatePopupForNewRelease(versionTag: String = _releaseInfo.value.versionTag) {
-        _isMandatoryUpdateRequired.value = true
+        val cleanTag = versionTag.trim()
+        if (dismissedPopupTagInSession != null && dismissedPopupTagInSession.equals(cleanTag, ignoreCase = true)) {
+            return
+        }
+        _isMandatoryUpdateRequired.value = false
         _showHomepageUpdatePopup.value = true
     }
 
@@ -295,14 +304,13 @@ object NeliAppUpdateManager {
             }
             _releaseInfo.value = _releaseInfo.value.copy(
                 versionTag = latestVersion,
-                releaseTitle = "Nelitv $latestVersion Update",
+                releaseTitle = "NeliPlay $latestVersion Update",
                 apkDownloadUrl = resolvedApk,
                 whatsNewNotes = whatsNewNotes.ifBlank { DEFAULT_WHATS_NEW_NOTES },
                 isNewUpdateAvailable = true,
-                statusMessage = "Please update our App to continue using"
+                statusMessage = "New NeliPlay update ($latestVersion) is ready to install in-app."
             )
-            _isMandatoryUpdateRequired.value = isMandatory
-            _showHomepageUpdatePopup.value = true
+            triggerHomepageUpdatePopupForNewRelease(latestVersion)
         }
     }
 
