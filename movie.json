@@ -1,1 +1,40 @@
-
+{
+  "streamDomains": {
+    "hongniu": "https://hn.bfvvs.com"
+  },
+  "movies": [
+    {
+      "number": 1,
+      "title": "Movie Title (Swahili Example)",
+      "streamUrl": "https://your-cdn.b-cdn.net/movie/playlist.m3u8",
+      "tmdbUrl": "https://www.themoviedb.org/movie/12345",
+      "genre": "Action",
+      "country": "USA",
+      "year": 2026,
+      "lang": "sw"
+    },
+    {
+      "number": 2,
+      "title": "Wilderness Jungle",
+      "streamDomainKey": "hongniu",
+      "streamPath": "/play/aKrAgARe/index.m3u8",
+      "tmdbUrl": "https://www.themoviedb.org/movie/791523-wildwood",
+      "genre": "Animation",
+      "country": "USA",
+      "year": 2026,
+      "lang": "en"
+    },
+    {
+      "number": 3,
+      "title": "Dual Audio Movie Example",
+      "tmdbUrl": "https://www.themoviedb.org/movie/99999",
+      "genre": "Drama",
+      "country": "Tanzania",
+      "year": 2026,
+      "tracks": [
+        { "lang": "en", "streamUrl": "https://cdn.example.com/main/playlist.m3u8" },
+        { "lang": "sw", "streamUrl": "https://cdn.example.com/sw/playlist.m3u8" }
+      ]
+    }
+  ]
+}
