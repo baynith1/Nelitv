@@ -28,14 +28,27 @@ android {
       val keyFile = file(keystorePath)
       if (keyFile.exists()) {
         storeFile = keyFile
-        storePassword = System.getenv("STORE_PASSWORD") ?: ""
-        keyAlias = System.getenv("KEY_ALIAS") ?: "upload"
-        keyPassword = System.getenv("KEY_PASSWORD") ?: ""
+        storePassword = System.getenv("STORE_PASSWORD").takeIf { !it.isNullOrEmpty() } ?: "android"
+        keyAlias = System.getenv("KEY_ALIAS").takeIf { !it.isNullOrEmpty() } ?: "androiddebugkey"
+        keyPassword = System.getenv("KEY_PASSWORD").takeIf { !it.isNullOrEmpty() } ?: "android"
+      }
+    }
+    getByName("debug") {
+      val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
+      val keyFile = file(keystorePath)
+      if (keyFile.exists()) {
+        storeFile = keyFile
+        storePassword = System.getenv("STORE_PASSWORD").takeIf { !it.isNullOrEmpty() } ?: "android"
+        keyAlias = System.getenv("KEY_ALIAS").takeIf { !it.isNullOrEmpty() } ?: "androiddebugkey"
+        keyPassword = System.getenv("KEY_PASSWORD").takeIf { !it.isNullOrEmpty() } ?: "android"
       }
     }
   }
 
   buildTypes {
+    debug {
+      signingConfig = signingConfigs.getByName("debug")
+    }
     release {
       isCrunchPngs = false
       isMinifyEnabled = false

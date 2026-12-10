@@ -46,7 +46,7 @@ googleid = "1.1.1"
 jna = "5.14.0"
 inmobiAds = "11.5.1"
 inmobiOmsdk = "1.5.7.0"
-startioSdk = "5.+"
+startioSdk = "5.5.2"
 
 
 [libraries]

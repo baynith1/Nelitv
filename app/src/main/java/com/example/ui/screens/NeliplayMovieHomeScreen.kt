@@ -814,17 +814,21 @@ fun NeliplayMovieHomeTab(
                                     Spacer(modifier = Modifier.weight(1f))
                                 }
                             }
-                            if (!isTvDevice && (rowIdx + 1) % 6 == 0) {
-                                if (((rowIdx + 1) / 6) % 2 == 1) {
-                                    StartIoBannerAd(
+                            if (!isTvDevice && (rowIdx + 1) % 3 == 0) {
+                                val adType = ((rowIdx + 1) / 3) % 3
+                                when (adType) {
+                                    1 -> StartIoBannerAd(
                                         adTag = "home_endless_banner_${selectedTopTab}_$rowIdx",
-                                        modifier = Modifier.padding(horizontal = 14.dp)
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
                                     )
-                                } else {
-                                    StartIoNativeCardAd(
+                                    2 -> StartIoMrecAd(
+                                        adTag = "home_endless_mrec_${selectedTopTab}_$rowIdx",
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                                    )
+                                    else -> StartIoNativeCardAd(
                                         adTag = "home_endless_native_${selectedTopTab}_$rowIdx",
-                                        slotIndex = (rowIdx / 6),
-                                        modifier = Modifier.padding(horizontal = 14.dp)
+                                        slotIndex = (rowIdx / 3),
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
                                     )
                                 }
                             }

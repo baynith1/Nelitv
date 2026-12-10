@@ -17,6 +17,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import com.example.ads.StartIoBannerAd
+import com.example.ads.StartIoMrecAd
 import com.example.ads.StartIoNativeCardAd
 import com.example.ads.NeliAdManager
 import androidx.activity.compose.BackHandler
@@ -1470,15 +1471,35 @@ private fun LiveTvHomeTab(
                     key = { rowIdx, row -> "ch_row_${rowIdx}_${row.firstOrNull()?.id.orEmpty()}" },
                     contentType = { _, _ -> "channel_row" }
                 ) { rowIndex, rowItems ->
-                    ChannelGridRowItem(
-                        rowItems = rowItems,
-                        columnsPerRow = columnsPerRow,
-                        lockedChannelIds = lockedChannelIdLookup,
-                        channelNumberById = tvChannelNumberById,
-                        isTvMode = isTvDevice,
-                        onChannelSelected = onChannelSelected,
-                        modifier = Modifier.testTag("all_channels_vertical_block_$rowIndex")
-                    )
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        ChannelGridRowItem(
+                            rowItems = rowItems,
+                            columnsPerRow = columnsPerRow,
+                            lockedChannelIds = lockedChannelIdLookup,
+                            channelNumberById = tvChannelNumberById,
+                            isTvMode = isTvDevice,
+                            onChannelSelected = onChannelSelected,
+                            modifier = Modifier.testTag("all_channels_vertical_block_$rowIndex")
+                        )
+                        if (!isTvDevice && (rowIndex + 1) % 3 == 0) {
+                            val adType = ((rowIndex + 1) / 3) % 3
+                            when (adType) {
+                                1 -> StartIoBannerAd(
+                                    adTag = "live_tv_row_banner_$rowIndex",
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
+                                )
+                                2 -> StartIoMrecAd(
+                                    adTag = "live_tv_row_mrec_$rowIndex",
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
+                                )
+                                else -> StartIoNativeCardAd(
+                                    adTag = "live_tv_row_native_$rowIndex",
+                                    slotIndex = (rowIndex / 3),
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
+                                )
+                            }
+                        }
+                    }
                 }
             }
 

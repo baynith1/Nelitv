@@ -2629,6 +2629,7 @@ fun DownloadTabContent(
     var seriesExportProgressText by remember { mutableStateOf("") }
     var seriesExportProgressFraction by remember { mutableStateOf(0f) }
     var openedSeriesFolderKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var showDeleteSeriesConfirmDialog by remember { mutableStateOf(false) }
 
     val (seriesFolders, standaloneMovies) = remember(downloads) {
         val groupedSeries = linkedMapOf<String, MutableList<ParsedSeriesEpisodeDownload>>()
@@ -2867,6 +2868,44 @@ fun DownloadTabContent(
                                         .fillMaxWidth()
                                         .height(5.dp)
                                         .clip(RoundedCornerShape(4.dp))
+                                )
+                            }
+                        }
+
+                        // Button to Delete Entire Series
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xFFDC2626).copy(alpha = 0.15f))
+                                .border(1.dp, Color(0xFFEF4444).copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                                .clickable { showDeleteSeriesConfirmDialog = true }
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                .testTag("delete_whole_series_btn"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DeleteOutline,
+                                contentDescription = "Delete Entire Series",
+                                tint = Color(0xFFFF6B6B),
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Futa Series Nzima (${activeSeriesFolder.episodes.size} eps)",
+                                    color = Color(0xFFFF6B6B),
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "Futa episode zote za ${activeSeriesFolder.seriesTitle} kutoka kwenye storage",
+                                    color = NeliTextSecondary,
+                                    fontSize = 10.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -3587,6 +3626,51 @@ fun DownloadTabContent(
                 }
             }
         }
+    }
+
+    if (showDeleteSeriesConfirmDialog && activeSeriesFolder != null) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showDeleteSeriesConfirmDialog = false },
+            title = {
+                Text(
+                    text = "Futa Series Nzima?",
+                    color = NeliTextPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = "Unahakika unataka kufuta episode zote ${activeSeriesFolder.episodes.size} za \"${activeSeriesFolder.seriesTitle}\"? Zitaondolewa kwenye storage.",
+                    color = NeliTextSecondary,
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        val seriesName = activeSeriesFolder.seriesTitle
+                        val count = activeSeriesFolder.episodes.size
+                        activeSeriesFolder.episodes.forEach { ep ->
+                            onDeleteDownload(ep.item.id)
+                        }
+                        showDeleteSeriesConfirmDialog = false
+                        openedSeriesFolderKey = null
+                        Toast.makeText(context, "Umefuta episode zote $count za $seriesName", Toast.LENGTH_SHORT).show()
+                    }
+                ) {
+                    Text("Futa Zote", color = Color(0xFFFF4D4D), fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = { showDeleteSeriesConfirmDialog = false }
+                ) {
+                    Text("Ghairi", color = NeliTextSecondary)
+                }
+            },
+            containerColor = NeliSurface,
+            shape = RoundedCornerShape(16.dp)
+        )
     }
 }
 

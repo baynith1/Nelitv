@@ -263,14 +263,9 @@ object OfflineDownloadManager {
         ) {
             return "mkv" to "video/x-matroska"
         }
-        if (readCount >= 1 && header[0] == 0x47.toByte()) {
-            return "ts" to "video/mp2t"
-        }
-        return when (fallbackExt.lowercase(Locale.US)) {
-            "ts" -> "ts" to "video/mp2t"
-            "mkv" -> "mkv" to "video/x-matroska"
-            else -> "mp4" to "video/mp4"
-        }
+        // Universal compatibility for Android Gallery & Phone players:
+        // Default exported files to .mp4 and video/mp4 so default phone video players play them without error
+        return "mp4" to "video/mp4"
     }
 
     data class SeriesExportSummary(
