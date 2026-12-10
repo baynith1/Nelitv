@@ -46,9 +46,15 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.platform.LocalContext
+import com.example.data.NeliAppUpdateManager
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -384,6 +390,114 @@ fun MandatoryGoogleSignInDialog(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                            }
+
+                            Spacer(modifier = Modifier.height(8.dp))
+
+                            // QR Code & GitHub Release Download Section (Requested by User below Google/Auth)
+                            val context = LocalContext.current
+                            val releaseInfo by NeliAppUpdateManager.releaseInfo.collectAsState()
+                            val downloadUrl = releaseInfo.apkDownloadUrl.ifBlank { NeliAppUpdateManager.DEFAULT_APK_DOWNLOAD_URL }
+
+                            LaunchedEffect(Unit) {
+                                NeliAppUpdateManager.checkForGitHubUpdates(context = null)
+                            }
+
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(Color(0xFF131836))
+                                    .border(1.dp, NeliGenreCyan.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
+                                    .padding(16.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.QrCode2,
+                                        contentDescription = "QR Code",
+                                        tint = NeliGenreCyan,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Text(
+                                        text = "Scan QR to Download NeliTv (${releaseInfo.versionTag.ifBlank { "v2.5" }})",
+                                        color = Color.White,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+
+                                Text(
+                                    text = "Scan with your phone camera to download the latest APK direct from GitHub Releases.",
+                                    color = Color(0xFF94A3B8),
+                                    fontSize = 11.5.sp,
+                                    textAlign = TextAlign.Center,
+                                    lineHeight = 16.sp
+                                )
+
+                                Spacer(modifier = Modifier.height(2.dp))
+
+                                NeliQrCodeCanvas(
+                                    url = downloadUrl,
+                                    qrSize = 135.dp
+                                )
+
+                                Text(
+                                    text = downloadUrl,
+                                    color = NeliGenreCyan,
+                                    fontSize = 10.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            NeliAppUpdateManager.copyApkDownloadLink(context)
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(1.dp, Color(0x44FFFFFF)),
+                                        colors = ButtonDefaults.outlinedButtonColors(containerColor = Color(0x11FFFFFF)),
+                                        modifier = Modifier.weight(1f).height(38.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.ContentCopy,
+                                            contentDescription = "Copy Link",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(text = "Copy Link", color = Color.White, fontSize = 12.sp)
+                                    }
+
+                                    OutlinedButton(
+                                        onClick = {
+                                            NeliAppUpdateManager.openGitHubWhatsNewPage(context)
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(1.dp, NeliGenreCyan.copy(alpha = 0.5f)),
+                                        colors = ButtonDefaults.outlinedButtonColors(containerColor = Color(0x1a00E5FF)),
+                                        modifier = Modifier.weight(1f).height(38.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.OpenInBrowser,
+                                            contentDescription = "GitHub",
+                                            tint = NeliGenreCyan,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(text = "GitHub Release", color = NeliGenreCyan, fontSize = 12.sp)
+                                    }
+                                }
                             }
 
                             if (!errorMessage.isNullOrBlank()) {
