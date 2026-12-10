@@ -1204,13 +1204,15 @@ class AuthenticationRepository(
 
         fun resolveGoogleAppId(context: Context): String {
             return runCatching {
-                context.getString(R.string.google_app_id).trim()
+                val resId = context.resources.getIdentifier("google_app_id", "string", context.packageName)
+                if (resId != 0) context.getString(resId).trim() else ""
             }.getOrNull()?.takeIf { it.isNotBlank() } ?: NELIPLAY_APP_ID
         }
 
         fun resolveWebClientId(context: Context): String {
             return runCatching {
-                context.getString(R.string.default_web_client_id).trim()
+                val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
+                if (resId != 0) context.getString(resId).trim() else ""
             }.getOrNull()?.takeIf { it.isNotBlank() } ?: DEFAULT_WEB_CLIENT_ID
         }
     }

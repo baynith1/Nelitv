@@ -279,17 +279,12 @@ object AzamResolverRepository {
 
                 local.copy(
                     streamUrl = activeDirect.ifBlank { local.streamUrl },
-                    directUrl = activeDirect.ifBlank { local.streamUrl },
                     proxyStreamUrl = activeProxy.ifBlank { local.proxyStreamUrl },
-                    proxyFallbackUrl = activeProxy.ifBlank { local.proxyStreamUrl },
                     streamFormat = matched.streamFormat.ifBlank { local.streamFormat },
                     clearKeys = effectiveClearKeys,
                     encryptionType = if (effectiveClearKeys.isNotEmpty()) "clearkey" else local.encryptionType,
-                    preferProxy = matched.preferProxy,
-                    headers = activeHeaders,
                     isAzam = true,
-                    isFromNeliTvServer = true,
-                    versionHash = _resolverState.value.versionHash
+                    isFromNeliTvServer = true
                 )
             } else {
                 local

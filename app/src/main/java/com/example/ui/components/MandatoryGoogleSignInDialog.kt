@@ -400,7 +400,7 @@ fun MandatoryGoogleSignInDialog(
                             val downloadUrl = releaseInfo.apkDownloadUrl.ifBlank { NeliAppUpdateManager.DEFAULT_APK_DOWNLOAD_URL }
 
                             LaunchedEffect(Unit) {
-                                NeliAppUpdateManager.checkForGitHubUpdates(context = null)
+                                NeliAppUpdateManager.initialize(context)
                             }
 
                             Column(
