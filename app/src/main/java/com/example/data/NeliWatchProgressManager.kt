@@ -166,6 +166,12 @@ object NeliWatchProgressManager {
         persistContinueWatching(context.applicationContext, updated)
     }
 
+    fun clearAllWatchHistory(context: Context) {
+        initialize(context)
+        _continueWatching.value = emptyList()
+        persistContinueWatching(context.applicationContext, emptyList())
+    }
+
     fun getResumePositionMs(context: Context, id: String): Long {
         initialize(context)
         val entry = _continueWatching.value.firstOrNull { it.id == id && !it.isLiveBroadcast }

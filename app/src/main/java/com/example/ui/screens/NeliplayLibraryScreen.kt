@@ -29,6 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkRemove
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.History
@@ -38,16 +39,20 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -121,6 +126,8 @@ fun NeliplayLibraryScreen(
     onRemoveWatchlistItem: (WatchlistItemEntity) -> Unit,
     onOpenMediaDetails: (MediaContent) -> Unit,
     onExploreMovies: () -> Unit,
+    onPickLocalVideos: () -> Unit = {},
+    downloadsListState: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(),
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -272,7 +279,9 @@ fun NeliplayLibraryScreen(
                         onCancelDownload = onCancelDownload,
                         onPlayDownloaded = onPlayDownloaded,
                         onPlayQuickMediaOffline = onPlayQuickMediaOffline,
-                        onDeleteDownload = onDeleteDownload
+                        onDeleteDownload = onDeleteDownload,
+                        onPickLocalVideos = onPickLocalVideos,
+                        listState = downloadsListState
                     )
                 }
 
@@ -283,6 +292,9 @@ fun NeliplayLibraryScreen(
                         onResume = onResumeContinueWatching,
                         onRemove = { id ->
                             NeliWatchProgressManager.removeContinueWatching(context, id)
+                        },
+                        onClearAllHistory = {
+                            NeliWatchProgressManager.clearAllWatchHistory(context)
                         },
                         onExploreMovies = onExploreMovies
                     )
@@ -320,8 +332,51 @@ private fun LibraryWatchedSection(
     watchedLive: List<ContinueWatchingEntry>,
     onResume: (ContinueWatchingEntry) -> Unit,
     onRemove: (String) -> Unit,
+    onClearAllHistory: () -> Unit,
     onExploreMovies: () -> Unit
 ) {
+    var showClearAllDialog by remember { mutableStateOf(false) }
+
+    if (showClearAllDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearAllDialog = false },
+            containerColor = NeliSurface,
+            titleContentColor = NeliTextPrimary,
+            textContentColor = NeliTextSecondary,
+            title = {
+                Text(
+                    text = "Clear All Watch History?",
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 17.sp
+                )
+            },
+            text = {
+                Text(
+                    text = "This removes all watched movies, series, and live TV entries from your Watch History and Continue Watching shelf.",
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClearAllDialog = false
+                        onClearAllHistory()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = NeliMagenta),
+                    modifier = Modifier.testTag("confirm_clear_all_history_btn")
+                ) {
+                    Text("Clear All", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearAllDialog = false }) {
+                    Text("Cancel", color = NeliTextSecondary)
+                }
+            }
+        )
+    }
+
     if (watchedMovies.isEmpty() && watchedLive.isEmpty()) {
         LibraryEmptyStateCard(
             icon = Icons.Default.History,
@@ -341,16 +396,50 @@ private fun LibraryWatchedSection(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        if (watchedMovies.isNotEmpty()) {
-            item(key = "watched_movies_header") {
+        item(key = "watched_top_bar") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Text(
-                    text = "Continue Watching (${watchedMovies.size})",
+                    text = if (watchedMovies.isNotEmpty()) {
+                        "Continue Watching (${watchedMovies.size})"
+                    } else {
+                        "Watch History (${watchedLive.size})"
+                    },
                     color = NeliTextPrimary,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.ExtraBold
                 )
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(NeliMagenta.copy(alpha = 0.14f))
+                        .border(1.dp, NeliMagenta.copy(alpha = 0.45f), RoundedCornerShape(50))
+                        .clickable { showClearAllDialog = true }
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .testTag("clear_all_watch_history_btn"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.DeleteSweep,
+                        contentDescription = "Clear All Watch History",
+                        tint = NeliMagenta,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "Clear All",
+                        color = NeliMagenta,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
             }
+        }
 
+        if (watchedMovies.isNotEmpty()) {
             items(watchedMovies, key = { "watched_${it.id}" }) { entry ->
                 WatchedMovieHistoryCard(
                     entry = entry,

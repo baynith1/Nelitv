@@ -67,9 +67,25 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
     private val _selectedTab = MutableStateFlow(BottomNavTab.HOME)
     val selectedTab: StateFlow<BottomNavTab> = _selectedTab.asStateFlow()
 
-    // Preserved Home Live TV scroll position & selected category so returning from Player stays on the exact last channel
+    // Preserved scroll positions across all primary tabs so returning from Details or Player lands
+    // back at the exact row/item and search state the user was viewing.
+    val homeMoviesListState: androidx.compose.foundation.lazy.LazyListState =
+        androidx.compose.foundation.lazy.LazyListState()
     val homeLiveTvListState: androidx.compose.foundation.lazy.LazyListState =
         androidx.compose.foundation.lazy.LazyListState()
+    val discoveryExploreListState: androidx.compose.foundation.lazy.LazyListState =
+        androidx.compose.foundation.lazy.LazyListState()
+    val discoverySearchListState: androidx.compose.foundation.lazy.LazyListState =
+        androidx.compose.foundation.lazy.LazyListState()
+    val libraryDownloadsListState: androidx.compose.foundation.lazy.LazyListState =
+        androidx.compose.foundation.lazy.LazyListState()
+
+    private val _discoverySearchQuery = MutableStateFlow("")
+    val discoverySearchQuery: StateFlow<String> = _discoverySearchQuery.asStateFlow()
+
+    fun updateDiscoverySearchQuery(query: String) {
+        _discoverySearchQuery.value = query
+    }
 
     private val _selectedLiveCategory = MutableStateFlow("All")
     val selectedLiveCategory: StateFlow<String> = _selectedLiveCategory.asStateFlow()
@@ -156,12 +172,14 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
         downloads,
         OfflineDownloadManager.downloadProgress
     ) { list, progressMap ->
-        val completedSet = list.filter { it.downloadStatus == "COMPLETED" }.map { it.id }.toSet()
-        val fromList = list.filter {
-            it.downloadStatus != "COMPLETED" &&
-                (it.downloadStatus == "DOWNLOADING" || OfflineDownloadManager.isCurrentlyDownloading(it.id))
-        }.map { it.id }
-        ((fromList + progressMap.keys) - completedSet).toSet()
+        val completedSet = list
+            .filter { it.downloadStatus == "COMPLETED" || it.progressPercent >= 100 }
+            .map { it.id }
+            .toSet()
+        val liveActive = progressMap.keys.filter { id ->
+            id !in completedSet && OfflineDownloadManager.isCurrentlyDownloading(id)
+        }
+        liveActive.toSet()
     }.flowOn(Dispatchers.Default).stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
@@ -447,6 +465,17 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private val _pendingGenreFilter = MutableStateFlow<String?>(null)
+    val pendingGenreFilter: StateFlow<String?> = _pendingGenreFilter.asStateFlow()
+
+    fun openGenreFilter(genreTitle: String?) {
+        _pendingGenreFilter.value = genreTitle?.takeIf { it.isNotBlank() }
+    }
+
+    fun consumeGenreFilter() {
+        _pendingGenreFilter.value = null
+    }
+
     fun selectTab(tab: BottomNavTab) {
         _selectedMediaId.value = null
         _selectedTab.value = tab
@@ -716,46 +745,54 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
      * Triggers real interactive Google Sign-In via Android CredentialManager + Firebase Auth.
      */
     fun signInWithGoogle(uiContext: Context = appContext) {
+        if (_isAuthLoading.value) return
         viewModelScope.launch {
             _isAuthLoading.value = true
             _authError.value = null
             _googleFallbackMessage.value = null
-
-            val result = authenticationRepository.signInWithGoogle(
-                uiContext = uiContext,
-                forceInteractive = true
-            )
-            _isAuthLoading.value = false
-            when (result) {
-                is GoogleAutoSignInResult.Success -> {
-                    _optimisticSignedInUser.value = result.account
-                    _showGoogleSignInSheet.value = false
-                    _googleFallbackMessage.value = null
-                    _authError.value = null
-                    _savedGoogleAccounts.value = userManager.getSavedAccounts()
-                    NeliSubscriptionManager.switchActiveAccount(
-                        context = appContext,
-                        uid = result.account.uid,
-                        email = result.account.email,
-                        realName = result.account.realName
-                    )
+            try {
+                val result = authenticationRepository.signInWithGoogle(
+                    uiContext = uiContext,
+                    forceInteractive = true
+                )
+                when (result) {
+                    is GoogleAutoSignInResult.Success -> {
+                        _optimisticSignedInUser.value = result.account
+                        _showGoogleSignInSheet.value = false
+                        _googleFallbackMessage.value = null
+                        _authError.value = null
+                        _savedGoogleAccounts.value = userManager.getSavedAccounts()
+                        NeliSubscriptionManager.switchActiveAccount(
+                            context = appContext,
+                            uid = result.account.uid,
+                            email = result.account.email,
+                            realName = result.account.realName
+                        )
+                    }
+                    is GoogleAutoSignInResult.PromptGoogleAccountSelection -> {
+                        _savedGoogleAccounts.value = result.savedAccounts
+                        _showGoogleSignInSheet.value = true
+                        _googleFallbackMessage.value = null
+                        _authError.value = null
+                    }
+                    is GoogleAutoSignInResult.Cancelled -> {
+                        _showGoogleSignInSheet.value = false
+                        _googleFallbackMessage.value = null
+                        _authError.value = null
+                    }
+                    is GoogleAutoSignInResult.UseEmailFallback -> {
+                        _savedGoogleAccounts.value = userManager.getSavedAccounts()
+                        _showGoogleSignInSheet.value = false
+                        _authError.value = result.reasonMessage
+                    }
                 }
-                is GoogleAutoSignInResult.PromptGoogleAccountSelection -> {
-                    _savedGoogleAccounts.value = result.savedAccounts
-                    _showGoogleSignInSheet.value = true
-                    _googleFallbackMessage.value = null
-                    _authError.value = null
-                }
-                is GoogleAutoSignInResult.Cancelled -> {
-                    _showGoogleSignInSheet.value = false
-                    _googleFallbackMessage.value = null
-                    _authError.value = null
-                }
-                is GoogleAutoSignInResult.UseEmailFallback -> {
-                    _savedGoogleAccounts.value = userManager.getSavedAccounts()
-                    _showGoogleSignInSheet.value = false
-                    _authError.value = result.reasonMessage
-                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (e: Throwable) {
+                _authError.value = e.localizedMessage
+                    ?: "Google Sign-In failed. Please check your internet connection and try again."
+            } finally {
+                _isAuthLoading.value = false
             }
         }
     }

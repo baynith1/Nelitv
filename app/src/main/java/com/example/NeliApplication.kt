@@ -67,6 +67,14 @@ class NeliApplication : Application(), ImageLoaderFactory {
             if (!webViewCacheDir.exists()) {
                 webViewCacheDir.mkdirs()
             }
+            // Clear empty or corrupt unsigned WebView Finch variations seed files if present
+            val webViewDataDir = getDir("webview", MODE_PRIVATE)
+            listOf("variations_seed", "variations_seed_new").forEach { seedName ->
+                val seedFile = java.io.File(webViewDataDir, seedName)
+                if (seedFile.exists() && seedFile.length() == 0L) {
+                    runCatching { seedFile.delete() }
+                }
+            }
         } catch (_: Throwable) {
         }
     }

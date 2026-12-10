@@ -1,11 +1,14 @@
 package com.example.ui.screens
 
+import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -21,27 +24,29 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.Star
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
@@ -55,9 +60,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
@@ -77,46 +80,62 @@ import com.example.data.MediaContentRepository
 import com.example.model.LiveChannel
 import com.example.model.MediaContent
 import com.example.ui.theme.NeliBackground
-import com.example.ui.theme.NeliGenreCyan
 import com.example.ui.theme.NeliGold
 import com.example.ui.theme.NeliLogoButtonBrush
 import com.example.ui.theme.NeliMagenta
+import com.example.ui.theme.NeliNeonCyan
 import com.example.ui.theme.NeliSurface
 import com.example.ui.theme.NeliTextPrimary
 import com.example.ui.theme.NeliTextSecondary
+import com.example.ui.theme.NeliThemeManager
+import com.example.ui.theme.NeliWarmOrange
 import com.example.ui.tv.tvGeminiFocusable
 
-private sealed interface ExploreRowBlock {
-    data class MosaicFive(
-        val id: String,
-        val featured: MediaContent,
-        val smallTop: MediaContent,
-        val smallBottom: MediaContent,
-        val featuredOnRight: Boolean
-    ) : ExploreRowBlock
+private const val PREFS_RECENT_SEARCHES = "neli_recent_searches_prefs"
+private const val KEY_RECENT_SEARCH_LIST = "recent_search_queries"
 
-    data class TripleRow(
-        val id: String,
-        val items: List<MediaContent>
-    ) : ExploreRowBlock
+private fun loadRecentSearches(context: Context): List<String> {
+    return try {
+        val raw = context.getSharedPreferences(PREFS_RECENT_SEARCHES, Context.MODE_PRIVATE)
+            .getString(KEY_RECENT_SEARCH_LIST, "")
+            .orEmpty()
+        raw.split("||").map { it.trim() }.filter { it.isNotBlank() }.distinct().take(10)
+    } catch (_: Exception) {
+        emptyList()
+    }
 }
 
-private data class DiscoveryGenreCardData(
-    val title: String,
-    val count: Int,
-    val previewImageUrl: String,
-    val accentStart: Color,
-    val accentEnd: Color
-)
+private fun saveRecentSearch(context: Context, query: String): List<String> {
+    val clean = query.trim()
+    if (clean.length < 2) return loadRecentSearches(context)
+    val updated = (listOf(clean) + loadRecentSearches(context).filterNot { it.equals(clean, true) }).take(10)
+    runCatching {
+        context.getSharedPreferences(PREFS_RECENT_SEARCHES, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_RECENT_SEARCH_LIST, updated.joinToString("||"))
+            .apply()
+    }
+    return updated
+}
+
+private fun clearRecentSearches(context: Context) {
+    runCatching {
+        context.getSharedPreferences(PREFS_RECENT_SEARCHES, Context.MODE_PRIVATE)
+            .edit()
+            .remove(KEY_RECENT_SEARCH_LIST)
+            .apply()
+    }
+}
 
 /**
- * Upgraded Visual Discovery & Search Screen for Neliplay:
- * - Translucent floating search bar with live search across Movies, Series, Genres, Cast, and Live TV.
- * - Browse-by-Genre visual gradient cards that open the dedicated Genre screen directly.
- * - Trending Spotlight horizontal cinema cards.
- * - Quick filter pills + Instagram-style high-craft Explore mosaic grid.
+ * MovieBox-Style Search & Discovery Screen in NeliPlay's Signature OLED & Magenta/Cyan/Gold Palette:
+ * - Clean top search pill with instant keyword, title, English/original title, genre & cast matching.
+ * - Idle state: Recent search chips (with Clear), "Everyone is searching" trending chips,
+ *   and Movie / Series / Short TV numbered ranking card.
+ * - Active search state: All / Movie / Series / Live TV filter tabs with crisp MovieBox list rows,
+ *   plus graceful "not found" message with recommended titles.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun NeliplayInstagramDiscoveryScreen(
     mediaCatalog: List<MediaContent>,
@@ -124,6 +143,10 @@ fun NeliplayInstagramDiscoveryScreen(
     catalogRotationSeed: Long,
     isRefreshing: Boolean,
     isTvDevice: Boolean = false,
+    exploreListState: LazyListState = rememberLazyListState(),
+    searchListState: LazyListState = rememberLazyListState(),
+    externalQuery: String? = null,
+    onExternalQueryChange: ((String) -> Unit)? = null,
     onRefreshDiscovery: () -> Unit,
     onShuffleExplore: () -> Unit,
     onMediaSelected: (MediaContent) -> Unit,
@@ -131,231 +154,133 @@ fun NeliplayInstagramDiscoveryScreen(
     onOpenGenre: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val focusManager = LocalFocusManager.current
+    val isFamilyMode = NeliThemeManager.isFamilyModeEnabled
     val cutoutTop = WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val safeTop = if (isTvDevice) 6.dp else maxOf(cutoutTop, statusTop, 20.dp) + 8.dp
+    val safeTop = if (isTvDevice) 8.dp else maxOf(cutoutTop, statusTop, 22.dp) + 6.dp
 
-    var query by rememberSaveable { mutableStateOf("") }
-    var selectedFilter by rememberSaveable { mutableStateOf("For You") }
-
-    val safeCatalog = remember(mediaCatalog) {
-        mediaCatalog.filter { !it.isAdult && !it.isSportsCategory && it.published }
+    var internalQuery by rememberSaveable { mutableStateOf("") }
+    val query = externalQuery ?: internalQuery
+    val setQuery: (String) -> Unit = { updated ->
+        if (onExternalQueryChange != null) onExternalQueryChange(updated) else internalQuery = updated
     }
 
-    val trendingSpotlight = remember(safeCatalog) {
-        safeCatalog
-            .sortedByDescending {
-                (if (it.featured) 4.0 else 0.0) +
-                    (if (it.isTrending) 2.5 else 0.0) +
-                    (it.rating.toDoubleOrNull() ?: 6.5)
+    var recentSearches by remember { mutableStateOf(loadRecentSearches(context)) }
+    var idleRankTab by rememberSaveable { mutableStateOf("Movie") }
+    var resultFilterTab by rememberSaveable { mutableStateOf("All") }
+
+    val safeCatalog = remember(mediaCatalog, isFamilyMode) {
+        mediaCatalog.filter {
+            it.published && !it.isSportsCategory &&
+                (!isFamilyMode || (!it.isAdult && it.contentTypeTag != "mature_romance" && !it.rating.equals("18+", true)))
+        }
+    }
+
+    val cleanQuery = query.trim()
+    val queryLower = cleanQuery.lowercase()
+    val queryTokens = remember(queryLower) {
+        queryLower.split(Regex("\\s+")).filter { it.length >= 2 }
+    }
+
+    // Trigger remote Hongniu search sync when query changes so missing English/keyword titles pull live
+    LaunchedEffect(cleanQuery) {
+        if (cleanQuery.length >= 2) {
+            kotlinx.coroutines.delay(350L)
+            MediaContentRepository.searchHongniuRemote(cleanQuery)
+        }
+    }
+
+    val searchResultsMedia = remember(safeCatalog, queryLower, queryTokens, resultFilterTab) {
+        if (queryLower.isBlank()) {
+            emptyList()
+        } else {
+            val matched = safeCatalog.filter { media ->
+                val searchable = buildString {
+                    append(media.title).append(' ')
+                    append(media.originalTitle).append(' ')
+                    append(media.alternativeTitle).append(' ')
+                    append(media.genre).append(' ')
+                    append(media.primaryGenre).append(' ')
+                    append(media.subGenres.joinToString(" ")).append(' ')
+                    append(media.synopsis).append(' ')
+                    append(media.releaseYear).append(' ')
+                    append(media.production).append(' ')
+                    append(media.productionCountries.joinToString(" ")).append(' ')
+                    append(media.cast.joinToString(" ") { it.name })
+                }.lowercase()
+
+                val directMatch = searchable.contains(queryLower)
+                val tokenMatch = queryTokens.isNotEmpty() && queryTokens.all { searchable.contains(it) }
+                if (!directMatch && !tokenMatch) return@filter false
+
+                when (resultFilterTab) {
+                    "Movie" -> media.isMovie && !media.isSeries
+                    "Series" -> media.isSeries
+                    "Live TV" -> false
+                    else -> true
+                }
             }
+            matched.sortedByDescending { m ->
+                var score = 0
+                if (m.title.equals(cleanQuery, ignoreCase = true)) score += 100
+                else if (m.title.startsWith(cleanQuery, ignoreCase = true)) score += 60
+                else if (m.title.contains(cleanQuery, ignoreCase = true)) score += 35
+                if (m.releaseYear.startsWith("2026")) score += 15
+                else if (m.releaseYear.startsWith("2025")) score += 10
+                score + (m.rating.toDoubleOrNull()?.toInt() ?: 5)
+            }
+        }
+    }
+
+    val searchResultsLive = remember(liveChannels, queryLower, resultFilterTab) {
+        if (queryLower.isBlank() || resultFilterTab == "Movie" || resultFilterTab == "Series") {
+            emptyList()
+        } else {
+            liveChannels.filter { ch ->
+                ch.name.contains(queryLower, ignoreCase = true) ||
+                    ch.description.contains(queryLower, ignoreCase = true) ||
+                    ch.categories.any { it.contains(queryLower, ignoreCase = true) }
+            }
+        }
+    }
+
+    val trendingKeywords = remember(safeCatalog) {
+        safeCatalog
+            .filter { it.title.length in 3..26 }
+            .sortedByDescending { (if (it.releaseYear.startsWith("2026")) 20 else 0) + (it.rating.toDoubleOrNull()?.toInt() ?: 5) }
+            .map { it.title }
+            .distinct()
             .take(8)
     }
 
-    // Visual Browse-by-Genre cards with rich artwork preview + distinct cinema color accents
-    val browseGenreCards = remember(safeCatalog) {
-        val palettes = listOf(
-            Color(0xFFFF1F6E) to Color(0xFF7A0A39),
-            Color(0xFF00D2FF) to Color(0xFF064663),
-            Color(0xFFFF8C00) to Color(0xFF6B2D00),
-            Color(0xFF9B51E0) to Color(0xFF33115E),
-            Color(0xFF10B981) to Color(0xFF064E3B),
-            Color(0xFFF59E0B) to Color(0xFF78350F),
-            Color(0xFFEC4899) to Color(0xFF5B123C),
-            Color(0xFF3B82F6) to Color(0xFF1E3A8A)
-        )
-
-        val genreNames = linkedSetOf<String>()
-        if (safeCatalog.any { it.isSeries }) genreNames.add("Series")
-        if (safeCatalog.any { it.isAnime }) genreNames.add("Anime")
-        if (safeCatalog.any { it.isShortDrama }) genreNames.add("Short Drama")
-        if (safeCatalog.any { it.isDocumentary }) genreNames.add("Documentary")
-        if (safeCatalog.any { it.narrated || it.narrationLanguage.contains("swahili", true) }) {
-            genreNames.add("Swahili")
+    val idleRankedItems = remember(safeCatalog, idleRankTab) {
+        val pool = when (idleRankTab) {
+            "Series" -> safeCatalog.filter { it.isSeries && !it.isVerticalShortDrama }
+            "Short TV" -> safeCatalog.filter { it.isVerticalShortDrama || it.isShortDrama }
+            else -> safeCatalog.filter { it.isMovie && !it.isSeries }
         }
-        val dynamicGenres = safeCatalog
-            .flatMap { listOf(it.primaryGenre) + it.subGenres }
-            .map { it.trim() }
-            .filter { it.isNotBlank() && !it.equals("All", true) }
-            .groupingBy { it }
-            .eachCount()
-            .entries
-            .sortedByDescending { it.value }
-            .map { it.key }
-        dynamicGenres.forEach { g ->
-            if (genreNames.none { it.equals(g, true) }) genreNames.add(g)
-        }
-        listOf("Action", "Drama", "Thriller", "Comedy", "Crime", "Anime", "Documentary", "Sci-Fi").forEach { fallback ->
-            if (genreNames.size < 10 && genreNames.none { it.equals(fallback, true) }) {
-                genreNames.add(fallback)
-            }
-        }
-
-        genreNames.take(12).mapIndexed { index, name ->
-            val matching = safeCatalog.filter { item ->
-                when {
-                    name.equals("Series", true) -> item.isSeries
-                    name.equals("Anime", true) -> item.isAnime || item.primaryGenre.equals("Anime", true) || item.genre.contains("Anime", true)
-                    name.equals("Short Drama", true) -> item.isShortDrama || item.primaryGenre.contains("Short Drama", true)
-                    name.equals("Documentary", true) -> item.isDocumentary || item.primaryGenre.equals("Documentary", true)
-                    name.equals("Swahili", true) -> item.narrated || item.narrationLanguage.contains("swahili", true)
-                    else -> item.primaryGenre.equals(name, true) ||
-                        item.genre.contains(name, true) ||
-                        item.subGenres.any { it.equals(name, true) }
-                }
-            }
-            val sample = matching.firstOrNull()
-            val preview = sample?.let {
-                MediaContentRepository.resolveGuaranteedMediaImageUrl(it.backdropUrl, it.posterUrl, it.streamUrl)
-            }.orEmpty()
-            val (start, end) = palettes[index % palettes.size]
-            DiscoveryGenreCardData(
-                title = name,
-                count = matching.size,
-                previewImageUrl = preview,
-                accentStart = start,
-                accentEnd = end
-            )
-        }
+        pool.sortedByDescending {
+            (if (it.releaseYear.startsWith("2026")) 30 else if (it.releaseYear.startsWith("2025")) 20 else 0) +
+                (it.rating.toDoubleOrNull()?.times(3)?.toInt() ?: 15)
+        }.take(15)
     }
 
-    val exploreFilters = remember(safeCatalog) {
-        val base = mutableListOf("For You", "Movies", "Series", "Swahili", "Trending")
-        val topGenres = safeCatalog
-            .map { it.primaryGenre.trim() }
-            .filter { it.isNotBlank() }
-            .groupingBy { it }
-            .eachCount()
-            .entries
-            .sortedByDescending { it.value }
-            .map { it.key }
-            .take(7)
-        topGenres.forEach { g ->
-            if (base.none { it.equals(g, ignoreCase = true) }) base.add(g)
-        }
-        base
+    val recommendedFallback = remember(safeCatalog) {
+        safeCatalog
+            .filter { it.isMovie }
+            .sortedByDescending { (if (it.releaseYear.startsWith("2026")) 20 else 0) + (it.rating.toDoubleOrNull()?.toInt() ?: 6) }
+            .take(10)
     }
 
-    val filteredExploreMedia = remember(safeCatalog, selectedFilter, catalogRotationSeed) {
-        val baseList = when {
-            selectedFilter.equals("For You", true) -> safeCatalog
-            selectedFilter.equals("Movies", true) -> safeCatalog.filter { it.isMovie }
-            selectedFilter.equals("Series", true) -> safeCatalog.filter { it.isSeries }
-            selectedFilter.equals("Swahili", true) -> safeCatalog.filter {
-                it.narrated || it.narrationLanguage.contains("swahili", true)
-            }
-            selectedFilter.equals("Trending", true) -> safeCatalog.filter { it.isTrending || it.featured }
-                .ifEmpty { safeCatalog }
-            else -> safeCatalog.filter {
-                it.primaryGenre.equals(selectedFilter, true) ||
-                    it.genre.contains(selectedFilter, true) ||
-                    it.subGenres.any { sg -> sg.equals(selectedFilter, true) }
-            }
+    val commitSearch: (String) -> Unit = { term ->
+        val clean = term.trim()
+        setQuery(clean)
+        if (clean.length >= 2) {
+            recentSearches = saveRecentSearch(context, clean)
         }
-        if (catalogRotationSeed != 0L && baseList.size > 1) {
-            MediaContentRepository.rotateMediaListForSeed(baseList, catalogRotationSeed, "explore_$selectedFilter")
-        } else {
-            baseList
-        }
-    }
-
-    val trimmedQuery = query.trim()
-    val isSearching = trimmedQuery.isNotEmpty()
-    var searchContentTypeFilter by rememberSaveable { mutableStateOf("All") }
-    var searchYearFilter by rememberSaveable { mutableStateOf("All") }
-    var remoteSearchResults by remember { mutableStateOf<List<MediaContent>>(emptyList()) }
-    var isRemoteSearching by remember { mutableStateOf(false) }
-
-    // Live debounced backend/provider search across full Hongniu catalog (without downloading entire catalog)
-    LaunchedEffect(trimmedQuery) {
-        if (trimmedQuery.length < 2) {
-            remoteSearchResults = emptyList()
-            isRemoteSearching = false
-            return@LaunchedEffect
-        }
-        isRemoteSearching = true
-        kotlinx.coroutines.delay(450L)
-        val res = MediaContentRepository.searchHongniuRemote(trimmedQuery, page = 1)
-        remoteSearchResults = res.items
-        isRemoteSearching = false
-    }
-
-    val searchMatchedMedia = remember(safeCatalog, remoteSearchResults, trimmedQuery, searchContentTypeFilter, searchYearFilter) {
-        if (trimmedQuery.isEmpty()) emptyList()
-        else {
-            val localMatches = safeCatalog.filter { m ->
-                m.title.contains(trimmedQuery, ignoreCase = true) ||
-                    m.originalTitle.contains(trimmedQuery, ignoreCase = true) ||
-                    m.alternativeTitle.contains(trimmedQuery, ignoreCase = true) ||
-                    m.genre.contains(trimmedQuery, ignoreCase = true) ||
-                    m.providerCategoryName.contains(trimmedQuery, ignoreCase = true) ||
-                    m.synopsis.contains(trimmedQuery, ignoreCase = true) ||
-                    m.director.contains(trimmedQuery, ignoreCase = true) ||
-                    m.production.contains(trimmedQuery, ignoreCase = true) ||
-                    m.originalLanguage.contains(trimmedQuery, ignoreCase = true) ||
-                    m.releaseYear.contains(trimmedQuery, ignoreCase = true) ||
-                    m.subGenres.any { it.contains(trimmedQuery, ignoreCase = true) } ||
-                    m.cast.any { it.name.contains(trimmedQuery, ignoreCase = true) }
-            }
-            (remoteSearchResults + localMatches)
-                .distinctBy { it.id }
-                .filter { m ->
-                    val typeMatch = when (searchContentTypeFilter) {
-                        "Movies" -> m.isMovie && !m.isAnime && !m.isDocumentary
-                        "Series" -> m.isSeries && !m.isAnime && !m.isShortDrama
-                        "Anime" -> m.isAnime
-                        "Short Drama" -> m.isShortDrama
-                        "Documentary" -> m.isDocumentary
-                        else -> true
-                    }
-                    val yearMatch = searchYearFilter == "All" || m.releaseYear == searchYearFilter
-                    typeMatch && yearMatch
-                }
-        }
-    }
-
-    val searchMatchedChannels = remember(liveChannels, trimmedQuery) {
-        if (trimmedQuery.isEmpty()) emptyList()
-        else liveChannels.filter { ch ->
-            ch.name.contains(trimmedQuery, ignoreCase = true) ||
-                ch.categories.any { it.contains(trimmedQuery, ignoreCase = true) }
-        }.take(6)
-    }
-
-    val mosaicBlocks = remember(filteredExploreMedia) {
-        val blocks = mutableListOf<ExploreRowBlock>()
-        var idx = 0
-        var flip = true
-        while (idx < filteredExploreMedia.size) {
-            val remaining = filteredExploreMedia.size - idx
-            if (remaining >= 3 && (blocks.size % 2 == 0)) {
-                val featured = filteredExploreMedia[idx]
-                val small1 = filteredExploreMedia[idx + 1]
-                val small2 = filteredExploreMedia[idx + 2]
-                blocks.add(
-                    ExploreRowBlock.MosaicFive(
-                        id = "mosaic_${idx}_${featured.id}",
-                        featured = featured,
-                        smallTop = small1,
-                        smallBottom = small2,
-                        featuredOnRight = flip
-                    )
-                )
-                flip = !flip
-                idx += 3
-            } else {
-                val rowSlice = filteredExploreMedia.subList(idx, minOf(idx + 3, filteredExploreMedia.size))
-                blocks.add(
-                    ExploreRowBlock.TripleRow(
-                        id = "triple_${idx}_${rowSlice.first().id}",
-                        items = rowSlice
-                    )
-                )
-                idx += rowSlice.size
-            }
-        }
-        blocks
+        focusManager.clearFocus()
     }
 
     val pullRefreshState = rememberPullToRefreshState()
@@ -364,91 +289,41 @@ fun NeliplayInstagramDiscoveryScreen(
         modifier = modifier
             .fillMaxSize()
             .background(NeliBackground)
-            .padding(top = safeTop)
-            .testTag("instagram_discovery_screen")
+            .testTag("discovery_search_screen")
     ) {
-        // 1. Clean Editorial Title Row (Mobile) + Translucent Floating Search Pill
-        if (!isTvDevice) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column {
-                    Text(
-                        text = "Discover",
-                        color = Color.White,
-                        fontSize = 24.sp,
-                        fontWeight = FontWeight.Black,
-                        letterSpacing = (-0.5).sp
-                    )
-                    Text(
-                        text = "Explore movies, series, genres & live channels",
-                        color = Color.White.copy(alpha = 0.62f),
-                        fontSize = 11.5.sp
-                    )
-                }
-
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.08f))
-                        .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
-                        .clickable { onShuffleExplore() }
-                        .testTag("discovery_shuffle_btn")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Shuffle,
-                        contentDescription = "Shuffle Discover",
-                        tint = NeliGenreCyan,
-                        modifier = Modifier.size(19.dp)
-                    )
-                }
-            }
-        }
-
-        // Translucent Frosted Search Bar
+        // ── MovieBox Top Search Bar ──
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
+                .padding(top = safeTop, bottom = 10.dp, start = 14.dp, end = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
-                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .weight(1f)
-                    .height(46.dp)
-                    .clip(RoundedCornerShape(23.dp))
-                    .background(Color.White.copy(alpha = 0.08f))
-                    .border(
-                        width = 1.dp,
-                        color = if (isSearching) NeliMagenta.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.16f),
-                        shape = RoundedCornerShape(23.dp)
-                    )
-                    .padding(horizontal = 14.dp)
+                    .height(42.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xFF1E1E25))
+                    .border(0.7.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Icon(
                     imageVector = Icons.Default.Search,
                     contentDescription = "Search",
-                    tint = if (isSearching) NeliMagenta else Color.White.copy(alpha = 0.72f),
-                    modifier = Modifier.size(20.dp)
+                    tint = NeliTextSecondary,
+                    modifier = Modifier.size(18.dp)
                 )
-                Spacer(modifier = Modifier.width(10.dp))
                 Box(
                     modifier = Modifier.weight(1f),
                     contentAlignment = Alignment.CenterStart
                 ) {
                     if (query.isEmpty()) {
                         Text(
-                            text = "Search movies, series, cast, genres...",
-                            color = Color.White.copy(alpha = 0.56f),
+                            text = "Search Movie / Series / Genre / Cast",
+                            color = NeliTextSecondary,
                             fontSize = 13.5.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -456,7 +331,7 @@ fun NeliplayInstagramDiscoveryScreen(
                     }
                     BasicTextField(
                         value = query,
-                        onValueChange = { query = it },
+                        onValueChange = { setQuery(it) },
                         singleLine = true,
                         textStyle = TextStyle(
                             color = NeliTextPrimary,
@@ -465,57 +340,39 @@ fun NeliplayInstagramDiscoveryScreen(
                         ),
                         cursorBrush = SolidColor(NeliMagenta),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
+                        keyboardActions = KeyboardActions(onSearch = { commitSearch(query) }),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("discovery_instagram_search_input")
+                            .testTag("discovery_search_input")
                     )
                 }
                 if (query.isNotEmpty()) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(30.dp)
-                            .clip(CircleShape)
-                            .clickable {
-                                query = ""
-                                focusManager.clearFocus()
-                            }
-                            .testTag("discovery_search_clear_btn")
+                    IconButton(
+                        onClick = {
+                            setQuery("")
+                            focusManager.clearFocus()
+                        },
+                        modifier = Modifier.size(28.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Clear,
                             contentDescription = "Clear search",
-                            tint = Color.White.copy(alpha = 0.75f),
-                            modifier = Modifier.size(16.dp)
+                            tint = NeliTextSecondary,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
-                }
-            }
-
-            if (isTvDevice) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(46.dp)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.08f))
-                        .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
-                        .tvGeminiFocusable(shape = CircleShape, onClick = onShuffleExplore)
-                        .clickable { onShuffleExplore() }
-                        .testTag("discovery_shuffle_btn")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Shuffle,
-                        contentDescription = "Shuffle Discover",
-                        tint = NeliGenreCyan,
-                        modifier = Modifier.size(20.dp)
+                } else {
+                    Text(
+                        text = "Search",
+                        color = NeliMagenta,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.clickable { commitSearch(query) }
                     )
                 }
             }
         }
 
-        // 2. Main Scrollable Discovery Feed or Live Search Results
         PullToRefreshBox(
             isRefreshing = isRefreshing,
             onRefresh = onRefreshDiscovery,
@@ -533,251 +390,82 @@ fun NeliplayInstagramDiscoveryScreen(
                 .fillMaxWidth()
                 .weight(1f)
         ) {
-            if (isSearching) {
-                // Live Search Results
-                val cols = if (isTvDevice) 5 else 3
+            if (cleanQuery.isBlank()) {
+                // ── IDLE SEARCH VIEW (Screenshots 1 & 2: Recent + Everyone is searching + Ranked List) ──
                 LazyColumn(
+                    state = exploreListState,
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 36.dp),
+                    verticalArrangement = Arrangement.spacedBy(18.dp)
                 ) {
-                    if (searchMatchedChannels.isNotEmpty()) {
-                        item(key = "search_live_header") {
-                            Text(
-                                text = "Live TV (${searchMatchedChannels.size})",
-                                color = Color.White.copy(alpha = 0.72f),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                        item(key = "search_live_row") {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                items(searchMatchedChannels, key = { "sch_${it.id}" }) { ch ->
+                    if (recentSearches.isNotEmpty()) {
+                        item(key = "recent_searches_block") {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Recent",
+                                        color = NeliTextPrimary,
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
                                     Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .background(Color.White.copy(alpha = 0.08f))
-                                            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(14.dp))
-                                            .tvGeminiFocusable(
-                                                shape = RoundedCornerShape(14.dp),
-                                                onClick = { onChannelSelected(ch) }
-                                            )
-                                            .clickable { onChannelSelected(ch) }
-                                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable {
+                                                clearRecentSearches(context)
+                                                recentSearches = emptyList()
+                                            }
+                                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Default.LiveTv,
-                                            contentDescription = null,
-                                            tint = NeliMagenta,
+                                            imageVector = Icons.Default.DeleteOutline,
+                                            contentDescription = "Clear recent searches",
+                                            tint = NeliTextSecondary,
                                             modifier = Modifier.size(16.dp)
                                         )
                                         Text(
-                                            text = ch.name,
-                                            color = NeliTextPrimary,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Bold
+                                            text = "Clear",
+                                            color = NeliTextSecondary,
+                                            fontSize = 13.sp
                                         )
                                     }
                                 }
-                            }
-                        }
-                    }
 
-                    item(key = "search_filter_strip") {
-                        val typeChips = listOf("All", "Movies", "Series", "Anime", "Short Drama", "Documentary")
-                        val yearChips = listOf("All", "2026", "2025", "2024", "2023")
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(typeChips, key = { "st_$it" }) { t ->
-                                    val active = searchContentTypeFilter == t
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(16.dp))
-                                            .background(if (active) NeliLogoButtonBrush else Brush.horizontalGradient(listOf(Color.White.copy(alpha = 0.08f), Color.White.copy(alpha = 0.08f))))
-                                            .border(1.dp, if (active) Color.Transparent else Color.White.copy(alpha = 0.16f), RoundedCornerShape(16.dp))
-                                            .clickable { searchContentTypeFilter = t }
-                                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                                    ) {
-                                        Text(t, color = Color.White, fontSize = 11.5.sp, fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold)
-                                    }
-                                }
-                            }
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(yearChips, key = { "sy_$it" }) { y ->
-                                    val active = searchYearFilter == y
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .background(if (active) NeliGenreCyan.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.06f))
-                                            .border(1.dp, if (active) NeliGenreCyan else Color.White.copy(alpha = 0.14f), RoundedCornerShape(14.dp))
-                                            .clickable { searchYearFilter = y }
-                                            .padding(horizontal = 10.dp, vertical = 5.dp)
-                                    ) {
-                                        Text(if (y == "All") "All Years" else y, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    item(key = "search_movies_header") {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = "Catalog Results (${searchMatchedMedia.size})",
-                                color = Color.White.copy(alpha = 0.72f),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            if (isRemoteSearching) {
-                                CircularProgressIndicator(
-                                    color = NeliGenreCyan,
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    if (searchMatchedMedia.isEmpty()) {
-                        item(key = "search_empty_state") {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 44.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Movie,
-                                    contentDescription = null,
-                                    tint = NeliTextSecondary,
-                                    modifier = Modifier.size(44.dp)
-                                )
-                                Text(
-                                    text = "No results for \"$trimmedQuery\"",
-                                    color = NeliTextPrimary,
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.ExtraBold
-                                )
-                                Text(
-                                    text = "Try searching another title, actor, or browse a genre below.",
-                                    color = NeliTextSecondary,
-                                    fontSize = 12.5.sp
-                                )
-                                Spacer(modifier = Modifier.height(6.dp))
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    items(browseGenreCards.take(5), key = { "empty_g_${it.title}" }) { card ->
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    recentSearches.forEach { term ->
                                         Box(
                                             modifier = Modifier
-                                                .clip(RoundedCornerShape(18.dp))
-                                                .background(card.accentStart.copy(alpha = 0.22f))
-                                                .border(1.dp, card.accentStart.copy(alpha = 0.6f), RoundedCornerShape(18.dp))
-                                                .clickable { onOpenGenre(card.title) }
-                                                .padding(horizontal = 14.dp, vertical = 8.dp)
+                                                .clip(RoundedCornerShape(7.dp))
+                                                .background(Color(0xFF1E1E25))
+                                                .clickable { commitSearch(term) }
+                                                .padding(horizontal = 12.dp, vertical = 7.dp)
                                         ) {
                                             Text(
-                                                text = card.title,
-                                                color = Color.White,
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.Bold
+                                                text = term,
+                                                color = NeliTextPrimary,
+                                                fontSize = 13.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         }
                                     }
                                 }
                             }
                         }
-                    } else {
-                        val searchRows = searchMatchedMedia.chunked(cols)
-                        itemsIndexed(searchRows, key = { idx, _ -> "srow_$idx" }) { _, rowItems ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                rowItems.forEach { media ->
-                                    InstagramExploreTile(
-                                        media = media,
-                                        isTallFeatured = false,
-                                        onClick = { onMediaSelected(media) },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .aspectRatio(2f / 3f)
-                                            .clip(RoundedCornerShape(12.dp))
-                                    )
-                                }
-                                repeat(cols - rowItems.size) {
-                                    Spacer(modifier = Modifier.weight(1f))
-                                }
-                            }
-                        }
-                    }
-                }
-            } else {
-                // Full Visual Discovery Experience: Browse Genres + Trending Spotlight + Explore Mosaic
-                val gutter = 4.dp
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .testTag("instagram_explore_grid"),
-                    contentPadding = PaddingValues(top = 8.dp, bottom = 28.dp),
-                    verticalArrangement = Arrangement.spacedBy(gutter)
-                ) {
-                    // A. Browse by Genre Visual Cards (Tapping opens dedicated Genre screen!)
-                    if (browseGenreCards.isNotEmpty()) {
-                        item(key = "discovery_browse_genres_header") {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "Browse by Genre",
-                                    color = Color.White,
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.ExtraBold
-                                )
-                                Text(
-                                    text = "Tap any genre",
-                                    color = Color.White.copy(alpha = 0.55f),
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
-                        }
-
-                        item(key = "discovery_browse_genres_row") {
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.testTag("discovery_genre_cards_row")
-                            ) {
-                                items(browseGenreCards, key = { "genre_card_${it.title}" }) { card ->
-                                    DiscoveryGenreVisualCard(
-                                        card = card,
-                                        onClick = { onOpenGenre(card.title) }
-                                    )
-                                }
-                            }
-                        }
                     }
 
-                    // B. Trending Spotlight Wide Cards
-                    if (trendingSpotlight.isNotEmpty()) {
-                        item(key = "discovery_trending_header") {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp)
-                                    .padding(top = 12.dp, bottom = 4.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
+                    if (trendingKeywords.isNotEmpty()) {
+                        item(key = "trending_searches_block") {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -785,252 +473,266 @@ fun NeliplayInstagramDiscoveryScreen(
                                     Icon(
                                         imageVector = Icons.Default.LocalFireDepartment,
                                         contentDescription = null,
-                                        tint = NeliMagenta,
+                                        tint = NeliWarmOrange,
                                         modifier = Modifier.size(18.dp)
                                     )
                                     Text(
-                                        text = "Trending Now",
-                                        color = Color.White,
+                                        text = "Everyone is searching",
+                                        color = NeliTextPrimary,
                                         fontSize = 16.sp,
                                         fontWeight = FontWeight.ExtraBold
                                     )
                                 }
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .clickable { onOpenGenre("Trending") }
-                                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                                ) {
-                                    Text(
-                                        text = "See all",
-                                        color = NeliGenreCyan,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                        contentDescription = null,
-                                        tint = NeliGenreCyan,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            }
-                        }
 
-                        item(key = "discovery_trending_row") {
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                items(trendingSpotlight, key = { "spot_${it.id}" }) { item ->
-                                    TrendingSpotlightCard(
-                                        media = item,
-                                        onClick = { onMediaSelected(item) }
-                                    )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    trendingKeywords.forEach { term ->
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(7.dp))
+                                                .background(Color(0xFF1E1E25))
+                                                .clickable { commitSearch(term) }
+                                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                                        ) {
+                                            Text(
+                                                text = term,
+                                                color = NeliTextPrimary,
+                                                fontSize = 13.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
 
-                    // C. Explore Filter Pills + Quick "See All" Genre Link
-                    item(key = "discovery_explore_header_and_chips") {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 14.dp, bottom = 4.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
+                    // Start.io Production MREC (300x250 Rich/Video Ad) between Trending Searches & Ranking List (0 ads on TV)
+                    if (!isTvDevice) {
+                        item(key = "search_idle_startio_mrec") {
+                            com.example.ads.StartIoMrecAd(
+                                adTag = "search_idle_mrec",
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+
+                    // Movie / Series / Short TV Ranking Tabs (ONLY real categories!)
+                    item(key = "idle_ranking_tabs") {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(22.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = "Explore Feed",
-                                    color = Color.White,
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.ExtraBold
-                                )
-                                if (!selectedFilter.equals("For You", true)) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
+                                listOf("Movie", "Series", "Short TV").forEach { tab ->
+                                    val selected = idleRankTab == tab
+                                    Column(
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .background(Color.White.copy(alpha = 0.08f))
-                                            .clickable { onOpenGenre(selectedFilter) }
-                                            .padding(horizontal = 10.dp, vertical = 4.dp)
-                                            .testTag("discovery_open_selected_genre_btn")
+                                            .clickable { idleRankTab = tab }
+                                            .padding(vertical = 4.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally
                                     ) {
                                         Text(
-                                            text = "Open $selectedFilter",
-                                            color = NeliGenreCyan,
-                                            fontSize = 11.5.sp,
-                                            fontWeight = FontWeight.Bold
+                                            text = tab,
+                                            color = if (selected) NeliTextPrimary else NeliTextSecondary,
+                                            fontSize = 15.5.sp,
+                                            fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium
                                         )
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                            contentDescription = null,
-                                            tint = NeliGenreCyan,
-                                            modifier = Modifier.size(15.dp)
+                                        Spacer(modifier = Modifier.height(5.dp))
+                                        Box(
+                                            modifier = Modifier
+                                                .width(if (selected) 36.dp else 0.dp)
+                                                .height(2.5.dp)
+                                                .clip(CircleShape)
+                                                .background(NeliLogoButtonBrush)
                                         )
                                     }
                                 }
                             }
 
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = 16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.testTag("discovery_filter_chips")
+                            // Rounded Dark Ranking Container Card (MovieBox Screenshot 1)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color(0xFF13131A))
+                                    .border(0.6.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(14.dp))
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                items(exploreFilters, key = { "exp_chip_$it" }) { filter ->
-                                    val active = selectedFilter.equals(filter, ignoreCase = true)
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(18.dp))
-                                            .background(
-                                                if (active) NeliLogoButtonBrush
-                                                else Brush.horizontalGradient(
-                                                    listOf(
-                                                        Color.White.copy(alpha = 0.08f),
-                                                        Color.White.copy(alpha = 0.08f)
-                                                    )
-                                                )
-                                            )
-                                            .border(
-                                                width = 1.dp,
-                                                color = if (active) Color.Transparent else Color.White.copy(alpha = 0.16f),
-                                                shape = RoundedCornerShape(18.dp)
-                                            )
-                                            .tvGeminiFocusable(
-                                                shape = RoundedCornerShape(18.dp),
-                                                onClick = { selectedFilter = filter }
-                                            )
-                                            .clickable { selectedFilter = filter }
-                                            .padding(horizontal = 14.dp, vertical = 7.dp)
-                                            .testTag("discovery_chip_${filter.lowercase()}")
-                                    ) {
-                                        Text(
-                                            text = filter,
-                                            color = if (active) Color.White else Color.White.copy(alpha = 0.85f),
-                                            fontSize = 12.sp,
-                                            fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold
-                                        )
-                                    }
+                                idleRankedItems.forEachIndexed { idx, media ->
+                                    MovieBoxSearchRankedRow(
+                                        rank = idx + 1,
+                                        media = media,
+                                        onClick = { onMediaSelected(media) }
+                                    )
                                 }
                             }
                         }
                     }
+                    if (!isTvDevice) {
+                        item(key = "search_idle_startio_banner") {
+                            com.example.ads.StartIoBannerAd(
+                                adTag = "search_idle_bottom_banner",
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                }
+            } else {
+                // ── ACTIVE SEARCH RESULTS VIEW (Screenshot 3) ──
+                Column(modifier = Modifier.fillMaxSize()) {
+                    // Underlined Filter Tabs: All / Movie / Series / Live TV
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(20.dp)
+                    ) {
+                        listOf("All", "Movie", "Series", "Live TV").forEach { tab ->
+                            val selected = resultFilterTab == tab
+                            Column(
+                                modifier = Modifier.clickable { resultFilterTab = tab },
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    text = tab,
+                                    color = if (selected) NeliTextPrimary else NeliTextSecondary,
+                                    fontSize = 15.sp,
+                                    fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium
+                                )
+                                Spacer(modifier = Modifier.height(5.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .width(if (selected) 28.dp else 0.dp)
+                                        .height(2.5.dp)
+                                        .clip(CircleShape)
+                                        .background(NeliLogoButtonBrush)
+                                )
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.06f))
 
-                    // D. Instagram-Style 3-Column Visual Mosaic Feed
-                    items(mosaicBlocks, key = { it.hashCode() }) { block ->
-                        when (block) {
-                            is ExploreRowBlock.MosaicFive -> {
+                    LazyColumn(
+                        state = searchListState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        // Start.io Production Banner inside Active Search Results (0 ads on TV)
+                        if (!isTvDevice) {
+                            item(key = "search_active_startio_banner") {
+                                com.example.ads.StartIoBannerAd(
+                                    adTag = "search_active_results_banner",
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+
+                        // Matching Live TV channels
+                        if (searchResultsLive.isNotEmpty()) {
+                            items(searchResultsLive, key = { "live_res_${it.id}" }) { ch ->
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 6.dp)
-                                        .height(if (isTvDevice) 310.dp else 278.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(gutter)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(Color(0xFF15151C))
+                                        .clickable { onChannelSelected(ch) }
+                                        .padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    if (block.featuredOnRight) {
-                                        Column(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .fillMaxSize(),
-                                            verticalArrangement = Arrangement.spacedBy(gutter)
-                                        ) {
-                                            InstagramExploreTile(
-                                                media = block.smallTop,
-                                                isTallFeatured = false,
-                                                onClick = { onMediaSelected(block.smallTop) },
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .weight(1f)
-                                                    .clip(RoundedCornerShape(8.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .size(54.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(Color(0xFF20202A)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (ch.thumbnailUrl.isNotBlank()) {
+                                            AsyncImage(
+                                                model = ch.thumbnailUrl,
+                                                contentDescription = ch.name,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
                                             )
-                                            InstagramExploreTile(
-                                                media = block.smallBottom,
-                                                isTallFeatured = false,
-                                                onClick = { onMediaSelected(block.smallBottom) },
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .weight(1f)
-                                                    .clip(RoundedCornerShape(8.dp))
-                                            )
+                                        } else {
+                                            Icon(Icons.Default.LiveTv, contentDescription = null, tint = NeliMagenta)
                                         }
-                                        InstagramExploreTile(
-                                            media = block.featured,
-                                            isTallFeatured = true,
-                                            onClick = { onMediaSelected(block.featured) },
-                                            modifier = Modifier
-                                                .weight(2f)
-                                                .fillMaxSize()
-                                                .clip(RoundedCornerShape(8.dp))
+                                    }
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        Text(
+                                            text = ch.name,
+                                            color = NeliTextPrimary,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
-                                    } else {
-                                        InstagramExploreTile(
-                                            media = block.featured,
-                                            isTallFeatured = true,
-                                            onClick = { onMediaSelected(block.featured) },
-                                            modifier = Modifier
-                                                .weight(2f)
-                                                .fillMaxSize()
-                                                .clip(RoundedCornerShape(8.dp))
+                                        Text(
+                                            text = "LIVE TV • ${ch.categories.firstOrNull() ?: "Broadcast"}",
+                                            color = NeliMagenta,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold
                                         )
-                                        Column(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .fillMaxSize(),
-                                            verticalArrangement = Arrangement.spacedBy(gutter)
-                                        ) {
-                                            InstagramExploreTile(
-                                                media = block.smallTop,
-                                                isTallFeatured = false,
-                                                onClick = { onMediaSelected(block.smallTop) },
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .weight(1f)
-                                                    .clip(RoundedCornerShape(8.dp))
-                                            )
-                                            InstagramExploreTile(
-                                                media = block.smallBottom,
-                                                isTallFeatured = false,
-                                                onClick = { onMediaSelected(block.smallBottom) },
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .weight(1f)
-                                                    .clip(RoundedCornerShape(8.dp))
-                                            )
-                                        }
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(CircleShape)
+                                            .background(NeliLogoButtonBrush),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(Icons.Default.PlayArrow, contentDescription = "Watch Live", tint = Color.White, modifier = Modifier.size(20.dp))
                                     }
                                 }
                             }
+                        }
 
-                            is ExploreRowBlock.TripleRow -> {
-                                Row(
+                        // Matching Movies & Series (MovieBox Result Rows)
+                        items(searchResultsMedia, key = { "media_res_${it.id}" }) { media ->
+                            MovieBoxSearchResultRow(
+                                media = media,
+                                onClick = {
+                                    recentSearches = saveRecentSearch(context, cleanQuery)
+                                    onMediaSelected(media)
+                                }
+                            )
+                        }
+
+                        // Graceful Empty State + Recommended Titles
+                        if (searchResultsMedia.isEmpty() && searchResultsLive.isEmpty()) {
+                            item(key = "search_not_found_notice") {
+                                Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 6.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(gutter)
+                                        .padding(vertical = 18.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    block.items.forEach { item ->
-                                        InstagramExploreTile(
-                                            media = item,
-                                            isTallFeatured = false,
-                                            onClick = { onMediaSelected(item) },
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .aspectRatio(0.75f)
-                                                .clip(RoundedCornerShape(8.dp))
-                                        )
-                                    }
-                                    repeat(3 - block.items.size) {
-                                        Spacer(modifier = Modifier.weight(1f))
-                                    }
+                                    Text(
+                                        text = "\"$cleanQuery\" is not currently available",
+                                        color = NeliTextPrimary,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "Check out these recommended titles instead:",
+                                        color = NeliTextSecondary,
+                                        fontSize = 13.sp
+                                    )
                                 }
+                            }
+                            items(recommendedFallback, key = { "rec_fb_${it.id}" }) { media ->
+                                MovieBoxSearchResultRow(
+                                    media = media,
+                                    onClick = { onMediaSelected(media) }
+                                )
                             }
                         }
                     }
@@ -1041,321 +743,199 @@ fun NeliplayInstagramDiscoveryScreen(
 }
 
 @Composable
-private fun DiscoveryGenreVisualCard(
-    card: DiscoveryGenreCardData,
+private fun MovieBoxSearchRankedRow(
+    rank: Int,
+    media: MediaContent,
     onClick: () -> Unit
 ) {
     val context = LocalContext.current
-    Box(
+    val posterUrl = MediaContentRepository.resolveGuaranteedMediaImageUrl(
+        media.posterUrl,
+        media.backdropUrl,
+        media.streamUrl
+    )
+    val badgeBg = when (rank) {
+        1 -> NeliMagenta
+        2 -> NeliWarmOrange
+        3 -> NeliGold
+        else -> Color(0xCC2A2A35)
+    }
+    Row(
         modifier = Modifier
-            .width(134.dp)
-            .height(78.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(
-                Brush.linearGradient(listOf(card.accentStart.copy(alpha = 0.85f), card.accentEnd))
-            )
-            .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(16.dp))
-            .tvGeminiFocusable(shape = RoundedCornerShape(16.dp), focusScale = 1.07f, onClick = onClick)
+            .fillMaxWidth()
+            .tvGeminiFocusable(shape = RoundedCornerShape(10.dp), onClick = onClick)
             .clickable(onClick = onClick)
-            .testTag("discovery_genre_card_${card.title.lowercase()}")
+            .testTag("search_ranked_item_${media.id}"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        if (card.previewImageUrl.isNotBlank()) {
+        Box(
+            modifier = Modifier
+                .width(58.dp)
+                .aspectRatio(2f / 3f)
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color(0xFF1D1D25))
+        ) {
             AsyncImage(
                 model = ImageRequest.Builder(context)
-                    .data(card.previewImageUrl)
+                    .data(posterUrl)
                     .crossfade(true)
+                    .diskCachePolicy(CachePolicy.ENABLED)
+                    .memoryCachePolicy(CachePolicy.ENABLED)
                     .build(),
-                contentDescription = card.title,
+                contentDescription = media.title,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .alpha(0.32f)
+                modifier = Modifier.fillMaxSize()
             )
             Box(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.horizontalGradient(
-                            listOf(
-                                card.accentEnd.copy(alpha = 0.86f),
-                                card.accentStart.copy(alpha = 0.35f)
-                            )
-                        )
-                    )
-            )
+                    .align(Alignment.TopStart)
+                    .clip(RoundedCornerShape(topStart = 8.dp, bottomEnd = 6.dp))
+                    .background(badgeBg)
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = "$rank",
+                    color = if (rank == 3) Color.Black else Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Black
+                )
+            }
         }
 
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.SpaceBetween
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             Text(
-                text = card.title,
-                color = Color.White,
-                fontSize = 14.5.sp,
-                fontWeight = FontWeight.Black,
-                maxLines = 1,
+                text = media.title,
+                color = NeliTextPrimary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                Text(
-                    text = if (card.count > 0) "${card.count} titles" else "Explore",
-                    color = Color.White.copy(alpha = 0.85f),
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                    contentDescription = null,
-                    tint = Color.White.copy(alpha = 0.85f),
-                    modifier = Modifier.size(13.dp)
-                )
-            }
+            MovieBoxCompactMetaRow(media = media)
         }
     }
 }
 
 @Composable
-private fun TrendingSpotlightCard(
+private fun MovieBoxSearchResultRow(
     media: MediaContent,
     onClick: () -> Unit
 ) {
     val context = LocalContext.current
-    val artUrl = remember(media.id, media.backdropUrl, media.posterUrl) {
-        MediaContentRepository.resolveGuaranteedMediaImageUrl(
-            media.backdropUrl,
-            media.posterUrl,
-            media.streamUrl
-        )
-    }
-
-    Box(
+    val posterUrl = MediaContentRepository.resolveGuaranteedMediaImageUrl(
+        media.posterUrl,
+        media.backdropUrl,
+        media.streamUrl
+    )
+    Row(
         modifier = Modifier
-            .width(232.dp)
-            .height(132.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(NeliSurface)
-            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(16.dp))
-            .tvGeminiFocusable(shape = RoundedCornerShape(16.dp), focusScale = 1.06f, onClick = onClick)
+            .fillMaxWidth()
+            .tvGeminiFocusable(shape = RoundedCornerShape(10.dp), onClick = onClick)
             .clickable(onClick = onClick)
-            .testTag("discovery_spotlight_${media.id}")
+            .testTag("search_result_item_${media.id}"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        AsyncImage(
-            model = ImageRequest.Builder(context)
-                .data(artUrl)
-                .crossfade(true)
-                .memoryCachePolicy(CachePolicy.ENABLED)
-                .diskCachePolicy(CachePolicy.ENABLED)
-                .build(),
-            contentDescription = media.title,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize()
-        )
-
         Box(
             modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        0.0f to Color.Black.copy(alpha = 0.15f),
-                        0.45f to Color.Transparent,
-                        1.0f to Color.Black.copy(alpha = 0.92f)
-                    )
-                )
-        )
-
-        if (media.rating.isNotBlank()) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(8.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color.Black.copy(alpha = 0.56f))
-                    .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(10.dp))
-                    .padding(horizontal = 7.dp, vertical = 3.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Star,
-                    contentDescription = null,
-                    tint = NeliGold,
-                    modifier = Modifier.size(11.dp)
-                )
-                Text(
-                    text = media.rating,
-                    color = Color.White,
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.ExtraBold
-                )
-            }
+                .width(62.dp)
+                .aspectRatio(2f / 3f)
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color(0xFF1A1A22))
+        ) {
+            AsyncImage(
+                model = ImageRequest.Builder(context)
+                    .data(posterUrl)
+                    .crossfade(true)
+                    .diskCachePolicy(CachePolicy.ENABLED)
+                    .memoryCachePolicy(CachePolicy.ENABLED)
+                    .build(),
+                contentDescription = media.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
         }
 
         Column(
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .fillMaxWidth()
-                .padding(horizontal = 11.dp, vertical = 9.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             Text(
                 text = media.title,
-                color = Color.White,
-                fontSize = 13.5.sp,
-                fontWeight = FontWeight.ExtraBold,
-                maxLines = 1,
+                color = NeliTextPrimary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
-            Text(
-                text = listOfNotNull(
-                    if (media.isSeries) "Series" else "Movie",
-                    media.releaseYear.takeIf { it.isNotBlank() },
-                    media.primaryGenre.takeIf { it.isNotBlank() }
-                ).joinToString(" • "),
-                color = Color.White.copy(alpha = 0.78f),
-                fontSize = 10.5.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+            MovieBoxCompactMetaRow(media = media)
+        }
+
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .background(Color(0xFF1F1F28))
+                .border(0.8.dp, NeliMagenta.copy(alpha = 0.55f), CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Default.PlayArrow,
+                contentDescription = "Open ${media.title}",
+                tint = NeliMagenta,
+                modifier = Modifier.size(18.dp)
             )
         }
     }
 }
 
 @Composable
-private fun InstagramExploreTile(
-    media: MediaContent,
-    isTallFeatured: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val context = LocalContext.current
-    val tileImage = remember(media.id, media.posterUrl, media.backdropUrl) {
-        MediaContentRepository.resolveGuaranteedMediaImageUrl(
-            media.posterUrl,
-            media.backdropUrl,
-            media.streamUrl
-        )
-    }
-
-    Box(
-        modifier = modifier
-            .background(NeliSurface)
-            .tvGeminiFocusable(shape = RoundedCornerShape(8.dp), onClick = onClick)
-            .clickable { onClick() }
-            .testTag("explore_tile_${media.id}")
+private fun MovieBoxCompactMetaRow(media: MediaContent) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        AsyncImage(
-            model = ImageRequest.Builder(context)
-                .data(tileImage)
-                .crossfade(true)
-                .memoryCachePolicy(CachePolicy.ENABLED)
-                .diskCachePolicy(CachePolicy.ENABLED)
-                .build(),
-            contentDescription = media.title,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize()
+        Icon(
+            imageVector = if (media.isSeries) Icons.Default.Tv else Icons.Default.Movie,
+            contentDescription = null,
+            tint = NeliTextSecondary,
+            modifier = Modifier.size(13.dp)
         )
-
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(if (isTallFeatured) 104.dp else 54.dp)
-                .align(Alignment.BottomCenter)
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.88f))
-                    )
-                )
-        )
-
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(6.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(Color.Black.copy(alpha = 0.54f))
-                .padding(horizontal = 6.dp, vertical = 2.dp)
-        ) {
-            if (media.isSeries) {
-                Text(
-                    text = "SERIES",
-                    color = NeliGenreCyan,
-                    fontSize = 8.5.sp,
-                    fontWeight = FontWeight.Black
-                )
-            } else if (media.narrated) {
-                Text(
-                    text = "SW",
-                    color = Color(0xFF34D399),
-                    fontSize = 8.5.sp,
-                    fontWeight = FontWeight.Black
-                )
-            } else {
-                Icon(
-                    imageVector = Icons.Default.PlayArrow,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(11.dp)
-                )
-            }
-        }
-
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .fillMaxWidth()
-                .padding(horizontal = if (isTallFeatured) 10.dp else 6.dp, vertical = if (isTallFeatured) 10.dp else 6.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
+        val rating = media.rating.toDoubleOrNull()
+        if (rating != null && rating > 0.0) {
+            Text("|", color = NeliTextSecondary.copy(alpha = 0.45f), fontSize = 11.sp)
+            Icon(
+                imageVector = Icons.Default.Star,
+                contentDescription = null,
+                tint = NeliGold,
+                modifier = Modifier.size(12.dp)
+            )
             Text(
-                text = media.title,
-                color = Color.White,
-                fontSize = if (isTallFeatured) 14.5.sp else 10.5.sp,
-                fontWeight = FontWeight.ExtraBold,
-                maxLines = if (isTallFeatured) 2 else 1,
+                text = "%.1f".format(rating),
+                color = NeliGold,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+        val extra = buildList {
+            media.releaseYear.take(4).takeIf { it.isNotBlank() }?.let { add(it) }
+            val country = media.productionCountries.firstOrNull()?.takeIf { it.isNotBlank() }
+                ?: media.production.takeIf { it.isNotBlank() && !it.equals("International", true) }
+            if (!country.isNullOrBlank()) add(country)
+            media.primaryGenre.takeIf { it.isNotBlank() }?.let { add(it) }
+        }
+        if (extra.isNotEmpty()) {
+            Text(
+                text = "| " + extra.joinToString(" | "),
+                color = NeliTextSecondary,
+                fontSize = 12.sp,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            if (isTallFeatured) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    if (media.rating.isNotBlank()) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Default.Star,
-                                contentDescription = null,
-                                tint = NeliGold,
-                                modifier = Modifier.size(11.dp)
-                            )
-                            Spacer(modifier = Modifier.width(2.dp))
-                            Text(
-                                text = media.rating,
-                                color = Color.White,
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                    Text(
-                        text = listOfNotNull(
-                            media.releaseYear.takeIf { it.isNotBlank() },
-                            media.primaryGenre.takeIf { it.isNotBlank() }
-                        ).joinToString(" • "),
-                        color = Color.White.copy(alpha = 0.82f),
-                        fontSize = 10.5.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
         }
     }
 }

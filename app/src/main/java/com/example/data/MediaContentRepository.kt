@@ -10,6 +10,7 @@ import com.example.model.SeriesSeason
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -573,9 +574,37 @@ object MediaContentRepository {
                 _hasSyncedRealFirebaseMovies.value = _mediaCatalog.value.isNotEmpty()
                 _firebaseSyncStatus.value =
                     "Neliplay Catalog • ${_mediaCatalog.value.size} Titles Ready"
+                startContinuousAutoPull(context)
                 Result.success(_mediaCatalog.value.size)
             } catch (e: Exception) {
                 Result.failure(e)
+            }
+        }
+    }
+
+    private val autoPullStarted = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val autoPullScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
+    )
+
+    /**
+     * Continuously polls upstream Hongniu recent updates (every 90 seconds while active)
+     * in the background so newly added movies, series, and short dramas automatically appear
+     * without manual refresh and without blocking the UI thread.
+     */
+    fun startContinuousAutoPull(context: Context? = null) {
+        if (!autoPullStarted.compareAndSet(false, true)) return
+        val appCtx = context?.applicationContext
+        autoPullScope.launch {
+            while (true) {
+                kotlinx.coroutines.delay(90_000L)
+                try {
+                    val res = syncHongniuRecentUpdates(hours = 2)
+                    if (res.isSuccess && (res.getOrNull() ?: 0) > 0) {
+                        translateCatalogCjkTitlesToEnglish(context = appCtx)
+                    }
+                } catch (_: Exception) {
+                }
             }
         }
     }
@@ -844,40 +873,158 @@ object MediaContentRepository {
     }
 
     /**
-     * Runs remote provider search (`wd=keyword`) and merges matching titles into the repository cache
-     * so tapping any search result opens full details & playback smoothly.
+     * Runs remote provider search (`wd=keyword`) and also translates English queries to Chinese
+     * so Chinese-indexed Hongniu titles are found when searching in English.
+     * Merges matching titles into the repository cache and returns the canonical merged items
+     * so tapping ANY search result reliably opens full details & playback.
      */
     suspend fun searchHongniuRemote(
         keyword: String,
         page: Int = 1
     ): com.example.model.HongniuCatalogPage = withContext(Dispatchers.IO) {
-        val result = HongniuApiService.searchProvider(keyword = keyword, page = page, pageSize = 40)
-        if (result.items.isNotEmpty()) {
-            val translatedItems = translateItemListTitlesToEnglish(result.items)
-            val counts = mergeProviderRecordsSafely(translatedItems, result.episodesBySeriesId)
-            recordPageMetricsLocked(result, counts, syncMode = "search")
-            return@withContext result.copy(items = translatedItems)
+        val cleanKeyword = keyword.trim()
+        val directDeferred = async {
+            HongniuApiService.searchProvider(keyword = cleanKeyword, page = page, pageSize = 40)
         }
-        result
+        val zhDeferred = async {
+            if (!TitleTranslationService.containsCjk(cleanKeyword) && cleanKeyword.length >= 2) {
+                val zhQuery = TitleTranslationService.translateEnglishQueryToChinese(cleanKeyword)
+                if (!zhQuery.isNullOrBlank() && zhQuery != cleanKeyword) {
+                    HongniuApiService.searchProvider(keyword = zhQuery, page = 1, pageSize = 40)
+                } else null
+            } else null
+        }
+
+        val directRes = directDeferred.await()
+        val zhRes = zhDeferred.await()
+
+        val combinedRaw = (directRes.items + (zhRes?.items ?: emptyList()))
+            .distinctBy { it.providerId.ifBlank { it.id } }
+        val combinedEpisodes = linkedMapOf<String, List<EpisodeItem>>().apply {
+            putAll(directRes.episodesBySeriesId)
+            zhRes?.episodesBySeriesId?.let { putAll(it) }
+        }
+
+        if (combinedRaw.isNotEmpty()) {
+            val translatedItems = translateItemListTitlesToEnglish(combinedRaw)
+            val counts = mergeProviderRecordsSafely(translatedItems, combinedEpisodes)
+            val mergedResult = directRes.copy(
+                items = translatedItems,
+                episodesBySeriesId = combinedEpisodes
+            )
+            recordPageMetricsLocked(mergedResult, counts, syncMode = "search")
+            // Resolve canonical items from _mediaCatalog so every returned ID is guaranteed clickable
+            val currentCatalog = _mediaCatalog.value
+            val byProv = currentCatalog.filter { it.providerId.isNotBlank() }
+                .associateBy { "${it.providerName}:${it.providerId}" }
+            val byId = currentCatalog.associateBy { it.id }
+            val canonicalItems = translatedItems.map { item ->
+                val provKey = if (item.providerId.isNotBlank()) "${item.providerName}:${item.providerId}" else ""
+                byProv[provKey] ?: byId[item.id] ?: ensureMediaInCatalog(item)
+            }.distinctBy { it.id }
+            return@withContext mergedResult.copy(items = canonicalItems)
+        }
+        directRes
     }
 
     /**
-     * Hydrates complete provider detail (all episodes + playback sources) on-demand when opening Details.
+     * Ensures a media item (e.g., from remote search or recommendation) exists inside `_mediaCatalog`
+     * and returns the canonical catalog entry so opening Details/Player can never silently fail.
+     */
+    fun ensureMediaInCatalog(media: MediaContent): MediaContent {
+        val current = _mediaCatalog.value
+        val byId = current.firstOrNull { it.id == media.id }
+        if (byId != null) return byId
+        if (media.providerId.isNotBlank()) {
+            val byProv = current.firstOrNull {
+                it.providerName == media.providerName && it.providerId == media.providerId
+            }
+            if (byProv != null) return byProv
+        }
+        val normalized = applyCachedEnglishFields(media)
+        _mediaCatalog.value = current + normalized
+        return normalized
+    }
+
+    /**
+     * Merges episodes (e.g., resolved from a NeliPlay web deep link) into `_episodesCatalog`
+     * without duplicating existing episode IDs.
+     */
+    fun ensureEpisodesInCatalog(episodes: List<EpisodeItem>) {
+        if (episodes.isEmpty()) return
+        val existingById = _episodesCatalog.value.associateBy { it.id }.toMutableMap()
+        episodes.forEach { ep ->
+            if (ep.id.isNotBlank() && ep.streamUrl.isNotBlank()) {
+                existingById[ep.id] = ep
+            }
+        }
+        _episodesCatalog.value = existingById.values.toList()
+    }
+
+    private fun applyCachedEnglishFields(item: MediaContent): MediaContent {
+        var out = item
+        if (TitleTranslationService.containsCjk(out.title)) {
+            val cachedTitle = TitleTranslationService.getCachedEnglishTitle(out.title)
+                ?: TitleTranslationService.getCachedEnglishTitle(out.originalTitle)
+            if (!cachedTitle.isNullOrBlank() && !TitleTranslationService.containsCjk(cachedTitle)) {
+                out = out.copy(
+                    title = cachedTitle,
+                    originalTitle = out.originalTitle.ifBlank { out.title }
+                )
+            }
+        }
+        if (TitleTranslationService.containsCjk(out.synopsis)) {
+            val cachedSyn = TitleTranslationService.getCachedEnglishSynopsis(out.synopsis)
+            if (!cachedSyn.isNullOrBlank() && !TitleTranslationService.containsCjk(cachedSyn)) {
+                out = out.copy(synopsis = cachedSyn)
+            }
+        }
+        return out
+    }
+
+    /**
+     * Hydrates complete provider detail (all episodes + playback sources + English synopsis) on-demand
+     * when opening Details or Vertical Short Drama Player.
      */
     suspend fun hydrateHongniuDetailIfNeeded(media: MediaContent): Pair<MediaContent, List<EpisodeItem>> =
         withContext(Dispatchers.IO) {
             if (media.providerName != HongniuApiService.PROVIDER_NAME || media.providerId.isBlank()) {
-                return@withContext media to getEpisodesForSeries(media.id)
+                val englishFixed = ensureEnglishTitleAndSynopsis(media)
+                return@withContext englishFixed to getEpisodesForSeries(englishFixed.id)
             }
             val existingEps = getEpisodesForSeries(media.id)
-            if (media.playbackSources.isNotEmpty() && (!media.isSeries || existingEps.isNotEmpty())) {
+            // Always hydrate if it's a series/short drama with <= 1 episode so multi-episode dramas pull ALL episodes!
+            val needsEpisodeHydration = (media.isSeries || media.isShortDrama) && existingEps.size <= 1
+            if (media.playbackSources.isNotEmpty() && !needsEpisodeHydration && !TitleTranslationService.containsCjk(media.synopsis)) {
                 return@withContext media to existingEps
             }
             val (freshMedia, freshEps) = HongniuApiService.fetchDetailByProviderId(media.providerId)
             if (freshMedia != null) {
+                val keepTitle = if (media.tmdbMatchStatus == com.example.model.TmdbMatchStatus.MATCHED ||
+                    (!TitleTranslationService.containsCjk(media.title) && TitleTranslationService.containsCjk(freshMedia.title))
+                ) media.title else freshMedia.title
+
+                val rawSynopsis = when {
+                    !TitleTranslationService.containsCjk(media.synopsis) && media.synopsis.length >= 24 -> media.synopsis
+                    freshMedia.synopsis.isNotBlank() -> freshMedia.synopsis
+                    else -> media.synopsis
+                }
+                val englishTitle = if (TitleTranslationService.containsCjk(keepTitle)) {
+                    TitleTranslationService.translateTitleToEnglish(keepTitle)
+                } else keepTitle
+                val englishSynopsis = if (TitleTranslationService.containsCjk(rawSynopsis)) {
+                    TitleTranslationService.translateSynopsisToEnglish(rawSynopsis)
+                } else rawSynopsis
+
+                val normalizedEps = if (freshEps.isNotEmpty()) {
+                    freshEps.map { ep -> ep.copy(seriesId = media.id) }
+                } else existingEps
+
                 val merged = freshMedia.copy(
                     id = media.id, // Preserve stable NeliPlay ID
-                    title = if (media.tmdbMatchStatus == com.example.model.TmdbMatchStatus.MATCHED) media.title else freshMedia.title,
+                    title = englishTitle,
+                    originalTitle = media.originalTitle.ifBlank { freshMedia.originalTitle.ifBlank { freshMedia.title } },
+                    synopsis = englishSynopsis,
                     tmdbId = if (media.tmdbId > 0L) media.tmdbId else freshMedia.tmdbId,
                     tmdbUrl = media.tmdbUrl.ifBlank { freshMedia.tmdbUrl },
                     tmdbMatchStatus = if (media.tmdbMatchStatus == com.example.model.TmdbMatchStatus.MATCHED) {
@@ -886,16 +1033,38 @@ object MediaContentRepository {
                     cast = preferRicherCast(media.cast, freshMedia.cast),
                     productionCountries = media.productionCountries.ifEmpty { freshMedia.productionCountries },
                     director = media.director.ifBlank { freshMedia.director },
+                    type = if (media.isSeries || normalizedEps.size > 1) "series" else media.type,
                     playbackSources = freshMedia.playbackSources.ifEmpty { media.playbackSources }
                 )
                 mergeProviderRecordsSafely(
                     listOf(merged),
-                    if (freshEps.isNotEmpty()) mapOf(merged.id to freshEps) else emptyMap()
+                    if (normalizedEps.isNotEmpty()) mapOf(merged.id to normalizedEps) else emptyMap()
                 )
-                return@withContext merged to (freshEps.ifEmpty { existingEps })
+                return@withContext merged to normalizedEps
             }
-            media to existingEps
+            val englishFallback = ensureEnglishTitleAndSynopsis(media)
+            englishFallback to existingEps
         }
+
+    private suspend fun ensureEnglishTitleAndSynopsis(media: MediaContent): MediaContent {
+        var out = applyCachedEnglishFields(media)
+        if (TitleTranslationService.containsCjk(out.title)) {
+            val engT = TitleTranslationService.translateTitleToEnglish(out.title)
+            if (engT.isNotBlank() && !TitleTranslationService.containsCjk(engT)) {
+                out = out.copy(title = engT, originalTitle = out.originalTitle.ifBlank { out.title })
+            }
+        }
+        if (TitleTranslationService.containsCjk(out.synopsis)) {
+            val engS = TitleTranslationService.translateSynopsisToEnglish(out.synopsis)
+            if (engS.isNotBlank() && !TitleTranslationService.containsCjk(engS)) {
+                out = out.copy(synopsis = engS)
+            }
+        }
+        if (out != media) {
+            mergeProviderRecordsSafely(listOf(out), emptyMap())
+        }
+        return out
+    }
 
     private data class MergeCounts(
         val savedNew: Int = 0,
@@ -925,8 +1094,9 @@ object MediaContentRepository {
         var updated = 0
         var duplicates = 0
 
-        incomingMedia.forEach { item ->
-            if (item.isAdult) return@forEach
+        incomingMedia.forEach { rawItem ->
+            if (rawItem.isAdult) return@forEach
+            val item = applyCachedEnglishFields(rawItem)
             val provKey = if (item.providerId.isNotBlank()) "${item.providerName}:${item.providerId}" else ""
 
             val existingIdx = when {
@@ -939,15 +1109,19 @@ object MediaContentRepository {
                 val old = current[existingIdx]
                 duplicates++
                 updated++
-                // Preserve stable NeliPlay ID, TMDB/auto-translated English titles, approved TMDB link, and playback sources
+                // Preserve stable NeliPlay ID, TMDB/auto-translated English titles & synopses, approved TMDB link, and playback sources
                 val keepOldEnglishTitle = old.title.isNotBlank() && (
                     old.tmdbMatchStatus == com.example.model.TmdbMatchStatus.MATCHED ||
                         (!TitleTranslationService.containsCjk(old.title) && TitleTranslationService.containsCjk(item.title))
                     )
+                val keepOldEnglishSynopsis = old.synopsis.isNotBlank() &&
+                    !TitleTranslationService.containsCjk(old.synopsis) &&
+                    (item.synopsis.isBlank() || TitleTranslationService.containsCjk(item.synopsis) || old.tmdbMatchStatus == com.example.model.TmdbMatchStatus.MATCHED)
                 current[existingIdx] = item.copy(
                     id = old.id,
                     title = if (keepOldEnglishTitle) old.title else item.title,
                     originalTitle = old.originalTitle.ifBlank { item.originalTitle.ifBlank { item.title } },
+                    synopsis = if (keepOldEnglishSynopsis) old.synopsis else item.synopsis,
                     tmdbId = if (old.tmdbId > 0L) old.tmdbId else item.tmdbId,
                     tmdbUrl = old.tmdbUrl.ifBlank { item.tmdbUrl },
                     tmdbMatchStatus = if (old.tmdbMatchStatus == com.example.model.TmdbMatchStatus.MATCHED) {
@@ -1640,19 +1814,20 @@ object MediaContentRepository {
     }
 
     /**
-     * Fast batched Chinese-to-English title translator for an explicit list of incoming items.
+     * Fast batched Chinese-to-English title & cached synopsis translator for incoming items.
      */
     private suspend fun translateItemListTitlesToEnglish(
         items: List<MediaContent>,
         context: Context? = null
     ): List<MediaContent> {
-        val cjkTitles = items.mapNotNull { item ->
+        val preCached = items.map { applyCachedEnglishFields(it) }
+        val cjkTitles = preCached.mapNotNull { item ->
             item.title.takeIf { TitleTranslationService.containsCjk(it) }
         }.distinct()
-        if (cjkTitles.isEmpty()) return items
-        val translatedMap = TitleTranslationService.translateTitlesBatchToEnglish(cjkTitles, context)
-        if (translatedMap.isEmpty()) return items
-        return items.map { item ->
+        val translatedMap = if (cjkTitles.isNotEmpty()) {
+            TitleTranslationService.translateTitlesBatchToEnglish(cjkTitles, context)
+        } else emptyMap()
+        return preCached.map { item ->
             val eng = translatedMap[item.title.trim()]
             if (!eng.isNullOrBlank() && !TitleTranslationService.containsCjk(eng)) {
                 item.copy(
@@ -1666,8 +1841,8 @@ object MediaContentRepository {
     }
 
     /**
-     * Automatically translates any remaining Chinese/CJK titles in `_mediaCatalog` into crisp English
-     * in fast parallel batches, updating the UI live as each batch finishes.
+     * Automatically translates all remaining Chinese/CJK titles AND top synopses in `_mediaCatalog`
+     * into crisp English persisted on disk, updating the UI live as each batch finishes.
      */
     suspend fun translateCatalogCjkTitlesToEnglish(
         context: Context? = null,
@@ -1675,11 +1850,13 @@ object MediaContentRepository {
     ) = coroutineScope {
         try {
             if (context != null) TitleTranslationService.initPersistentCache(context)
-            val snapshot = _mediaCatalog.value.filter { item ->
+            // 1. Immediately apply already-persisted English titles & synopses from disk cache
+            val withDiskCache = _mediaCatalog.value.map { applyCachedEnglishFields(it) }
+            _mediaCatalog.value = withDiskCache
+
+            val snapshot = withDiskCache.filter { item ->
                 (targetIds == null || item.id in targetIds) && TitleTranslationService.containsCjk(item.title)
             }
-            if (snapshot.isEmpty()) return@coroutineScope
-
             for (group in snapshot.chunked(36)) {
                 val jobs = group.chunked(12).map { subBatch ->
                     async(Dispatchers.IO) {
@@ -1702,6 +1879,31 @@ object MediaContentRepository {
                         }
                     }
                     _mediaCatalog.value = updatedList
+                }
+            }
+
+            // 2. Translate CJK synopses in background batches and persist them so reopening stays English
+            val synopsisCandidates = _mediaCatalog.value.filter { item ->
+                (targetIds == null || item.id in targetIds) &&
+                    item.synopsis.isNotBlank() &&
+                    TitleTranslationService.containsCjk(item.synopsis)
+            }.take(45)
+
+            for (batch in synopsisCandidates.chunked(5)) {
+                val synJobs = batch.map { item ->
+                    async(Dispatchers.IO) {
+                        val engSyn = TitleTranslationService.translateSynopsisToEnglish(item.synopsis, context)
+                        if (engSyn.isNotBlank() && !TitleTranslationService.containsCjk(engSyn)) {
+                            item.id to engSyn
+                        } else null
+                    }
+                }
+                val translatedById = synJobs.mapNotNull { it.await() }.toMap()
+                if (translatedById.isNotEmpty()) {
+                    _mediaCatalog.value = _mediaCatalog.value.map { item ->
+                        val engSyn = translatedById[item.id]
+                        if (engSyn != null) item.copy(synopsis = engSyn) else item
+                    }
                 }
             }
         } catch (_: Exception) {

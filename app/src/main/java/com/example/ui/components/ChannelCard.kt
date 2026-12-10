@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -63,7 +64,8 @@ fun ChannelCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     isLockedOverride: Boolean? = null,
-    channelNumber: Int? = null
+    channelNumber: Int? = null,
+    isTvMode: Boolean = false
 ) {
     val isLockedForCurrentUser = if (isLockedOverride != null) {
         isLockedOverride
@@ -95,33 +97,45 @@ fun ChannelCard(
     }
 
     val tileShape = RoundedCornerShape(16.dp)
+    val categorySubtitle = remember(channel.category, channel.categories) {
+        val primary = channel.category.trim()
+            .ifBlank { channel.categories.firstOrNull { it.isNotBlank() }.orEmpty() }
+            .ifBlank { "Live Broadcast" }
+        "$primary • HD"
+    }
 
     Box(
         modifier = modifier
             .testTag("channel_card_${channel.id}")
             .fillMaxWidth()
-            .aspectRatio(1.25f)
+            .aspectRatio(if (isTvMode) 1.58f else 1.25f)
             .tvGeminiFocusable(
                 shape = tileShape,
-                focusScale = 1.07f,
-                borderWidth = 2.dp,
+                focusScale = if (isTvMode) 1.04f else 1.05f,
+                borderWidth = if (isTvMode) 2.2.dp else 2.dp,
                 onClick = onClick
             )
             .clip(tileShape)
-            .background(Color(0xFF0A0A0A))
-            .border(1.dp, Color(0xFF282832), tileShape)
+            .background(if (isTvMode) Color(0xFF0A0D16) else Color(0xFF0A0A0A))
+            .border(
+                width = 1.dp,
+                color = if (isTvMode) Color.White.copy(alpha = 0.14f) else Color(0xFF282832),
+                shape = tileShape
+            )
             .clickable(onClick = onClick)
     ) {
         // Atmospheric dark cinema logo stage filling full tile edge-to-edge
         LuminousChannelLogoStage(
             channel = channel,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(bottom = if (isTvMode) 22.dp else 0.dp),
             stageCornerRadius = 0.dp,
             outerPadding = 0.dp,
-            logoPadding = 0.dp,
+            logoPadding = if (isTvMode) 14.dp else 0.dp,
             compact = false,
-            decodeWidthPx = 300,
-            decodeHeightPx = 240,
+            decodeWidthPx = if (isTvMode) 420 else 300,
+            decodeHeightPx = if (isTvMode) 266 else 240,
             tagPrefix = "channel_logo_stage"
         )
 
@@ -130,11 +144,11 @@ fun ChannelCard(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .height(48.dp)
+                .height(if (isTvMode) 60.dp else 48.dp)
                 .background(CinemaTileBottomScrim)
         )
 
-        // Top-left LOCKED badge (unpaid mobile) OR Smart TV remote channel number (#1, #2, ...)
+        // Top-left LOCKED badge (unpaid mobile) OR Smart TV remote channel number (CH 01, CH 02, ...)
         if (isLockedForCurrentUser) {
             Row(
                 modifier = Modifier
@@ -167,43 +181,70 @@ fun ChannelCard(
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(10.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(Color(0xDD0A0C14))
-                    .border(0.9.dp, Color(0x9900E5FF), RoundedCornerShape(6.dp))
-                    .padding(horizontal = 7.dp, vertical = 2.5.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(Color(0xE6080C18))
+                    .border(1.dp, Color(0xAA00E5FF), RoundedCornerShape(7.dp))
+                    .padding(horizontal = 8.dp, vertical = 3.dp)
                     .testTag("channel_number_badge_${channel.id}")
             ) {
                 Text(
-                    text = "#$channelNumber",
+                    text = if (isTvMode) "CH ${channelNumber.toString().padStart(2, '0')}" else "#$channelNumber",
                     color = Color.White,
-                    fontSize = 10.sp,
+                    fontSize = if (isTvMode) 10.sp else 10.sp,
                     fontWeight = FontWeight.Black,
-                    letterSpacing = 0.4.sp
+                    letterSpacing = 0.5.sp
                 )
             }
         }
 
-        // Top-right NeliTv logo-colored LIVE pill
+        // Top-right Neliplay logo-colored LIVE pill
         LiveIndicatorBadge(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .padding(10.dp)
         )
 
-        // Bottom-centered crisp bold channel name
-        Text(
-            text = channel.name,
-            color = Color.White,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp)
-        )
+        // Bottom caption: crisp broadcast metadata on Android TV, centered bold title on mobile
+        if (isTvMode) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalArrangement = Arrangement.spacedBy(1.dp)
+            ) {
+                Text(
+                    text = channel.name,
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = categorySubtitle,
+                    color = Color(0xFFB4C0D4),
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        } else {
+            Text(
+                text = channel.name,
+                color = Color.White,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+            )
+        }
     }
 }
 

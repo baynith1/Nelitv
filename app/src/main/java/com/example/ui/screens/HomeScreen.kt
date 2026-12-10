@@ -16,8 +16,8 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
-import com.example.ads.AdMobBannerAd
-import com.example.ads.AdMobNativeCardAd
+import com.example.ads.StartIoBannerAd
+import com.example.ads.StartIoNativeCardAd
 import com.example.ads.NeliAdManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
@@ -91,6 +91,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -144,6 +145,7 @@ import com.example.ui.tv.NeliTvDetector
 import com.example.ui.tv.NeliTvSideNavigationRail
 import com.example.ui.tv.NeliTvTopBar
 import com.example.ui.tv.tvGeminiFocusable
+import com.example.ui.tv.tvPlayerControlFocus
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -152,14 +154,45 @@ fun HomeScreen(
     onChannelSelected: (LiveChannel) -> Unit,
     modifier: Modifier = Modifier,
     neliViewModel: NeliViewModel = viewModel(),
+    sharedInlinePlayerController: com.example.player.LivePlayerController? = null,
+    onAcquireInlinePlayer: ((LiveChannel) -> com.example.player.LivePlayerController)? = null,
+    onExpandInlineToFullscreen: ((LiveChannel) -> Unit)? = null,
+    onReleaseInlinePlayer: (() -> Unit)? = null,
     initialShowPremium: Boolean = false,
     onConsumeInitialShowPremium: () -> Unit = {},
     onOpenNeliAi: () -> Unit = {},
+    onOpenLocalVideos: (List<android.net.Uri>) -> Unit = {},
     externalTvVoiceSearchTick: Int = 0
 ) {
     val context = LocalContext.current
     val isTvDevice = remember(context) {
         NeliTvDetector.isTelevision(context)
+    }
+    val localVideoPickerLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            onOpenLocalVideos(uris)
+        }
+    }
+    val openMediaSafely: (MediaContent) -> Unit = { media ->
+        MediaContentRepository.ensureMediaInCatalog(media)
+        val activity = com.example.data.AuthenticationRepository.findActivity(context)
+        if (!isTvDevice && activity != null) {
+            NeliAdManager.showChannelOpeningAd(activity, media.title, media.id) {
+                neliViewModel.openMediaDetails(media.id)
+            }
+        } else {
+            neliViewModel.openMediaDetails(media.id)
+        }
+    }
+    val completedDownloadPopup by OfflineDownloadManager.downloadCompletedPopup.collectAsState()
+    val discoverySearchQuery by neliViewModel.discoverySearchQuery.collectAsState()
+    LaunchedEffect(completedDownloadPopup?.timestamp) {
+        if (completedDownloadPopup != null) {
+            delay(6_000L)
+            OfflineDownloadManager.dismissCompletedPopup()
+        }
     }
     val isOfflineMode by neliViewModel.isOfflineMode.collectAsState()
     val selectedTab by neliViewModel.selectedTab.collectAsState()
@@ -178,6 +211,15 @@ fun HomeScreen(
     var isSearchOpen by rememberSaveable { mutableStateOf(false) }
     var activeGenrePage by rememberSaveable { mutableStateOf<String?>(null) }
     var activeLibrarySection by rememberSaveable { mutableStateOf(LibrarySectionTab.DOWNLOADS) }
+    val pendingGenreFilter by neliViewModel.pendingGenreFilter.collectAsState()
+
+    LaunchedEffect(pendingGenreFilter) {
+        if (!pendingGenreFilter.isNullOrBlank()) {
+            isSearchOpen = false
+            activeGenrePage = pendingGenreFilter
+            neliViewModel.consumeGenreFilter()
+        }
+    }
 
     LaunchedEffect(externalTvVoiceSearchTick) {
         if (externalTvVoiceSearchTick > 0 && isTvDevice) {
@@ -390,6 +432,7 @@ fun HomeScreen(
     // - From open search or non-Home tab -> return to Homepage
     BackHandler(enabled = selectedMedia != null || activeGenrePage != null || isSearchOpen || selectedTab != BottomNavTab.HOME) {
         if (selectedMedia != null) {
+            onReleaseInlinePlayer?.invoke()
             neliViewModel.navigateBackFromMediaDetails()
         } else if (activeGenrePage != null) {
             activeGenrePage = null
@@ -420,9 +463,27 @@ fun HomeScreen(
                 isInWatchlist = watchlistIds.contains(selectedMedia.id),
                 isDownloaded = downloadedIds.contains(selectedMedia.id),
                 downloadedIds = downloadedIds,
+                downloads = downloads,
                 downloadProgress = downloadProgress,
                 downloadBannerMessage = downloadBannerMessage,
-                onBack = { neliViewModel.navigateBackFromMediaDetails() },
+                sharedInlinePlayerController = sharedInlinePlayerController,
+                onAcquireInlinePlayer = onAcquireInlinePlayer,
+                onExpandInlineToFullscreen = { playable ->
+                    val resolvedChannel = OfflineDownloadManager.resolveOfflineAwareChannel(
+                        context = context,
+                        channel = playable,
+                        downloads = downloads
+                    )
+                    if (onExpandInlineToFullscreen != null) {
+                        onExpandInlineToFullscreen(resolvedChannel)
+                    } else {
+                        handleChannelSelection(resolvedChannel)
+                    }
+                },
+                onBack = {
+                    onReleaseInlinePlayer?.invoke()
+                    neliViewModel.navigateBackFromMediaDetails()
+                },
                 onPlayChannel = { playable ->
                     val resolvedChannel = OfflineDownloadManager.resolveOfflineAwareChannel(
                         context = context,
@@ -452,13 +513,15 @@ fun HomeScreen(
                     )
                 },
                 onSelectRecommendedMedia = { rec ->
-                    neliViewModel.openMediaDetails(rec.id)
+                    openMediaSafely(rec)
                 },
                 onOpenGenre = { genre ->
+                    onReleaseInlinePlayer?.invoke()
                     neliViewModel.navigateBackFromMediaDetails()
                     activeGenrePage = genre
                 },
                 onOpenDownloadsTab = {
+                    onReleaseInlinePlayer?.invoke()
                     neliViewModel.navigateBackFromMediaDetails()
                     activeGenrePage = null
                     neliViewModel.selectTab(BottomNavTab.LIBRARY)
@@ -480,7 +543,7 @@ fun HomeScreen(
             isTvDevice = isTvDevice,
             onBack = { activeGenrePage = null },
             onMediaSelected = { media ->
-                neliViewModel.openMediaDetails(media.id)
+                openMediaSafely(media)
             },
             modifier = modifier.fillMaxSize()
         )
@@ -504,7 +567,7 @@ fun HomeScreen(
                     liveChannels = liveChannels,
                     onMediaSelected = { media ->
                         isSearchOpen = false
-                        neliViewModel.openMediaDetails(media.id)
+                        openMediaSafely(media)
                     },
                     onChannelSelected = { ch ->
                         handleChannelSelection(ch)
@@ -537,7 +600,7 @@ fun HomeScreen(
                             )
                         )
                     } else if (matchedMedia != null) {
-                        neliViewModel.openMediaDetails(matchedMedia.id)
+                        openMediaSafely(matchedMedia)
                     } else if (entry.isLiveBroadcast) {
                         ChannelRepository.getChannelById(entry.id)?.let { handleChannelSelection(it) }
                     }
@@ -551,9 +614,10 @@ fun HomeScreen(
                             isRefreshing = isRefreshingDiscovery,
                             isTvDevice = isTvDevice,
                             adminSmsMessage = adminSmsMessage,
+                            homeListState = neliViewModel.homeMoviesListState,
                             onRefresh = { neliViewModel.refreshDiscoveryCatalog(forceNetworkSync = true) },
                             onMediaSelected = { media ->
-                                neliViewModel.openMediaDetails(media.id)
+                                openMediaSafely(media)
                             },
                             onPlayMedia = { media ->
                                 val playable = OfflineDownloadManager.resolveOfflineAwareChannel(
@@ -631,10 +695,14 @@ fun HomeScreen(
                             catalogRotationSeed = catalogRotationSeed,
                             isRefreshing = isRefreshingDiscovery,
                             isTvDevice = isTvDevice,
+                            exploreListState = neliViewModel.discoveryExploreListState,
+                            searchListState = neliViewModel.discoverySearchListState,
+                            externalQuery = discoverySearchQuery,
+                            onExternalQueryChange = { neliViewModel.updateDiscoverySearchQuery(it) },
                             onRefreshDiscovery = { neliViewModel.refreshDiscoveryCatalog(forceNetworkSync = true) },
                             onShuffleExplore = { neliViewModel.rotateDiscoveryMovies() },
                             onMediaSelected = { media ->
-                                neliViewModel.openMediaDetails(media.id)
+                                openMediaSafely(media)
                             },
                             onChannelSelected = { ch -> handleChannelSelection(ch) },
                             onOpenGenre = { genre ->
@@ -704,12 +772,18 @@ fun HomeScreen(
                                 neliViewModel.removeWatchlistById(wItem.id)
                             },
                             onOpenMediaDetails = { media ->
-                                neliViewModel.openMediaDetails(media.id)
+                                openMediaSafely(media)
                             },
                             onExploreMovies = {
                                 isSearchOpen = false
                                 neliViewModel.selectTab(BottomNavTab.DISCOVERY)
-                            }
+                            },
+                            onPickLocalVideos = {
+                                runCatching {
+                                    localVideoPickerLauncher.launch(arrayOf("video/*"))
+                                }
+                            },
+                            downloadsListState = neliViewModel.libraryDownloadsListState
                         )
 
                         val quickMedia = pendingQuickDownloadMedia
@@ -916,6 +990,81 @@ fun HomeScreen(
 
             // Launch welcome / v2.5 update dialog with notification prompt
             NeliV25WelcomeUpdateDialog()
+
+            // Sleek Download Complete Popup (appears immediately when a download finishes)
+            completedDownloadPopup?.let { doneEvent ->
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 44.dp, start = 16.dp, end = 16.dp)
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(NeliSurface)
+                        .border(1.5.dp, NeliGenreCyan.copy(alpha = 0.75f), RoundedCornerShape(18.dp))
+                        .padding(14.dp)
+                        .testTag("download_completed_popup")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(NeliLogoButtonBrush),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PlayArrow,
+                                contentDescription = "Download Complete",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Download Complete!",
+                                color = NeliGenreCyan,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Text(
+                                text = doneEvent.title,
+                                color = NeliTextPrimary,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (doneEvent.sizeLabel.isNotBlank()) {
+                                Text(
+                                    text = "${doneEvent.sizeLabel} • Ready offline",
+                                    color = NeliTextSecondary,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Watch",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(NeliLogoButtonBrush)
+                                .clickable {
+                                    OfflineDownloadManager.dismissCompletedPopup()
+                                    activeLibrarySection = LibrarySectionTab.DOWNLOADS
+                                    neliViewModel.selectTab(BottomNavTab.LIBRARY)
+                                }
+                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                                .testTag("download_completed_watch_btn")
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -969,18 +1118,7 @@ private fun LiveTvHomeTab(
         else allPrioritizedChannels.withIndex().associate { (index, ch) -> ch.id to (index + 1) }
     }
 
-    val tvRegionInfo by com.example.data.UserLocationManager.regionInfo.collectAsState()
-    val tvMovieHeroSlides = remember(mediaCatalog, isTvDevice, tvRegionInfo.countryCode) {
-        if (!isTvDevice) emptyList()
-        else pickInternationalActionHeroMovies(
-            catalog = mediaCatalog,
-            rotationSeed = System.currentTimeMillis() / (1000L * 60L * 5L),
-            limit = 8,
-            userCountryCode = tvRegionInfo.countryCode
-        )
-    }
-
-    // Mobile portrait channel posters (Smart TV showcases Movies Hero Slider instead of Live TV promos)
+    // Mobile portrait channel posters vs Smart TV widescreen Live TV showcase slides
     val heroSlides = remember(allPrioritizedChannels, isTvDevice) {
         if (isTvDevice) {
             buildSmartTvHeroSlides(allPrioritizedChannels)
@@ -1077,9 +1215,15 @@ private fun LiveTvHomeTab(
     }
 
     val screenProfile = rememberNeliScreenProfile()
-    val columnsPerRow = screenProfile.liveChannelGridColumns
+    // On Android TV, the 232dp side navigation rail narrows the content canvas;
+    // 3 spacious 16:10 columns on 1080p TVs (4 on >=1220dp ultra-wide) prevents cramped cards.
+    val columnsPerRow = if (isTvDevice) {
+        if (screenProfile.widthDp >= 1220) 4 else 3
+    } else {
+        screenProfile.liveChannelGridColumns
+    }
 
-    // Homepage displays Live TV channels exclusively in spacious, larger rows (zero movies on Homepage)
+    // Live TV tab displays channels in clean widescreen rows
     val allChannelRows = remember(filteredChannels, columnsPerRow) {
         filteredChannels.chunked(columnsPerRow)
     }
@@ -1116,31 +1260,32 @@ private fun LiveTvHomeTab(
                 .testTag("channels_grid"),
             contentPadding = PaddingValues(bottom = if (isTvDevice) 32.dp else 24.dp)
         ) {
-            // 1. Hero Banner Carousel: Smart TV showcases International Action/Western Movies; Mobile shows Live TV posters
-            if ((isTvDevice && tvMovieHeroSlides.isNotEmpty()) || heroSlides.isNotEmpty()) {
+            // 1. Live TV Hero Banner Carousel: Smart TV dedicated 16:9 Live TV Showcase; Mobile portrait poster carousel
+            if (heroSlides.isNotEmpty()) {
                 if (adminSmsMessage.isNotBlank() && adminBannerPlacement == AdminBannerPlacement.ABOVE_SLIDER) {
                     item(key = "admin_sms_above_slider", contentType = "admin_banner") {
                         AdminTopSmsNotificationBanner(
                             smsMessage = adminSmsMessage,
                             modifier = Modifier
-                                .padding(top = safeTopInset, start = 16.dp, end = 16.dp, bottom = 6.dp)
+                                .padding(top = safeTopInset, start = if (isTvDevice) 24.dp else 16.dp, end = if (isTvDevice) 24.dp else 16.dp, bottom = 6.dp)
                                 .clip(RoundedCornerShape(10.dp))
                         )
                     }
                 }
 
                 item(key = "netflix_hero_carousel", contentType = "hero") {
-                    if (isTvDevice && tvMovieHeroSlides.isNotEmpty()) {
-                        SmartTvMovieHeroSlider(
-                            movies = tvMovieHeroSlides,
-                            onSelectMovie = onMediaSelected
+                    if (isTvDevice) {
+                        SmartTvLiveHeroSlider(
+                            heroSlides = heroSlides,
+                            channelNumberById = tvChannelNumberById,
+                            onPlayChannel = onChannelSelected
                         )
                     } else {
                         LiveTvHeroBanner(
                             heroSlides = heroSlides,
                             topInset = if (adminSmsMessage.isNotBlank() && adminBannerPlacement == AdminBannerPlacement.ABOVE_SLIDER) 10.dp else safeTopInset,
-                            showFloatingTopChrome = !isTvDevice,
-                            isTvDevice = isTvDevice,
+                            showFloatingTopChrome = true,
+                            isTvDevice = false,
                             onPlayChannel = onChannelSelected
                         )
                     }
@@ -1199,8 +1344,11 @@ private fun LiveTvHomeTab(
             // 2. Sleek Category Filter Pills right below Hero Banner for quick channel filtering
             item(key = "live_tv_category_chips_item", contentType = "category_chips") {
                 LazyRow(
-                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(
+                        horizontal = if (isTvDevice) 24.dp else 18.dp,
+                        vertical = if (isTvDevice) 8.dp else 10.dp
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(if (isTvDevice) 12.dp else 10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("live_tv_category_chips")
@@ -1216,7 +1364,7 @@ private fun LiveTvHomeTab(
                             modifier = Modifier
                                 .tvGeminiFocusable(
                                     shape = RoundedCornerShape(20.dp),
-                                    focusScale = 1.1f,
+                                    focusScale = if (isTvDevice) 1.04f else 1.06f,
                                     borderWidth = 2.dp,
                                     onClick = { onCategorySelected(if (category == "All Channels") "All" else category) }
                                 )
@@ -1225,23 +1373,26 @@ private fun LiveTvHomeTab(
                                     if (isSelected) {
                                         Modifier.background(NeliLogoButtonBrush)
                                     } else {
-                                        Modifier.background(Color(0xFF141414))
+                                        Modifier.background(if (isTvDevice) Color(0xFF101522) else Color(0xFF141414))
                                     }
                                 )
                                 .border(
                                     width = 1.dp,
-                                    color = if (isSelected) Color(0x8800E5FF) else Color(0xFF282828),
+                                    color = if (isSelected) Color(0xAA00E5FF) else Color.White.copy(alpha = if (isTvDevice) 0.16f else 0.12f),
                                     shape = RoundedCornerShape(20.dp)
                                 )
                                 .clickable { onCategorySelected(if (category == "All Channels") "All" else category) }
-                                .padding(horizontal = 16.dp, vertical = 8.dp)
+                                .padding(
+                                    horizontal = if (isTvDevice) 18.dp else 16.dp,
+                                    vertical = if (isTvDevice) 9.dp else 8.dp
+                                )
                                 .testTag("live_cat_chip_$category")
                         ) {
                             Text(
                                 text = category,
                                 color = if (isSelected) Color.White else Color(0xFFD4D4D8),
-                                fontSize = 12.5.sp,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                fontSize = if (isTvDevice) 13.sp else 12.5.sp,
+                                fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
                                 maxLines = 1,
                                 softWrap = false
                             )
@@ -1253,8 +1404,8 @@ private fun LiveTvHomeTab(
             // 3. "All Channels" Section Header
             item(key = "all_channels_section_header", contentType = "section_header") {
                 NetflixSectionHeader(
-                    title = if (isAllSelected) "All Channels" else selectedCategory,
-                    actionText = if (isAllSelected) "${filteredChannels.size} live" else "Show All",
+                    title = if (isAllSelected) "All Live Channels" else "$selectedCategory Channels",
+                    actionText = if (isAllSelected) "${filteredChannels.size} Live" else "Show All",
                     showArrow = !isAllSelected,
                     onActionClick = {
                         if (!isAllSelected) {
@@ -1262,7 +1413,8 @@ private fun LiveTvHomeTab(
                         }
                     },
                     onRefreshClick = onRefresh,
-                    isRefreshing = isRefreshing
+                    isRefreshing = isRefreshing,
+                    isTvDevice = isTvDevice
                 )
             }
 
@@ -1323,20 +1475,30 @@ private fun LiveTvHomeTab(
                         columnsPerRow = columnsPerRow,
                         lockedChannelIds = lockedChannelIdLookup,
                         channelNumberById = tvChannelNumberById,
+                        isTvMode = isTvDevice,
                         onChannelSelected = onChannelSelected,
                         modifier = Modifier.testTag("all_channels_vertical_block_$rowIndex")
                     )
                 }
             }
 
-            // Subtle AdMob Banner anchored cleanly at the end of the feed (zero scroll stutter!)
+            // Start.io Production Banner & Native Card anchored cleanly at the end of Live TV feed (strictly 0 ads on TV)
             if (!isTvDevice) {
-                item(key = "home_admob_banner_below_live_tv", contentType = "ad_banner") {
-                    AdMobBannerAd(
+                item(key = "home_startio_banner_below_live_tv", contentType = "ad_banner") {
+                    StartIoBannerAd(
                         adTag = "home_below_live_tv",
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = 14.dp, bottom = 6.dp)
+                    )
+                }
+                item(key = "home_startio_native_below_live_tv", contentType = "ad_native") {
+                    StartIoNativeCardAd(
+                        adTag = "live_tv_native_card",
+                        slotIndex = 1,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
                     )
                 }
             }
@@ -1350,14 +1512,18 @@ private fun ChannelGridRowItem(
     columnsPerRow: Int,
     lockedChannelIds: Set<String>,
     channelNumberById: Map<String, Int> = emptyMap(),
+    isTvMode: Boolean = false,
     onChannelSelected: (LiveChannel) -> Unit,
     modifier: Modifier = Modifier
 ) {
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 18.dp, vertical = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(18.dp)
+            .padding(
+                horizontal = if (isTvMode) 24.dp else 18.dp,
+                vertical = if (isTvMode) 9.dp else 12.dp
+            ),
+        horizontalArrangement = Arrangement.spacedBy(if (isTvMode) 16.dp else 18.dp)
     ) {
         for (channel in rowItems) {
             Box(modifier = Modifier.weight(1f)) {
@@ -1365,6 +1531,7 @@ private fun ChannelGridRowItem(
                     channel = channel,
                     isLockedOverride = lockedChannelIds.contains(channel.id),
                     channelNumber = channelNumberById[channel.id],
+                    isTvMode = isTvMode,
                     onClick = { onChannelSelected(channel) }
                 )
             }
@@ -1383,12 +1550,16 @@ private fun NetflixSectionHeader(
     showArrow: Boolean = true,
     onActionClick: () -> Unit,
     onRefreshClick: (() -> Unit)? = null,
-    isRefreshing: Boolean = false
+    isRefreshing: Boolean = false,
+    isTvDevice: Boolean = false
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 18.dp, vertical = 10.dp),
+            .padding(
+                horizontal = if (isTvDevice) 24.dp else 18.dp,
+                vertical = if (isTvDevice) 8.dp else 10.dp
+            ),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1407,7 +1578,7 @@ private fun NetflixSectionHeader(
             Text(
                 text = title,
                 color = Color.White,
-                fontSize = 19.sp,
+                fontSize = if (isTvDevice) 20.sp else 19.sp,
                 fontWeight = FontWeight.ExtraBold,
                 letterSpacing = (-0.3).sp,
                 maxLines = 1,
@@ -1417,19 +1588,35 @@ private fun NetflixSectionHeader(
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (onRefreshClick != null) {
-                IconButton(
-                    onClick = onRefreshClick,
+                Box(
                     modifier = Modifier
-                        .size(32.dp)
-                        .testTag("refresh_live_tv_button")
+                        .size(if (isTvDevice) 36.dp else 32.dp)
+                        .clip(CircleShape)
+                        .background(if (isTvDevice) Color(0xFF101522) else Color.Transparent)
+                        .then(
+                            if (isTvDevice) {
+                                Modifier
+                                    .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+                                    .tvGeminiFocusable(
+                                        shape = CircleShape,
+                                        focusScale = 1.06f,
+                                        onClick = onRefreshClick
+                                    )
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .clickable(onClick = onRefreshClick)
+                        .testTag("refresh_live_tv_button"),
+                    contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Default.Refresh,
                         contentDescription = "Refresh Live TV",
-                        tint = if (isRefreshing) NeliNeonCyan else Color(0xFF9CA3AF),
+                        tint = if (isRefreshing) NeliNeonCyan else Color(0xFFCBD5E1),
                         modifier = Modifier.size(18.dp)
                     )
                 }
@@ -1439,21 +1626,32 @@ private fun NetflixSectionHeader(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(RoundedCornerShape(8.dp))
+                        .then(
+                            if (isTvDevice && showArrow) {
+                                Modifier.tvGeminiFocusable(
+                                    shape = RoundedCornerShape(8.dp),
+                                    focusScale = 1.04f,
+                                    onClick = onActionClick
+                                )
+                            } else {
+                                Modifier
+                            }
+                        )
                         .clickable(enabled = showArrow, onClick = onActionClick)
-                        .padding(horizontal = 4.dp, vertical = 4.dp)
+                        .padding(horizontal = 6.dp, vertical = 4.dp)
                 ) {
                     Text(
                         text = actionText,
-                        color = Color(0xFFD4D4D8),
+                        color = if (isTvDevice) NeliGenreCyan else Color(0xFFD4D4D8),
                         fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.Bold
                     )
                     if (showArrow) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                             contentDescription = null,
-                            tint = Color(0xFFD4D4D8),
+                            tint = if (isTvDevice) NeliGenreCyan else Color(0xFFD4D4D8),
                             modifier = Modifier.size(17.dp)
                         )
                     }
@@ -1487,7 +1685,7 @@ private fun resolveHeroSubtitle(channel: LiveChannel): String {
     }
 }
 
-private data class HomeHeroSlide(
+internal data class HomeHeroSlide(
     val id: String,
     val channel: LiveChannel,
     val artworkUrl: String,
@@ -1645,22 +1843,26 @@ private fun buildMobilePortraitHeroSlides(allChannels: List<LiveChannel>): List<
     return slides
 }
 
-private fun buildSmartTvHeroSlides(allChannels: List<LiveChannel>): List<HomeHeroSlide> {
+internal fun buildSmartTvHeroSlides(allChannels: List<LiveChannel>): List<HomeHeroSlide> {
     if (allChannels.isEmpty()) return emptyList()
     val azamOne = findMatchingLiveChannel(allChannels, listOf("azam one", "azamone"))
-        ?: allChannels.firstOrNull()
     val azamTwo = findMatchingLiveChannel(allChannels, listOf("azam two", "azamtwo"))
-        ?: allChannels.getOrNull(1)
-        ?: azamOne
+    val sinemaZetu = findMatchingLiveChannel(allChannels, listOf("sinema zetu", "sinemazetu"))
+    val utv = findMatchingLiveChannel(allChannels, listOf("utv"))
+    val zbc2 = findMatchingLiveChannel(allChannels, listOf("zbc 2", "zbc2"))
+    val bbcNews = findMatchingLiveChannel(allChannels, listOf("bbc news", "bbc world"))
 
     val slides = mutableListOf<HomeHeroSlide>()
+    val featuredChannelIds = hashSetOf<String>()
+
     if (azamOne != null) {
+        featuredChannelIds += azamOne.id
         slides += HomeHeroSlide(
             id = "tv_azam_one_jack_ryan",
             channel = azamOne,
             artworkUrl = "https://web1.azamtvltd.co.tz/files/Jack%20Ryan%20-%20AzamTV%20Website%20-%20Generic%20(Swahili).jpg",
             displayTitle = "Azam One • Jack Ryan",
-            subtitle = "Tamthilia ya Kusisimua (Kiswahili) • Moja kwa Moja Azam One",
+            subtitle = "Action Thriller Drama (Swahili) • Live HD on Azam One",
             isTvLandscape = true
         )
         slides += HomeHeroSlide(
@@ -1668,25 +1870,18 @@ private fun buildSmartTvHeroSlides(allChannels: List<LiveChannel>): List<HomeHer
             channel = azamOne,
             artworkUrl = "https://web1.azamtvltd.co.tz/files/Aurora%20-%20AzamTV%20Website%20-%20Generic%20(Swahili).jpg",
             displayTitle = "Azam One • Aurora",
-            subtitle = "Tamthilia Maarufu (Kiswahili) • Moja kwa Moja Azam One",
-            isTvLandscape = true
-        )
-        slides += HomeHeroSlide(
-            id = "tv_azam_one_old_man",
-            channel = azamOne,
-            artworkUrl = "https://web1.azamtvltd.co.tz/files/The%20Old%20Man%20-%20AzamTV%20Website%20-%20Generic%20(Swahili).jpg",
-            displayTitle = "Azam One • The Old Man",
-            subtitle = "Tamthilia Kali (Kiswahili) • Moja kwa Moja Azam One",
+            subtitle = "Hit Drama Series (Swahili) • Streaming Live on Azam One",
             isTvLandscape = true
         )
     }
     if (azamTwo != null) {
+        featuredChannelIds += azamTwo.id
         slides += HomeHeroSlide(
             id = "tv_azam_two_layl",
             channel = azamTwo,
             artworkUrl = "https://web1.azamtvltd.co.tz/files/LAYL.jpg",
             displayTitle = "Azam Two • LAYL",
-            subtitle = "Tamthilia Maalum • Moja kwa Moja Azam Two",
+            subtitle = "Featured Primetime Drama • Live HD on Azam Two",
             isTvLandscape = true
         )
         slides += HomeHeroSlide(
@@ -1694,19 +1889,83 @@ private fun buildSmartTvHeroSlides(allChannels: List<LiveChannel>): List<HomeHer
             channel = azamTwo,
             artworkUrl = "https://web1.azamtvltd.co.tz/files/sultan.jpg",
             displayTitle = "Azam Two • Sultan",
-            subtitle = "Tamthilia ya Kihistoria • Moja kwa Moja Azam Two",
-            isTvLandscape = true
-        )
-        slides += HomeHeroSlide(
-            id = "tv_azam_two_special",
-            channel = azamTwo,
-            artworkUrl = "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQUzt9i1fELN79yLJ6wnja-5Kq05JalshkVzd9SI7M46njcL-RLMisGLsyr&s=10",
-            displayTitle = "Azam Two • Burudani",
-            subtitle = "Tamthilia & Vipindi Maalum • Moja kwa Moja Azam Two",
+            subtitle = "Epic Historical Series • Streaming Live on Azam Two",
             isTvLandscape = true
         )
     }
-    return slides
+    if (sinemaZetu != null) {
+        featuredChannelIds += sinemaZetu.id
+        slides += HomeHeroSlide(
+            id = "tv_sinema_zetu_live",
+            channel = sinemaZetu,
+            artworkUrl = "https://web1.azamtvltd.co.tz/files/SinemaZetu.jpg",
+            displayTitle = "Sinema Zetu • Live Cinema",
+            subtitle = "Non-Stop Swahili Movies & Bongo Classics 24/7 in HD",
+            isTvLandscape = false
+        )
+    }
+    if (azamOne != null) {
+        slides += HomeHeroSlide(
+            id = "tv_azam_one_old_man",
+            channel = azamOne,
+            artworkUrl = "https://web1.azamtvltd.co.tz/files/The%20Old%20Man%20-%20AzamTV%20Website%20-%20Generic%20(Swahili).jpg",
+            displayTitle = "Azam One • The Old Man",
+            subtitle = "Suspense Thriller Series (Swahili) • Live HD on Azam One",
+            isTvLandscape = true
+        )
+    }
+    if (utv != null) {
+        featuredChannelIds += utv.id
+        slides += HomeHeroSlide(
+            id = "tv_utv_live",
+            channel = utv,
+            artworkUrl = "https://web1.azamtvltd.co.tz/files/UTV9eaf07.png",
+            displayTitle = "UTV • Breaking News",
+            subtitle = "Live Tanzania News, Talk Shows & Current Affairs 24/7",
+            isTvLandscape = false
+        )
+    }
+    if (zbc2 != null) {
+        featuredChannelIds += zbc2.id
+        slides += HomeHeroSlide(
+            id = "tv_zbc2_live",
+            channel = zbc2,
+            artworkUrl = "https://web1.azamtvltd.co.tz/files/ZBC%202.png",
+            displayTitle = "ZBC 2 • Live Broadcast",
+            subtitle = "Entertainment, Culture & Live Broadcasts from Zanzibar",
+            isTvLandscape = false
+        )
+    }
+    if (bbcNews != null) {
+        featuredChannelIds += bbcNews.id
+        slides += HomeHeroSlide(
+            id = "tv_bbc_news_live",
+            channel = bbcNews,
+            artworkUrl = "https://web1.azamtvltd.co.tz/files/BBCWorldNews_posterImage.png",
+            displayTitle = "BBC World News • Live",
+            subtitle = "24/7 International Breaking News & Global Coverage in HD",
+            isTvLandscape = false
+        )
+    }
+
+    // Ensure at least 6 rich slides even if specific named channels aren't present in a custom catalog
+    if (slides.size < 6) {
+        for (channel in allChannels) {
+            if (slides.size >= 8) break
+            if (channel.id in featuredChannelIds) continue
+            featuredChannelIds += channel.id
+            slides += HomeHeroSlide(
+                id = "tv_live_extra_${channel.id}",
+                channel = channel,
+                artworkUrl = ChannelRepository.resolveGuaranteedChannelLogoUrl(channel),
+                displayTitle = channel.name,
+                subtitle = resolveHeroSubtitle(channel),
+                isTvLandscape = false
+            )
+        }
+    }
+
+    return slides.take(8)
 }
 
 /**
@@ -2094,155 +2353,281 @@ private fun LiveTvHeroBanner(
 }
 
 /**
- * Smart TV Cinema Hero Slider:
- * Showcases international Western & Action Movies from the live Hongniu API on Android TV
- * (replaces Live TV channel promos on TV and excludes Swahili narrated films from the hero).
+ * Smart TV Flagship Live TV Hero Slider:
+ * - Engineered for 10-foot Android TV viewing (262dp cinema height so category pills and channel grid
+ *   remain visible above the fold on 1080p TVs).
+ * - Crisp widescreen show banners + seamless blended poster/glow fallback with channel logo badge.
+ * - D-Pad focus-aware auto-advance (pauses cleanly while focused) + Prev/Next remote arrows + CH badge.
  */
 @Composable
-private fun SmartTvMovieHeroSlider(
-    movies: List<MediaContent>,
-    onSelectMovie: (MediaContent) -> Unit
+private fun SmartTvLiveHeroSlider(
+    heroSlides: List<HomeHeroSlide>,
+    channelNumberById: Map<String, Int>,
+    onPlayChannel: (LiveChannel) -> Unit
 ) {
-    if (movies.isEmpty()) return
-    val pagerState = rememberPagerState(pageCount = { movies.size })
+    if (heroSlides.isEmpty()) return
+    val pagerState = rememberPagerState(pageCount = { heroSlides.size })
     val coroutineScope = rememberCoroutineScope()
     val context = LocalContext.current
+    var isSliderFocused by remember { mutableStateOf(false) }
 
-    LaunchedEffect(movies.size) {
-        if (movies.size > 1) {
+    LaunchedEffect(heroSlides.size, isSliderFocused) {
+        if (heroSlides.size > 1 && !isSliderFocused) {
             while (true) {
-                delay(6500)
-                if (!pagerState.isScrollInProgress) {
-                    val next = (pagerState.currentPage + 1) % movies.size
+                delay(6_500L)
+                if (!pagerState.isScrollInProgress && !isSliderFocused) {
+                    val next = (pagerState.currentPage + 1) % heroSlides.size
                     pagerState.animateScrollToPage(next)
                 }
             }
         }
     }
 
+    val cardShape = RoundedCornerShape(20.dp)
+    val slideBorderBrush = remember {
+        Brush.linearGradient(
+            colors = listOf(
+                Color(0x66FF0080),
+                Color(0x33FFFFFF),
+                Color(0x6600E5FF)
+            )
+        )
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 24.dp, vertical = 10.dp)
-            .testTag("smart_tv_movie_hero_slider")
+            .padding(start = 24.dp, end = 24.dp, top = 6.dp, bottom = 6.dp)
+            .onFocusChanged { isSliderFocused = it.hasFocus }
+            .testTag("smart_tv_live_hero_slider")
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(360.dp)
-                .clip(RoundedCornerShape(22.dp))
-                .background(Color(0xFF0A0D16))
-                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(22.dp))
+                .height(262.dp)
+                .clip(cardShape)
+                .background(Color(0xFF060913))
+                .border(1.2.dp, slideBorderBrush, cardShape)
         ) {
             HorizontalPager(
                 state = pagerState,
                 beyondViewportPageCount = 1,
                 modifier = Modifier.fillMaxSize()
             ) { page ->
-                val movie = movies[page]
-                val artworkUrl = remember(movie.id, movie.backdropUrl, movie.posterUrl) {
-                    MediaContentRepository.resolveGuaranteedMediaImageUrl(
-                        movie.backdropUrl.ifBlank { movie.posterUrl },
-                        movie.posterUrl,
-                        movie.streamUrl
-                    )
+                val slide = heroSlides[page]
+                val channel = slide.channel
+                val channelNumber = channelNumberById[channel.id]
+                val palette = remember(channel.id, channel.name, channel.categories) {
+                    com.example.ui.components.resolveChannelGlowPalette(channel)
                 }
-                Box(modifier = Modifier.fillMaxSize()) {
-                    coil.compose.AsyncImage(
-                        model = coil.request.ImageRequest.Builder(context)
-                            .data(artworkUrl)
-                            .crossfade(true)
-                            .build(),
-                        contentDescription = movie.title,
-                        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                    // Cinematic left & bottom scrims for 10-foot TV legibility
+                val fallbackLogo = remember(channel.id, channel.name) {
+                    ChannelRepository.resolveGuaranteedChannelLogoUrl(channel)
+                }
+                var activeArtworkUrl by remember(slide.id, slide.artworkUrl) {
+                    mutableStateOf(slide.artworkUrl)
+                }
+                var isArtworkFailed by remember(slide.id, activeArtworkUrl) {
+                    mutableStateOf(activeArtworkUrl.isBlank())
+                }
+                val (titleLineOne, titleLineTwo) = remember(slide.displayTitle) {
+                    if (slide.displayTitle.contains("•")) {
+                        val parts = slide.displayTitle.split("•", limit = 2)
+                        parts[0].trim() to parts.getOrElse(1) { "" }.trim()
+                    } else {
+                        splitHeroDisplayTitle(slide.displayTitle)
+                    }
+                }
+                val categoryLabel = remember(channel.category, channel.categories) {
+                    channel.category.trim()
+                        .ifBlank { channel.categories.firstOrNull { it.isNotBlank() }.orEmpty() }
+                        .ifBlank { "Live TV" }
+                }
+
+                val artworkRequest = remember(slide.id, activeArtworkUrl, slide.isTvLandscape) {
+                    ImageRequest.Builder(context)
+                        .data(activeArtworkUrl.ifBlank { null })
+                        .addHeader(
+                            "User-Agent",
+                            "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+                        )
+                        .size(1280, 720)
+                        .memoryCachePolicy(CachePolicy.ENABLED)
+                        .diskCachePolicy(CachePolicy.ENABLED)
+                        .crossfade(true)
+                        .build()
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.linearGradient(
+                                colors = listOf(
+                                    Color(0xFF060913),
+                                    palette.primaryGlow.copy(alpha = 0.42f),
+                                    palette.secondaryGlow.copy(alpha = 0.24f)
+                                ),
+                                start = Offset(0f, 0f),
+                                end = Offset(1100f, 520f)
+                            )
+                        )
+                ) {
+                    if (slide.isTvLandscape) {
+                        if (!isArtworkFailed && activeArtworkUrl.isNotBlank()) {
+                            AsyncImage(
+                                model = artworkRequest,
+                                contentDescription = "${slide.displayTitle} Live TV banner",
+                                contentScale = ContentScale.Crop,
+                                alignment = Alignment.Center,
+                                onSuccess = { isArtworkFailed = false },
+                                onError = {
+                                    if (activeArtworkUrl != fallbackLogo && fallbackLogo.isNotBlank()) {
+                                        activeArtworkUrl = fallbackLogo
+                                    } else {
+                                        isArtworkFailed = true
+                                    }
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    } else {
+                        // Portrait / channel artwork framed cleanly on the right side so it never stretches or crops awkwardly
+                        if (!isArtworkFailed && activeArtworkUrl.isNotBlank()) {
+                            AsyncImage(
+                                model = artworkRequest,
+                                contentDescription = "${channel.name} Live TV artwork",
+                                contentScale = ContentScale.Crop,
+                                alignment = Alignment.TopCenter,
+                                onSuccess = { isArtworkFailed = false },
+                                onError = {
+                                    if (activeArtworkUrl != fallbackLogo && fallbackLogo.isNotBlank()) {
+                                        activeArtworkUrl = fallbackLogo
+                                    } else {
+                                        isArtworkFailed = true
+                                    }
+                                },
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .fillMaxWidth(0.56f)
+                                    .fillMaxHeight()
+                            )
+                        }
+                    }
+
+                    // Cinematic OLED horizontal scrim for crisp 10-foot legibility on left
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .background(
                                 Brush.horizontalGradient(
-                                    colors = listOf(
-                                        Color(0xEB05070E),
-                                        Color(0xB805070E),
-                                        Color(0x3305070E)
-                                    )
+                                    0.0f to Color(0xF705070E),
+                                    0.38f to Color(0xE005070E),
+                                    0.58f to Color(0x8805070E),
+                                    0.78f to Color(0x2605070E),
+                                    1.0f to Color.Transparent
                                 )
                             )
                     )
+
+                    // Subtle bottom scrim for polished grounding
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .background(
                                 Brush.verticalGradient(
-                                    colors = listOf(
-                                        Color.Transparent,
-                                        Color(0x8805070E),
-                                        Color(0xF005070E)
-                                    )
+                                    0.0f to Color(0x4005070E),
+                                    0.55f to Color.Transparent,
+                                    1.0f to Color(0xCC05070E)
                                 )
                             )
                     )
 
+                    // Left Info Column: Live Badges, 2-Tone Title, Description & Watch Live CTA
                     Column(
                         modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .fillMaxWidth(0.68f)
-                            .padding(start = 32.dp, bottom = 28.dp, end = 24.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                            .align(Alignment.CenterStart)
+                            .fillMaxWidth(0.62f)
+                            .padding(start = 28.dp, end = 16.dp, top = 18.dp, bottom = 18.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            LiveIndicatorBadge()
+
+                            if (channelNumber != null && channelNumber > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(Color(0xDD080D1B))
+                                        .border(1.dp, NeliGenreCyan.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
+                                        .padding(horizontal = 8.dp, vertical = 2.5.dp)
+                                ) {
+                                    Text(
+                                        text = "CH ${channelNumber.toString().padStart(2, '0')}",
+                                        color = NeliGenreCyan,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Black,
+                                        letterSpacing = 0.6.sp
+                                    )
+                                }
+                            }
+
                             Box(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(NeliMagenta)
-                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(Color.White.copy(alpha = 0.12f))
+                                    .padding(horizontal = 8.dp, vertical = 2.5.dp)
                             ) {
                                 Text(
-                                    text = "FEATURED MOVIE",
-                                    color = Color.White,
+                                    text = "$categoryLabel • HD",
+                                    color = Color(0xFFE2E8F0),
                                     fontSize = 10.sp,
-                                    fontWeight = FontWeight.Black,
-                                    letterSpacing = 0.8.sp
+                                    fontWeight = FontWeight.Bold
                                 )
                             }
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             Text(
-                                text = listOfNotNull(
-                                    movie.genre.takeIf { it.isNotBlank() },
-                                    movie.releaseYear.takeIf { it.isNotBlank() },
-                                    movie.duration.takeIf { it.isNotBlank() } ?: "HD"
-                                ).joinToString(" • "),
-                                color = Color(0xFFE2E8F0),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
+                                text = titleLineOne,
+                                color = Color.White,
+                                fontSize = 27.sp,
+                                fontWeight = FontWeight.Black,
+                                letterSpacing = (-0.6).sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
+                            if (titleLineTwo.isNotBlank()) {
+                                Text(
+                                    text = titleLineTwo,
+                                    style = TextStyle(
+                                        brush = NeliLogoGradientBrush,
+                                        fontSize = 27.sp,
+                                        fontWeight = FontWeight.Black,
+                                        letterSpacing = (-0.5).sp
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
 
                         Text(
-                            text = movie.title,
-                            color = Color.White,
-                            fontSize = 30.sp,
-                            fontWeight = FontWeight.Black,
-                            maxLines = 1,
-                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-                        )
-
-                        Text(
-                            text = movie.synopsis.ifBlank {
-                                "Stream ${movie.title} in crisp cinema quality on Neliplay Smart TV."
-                            },
-                            color = Color(0xFFD1D5DB),
-                            fontSize = 14.sp,
-                            lineHeight = 20.sp,
+                            text = slide.subtitle,
+                            color = Color(0xFFD4D8E4),
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                            fontWeight = FontWeight.Medium,
                             maxLines = 2,
-                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis
                         )
 
-                        Spacer(modifier = Modifier.height(4.dp))
+                        Spacer(modifier = Modifier.height(2.dp))
 
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -2250,30 +2635,82 @@ private fun SmartTvMovieHeroSlider(
                         ) {
                             Row(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(24.dp))
-                                    .background(NeliMagenta)
-                                    .tvGeminiFocusable(
+                                    .tvPlayerControlFocus(
                                         shape = RoundedCornerShape(24.dp),
-                                        focusScale = 1.07f,
-                                        onClick = { onSelectMovie(movie) }
+                                        focusScale = 1.05f,
+                                        borderWidth = 2.2.dp,
+                                        onClick = { onPlayChannel(channel) }
                                     )
-                                    .clickable { onSelectMovie(movie) }
-                                    .padding(horizontal = 22.dp, vertical = 12.dp)
-                                    .testTag("tv_movie_hero_watch_btn_$page"),
+                                    .clip(RoundedCornerShape(24.dp))
+                                    .background(NeliLogoButtonBrush)
+                                    .clickable { onPlayChannel(channel) }
+                                    .padding(horizontal = 22.dp, vertical = 10.dp)
+                                    .testTag("tv_live_hero_watch_btn_$page"),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(7.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.PlayArrow,
-                                    contentDescription = "Open Movie Details",
+                                    contentDescription = "Watch ${channel.name} Live",
                                     tint = Color.White,
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(19.dp)
                                 )
                                 Text(
-                                    text = "Watch Now",
+                                    text = "Watch Live Now",
                                     color = Color.White,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.ExtraBold
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+
+                            if (channelNumber != null && channelNumber > 0) {
+                                Text(
+                                    text = "Press OK to tune in",
+                                    color = Color(0xFF94A3B8),
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+
+                    // Bottom-right crisp channel logo pill badge for instant station identity
+                    if (fallbackLogo.isNotBlank()) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = 18.dp, bottom = 16.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xCC060913))
+                                .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(12.dp))
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                AsyncImage(
+                                    model = ImageRequest.Builder(context)
+                                        .data(fallbackLogo)
+                                        .size(96, 96)
+                                        .crossfade(false)
+                                        .build(),
+                                    contentDescription = "${channel.name} logo",
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier
+                                        .size(26.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                )
+                                Text(
+                                    text = channel.name,
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -2281,99 +2718,128 @@ private fun SmartTvMovieHeroSlider(
                 }
             }
 
-            // D-Pad Prev / Next Arrows
-            if (movies.size > 1) {
+            // Top-Right Slide Counter + D-Pad Prev / Next Arrows
+            if (heroSlides.size > 1) {
                 Row(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(18.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(40.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color(0xB8060913))
+                            .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(14.dp))
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = "${pagerState.currentPage + 1} / ${heroSlides.size}",
+                            color = Color(0xFFE2E8F0),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
                             .clip(CircleShape)
-                            .background(Color(0x99000000))
-                            .border(1.dp, Color.White.copy(alpha = 0.28f), CircleShape)
+                            .background(Color(0xB8060913))
+                            .border(1.dp, Color.White.copy(alpha = 0.26f), CircleShape)
                             .tvGeminiFocusable(
                                 shape = CircleShape,
-                                focusScale = 1.12f,
+                                focusScale = 1.06f,
                                 onClick = {
                                     coroutineScope.launch {
-                                        val prev = (pagerState.currentPage - 1 + movies.size) % movies.size
+                                        val prev = (pagerState.currentPage - 1 + heroSlides.size) % heroSlides.size
                                         pagerState.animateScrollToPage(prev)
                                     }
                                 }
                             )
                             .clickable {
                                 coroutineScope.launch {
-                                    val prev = (pagerState.currentPage - 1 + movies.size) % movies.size
+                                    val prev = (pagerState.currentPage - 1 + heroSlides.size) % heroSlides.size
                                     pagerState.animateScrollToPage(prev)
                                 }
-                            },
+                            }
+                            .testTag("tv_live_hero_prev_btn"),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                            contentDescription = "Previous Movie",
-                            tint = Color.White
+                            contentDescription = "Previous Live Channel",
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp)
                         )
                     }
+
                     Box(
                         modifier = Modifier
-                            .size(40.dp)
+                            .size(38.dp)
                             .clip(CircleShape)
-                            .background(Color(0x99000000))
-                            .border(1.dp, Color.White.copy(alpha = 0.28f), CircleShape)
+                            .background(Color(0xB8060913))
+                            .border(1.dp, Color.White.copy(alpha = 0.26f), CircleShape)
                             .tvGeminiFocusable(
                                 shape = CircleShape,
-                                focusScale = 1.12f,
+                                focusScale = 1.06f,
                                 onClick = {
                                     coroutineScope.launch {
-                                        val next = (pagerState.currentPage + 1) % movies.size
+                                        val next = (pagerState.currentPage + 1) % heroSlides.size
                                         pagerState.animateScrollToPage(next)
                                     }
                                 }
                             )
                             .clickable {
                                 coroutineScope.launch {
-                                    val next = (pagerState.currentPage + 1) % movies.size
+                                    val next = (pagerState.currentPage + 1) % heroSlides.size
                                     pagerState.animateScrollToPage(next)
                                 }
-                            },
+                            }
+                            .testTag("tv_live_hero_next_btn"),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                            contentDescription = "Next Movie",
-                            tint = Color.White
+                            contentDescription = "Next Live Channel",
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp)
                         )
                     }
                 }
             }
         }
 
-        // Slide indicator strip
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 10.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            for (i in movies.indices) {
-                val isSelected = pagerState.currentPage == i
-                Box(
-                    modifier = Modifier
-                        .padding(horizontal = 4.dp)
-                        .height(6.dp)
-                        .width(if (isSelected) 22.dp else 7.dp)
-                        .clip(CircleShape)
-                        .then(
-                            if (isSelected) Modifier.background(NeliLogoGradientBrush)
-                            else Modifier.background(Color(0xFF475569))
-                        )
-                )
+        // Centered neon pill indicators directly beneath the TV Live Hero frame
+        if (heroSlides.size > 1) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                for (i in heroSlides.indices) {
+                    val isSelected = pagerState.currentPage == i
+                    Box(
+                        modifier = Modifier
+                            .padding(horizontal = 4.dp)
+                            .height(6.dp)
+                            .width(if (isSelected) 24.dp else 7.dp)
+                            .clip(CircleShape)
+                            .then(
+                                if (isSelected) Modifier.background(NeliLogoGradientBrush)
+                                else Modifier.background(Color(0xFF475569))
+                            )
+                            .clickable {
+                                coroutineScope.launch {
+                                    pagerState.animateScrollToPage(i)
+                                }
+                            }
+                            .testTag("tv_live_hero_dot_$i")
+                    )
+                }
             }
         }
     }

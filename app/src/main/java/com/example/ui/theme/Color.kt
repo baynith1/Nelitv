@@ -16,11 +16,15 @@ object NeliThemeManager {
     private const val KEY_IS_LIGHT_MODE = "is_light_white_mode"
     private const val KEY_IS_PIP_ALLOWED = "is_pip_background_allowed"
     private const val KEY_FORCE_TV_MODE = "key_force_tv_mode_pref"
+    private const val KEY_FAMILY_MODE = "key_family_mode_pref"
 
     var isLightMode by mutableStateOf(false)
         private set
 
     var isPipModeAllowed by mutableStateOf(true)
+        private set
+
+    var isFamilyModeEnabled by mutableStateOf(false)
         private set
 
     // null = Auto-detect hardware; true = Always TV Layout; false = Always Mobile Layout
@@ -45,9 +49,21 @@ object NeliThemeManager {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             isLightMode = prefs.getBoolean(KEY_IS_LIGHT_MODE, false)
             isPipModeAllowed = prefs.getBoolean(KEY_IS_PIP_ALLOWED, true)
+            isFamilyModeEnabled = prefs.getBoolean(KEY_FAMILY_MODE, false)
             if (prefs.contains(KEY_FORCE_TV_MODE)) {
                 forceTvMode = prefs.getBoolean(KEY_FORCE_TV_MODE, false)
             }
+        } catch (_: Exception) {
+        }
+    }
+
+    fun setFamilyModeEnabled(context: Context, enabled: Boolean) {
+        isFamilyModeEnabled = enabled
+        try {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_FAMILY_MODE, enabled)
+                .apply()
         } catch (_: Exception) {
         }
     }

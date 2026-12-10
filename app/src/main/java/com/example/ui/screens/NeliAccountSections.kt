@@ -873,13 +873,13 @@ fun NeliWatchOnPcAccountSection(
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Watch NeliTv on PC & Desktop",
+                    text = "Watch NeliPlay on PC & Desktop",
                     color = Color.White,
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Black
                 )
                 Text(
-                    text = "Nelitv.online • Web Browser & Computer App",
+                    text = "neliplay.ai.studio • Web Browser & Computer App",
                     color = Color(0xFF00E5FF),
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.SemiBold
@@ -888,7 +888,7 @@ fun NeliWatchOnPcAccountSection(
         }
 
         Text(
-            text = "Nelitv inapatikana pia kwenye Kompyuta (PC & Laptop), Desktop na Web Browser! Fungua Chrome, Edge au Firefox na tembelea nelitv.web.app ili kutazama kwenye skrini kubwa.",
+            text = "Watch NeliPlay on your PC, Laptop, or Web Browser! Open Chrome, Edge, or Firefox and visit neliplay.ai.studio to stream on a bigger screen.",
             color = Color(0xFFCBD5E1),
             fontSize = 12.5.sp,
             lineHeight = 18.sp
@@ -897,7 +897,7 @@ fun NeliWatchOnPcAccountSection(
         Button(
             onClick = {
                 try {
-                    val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse(com.example.data.NeliWebBackendClient.BASE_URL))
+                    val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://neliplay.ai.studio"))
                     context.startActivity(webIntent)
                 } catch (_: Throwable) {
                 }
@@ -917,7 +917,7 @@ fun NeliWatchOnPcAccountSection(
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = "Fungua nelitv.web.app (PC Web App)",
+                text = "Open neliplay.ai.studio",
                 color = Color.Black,
                 fontWeight = FontWeight.Black,
                 fontSize = 13.5.sp

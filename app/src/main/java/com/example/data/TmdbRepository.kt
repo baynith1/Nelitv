@@ -656,4 +656,106 @@ object TmdbRepository {
             }
         }
     }
+
+    data class TmdbTrendingSpotlight(
+        val trendingTmdbIds: Set<Long> = emptySet(),
+        val trendingNormalizedTitles: Set<String> = emptySet(),
+        val topRatedTmdbIds: Set<Long> = emptySet(),
+        val fetchedAtMs: Long = 0L
+    )
+
+    private val _tmdbTrendingSpotlight = kotlinx.coroutines.flow.MutableStateFlow(TmdbTrendingSpotlight())
+    val tmdbTrendingSpotlight: kotlinx.coroutines.flow.StateFlow<TmdbTrendingSpotlight> = _tmdbTrendingSpotlight
+
+    /**
+     * Fetches TMDB Trending, Now Playing (latest 2025/2026 releases), and Top Rated lists
+     * so NeliPlay's Hero Slider and Recommended rows automatically highlight the hottest latest
+     * titles that exist in the in-app catalog and rotate cleanly month over month.
+     */
+    suspend fun refreshTmdbTrendingAndLatest(force: Boolean = false) = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        if (!force && now - _tmdbTrendingSpotlight.value.fetchedAtMs < 6 * 60 * 60 * 1000L &&
+            _tmdbTrendingSpotlight.value.trendingTmdbIds.isNotEmpty()
+        ) {
+            return@withContext
+        }
+        val apiKey = resolveTmdbApiKey()
+        if (apiKey.isBlank()) return@withContext
+
+        val trendingIds = linkedSetOf<Long>()
+        val trendingTitles = linkedSetOf<String>()
+        val topRatedIds = linkedSetOf<Long>()
+
+        val endpoints = listOf(
+            "https://api.themoviedb.org/3/trending/movie/week?api_key=$apiKey&language=en-US" to false,
+            "https://api.themoviedb.org/3/movie/now_playing?api_key=$apiKey&language=en-US&page=1" to false,
+            "https://api.themoviedb.org/3/trending/tv/week?api_key=$apiKey&language=en-US" to false,
+            "https://api.themoviedb.org/3/movie/top_rated?api_key=$apiKey&language=en-US&page=1" to true
+        )
+
+        for ((url, isTopRated) in endpoints) {
+            try {
+                val req = Request.Builder().url(url).get().build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use
+                    val body = resp.body?.string().orEmpty()
+                    if (body.isBlank()) return@use
+                    val results = JSONObject(body).optJSONArray("results") ?: return@use
+                    for (i in 0 until results.length()) {
+                        val obj = results.optJSONObject(i) ?: continue
+                        val id = obj.optLong("id", 0L)
+                        val title = obj.optString("title", "").ifBlank { obj.optString("name", "") }
+                        val origTitle = obj.optString("original_title", "").ifBlank { obj.optString("original_name", "") }
+                        if (id > 0L) {
+                            if (isTopRated) topRatedIds.add(id) else trendingIds.add(id)
+                        }
+                        if (title.isNotBlank()) trendingTitles.add(normalizeForCompare(title))
+                        if (origTitle.isNotBlank()) trendingTitles.add(normalizeForCompare(origTitle))
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        if (trendingIds.isNotEmpty() || trendingTitles.isNotEmpty() || topRatedIds.isNotEmpty()) {
+            _tmdbTrendingSpotlight.value = TmdbTrendingSpotlight(
+                trendingTmdbIds = trendingIds,
+                trendingNormalizedTitles = trendingTitles,
+                topRatedTmdbIds = topRatedIds,
+                fetchedAtMs = now
+            )
+        }
+    }
+
+    /**
+     * Scores an in-app media item for Hero Slider / Latest Recommended placement:
+     * - Strongly boosts current-year (2026) and recent (2025) movies available in the app
+     * - Strongly boosts titles currently Trending / Now Playing / Top Rated on TMDB
+     * - Rewards strong TMDB ratings (7.0+)
+     */
+    fun tmdbLatestAndTrendingBoost(
+        media: MediaContent,
+        spotlight: TmdbTrendingSpotlight = _tmdbTrendingSpotlight.value
+    ): Int {
+        var score = 0
+        val year = media.releaseYear.trim().toIntOrNull() ?: 0
+        val currentYear = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
+        when {
+            year >= currentYear -> score += 110
+            year == currentYear - 1 -> score += 75
+            year == currentYear - 2 -> score += 35
+        }
+        val normTitle = normalizeForCompare(media.title)
+        val normOrig = normalizeForCompare(media.originalTitle)
+        val isTrendingHit = (media.tmdbId > 0L && media.tmdbId in spotlight.trendingTmdbIds) ||
+            (normTitle.isNotBlank() && normTitle in spotlight.trendingNormalizedTitles) ||
+            (normOrig.isNotBlank() && normOrig in spotlight.trendingNormalizedTitles)
+        if (isTrendingHit) score += 120
+        if (media.tmdbId > 0L && media.tmdbId in spotlight.topRatedTmdbIds) score += 65
+
+        val rating = media.rating.toDoubleOrNull() ?: 0.0
+        if (rating >= 7.8) score += 45
+        else if (rating >= 6.8) score += 25
+        return score
+    }
 }

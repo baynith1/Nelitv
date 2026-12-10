@@ -157,6 +157,7 @@ import com.example.ui.theme.NeliCardPurple
 import com.example.ui.theme.NeliDurationViolet
 import com.example.ui.theme.NeliGenreCyan
 import com.example.ui.theme.NeliLiveRed
+import com.example.ui.theme.NeliLogoButtonBrush
 import com.example.ui.theme.NeliMagenta
 import com.example.ui.theme.NeliNeonPurple
 import com.example.ui.theme.NeliResponsiveLayout
@@ -1044,7 +1045,7 @@ fun DiscoveryTabContent(
                             }
                         }
 
-                        com.example.ads.AdMobBannerAd(
+                        com.example.ads.StartIoBannerAd(
                             adTag = "discovery_spotlight_banner",
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1162,7 +1163,7 @@ fun DiscoveryTabContent(
                             }
                         }
 
-                        com.example.ads.AdMobBannerAd(
+                        com.example.ads.StartIoBannerAd(
                             adTag = "discovery_movie_cat_$index",
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1170,8 +1171,9 @@ fun DiscoveryTabContent(
                         )
 
                         if (index % 2 == 0) {
-                            com.example.ads.AdMobNativeCardAd(
+                            com.example.ads.StartIoNativeCardAd(
                                 adTag = "discovery_movie_native_$index",
+                                slotIndex = index,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = screenProfile.horizontalPadding, vertical = 6.dp)
@@ -1183,7 +1185,7 @@ fun DiscoveryTabContent(
 
             // Banner between Movies and Series
             item(key = "discovery_banner_between_movies_and_series") {
-                com.example.ads.AdMobBannerAd(
+                com.example.ads.StartIoBannerAd(
                     adTag = "discovery_movies_series",
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1244,7 +1246,7 @@ fun DiscoveryTabContent(
             }
 
             item(key = "discovery_banner_between_series_and_adults") {
-                com.example.ads.AdMobBannerAd(
+                com.example.ads.StartIoBannerAd(
                     adTag = "discovery_series_adults",
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1404,7 +1406,7 @@ fun DiscoveryTabContent(
                             }
                         }
 
-                        com.example.ads.AdMobBannerAd(
+                        com.example.ads.StartIoBannerAd(
                             adTag = "discovery_adult_cat_$idx",
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -2543,7 +2545,10 @@ private val SeriesEpisodeOnlyPattern = Regex(
 )
 
 private fun parseSeriesEpisodeDownload(item: DownloadedItemEntity): ParsedSeriesEpisodeDownload? {
+    // Standalone movies MUST stay in the flat downloads list (never wrapped in a per-movie folder).
+    // Only actual Series / episode items belong inside a Series Folder.
     val cleanTitle = item.title.replace("\n", " ").trim()
+    val isExplicitMovie = item.type.equals("movie", ignoreCase = true)
     val bulletMatch = SeriesBulletPattern.find(cleanTitle)
     if (bulletMatch != null) {
         val seriesName = bulletMatch.groupValues[1].trim().ifBlank { cleanTitle }
@@ -2555,17 +2560,20 @@ private fun parseSeriesEpisodeDownload(item: DownloadedItemEntity): ParsedSeries
             seriesTitle = seriesName,
             seasonNumber = season,
             episodeNumber = episode,
-            episodeCode = "S${season}E${episode}",
+            episodeCode = String.format(java.util.Locale.US, "S%02dE%02d", season, episode),
             episodeTitle = epName
         )
     }
 
-    val isSeriesType = item.type.equals("series", ignoreCase = true)
+    val isSeriesType = item.type.equals("series", ignoreCase = true) ||
+        item.type.equals("episode", ignoreCase = true) ||
+        item.id.startsWith("ep_", ignoreCase = true)
     val inlineMatch = SeriesSeasonEpInlinePattern.find(cleanTitle)
-    if (isSeriesType || inlineMatch != null) {
+    val epWordMatch = SeriesEpisodeOnlyPattern.find(cleanTitle)
+    if (!isExplicitMovie && (isSeriesType || inlineMatch != null || epWordMatch != null)) {
         val season = inlineMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 1
         val epFromInline = inlineMatch?.groupValues?.getOrNull(2)?.toIntOrNull()
-        val epFromWord = SeriesEpisodeOnlyPattern.find(cleanTitle)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val epFromWord = epWordMatch?.groupValues?.getOrNull(1)?.toIntOrNull()
         val episode = epFromInline ?: epFromWord ?: 1
         val strippedSeries = cleanTitle
             .substringBefore("•")
@@ -2578,7 +2586,7 @@ private fun parseSeriesEpisodeDownload(item: DownloadedItemEntity): ParsedSeries
             seriesTitle = strippedSeries,
             seasonNumber = season,
             episodeNumber = episode,
-            episodeCode = "S${season}E${episode}",
+            episodeCode = String.format(java.util.Locale.US, "S%02dE%02d", season, episode),
             episodeTitle = cleanTitle
         )
     }
@@ -2603,6 +2611,8 @@ fun DownloadTabContent(
     onPlayDownloaded: (DownloadedItemEntity) -> Unit,
     onPlayQuickMediaOffline: (MediaContent) -> Unit = {},
     onDeleteDownload: (String) -> Unit,
+    onPickLocalVideos: () -> Unit = {},
+    listState: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(),
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -2615,6 +2625,9 @@ fun DownloadTabContent(
     var saveToPhonePercent by remember { mutableStateOf(0) }
     var saveToPhoneCopiedBytes by remember { mutableStateOf(0L) }
     var saveToPhoneTotalBytes by remember { mutableStateOf(0L) }
+    var isExportingSeries by remember { mutableStateOf(false) }
+    var seriesExportProgressText by remember { mutableStateOf("") }
+    var seriesExportProgressFraction by remember { mutableStateOf(0f) }
     var openedSeriesFolderKey by rememberSaveable { mutableStateOf<String?>(null) }
 
     val (seriesFolders, standaloneMovies) = remember(downloads) {
@@ -2674,6 +2687,7 @@ fun DownloadTabContent(
         contentAlignment = Alignment.TopCenter
     ) {
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = screenProfile.maxFormWidth)
@@ -2711,7 +2725,7 @@ fun DownloadTabContent(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "Watch your downloaded videos without internet",
+                                text = "Watch downloaded & local phone videos without internet",
                                 color = NeliTextSecondary,
                                 fontSize = 11.sp,
                                 maxLines = 2,
@@ -2723,55 +2737,138 @@ fun DownloadTabContent(
             }
 
             if (activeSeriesFolder != null) {
-                // Inside a Series Folder: Back header + Episodes neatly ordered S1E1, S1E2, S1E3...
+                // Inside a Series Folder: Back header + Export Whole Series in ascending order (S01E01...)
                 item(key = "series_folder_header_${activeSeriesFolder.folderKey}") {
-                    Row(
+                    val completedInSeries = remember(activeSeriesFolder.episodes) {
+                        activeSeriesFolder.episodes.filter { it.item.downloadStatus == "COMPLETED" }
+                    }
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(16.dp))
                             .background(NeliSurface)
                             .border(1.dp, NeliMagenta.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
-                            .padding(horizontal = 8.dp, vertical = 10.dp)
+                            .padding(horizontal = 10.dp, vertical = 10.dp)
                             .testTag("download_series_folder_header"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        IconButton(
-                            onClick = { openedSeriesFolderKey = null },
-                            modifier = Modifier
-                                .size(44.dp)
-                                .testTag("download_series_folder_back_btn")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            IconButton(
+                                onClick = { openedSeriesFolderKey = null },
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .testTag("download_series_folder_back_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                    contentDescription = "Back to Downloads",
+                                    tint = NeliTextPrimary,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
                             Icon(
-                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                                contentDescription = "Back to Downloads",
-                                tint = NeliTextPrimary,
-                                modifier = Modifier.size(28.dp)
+                                imageVector = Icons.Default.Folder,
+                                contentDescription = "Series Folder",
+                                tint = NeliMagenta,
+                                modifier = Modifier.size(24.dp)
                             )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = activeSeriesFolder.seriesTitle,
+                                    color = NeliTextPrimary,
+                                    fontSize = if (screenProfile.isSmallPhone) 16.sp else 18.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${activeSeriesFolder.episodes.size} ${if (activeSeriesFolder.episodes.size == 1) "Episode" else "Episodes"} • Ordered S01E01 -> End",
+                                    color = NeliGenreCyan,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
-                        Icon(
-                            imageVector = Icons.Default.Folder,
-                            contentDescription = "Series Folder",
-                            tint = NeliMagenta,
-                            modifier = Modifier.size(24.dp)
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = activeSeriesFolder.seriesTitle,
-                                color = NeliTextPrimary,
-                                fontSize = if (screenProfile.isSmallPhone) 16.sp else 18.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "${activeSeriesFolder.episodes.size} ${if (activeSeriesFolder.episodes.size == 1) "Episode" else "Episodes"} • Zimepangwa kwa mpangilio",
-                                color = NeliGenreCyan,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+
+                        if (completedInSeries.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(NeliGenreCyan.copy(alpha = 0.14f))
+                                    .border(1.dp, NeliGenreCyan.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                                    .clickable(enabled = !isExportingSeries) {
+                                        isExportingSeries = true
+                                        seriesExportProgressFraction = 0f
+                                        seriesExportProgressText = "Preparing ${completedInSeries.size} episodes..."
+                                        coroutineScope.launch {
+                                            val summary = OfflineDownloadManager.saveDownloadedSeriesToPhone(
+                                                context = context,
+                                                seriesTitle = activeSeriesFolder.seriesTitle,
+                                                orderedEpisodes = completedInSeries.map { it.episodeCode to it.item },
+                                                onProgress = { cur, total, pct ->
+                                                    seriesExportProgressText = "Exporting episode $cur/$total ($pct%)..."
+                                                    seriesExportProgressFraction = if (total > 0) {
+                                                        ((cur - 1) + pct / 100f) / total.toFloat()
+                                                    } else 0f
+                                                }
+                                            )
+                                            isExportingSeries = false
+                                            val msg = buildString {
+                                                append("Saved ${summary.exportedCount} episode(s) to ${summary.folderPath}")
+                                                if (summary.alreadyExistedCount > 0) {
+                                                    append(" (${summary.alreadyExistedCount} already saved)")
+                                                }
+                                            }
+                                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                        }
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                                    .testTag("export_whole_series_btn"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.PhoneAndroid,
+                                    contentDescription = "Export Whole Series to Phone",
+                                    tint = NeliGenreCyan,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (isExportingSeries) seriesExportProgressText else "Export Whole Series to Phone (${completedInSeries.size} eps)",
+                                        color = NeliTextPrimary,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "Movies/${OfflineDownloadManager.PUBLIC_PHONE_MOVIE_FOLDER}/${OfflineDownloadManager.sanitizeFolderSegment(activeSeriesFolder.seriesTitle)}",
+                                        color = NeliTextSecondary,
+                                        fontSize = 10.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            if (isExportingSeries) {
+                                LinearProgressIndicator(
+                                    progress = { seriesExportProgressFraction.coerceIn(0f, 1f) },
+                                    color = NeliGenreCyan,
+                                    trackColor = NeliBorder.copy(alpha = 0.4f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(5.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                )
+                            }
                         }
                     }
                 }
@@ -2795,40 +2892,83 @@ fun DownloadTabContent(
                     )
                 }
             } else {
-                // Clean Main Downloads Header
+                // Clean Main Downloads Header + Local Offline Video Player Entry
                 item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Downloads",
-                            color = NeliTextPrimary,
-                            fontSize = if (screenProfile.isSmallPhone) 18.sp else 20.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            maxLines = 1
-                        )
-
-                        if (downloads.isNotEmpty()) {
-                            val summaryLabel = buildString {
-                                if (seriesFolders.isNotEmpty()) {
-                                    append("${seriesFolders.size} ${if (seriesFolders.size == 1) "series" else "series"}")
-                                }
-                                if (standaloneMovies.isNotEmpty()) {
-                                    if (isNotEmpty()) append(" • ")
-                                    append("${standaloneMovies.size} ${if (standaloneMovies.size == 1) "movie" else "movies"}")
-                                }
-                            }.ifBlank {
-                                "${downloads.size} ${if (downloads.size == 1) "video" else "videos"}"
-                            }
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Text(
-                                text = summaryLabel,
-                                color = NeliTextSecondary,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
+                                text = "Downloads",
+                                color = NeliTextPrimary,
+                                fontSize = if (screenProfile.isSmallPhone) 18.sp else 20.sp,
+                                fontWeight = FontWeight.ExtraBold,
                                 maxLines = 1
                             )
+
+                            if (downloads.isNotEmpty()) {
+                                val summaryLabel = buildString {
+                                    if (seriesFolders.isNotEmpty()) {
+                                        append("${seriesFolders.size} series")
+                                    }
+                                    if (standaloneMovies.isNotEmpty()) {
+                                        if (isNotEmpty()) append(" • ")
+                                        append("${standaloneMovies.size} ${if (standaloneMovies.size == 1) "movie" else "movies"}")
+                                    }
+                                }
+                                Text(
+                                    text = summaryLabel,
+                                    color = NeliTextSecondary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+
+                        // Local Offline Video Player CTA (Zero broad storage permissions — uses Android SAF Document Picker)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(NeliSurfaceVariant.copy(alpha = 0.72f))
+                                .border(1.dp, NeliGenreCyan.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                                .clickable { onPickLocalVideos() }
+                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                                .testTag("play_local_phone_videos_btn"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(NeliLogoButtonBrush),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.PlayArrow,
+                                    contentDescription = "Play Local Videos",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Play Local Phone Videos",
+                                    color = NeliTextPrimary,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                                Text(
+                                    text = "Play 16:9 & 9:16 videos offline in NeliPlay Player (private, no history)",
+                                    color = NeliTextSecondary,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
@@ -3249,7 +3389,43 @@ fun DownloadTabContent(
 
                 HorizontalDivider(color = NeliBorder.copy(alpha = 0.45f))
 
-                // Option 1: Save to phone (Movies/NeliTv Movie — single copy, no duplicates, independent of in-app delete)
+                // Option 0: Play in NeliPlay Player
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(NeliLogoButtonBrush)
+                        .clickable(enabled = !isSavingToPhone) {
+                            selectedOptionsDownloadItem = null
+                            onPlayDownloaded(targetItem)
+                        }
+                        .padding(horizontal = 14.dp, vertical = 14.dp)
+                        .testTag("download_option_play_in_neliplay"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PlayArrow,
+                        contentDescription = "Play in NeliPlay Player",
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Play in NeliPlay Player",
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        Text(
+                            text = "Instant offline playback in fullscreen",
+                            color = Color.White.copy(alpha = 0.85f),
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+
+                // Option 1: Save to phone (Movies/NeliPlay Movies — single copy, no duplicates, playable in phone players)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -3274,9 +3450,9 @@ fun DownloadTabContent(
                                 isSavingToPhone = false
                                 val toastText = when (result) {
                                     is OfflineDownloadManager.SaveToPhoneResult.Saved ->
-                                        "Imehifadhiwa kwenye simu: ${result.folderPath}"
+                                        "Saved to phone: ${result.folderPath}"
                                     is OfflineDownloadManager.SaveToPhoneResult.AlreadyExists ->
-                                        "Movie tayari ipo kwenye simu (${result.folderPath})"
+                                        "Already saved in ${result.folderPath}"
                                     is OfflineDownloadManager.SaveToPhoneResult.Failed ->
                                         result.reason
                                 }
@@ -3327,7 +3503,7 @@ fun DownloadTabContent(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = if (isSavingToPhone) "Inahifadhi kwenye simu..." else "Save to phone",
+                                    text = if (isSavingToPhone) "Saving to phone..." else "Save to phone",
                                     color = NeliTextPrimary,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Bold
@@ -3373,7 +3549,7 @@ fun DownloadTabContent(
                     }
                 }
 
-                // Option 2: Delete (removes from app only; any copy saved in Movies/NeliTv Movie stays intact)
+                // Option 2: Delete (removes from app only; any copy saved in Movies/NeliPlay Movies stays intact)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -3403,7 +3579,7 @@ fun DownloadTabContent(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Futa ndani ya app tu (faili la simu halitafutwa)",
+                            text = "Delete inside app only (phone folder copy stays safe)",
                             color = NeliTextSecondary,
                             fontSize = 11.sp
                         )

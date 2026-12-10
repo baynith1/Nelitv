@@ -306,6 +306,21 @@ object PlayerGestureHelper {
         }
     }
 
+    /**
+     * Reads the exact current device STREAM_MUSIC volume [0f..1f] without altering or boosting it.
+     * Used at the start of every vertical volume swipe so dragging resumes smoothly from the true level.
+     */
+    fun readCurrentAudioVolume(context: Context, fallbackVolume: Float = 0.7f): Float {
+        return try {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return fallbackVolume.coerceIn(0f, 1f)
+            val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(0, max)
+            (cur.toFloat() / max.toFloat()).coerceIn(0f, 1f)
+        } catch (_: Exception) {
+            fallbackVolume.coerceIn(0f, 1f)
+        }
+    }
+
     fun applyDeviceMusicVolume(context: Context, volumeLevel: Float) {
         try {
             val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
@@ -382,6 +397,13 @@ fun PlayerGestureTouchSurface(
     onVerticalGestureEnd: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    // Always read the latest gesture lambdas so pointerInput(Unit) never captures stale brightness/volume levels!
+    val latestOnSingleTap by androidx.compose.runtime.rememberUpdatedState(onSingleTapToggleControls)
+    val latestOnDoubleTap by androidx.compose.runtime.rememberUpdatedState(onDoubleTapSeek)
+    val latestOnVerticalStart by androidx.compose.runtime.rememberUpdatedState(onVerticalGestureStart)
+    val latestOnVerticalDelta by androidx.compose.runtime.rememberUpdatedState(onVerticalGestureDelta)
+    val latestOnVerticalEnd by androidx.compose.runtime.rememberUpdatedState(onVerticalGestureEnd)
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -392,7 +414,7 @@ fun PlayerGestureTouchSurface(
                         val width = size.width.toFloat().coerceAtLeast(1f)
                         val height = size.height.toFloat().coerceAtLeast(1f)
                         val zone = PlayerGestureHelper.resolveDoubleTapZone(offset.x, width)
-                        onDoubleTapSeek(
+                        latestOnDoubleTap(
                             zone,
                             (offset.x / width).coerceIn(0f, 1f),
                             (offset.y / height).coerceIn(0f, 1f)
@@ -408,13 +430,13 @@ fun PlayerGestureTouchSurface(
                                 (tappedZone == DoubleTapZone.LEFT_REWIND || tappedZone == DoubleTapZone.RIGHT_FORWARD)
 
                         if (canChainSeekTap) {
-                            onDoubleTapSeek(
+                            latestOnDoubleTap(
                                 tappedZone,
                                 (offset.x / width).coerceIn(0f, 1f),
                                 (offset.y / height).coerceIn(0f, 1f)
                             )
                         } else {
-                            onSingleTapToggleControls()
+                            latestOnSingleTap()
                         }
                     }
                 )
@@ -434,7 +456,7 @@ fun PlayerGestureTouchSurface(
                             ignoreCurrentDrag = false
                             val gestureType = PlayerGestureHelper.resolveVerticalGestureType(startOffset.x, width)
                             activeGestureType = gestureType
-                            onVerticalGestureStart(gestureType)
+                            latestOnVerticalStart(gestureType)
                         } else {
                             ignoreCurrentDrag = true
                             activeGestureType = null
@@ -445,19 +467,19 @@ fun PlayerGestureTouchSurface(
                         if (!ignoreCurrentDrag && gestureType != null) {
                             change.consume()
                             val height = size.height.toFloat().coerceAtLeast(1f)
-                            onVerticalGestureDelta(gestureType, dragAmount, height)
+                            latestOnVerticalDelta(gestureType, dragAmount, height)
                         }
                     },
                     onDragEnd = {
                         if (!ignoreCurrentDrag && activeGestureType != null) {
-                            onVerticalGestureEnd()
+                            latestOnVerticalEnd()
                         }
                         activeGestureType = null
                         ignoreCurrentDrag = false
                     },
                     onDragCancel = {
                         if (!ignoreCurrentDrag && activeGestureType != null) {
-                            onVerticalGestureEnd()
+                            latestOnVerticalEnd()
                         }
                         activeGestureType = null
                         ignoreCurrentDrag = false

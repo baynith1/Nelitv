@@ -2017,19 +2017,17 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `google admob production ids special ad-free email tiny pop logo and mandatory sign in gate`() {
+    fun `startio production ids special ad-free email tiny pop logo and mandatory sign in gate`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         com.example.data.NeliSubscriptionManager.resetForTesting(context)
 
-        // 1. Verify Production Google AdMob IDs & permanently disabled test mode
+        // 1. Verify Production Start.io IDs & permanently disabled test mode (zero Google AdMob)
         assertFalse(com.example.ads.NeliAdManager.IS_TEST_MODE_ENABLED)
-        assertEquals("ca-app-pub-5204110379616479~8471497203", com.example.ads.NeliAdManager.ADMOB_APP_ID)
-        assertEquals("ca-app-pub-5204110379616479/4528382767", com.example.ads.NeliAdManager.BANNER_AD_UNIT_ID)
-        assertEquals("ca-app-pub-5204110379616479/8561454550", com.example.ads.NeliAdManager.REWARDED_INTERSTITIAL_AD_UNIT_ID)
-        assertEquals("ca-app-pub-5204110379616479/4267373368", com.example.ads.NeliAdManager.NATIVE_ADVANCED_AD_UNIT_ID)
-        assertEquals("ca-app-pub-5204110379616479/4953382032", com.example.ads.NeliAdManager.APP_OPEN_AD_UNIT_ID)
+        assertEquals("Neliplay", com.example.ads.NeliAdManager.START_IO_APP_NAME)
+        assertEquals("211775983", com.example.ads.NeliAdManager.START_IO_APP_ID)
+        assertEquals("161782875", com.example.ads.NeliAdManager.START_IO_PUBLISHER_ID)
         assertEquals(
-            "google.com, pub-5204110379616479, DIRECT, f08c47fec0942fa0",
+            "start.io, 161782875, DIRECT",
             com.example.ads.NeliAdManager.APP_ADS_TXT_LINE
         )
 
@@ -2439,7 +2437,7 @@ class ExampleRobolectricTest {
         assertEquals("+254853553584", com.example.ui.screens.SUPPORT_PHONE)
         assertEquals("Tanzania and Kenya", com.example.ui.screens.SERVICE_REGIONS)
         assertEquals("NeliTV", com.example.data.OfflineDownloadManager.SPECIAL_DEVICE_FOLDER_NAME)
-        assertFalse("App must be in Production AdMob mode", com.example.ads.NeliAdManager.IS_TEST_MODE_ENABLED)
+        assertFalse("App must be in Production Start.io mode", com.example.ads.NeliAdManager.IS_TEST_MODE_ENABLED)
 
         // 3. Verify proactive CDN expiry detection & auto-renewal triggers
         assertTrue(com.example.player.TokenManager.isAuthenticationFailure(401))

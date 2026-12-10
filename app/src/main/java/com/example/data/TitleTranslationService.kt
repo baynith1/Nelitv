@@ -24,11 +24,14 @@ import java.util.concurrent.TimeUnit
 object TitleTranslationService {
 
     private const val PREFS_NAME = "neli_english_title_cache_v1"
+    private const val PREFS_SYNOPSIS_NAME = "neli_english_synopsis_cache_v1"
     private const val MAX_PERSISTED_ENTRIES = 4000
+    private const val MAX_PERSISTED_SYNOPSES = 2000
     private const val BATCH_DELIMITER = "\n"
 
     private val titleCache = ConcurrentHashMap<String, String>()
     private val synopsisCache = ConcurrentHashMap<String, String>()
+    private val enToZhQueryCache = ConcurrentHashMap<String, String>()
 
     @Volatile
     private var appContext: Context? = null
@@ -66,6 +69,16 @@ object TitleTranslationService {
                 }
             } catch (_: Exception) {
             }
+            try {
+                val synPrefs = app.getSharedPreferences(PREFS_SYNOPSIS_NAME, Context.MODE_PRIVATE)
+                synPrefs.all.forEach { (k, v) ->
+                    val translated = v as? String
+                    if (!translated.isNullOrBlank() && !containsCjk(translated)) {
+                        synopsisCache[k] = translated
+                    }
+                }
+            } catch (_: Exception) {
+            }
             hasLoadedDiskCache = true
         }
     }
@@ -85,6 +98,36 @@ object TitleTranslationService {
         val key = rawTitle.trim()
         if (key.isBlank()) return null
         return titleCache[key]
+    }
+
+    private fun synopsisCacheKey(rawSynopsis: String): String {
+        val clean = rawSynopsis.trim().take(240)
+        return "s_${clean.hashCode()}_${clean.length}"
+    }
+
+    fun getCachedEnglishSynopsis(rawSynopsis: String): String? {
+        val clean = rawSynopsis.trim()
+        if (clean.isBlank()) return null
+        return synopsisCache[clean] ?: synopsisCache[synopsisCacheKey(clean)]
+    }
+
+    /**
+     * Translates an English search query to Simplified Chinese so Hongniu's Chinese-indexed
+     * catalog returns matching movies even when the user searches in English.
+     */
+    suspend fun translateEnglishQueryToChinese(englishQuery: String): String? = withContext(Dispatchers.IO) {
+        val clean = englishQuery.trim()
+        if (clean.length < 2 || containsCjk(clean)) return@withContext null
+        val key = clean.lowercase(Locale.US)
+        enToZhQueryCache[key]?.let { return@withContext it }
+
+        val zh = translateViaGoogleGtx(text = clean, sourceLang = "en", targetLang = "zh-CN")
+            ?.trim()
+            ?.takeIf { it.isNotBlank() && containsCjk(it) }
+        if (zh != null) {
+            enToZhQueryCache[key] = zh
+        }
+        zh
     }
 
     /**
@@ -230,14 +273,15 @@ object TitleTranslationService {
     }
 
     /**
-     * Translates a Chinese/CJK movie or series synopsis to clean readable English.
+     * Translates a Chinese/CJK movie or series synopsis to clean readable English and persists it
+     * to SharedPreferences so descriptions remain English across app restarts.
      */
     suspend fun translateSynopsisToEnglish(rawSynopsis: String, context: Context? = null): String = withContext(Dispatchers.IO) {
         if (context != null) initPersistentCache(context)
         val clean = rawSynopsis.trim()
         if (clean.isBlank() || !containsCjk(clean)) return@withContext clean
 
-        synopsisCache[clean]?.let { return@withContext it }
+        getCachedEnglishSynopsis(clean)?.let { return@withContext it }
 
         val clipped = clean.take(650)
         val translated = translateSingleViaGoogleGtx(clipped)
@@ -247,20 +291,40 @@ object TitleTranslationService {
 
         if (!translated.isNullOrBlank()) {
             val formatted = translated.replace(Regex("\\s+"), " ").trim()
-            synopsisCache[clean] = formatted
+            cacheSynopsis(clean, formatted)
             formatted
         } else {
             clean
         }
     }
 
-    private fun cacheTitle(original: String, english: String) {
-        titleCache[original] = english
+    fun cacheTitle(original: String, english: String) {
+        val origKey = original.trim()
+        val engVal = english.trim()
+        if (origKey.isBlank() || engVal.isBlank() || containsCjk(engVal)) return
+        titleCache[origKey] = engVal
         val app = appContext ?: return
         try {
             val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            if (prefs.all.size < MAX_PERSISTED_ENTRIES) {
-                prefs.edit().putString(original, english).apply()
+            if (prefs.all.size < MAX_PERSISTED_ENTRIES || prefs.contains(origKey)) {
+                prefs.edit().putString(origKey, engVal).apply()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    fun cacheSynopsis(original: String, english: String) {
+        val cleanOrig = original.trim()
+        val engVal = english.trim()
+        if (cleanOrig.isBlank() || engVal.isBlank() || containsCjk(engVal)) return
+        val diskKey = synopsisCacheKey(cleanOrig)
+        synopsisCache[cleanOrig] = engVal
+        synopsisCache[diskKey] = engVal
+        val app = appContext ?: return
+        try {
+            val prefs = app.getSharedPreferences(PREFS_SYNOPSIS_NAME, Context.MODE_PRIVATE)
+            if (prefs.all.size < MAX_PERSISTED_SYNOPSES || prefs.contains(diskKey)) {
+                prefs.edit().putString(diskKey, engVal).apply()
             }
         } catch (_: Exception) {
         }
@@ -275,10 +339,13 @@ object TitleTranslationService {
         return if (lines.size == items.size) lines else emptyList()
     }
 
-    private fun translateSingleViaGoogleGtx(text: String): String? {
+    private fun translateSingleViaGoogleGtx(text: String): String? =
+        translateViaGoogleGtx(text = text, sourceLang = "auto", targetLang = "en")
+
+    private fun translateViaGoogleGtx(text: String, sourceLang: String, targetLang: String): String? {
         return try {
             val encoded = URLEncoder.encode(text, "UTF-8")
-            val url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=en&dt=t&q=$encoded"
+            val url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=$sourceLang&tl=$targetLang&dt=t&q=$encoded"
             val req = Request.Builder()
                 .url(url)
                 .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36")

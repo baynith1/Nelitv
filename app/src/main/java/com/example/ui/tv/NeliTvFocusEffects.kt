@@ -155,34 +155,19 @@ fun Modifier.growingInteractiveEffect(
         else -> 1.0f
     }
 
+    // Smooth non-overshooting tween prevents TV D-Pad bounce/jitter ("kuchezacheza")
     val animatedScale by animateFloatAsState(
         targetValue = targetScale,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 420f),
+        animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing),
         label = "neli_growing_scale"
     )
 
-    val geminiBrush = if (isFocused && showHaloGlow) {
-        val infiniteTransition = rememberInfiniteTransition(label = "halo_transition")
-        val haloAlpha by infiniteTransition.animateFloat(
-            initialValue = 0.65f,
-            targetValue = 1.0f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(1100, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "halo_pulse"
-        )
-        remember(haloAlpha) {
-            Brush.sweepGradient(
-                colors = GeminiFocusGradientColors.map { it.copy(alpha = haloAlpha) }
-            )
-        }
-    } else {
-        null
+    val staticHaloBrush = remember {
+        Brush.linearGradient(colors = GeminiFocusGradientColors)
     }
 
     return this
-        .zIndex(if (isFocused || isPressed) 15f else 1f)
+        .zIndex(if (isFocused || isPressed) 12f else 0f)
         .graphicsLayer {
             scaleX = animatedScale
             scaleY = animatedScale
@@ -192,17 +177,17 @@ fun Modifier.growingInteractiveEffect(
         }
         .focusable(interactionSource = interactionSource)
         .then(
-            if (isFocused && showHaloGlow && geminiBrush != null) {
+            if (isFocused && showHaloGlow) {
                 Modifier
                     .shadow(
-                        elevation = 16.dp,
+                        elevation = 8.dp,
                         shape = shape,
                         spotColor = Color(0xFF00E5FF),
                         ambientColor = Color(0xFFE040FB)
                     )
                     .border(
                         width = borderWidth,
-                        brush = geminiBrush,
+                        brush = staticHaloBrush,
                         shape = shape
                     )
             } else if (isPressed) {
@@ -228,73 +213,88 @@ fun Modifier.growingInteractiveEffect(
 }
 
 /**
- * Convenient card grow effect with smooth 1.07x expansion & neon halo on focus/hover.
+ * Rock-solid card grow effect with smooth 1.04x expansion & crisp neon border (zero TV jitter).
  */
 @Composable
 fun Modifier.tvCardGrow(
     shape: Shape = RoundedCornerShape(16.dp),
-    focusScale: Float = 1.07f,
-    onClick: (() -> Unit)? = null
-): Modifier = growingInteractiveEffect(
-    shape = shape,
-    focusScale = focusScale,
-    pressScale = 1.03f,
-    borderWidth = 2.dp,
-    showHaloGlow = true,
-    onClick = onClick
-)
-
-/**
- * Convenient button grow effect with 1.09x expansion for remote-friendly TV buttons.
- */
-@Composable
-fun Modifier.tvButtonGrow(
-    shape: Shape = RoundedCornerShape(12.dp),
-    focusScale: Float = 1.09f,
-    onClick: (() -> Unit)? = null
-): Modifier = growingInteractiveEffect(
-    shape = shape,
-    focusScale = focusScale,
-    pressScale = 1.04f,
-    borderWidth = 2.dp,
-    showHaloGlow = true,
-    onClick = onClick
-)
-
-/**
- * Convenient tile/menu item grow effect with 1.05x expansion for settings & list items.
- */
-@Composable
-fun Modifier.tvTileGrow(
-    shape: Shape = RoundedCornerShape(14.dp),
-    focusScale: Float = 1.05f,
+    focusScale: Float = 1.04f,
     onClick: (() -> Unit)? = null
 ): Modifier = growingInteractiveEffect(
     shape = shape,
     focusScale = focusScale,
     pressScale = 1.02f,
+    borderWidth = 2.dp,
+    showHaloGlow = true,
+    onClick = onClick
+)
+
+/**
+ * Remote-friendly button grow effect with 1.06x smooth expansion.
+ */
+@Composable
+fun Modifier.tvButtonGrow(
+    shape: Shape = RoundedCornerShape(12.dp),
+    focusScale: Float = 1.06f,
+    onClick: (() -> Unit)? = null
+): Modifier = growingInteractiveEffect(
+    shape = shape,
+    focusScale = focusScale,
+    pressScale = 1.02f,
+    borderWidth = 2.dp,
+    showHaloGlow = true,
+    onClick = onClick
+)
+
+/**
+ * Dedicated Android TV Player Control growing focus modifier.
+ * Gives every player button a crisp, unmistakable grow + neon ring when navigated by TV remote.
+ */
+@Composable
+fun Modifier.tvPlayerControlFocus(
+    shape: Shape = RoundedCornerShape(50),
+    focusScale: Float = 1.14f,
+    borderWidth: Dp = 2.2.dp,
+    onClick: (() -> Unit)? = null
+): Modifier = growingInteractiveEffect(
+    shape = shape,
+    focusScale = focusScale,
+    pressScale = 1.05f,
+    borderWidth = borderWidth,
+    showHaloGlow = true,
+    onClick = onClick
+)
+
+/**
+ * Tile/menu item grow effect with calm 1.03x expansion for settings & list items.
+ */
+@Composable
+fun Modifier.tvTileGrow(
+    shape: Shape = RoundedCornerShape(14.dp),
+    focusScale: Float = 1.03f,
+    onClick: (() -> Unit)? = null
+): Modifier = growingInteractiveEffect(
+    shape = shape,
+    focusScale = focusScale,
+    pressScale = 1.01f,
     borderWidth = 1.5.dp,
     showHaloGlow = true,
     onClick = onClick
 )
 
 /**
- * High-performance Compose modifier that adds:
- * 1. TV Remote Focusability & D-Pad Enter/Center click trigger.
- * 2. Animated scale expansion (Growing effect to 1.08x).
- * 3. Animated breathing "Gemini effect" glowing boundary border.
- * 4. Elevated z-index so focused cards pop above their row/grid neighbors.
+ * High-performance Compose modifier for Smart TV D-Pad focusability without jitter or overshoot.
  */
 @Composable
 fun Modifier.tvGeminiFocusable(
     shape: Shape = RoundedCornerShape(14.dp),
-    focusScale: Float = 1.08f,
-    borderWidth: Dp = 2.5.dp,
+    focusScale: Float = 1.04f,
+    borderWidth: Dp = 2.dp,
     onClick: (() -> Unit)? = null
 ): Modifier = growingInteractiveEffect(
     shape = shape,
     focusScale = focusScale,
-    pressScale = 1.04f,
+    pressScale = 1.02f,
     borderWidth = borderWidth,
     showHaloGlow = true,
     onClick = onClick

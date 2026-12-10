@@ -69,6 +69,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Sensors
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.VideoLibrary
@@ -102,6 +103,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import com.example.ui.tv.tvPlayerControlFocus
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -190,6 +192,8 @@ fun PlayerScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     sharedController: LivePlayerController? = null,
+    initialSeekPositionMs: Long? = null,
+    onConsumeInitialSeek: () -> Unit = {},
     onEnterPipMode: (() -> Unit)? = null,
     onOpenPremium: () -> Unit = {},
     isSavedToWatchLater: Boolean = false,
@@ -223,6 +227,15 @@ fun PlayerScreen(
         )
     }
 
+    // Apply deep link `?t=` resume seek position cleanly as soon as VOD playback becomes Ready
+    LaunchedEffect(initialSeekPositionMs, uiState, activeChannel.id) {
+        val targetMs = initialSeekPositionMs
+        if (targetMs != null && targetMs > 0L && !activeChannel.isLiveBroadcast && uiState is PlayerUiState.Ready) {
+            playerController.seekTo(targetMs)
+            onConsumeInitialSeek()
+        }
+    }
+
     DisposableEffect(playerController, ownsController) {
         onDispose {
             com.example.data.NeliRealtimeAnalyticsManager.updateCurrentDeviceWatching(context, null)
@@ -235,9 +248,15 @@ fun PlayerScreen(
     // Resolve Series VOD episode list for In-Player Episode Switcher, Next/Prev buttons, and Auto-Next
     val episodesCatalog by MediaContentRepository.episodesCatalog.collectAsState()
     val seriesEpisodes = remember(activeChannel.id, activeChannel.seriesId, episodesCatalog) {
+        val candidateBaseId = activeChannel.id
+            .removePrefix("ep_")
+            .removePrefix("vod_")
+            .removePrefix("dl_")
         val explicitSeriesId = activeChannel.seriesId.ifBlank {
-            val cleanEpId = activeChannel.episodeId.ifBlank { activeChannel.id.removePrefix("ep_") }
-            episodesCatalog.find { it.id == cleanEpId }?.seriesId.orEmpty()
+            val cleanEpId = activeChannel.episodeId.ifBlank { candidateBaseId }
+            episodesCatalog.find { it.id == cleanEpId }?.seriesId
+                ?: candidateBaseId.takeIf { id -> episodesCatalog.any { it.seriesId == id } }
+                ?: ""
         }
         if (explicitSeriesId.isNotBlank()) {
             MediaContentRepository.getEpisodesForSeries(explicitSeriesId)
@@ -294,9 +313,20 @@ fun PlayerScreen(
 
     val activeSeriesMedia = remember(activeChannel.seriesId, activeChannel.id, episodesCatalog) {
         val lookupId = activeChannel.seriesId.ifBlank {
-            activeChannel.id.removePrefix("ep_").removePrefix("dl_")
+            activeChannel.id.removePrefix("ep_").removePrefix("vod_").removePrefix("dl_")
         }
         MediaContentRepository.getMediaById(lookupId)
+    }
+
+    // Automatically pull ALL episodes for 9:16 Short Dramas and multi-episode Series if only 0-1 episode is loaded
+    LaunchedEffect(activeSeriesMedia?.id, seriesEpisodes.size) {
+        val target = activeSeriesMedia
+        if (target != null && (target.isSeries || target.isVerticalShortDrama) && seriesEpisodes.size <= 1) {
+            try {
+                MediaContentRepository.hydrateHongniuDetailIfNeeded(target)
+            } catch (_: Exception) {
+            }
+        }
     }
 
     val isVerticalDramaMode = remember(
@@ -403,23 +433,26 @@ fun PlayerScreen(
         }
     }
 
-    LaunchedEffect(channel.id, isVerticalDramaMode, activeChannel.isLiveBroadcast, isTvDevice) {
-        val targetMode = if (isVerticalDramaMode && !isTvDevice) {
-            PlayerOrientationMode.PORTRAIT
-        } else {
-            PlayerOrientationMode.LOCKED_LANDSCAPE
+    val isTabletDevice = remember(context) {
+        context.resources.configuration.smallestScreenWidthDp >= 600
+    }
+
+    LaunchedEffect(channel.id, isVerticalDramaMode, activeChannel.isLiveBroadcast, isTvDevice, isTabletDevice) {
+        val targetMode = when {
+            isVerticalDramaMode && isTabletDevice && !isTvDevice -> PlayerOrientationMode.AUTO_ROTATE
+            isVerticalDramaMode && !isTvDevice -> PlayerOrientationMode.PORTRAIT
+            else -> PlayerOrientationMode.LOCKED_LANDSCAPE
         }
         orientationMode = targetMode
         PlayerGestureHelper.saveAndApplyOrientationMode(context, activity, targetMode)
     }
 
     val updateOrientationMode: (PlayerOrientationMode) -> Unit = { requestedMode ->
-        val resolvedMode = if (isVerticalDramaMode && !isTvDevice) {
-            PlayerOrientationMode.PORTRAIT
-        } else if (requestedMode == PlayerOrientationMode.PORTRAIT) {
-            PlayerOrientationMode.LOCKED_LANDSCAPE
-        } else {
-            requestedMode
+        val resolvedMode = when {
+            isVerticalDramaMode && isTabletDevice && !isTvDevice -> PlayerOrientationMode.AUTO_ROTATE
+            isVerticalDramaMode && !isTvDevice -> PlayerOrientationMode.PORTRAIT
+            requestedMode == PlayerOrientationMode.PORTRAIT -> PlayerOrientationMode.LOCKED_LANDSCAPE
+            else -> requestedMode
         }
         orientationMode = resolvedMode
         PlayerGestureHelper.saveAndApplyOrientationMode(context, activity, resolvedMode)
@@ -448,9 +481,13 @@ fun PlayerScreen(
     var doubleTapSeekFeedback by remember { mutableStateOf<DoubleTapSeekFeedback?>(null) }
     var gestureControlFeedback by remember { mutableStateOf<GestureControlFeedback?>(null) }
 
-    LaunchedEffect(playbackInfo.isMuted, playbackInfo.volume) {
+    LaunchedEffect(playbackInfo.isMuted) {
         if (gestureControlFeedback?.isDragging != true) {
-            volumeLevel = if (playbackInfo.isMuted) 0f else playbackInfo.volume.coerceIn(0f, 1f)
+            if (playbackInfo.isMuted) {
+                volumeLevel = 0f
+            } else {
+                volumeLevel = PlayerGestureHelper.readCurrentAudioVolume(context, volumeLevel)
+            }
         }
     }
 
@@ -800,6 +837,10 @@ fun PlayerScreen(
                         activity.requestedOrientation = desiredExitOrientation
                     }
                 } catch (_: Exception) {
+                }
+                // Detach fullscreen PlayerView surface before returning so portrait PlayerView binds cleanly with zero flicker
+                attachedPlayerView?.let { pv ->
+                    pv.player = null
                 }
                 if (ownsController) {
                     val decor = activity?.window?.decorView
@@ -1263,9 +1304,13 @@ fun PlayerScreen(
                 },
                 onVerticalGestureStart = { gestureType ->
                     val startLvl = if (gestureType == GestureControlType.BRIGHTNESS) {
-                        brightnessLevel
+                        val liveBrightness = PlayerGestureHelper.readInitialScreenBrightness(activity, context)
+                        brightnessLevel = liveBrightness
+                        liveBrightness
                     } else {
-                        volumeLevel
+                        val liveVol = PlayerGestureHelper.readCurrentAudioVolume(context, volumeLevel)
+                        volumeLevel = liveVol
+                        liveVol
                     }
                     gestureControlFeedback = GestureControlFeedback(
                         type = gestureType,
@@ -1376,6 +1421,7 @@ fun PlayerScreen(
                                 onClick = handleExit,
                                 modifier = Modifier
                                     .testTag("player_back_button")
+                                    .tvPlayerControlFocus(shape = CircleShape, onClick = handleExit)
                                     .size(if (isPortraitYoutubeMode) 34.dp else 38.dp)
                                     .clip(CircleShape)
                                     .background(controlPillBg)
@@ -1559,6 +1605,54 @@ fun PlayerScreen(
                                             color = Color.White,
                                             fontSize = 10.sp,
                                             fontWeight = FontWeight.ExtraBold
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Share HTTPS Web Link Pill (opens Android Share Sheet with https://neliplay.ai.studio/watch/... or /live/...)
+                            if (!isTvDevice) {
+                                Box(
+                                    modifier = Modifier
+                                        .testTag("player_share_button")
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(Color(0x991A0D2E))
+                                        .border(1.dp, Color(0x55FFFFFF), RoundedCornerShape(14.dp))
+                                        .clickable {
+                                            val mediaForShare = activeSeriesMedia
+                                            if (!activeChannel.isLiveBroadcast && mediaForShare != null) {
+                                                val resumeSec = (playbackInfo.currentPosition / 1_000L).takeIf { it > 5L }
+                                                com.example.data.NeliDeepLinkManager.shareMediaContent(
+                                                    context = context,
+                                                    media = mediaForShare,
+                                                    episodeNumber = currentEpisodeItem?.episodeNumber,
+                                                    seasonNumber = currentEpisodeItem?.seasonNumber,
+                                                    resumeSeconds = resumeSec
+                                                )
+                                            } else {
+                                                com.example.data.NeliDeepLinkManager.shareLiveChannel(
+                                                    context = context,
+                                                    channel = activeChannel
+                                                )
+                                            }
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 5.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Share,
+                                            contentDescription = "Share NeliPlay link",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                        Text(
+                                            text = "Share",
+                                            color = Color.White,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold
                                         )
                                     }
                                 }
@@ -1856,12 +1950,14 @@ fun PlayerScreen(
                                         horizontalArrangement = Arrangement.spacedBy(if (isPortraitYoutubeMode) 22.dp else 36.dp)
                                     ) {
                                         if (isSeriesVod && previousEpisode != null) {
+                                            val playPrevAction = {
+                                                playerController.switchChannel(previousEpisode.toPlayableChannel(seriesTitlePrefix))
+                                            }
                                             IconButton(
-                                                onClick = {
-                                                    playerController.switchChannel(previousEpisode.toPlayableChannel(seriesTitlePrefix))
-                                                },
+                                                onClick = playPrevAction,
                                                 modifier = Modifier
                                                     .testTag("previous_episode_button")
+                                                    .tvPlayerControlFocus(shape = CircleShape, onClick = playPrevAction)
                                                     .size(if (isPortraitYoutubeMode) 40.dp else 46.dp)
                                                     .clip(CircleShape)
                                                     .background(Color(0x66000000))
@@ -1876,12 +1972,14 @@ fun PlayerScreen(
                                             }
                                         }
 
+                                        val rewindAction = {
+                                            triggerDoubleTapSeek(DoubleTapZone.LEFT_REWIND, 0.22f, 0.5f)
+                                        }
                                         IconButton(
-                                            onClick = {
-                                                triggerDoubleTapSeek(DoubleTapZone.LEFT_REWIND, 0.22f, 0.5f)
-                                            },
+                                            onClick = rewindAction,
                                             modifier = Modifier
                                                 .testTag("seek_rewind_button")
+                                                .tvPlayerControlFocus(shape = CircleShape, onClick = rewindAction)
                                                 .size(if (isPortraitYoutubeMode) 48.dp else 54.dp)
                                                 .clip(CircleShape)
                                                 .background(Color(0x59000000))
@@ -1895,10 +1993,12 @@ fun PlayerScreen(
                                             )
                                         }
 
+                                        val togglePlayAction = { playerController.togglePlayPause() }
                                         IconButton(
-                                            onClick = { playerController.togglePlayPause() },
+                                            onClick = togglePlayAction,
                                             modifier = Modifier
                                                 .testTag("play_pause_button")
+                                                .tvPlayerControlFocus(shape = CircleShape, focusScale = 1.16f, onClick = togglePlayAction)
                                                 .size(if (isPortraitYoutubeMode) 58.dp else 66.dp)
                                                 .clip(CircleShape)
                                                 .background(Color(0x73000000))
@@ -1912,12 +2012,14 @@ fun PlayerScreen(
                                             )
                                         }
 
+                                        val forwardAction = {
+                                            triggerDoubleTapSeek(DoubleTapZone.RIGHT_FORWARD, 0.78f, 0.5f)
+                                        }
                                         IconButton(
-                                            onClick = {
-                                                triggerDoubleTapSeek(DoubleTapZone.RIGHT_FORWARD, 0.78f, 0.5f)
-                                            },
+                                            onClick = forwardAction,
                                             modifier = Modifier
                                                 .testTag("seek_forward_button")
+                                                .tvPlayerControlFocus(shape = CircleShape, onClick = forwardAction)
                                                 .size(if (isPortraitYoutubeMode) 48.dp else 54.dp)
                                                 .clip(CircleShape)
                                                 .background(Color(0x59000000))
@@ -1932,12 +2034,14 @@ fun PlayerScreen(
                                         }
 
                                         if (isSeriesVod && nextEpisode != null) {
+                                            val playNextAction = {
+                                                playerController.switchChannel(nextEpisode.toPlayableChannel(seriesTitlePrefix))
+                                            }
                                             IconButton(
-                                                onClick = {
-                                                    playerController.switchChannel(nextEpisode.toPlayableChannel(seriesTitlePrefix))
-                                                },
+                                                onClick = playNextAction,
                                                 modifier = Modifier
                                                     .testTag("next_episode_button")
+                                                    .tvPlayerControlFocus(shape = CircleShape, onClick = playNextAction)
                                                     .size(if (isPortraitYoutubeMode) 40.dp else 46.dp)
                                                     .clip(CircleShape)
                                                     .background(Color(0x66000000))
@@ -2079,148 +2183,215 @@ fun PlayerScreen(
                                     modifier = Modifier.weight(1f, fill = false)
                                 )
                             } else {
-                                // Clean minimal VOD bottom actions (Next Episode, Episodes/VOD, Audio & Quality — no Cast button)
+                                // Compact, responsive VOD bottom actions below timeline (Prev, Next, Episodes, Quality, Sound)
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                                     modifier = Modifier
                                         .weight(1f, fill = false)
                                         .horizontalScroll(rememberScrollState())
+                                        .padding(vertical = 2.dp)
                                 ) {
+                                    if (isSeriesVod && previousEpisode != null) {
+                                        val prevEpAction = {
+                                            playerController.switchChannel(previousEpisode.toPlayableChannel(seriesTitlePrefix))
+                                        }
+                                        Row(
+                                            modifier = Modifier
+                                                .testTag("vod_bottom_previous_episode_button")
+                                                .tvPlayerControlFocus(
+                                                    shape = RoundedCornerShape(14.dp),
+                                                    focusScale = 1.10f,
+                                                    onClick = prevEpAction
+                                                )
+                                                .height(28.dp)
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .background(controlPillBg)
+                                                .border(1.dp, Color(0x44FFFFFF), RoundedCornerShape(14.dp))
+                                                .clickable(onClick = prevEpAction)
+                                                .padding(horizontal = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.SkipPrevious,
+                                                contentDescription = "Previous Episode",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                            Text(
+                                                text = "Prev",
+                                                color = Color.White,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
                                     if (isSeriesVod && nextEpisode != null) {
+                                        val nextEpAction = {
+                                            playerController.switchChannel(nextEpisode.toPlayableChannel(seriesTitlePrefix))
+                                        }
                                         Row(
                                             modifier = Modifier
                                                 .testTag("vod_bottom_next_episode_button")
-                                                .clip(RoundedCornerShape(16.dp))
+                                                .tvPlayerControlFocus(
+                                                    shape = RoundedCornerShape(14.dp),
+                                                    focusScale = 1.10f,
+                                                    onClick = nextEpAction
+                                                )
+                                                .height(28.dp)
+                                                .clip(RoundedCornerShape(14.dp))
                                                 .background(controlPillBg)
-                                                .border(1.dp, Color(0x44FFFFFF), RoundedCornerShape(16.dp))
-                                                .clickable {
-                                                    playerController.switchChannel(nextEpisode.toPlayableChannel(seriesTitlePrefix))
-                                                }
-                                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                                .border(1.dp, Color(0x44FFFFFF), RoundedCornerShape(14.dp))
+                                                .clickable(onClick = nextEpAction)
+                                                .padding(horizontal = 8.dp),
                                             verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp)
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Default.SkipNext,
                                                 contentDescription = "Next Episode",
                                                 tint = Color.White,
-                                                modifier = Modifier.size(15.dp)
+                                                modifier = Modifier.size(13.dp)
                                             )
                                             Text(
                                                 text = "Next",
                                                 color = Color.White,
-                                                fontSize = 11.sp,
+                                                fontSize = 10.sp,
                                                 fontWeight = FontWeight.SemiBold
                                             )
                                         }
                                     }
                                     if (isSeriesVod) {
+                                        val openEpisodesAction = { isEpisodeDrawerOpen = true }
                                         Row(
                                             modifier = Modifier
                                                 .testTag("vod_bottom_episodes_button")
-                                                .clip(RoundedCornerShape(16.dp))
+                                                .tvPlayerControlFocus(
+                                                    shape = RoundedCornerShape(14.dp),
+                                                    focusScale = 1.10f,
+                                                    onClick = openEpisodesAction
+                                                )
+                                                .height(28.dp)
+                                                .clip(RoundedCornerShape(14.dp))
                                                 .background(controlPillBg)
-                                                .border(1.dp, Color(0x44FFFFFF), RoundedCornerShape(16.dp))
-                                                .clickable { isEpisodeDrawerOpen = true }
-                                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                                .border(1.dp, Color(0x44FFFFFF), RoundedCornerShape(14.dp))
+                                                .clickable(onClick = openEpisodesAction)
+                                                .padding(horizontal = 8.dp),
                                             verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp)
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Default.VideoLibrary,
                                                 contentDescription = "Episodes",
                                                 tint = Color.White,
-                                                modifier = Modifier.size(14.dp)
+                                                modifier = Modifier.size(12.dp)
                                             )
                                             Text(
                                                 text = "Episodes",
                                                 color = Color.White,
-                                                fontSize = 11.sp,
+                                                fontSize = 10.sp,
                                                 fontWeight = FontWeight.SemiBold
                                             )
                                         }
                                     }
-                                    // Separate dedicated Quality button (raise/adjust video resolution)
+                                    // Compact Quality button (raise/adjust video resolution)
+                                    val toggleQualityAction = {
+                                        showVodSoundCard = false
+                                        isSettingsDrawerOpen = false
+                                        showVodQualityCard = !showVodQualityCard
+                                    }
                                     Row(
                                         modifier = Modifier
                                             .testTag("vod_quality_button")
-                                            .clip(RoundedCornerShape(16.dp))
+                                            .tvPlayerControlFocus(
+                                                shape = RoundedCornerShape(14.dp),
+                                                focusScale = 1.10f,
+                                                onClick = toggleQualityAction
+                                            )
+                                            .height(28.dp)
+                                            .clip(RoundedCornerShape(14.dp))
                                             .background(if (showVodQualityCard) NeliMagenta.copy(alpha = 0.85f) else controlPillBg)
                                             .border(
                                                 1.dp,
                                                 if (showVodQualityCard) Color.White else Color(0x44FFFFFF),
-                                                RoundedCornerShape(16.dp)
+                                                RoundedCornerShape(14.dp)
                                             )
-                                            .clickable {
-                                                showVodSoundCard = false
-                                                isSettingsDrawerOpen = false
-                                                showVodQualityCard = !showVodQualityCard
-                                            }
-                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                            .clickable(onClick = toggleQualityAction)
+                                            .padding(horizontal = 8.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.HighQuality,
                                             contentDescription = "Quality",
                                             tint = Color.White,
-                                            modifier = Modifier.size(15.dp)
+                                            modifier = Modifier.size(13.dp)
                                         )
                                         Text(
-                                            text = "Quality • ${playbackInfo.activeVideoResolutionLabel}",
+                                            text = playbackInfo.activeVideoResolutionLabel.ifBlank { "Quality" },
                                             color = Color.White,
-                                            fontSize = 11.sp,
+                                            fontSize = 10.sp,
                                             fontWeight = FontWeight.SemiBold
                                         )
                                     }
 
-                                    // Separate dedicated Sound button (volume & mute control)
+                                    // Compact Sound button (volume & mute control)
+                                    val toggleSoundAction = {
+                                        showVodQualityCard = false
+                                        isSettingsDrawerOpen = false
+                                        showVodSoundCard = !showVodSoundCard
+                                    }
                                     Row(
                                         modifier = Modifier
                                             .testTag("vod_sound_button")
-                                            .clip(RoundedCornerShape(16.dp))
+                                            .tvPlayerControlFocus(
+                                                shape = RoundedCornerShape(14.dp),
+                                                focusScale = 1.10f,
+                                                onClick = toggleSoundAction
+                                            )
+                                            .height(28.dp)
+                                            .clip(RoundedCornerShape(14.dp))
                                             .background(if (showVodSoundCard || playbackInfo.isMuted) NeliMagenta.copy(alpha = 0.85f) else controlPillBg)
                                             .border(
                                                 1.dp,
                                                 if (showVodSoundCard) Color.White else Color(0x44FFFFFF),
-                                                RoundedCornerShape(16.dp)
+                                                RoundedCornerShape(14.dp)
                                             )
-                                            .clickable {
-                                                showVodQualityCard = false
-                                                isSettingsDrawerOpen = false
-                                                showVodSoundCard = !showVodSoundCard
-                                            }
-                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                            .clickable(onClick = toggleSoundAction)
+                                            .padding(horizontal = 8.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
                                     ) {
                                         Icon(
                                             imageVector = if (playbackInfo.isMuted) Icons.AutoMirrored.Filled.VolumeMute else Icons.AutoMirrored.Filled.VolumeUp,
                                             contentDescription = "Sound",
                                             tint = Color.White,
-                                            modifier = Modifier.size(15.dp)
+                                            modifier = Modifier.size(13.dp)
                                         )
                                         Text(
-                                            text = if (playbackInfo.isMuted) "Sound • Muted" else "Sound",
+                                            text = if (playbackInfo.isMuted) "Muted" else "Sound",
                                             color = Color.White,
-                                            fontSize = 11.sp,
+                                            fontSize = 10.sp,
                                             fontWeight = FontWeight.SemiBold
                                         )
                                     }
                                 }
                             }
 
-                            // Right: Small & Responsive Mute and Fit/Full Toggle
+                            // Right: Compact & Responsive Mute and Fit/Zoom Toggle
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier.padding(start = 6.dp)
                             ) {
+                                val toggleMuteAction = { playerController.toggleMute() }
                                 IconButton(
-                                    onClick = { playerController.toggleMute() },
+                                    onClick = toggleMuteAction,
                                     modifier = Modifier
                                         .testTag("volume_mute_button")
-                                        .size(34.dp)
+                                        .tvPlayerControlFocus(shape = CircleShape, focusScale = 1.12f, onClick = toggleMuteAction)
+                                        .size(28.dp)
                                         .clip(CircleShape)
                                         .background(controlPillBg)
                                 ) {
@@ -2228,46 +2399,52 @@ fun PlayerScreen(
                                         imageVector = if (playbackInfo.isMuted) Icons.AutoMirrored.Filled.VolumeMute else Icons.AutoMirrored.Filled.VolumeUp,
                                         contentDescription = if (playbackInfo.isMuted) "Unmute" else "Mute",
                                         tint = if (playbackInfo.isMuted) NeliMagenta else Color.White,
-                                        modifier = Modifier.size(16.dp)
+                                        modifier = Modifier.size(14.dp)
                                     )
                                 }
 
-                                // Responsive Aspect Ratio Fit / Full / Zoom Toggle for Movies, Series, Live TV & Smart TV
+                                // Compact Aspect Ratio Fit / Full / Zoom Toggle for Movies, Series, Live TV & Smart TV
+                                val cycleResizeAction = {
+                                    resizeMode = when (resizeMode) {
+                                        AspectRatioFrameLayout.RESIZE_MODE_FILL -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                        AspectRatioFrameLayout.RESIZE_MODE_FIT -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                        else -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                                    }
+                                }
                                 Box(
                                         modifier = Modifier
                                             .testTag("fullscreen_toggle_button")
-                                            .height(34.dp)
-                                            .clip(RoundedCornerShape(17.dp))
+                                            .tvPlayerControlFocus(
+                                                shape = RoundedCornerShape(14.dp),
+                                                focusScale = 1.10f,
+                                                onClick = cycleResizeAction
+                                            )
+                                            .height(28.dp)
+                                            .clip(RoundedCornerShape(14.dp))
                                             .background(controlPillBg)
-                                            .border(1.dp, Color(0x55FFFFFF), RoundedCornerShape(17.dp))
-                                            .clickable {
-                                                resizeMode = when (resizeMode) {
-                                                    AspectRatioFrameLayout.RESIZE_MODE_FILL -> AspectRatioFrameLayout.RESIZE_MODE_FIT
-                                                    AspectRatioFrameLayout.RESIZE_MODE_FIT -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                                                    else -> AspectRatioFrameLayout.RESIZE_MODE_FILL
-                                                }
-                                            }
-                                            .padding(horizontal = 10.dp),
+                                            .border(1.dp, Color(0x55FFFFFF), RoundedCornerShape(14.dp))
+                                            .clickable(onClick = cycleResizeAction)
+                                            .padding(horizontal = 8.dp),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp)
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Default.AspectRatio,
                                                 contentDescription = "Screen Fit Mode",
                                                 tint = Color.White,
-                                                modifier = Modifier.size(14.dp)
+                                                modifier = Modifier.size(12.dp)
                                             )
                                             Text(
                                                 text = when (resizeMode) {
-                                                    AspectRatioFrameLayout.RESIZE_MODE_FILL -> "16:9 Full"
+                                                    AspectRatioFrameLayout.RESIZE_MODE_FILL -> "Full"
                                                     AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "Zoom"
                                                     else -> "Fit"
                                                 },
                                                 color = Color.White,
-                                                fontSize = 10.sp,
+                                                fontSize = 9.5.sp,
                                                 fontWeight = FontWeight.Bold
                                             )
                                         }
@@ -2643,6 +2820,49 @@ fun PlayerScreen(
                                 )
                                 Text(
                                     text = if (currentMediaDownloaded) "Downloaded" else "Download",
+                                    color = NeliTextPrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+
+                            // 2b. Share HTTPS Web Link
+                            Row(
+                                modifier = Modifier
+                                    .testTag("portrait_share_button")
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(NeliSurfaceVariant)
+                                    .border(1.dp, NeliBorder, RoundedCornerShape(20.dp))
+                                    .clickable {
+                                        val mediaForShare = activeSeriesMedia
+                                        if (!activeChannel.isLiveBroadcast && mediaForShare != null) {
+                                            val resumeSec = (playbackInfo.currentPosition / 1_000L).takeIf { it > 5L }
+                                            com.example.data.NeliDeepLinkManager.shareMediaContent(
+                                                context = context,
+                                                media = mediaForShare,
+                                                episodeNumber = currentEpisodeItem?.episodeNumber,
+                                                seasonNumber = currentEpisodeItem?.seasonNumber,
+                                                resumeSeconds = resumeSec
+                                            )
+                                        } else {
+                                            com.example.data.NeliDeepLinkManager.shareLiveChannel(
+                                                context = context,
+                                                channel = activeChannel
+                                            )
+                                        }
+                                    }
+                                    .padding(horizontal = 13.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Share,
+                                    contentDescription = "Share NeliPlay link",
+                                    tint = NeliNeonCyan,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Share",
                                     color = NeliTextPrimary,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold

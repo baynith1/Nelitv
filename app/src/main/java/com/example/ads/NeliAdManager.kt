@@ -2,32 +2,33 @@ package com.example.ads
 
 import android.app.Activity
 import android.content.Context
-import android.graphics.Color as AndroidColor
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.text.TextUtils
 import android.util.Log
-import android.util.TypedValue
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
-import android.widget.Button
 import android.widget.FrameLayout
-import android.widget.ImageView
-import android.widget.LinearLayout
-import android.widget.TextView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -40,76 +41,80 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.data.NeliAdminManager
 import com.example.data.NeliFreeForeverAccountsManager
 import com.example.data.NeliSubscriptionManager
+import com.example.ui.theme.NeliLogoButtonBrush
+import com.example.ui.theme.NeliMagenta
+import com.example.ui.theme.NeliTextPrimary
+import com.example.ui.theme.NeliTextSecondary
 import com.example.ui.theme.NeliThemeManager
 import com.example.ui.tv.NeliTvDetector
-import com.google.android.gms.ads.AdError
-import com.google.android.gms.ads.AdListener
-import com.google.android.gms.ads.AdLoader
-import com.google.android.gms.ads.AdRequest
-import com.google.android.gms.ads.AdSize
-import com.google.android.gms.ads.AdView
-import com.google.android.gms.ads.FullScreenContentCallback
-import com.google.android.gms.ads.LoadAdError
-import com.google.android.gms.ads.MobileAds
-import com.google.android.gms.ads.RequestConfiguration
-import com.google.android.gms.ads.appopen.AppOpenAd
-import com.google.android.gms.ads.nativead.NativeAd
-import com.google.android.gms.ads.nativead.NativeAdOptions
-import com.google.android.gms.ads.nativead.NativeAdView
-import com.google.android.gms.ads.rewardedinterstitial.RewardedInterstitialAd
-import com.google.android.gms.ads.rewardedinterstitial.RewardedInterstitialAdLoadCallback
+import com.startapp.sdk.ads.banner.Banner
+import com.startapp.sdk.ads.banner.BannerListener
+import com.startapp.sdk.ads.banner.Mrec
+import com.startapp.sdk.ads.nativead.NativeAdDetails
+import com.startapp.sdk.ads.nativead.NativeAdPreferences
+import com.startapp.sdk.ads.nativead.StartAppNativeAd
+import com.startapp.sdk.adsbase.Ad
+import com.startapp.sdk.adsbase.StartAppAd
+import com.startapp.sdk.adsbase.StartAppSDK
+import com.startapp.sdk.adsbase.adlisteners.AdDisplayListener
+import com.startapp.sdk.adsbase.adlisteners.AdEventListener
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Production Google AdMob Monetization Manager for NeliTV.
+ * Production Start.io (SDK 5.x) Monetization Manager for Neliplay.
  *
  * Strictly Production Mode (`IS_TEST_MODE_ENABLED = false`):
- * - App ID: `ca-app-pub-5204110379616479~8471497203`
- * - Banner: `ca-app-pub-5204110379616479/4528382767`
- * - Rewarded Interstitial: `ca-app-pub-5204110379616479/8561454550`
- * - Native Advanced: `ca-app-pub-5204110379616479/4267373368`
- * - App Open: `ca-app-pub-5204110379616479/4953382032`
- * - app-ads.txt: `google.com, pub-5204110379616479, DIRECT, f08c47fec0942fa0`
+ * - App Name: `Neliplay`
+ * - Real Start.io App ID: `211775983`
+ * - Publisher app-ads.txt: `start.io, 161782875, DIRECT`
+ * - All Google AdMob code & dependencies have been completely removed.
  *
- * Placements:
- * - App Open Ad on app launch / foreground resume.
- * - Banner Ads below Home hero slider, after every category in Discovery & Movies, and in Movie Details.
- * - Native Advanced Ads in Live TV on Home and inside Movie rows.
- * - Rewarded Interstitial Ads when user plays a movie, plays any channel, or downloads a movie/episode.
- * - Zero 15-minute playback interruptions; zero ads for VIP/Ad-Free emails (e.g. Alexbaineth@gmail.com),
- *   Admin, active Premium members, or Smart TV mode.
+ * Ad Formats Supported on Mobile & Tablet (Strictly ZERO Ads on Android Smart TV / VIP / Admin):
+ * 1. App Open / Return Interstitial (`StartAppAd` AUTOMATIC / FULLPAGE)
+ * 2. Opening Movie / Live TV Channel Interstitial & Video (`StartAppAd` VIDEO / AUTOMATIC)
+ * 3. Rewarded Video for Downloads (`StartAppAd` REWARDED_VIDEO with `setVideoListener`)
+ * 4. Standard Inline Banners (`com.startapp.sdk.ads.banner.Banner`)
+ * 5. MREC 300x250 Rich Display / Video Units (`com.startapp.sdk.ads.banner.Mrec`)
+ * 6. Native Feed Cards (`com.startapp.sdk.ads.nativead.StartAppNativeAd`)
  */
 object NeliAdManager {
 
-    private const val TAG = "NeliAdMob"
+    private const val TAG = "NeliStartIoAds"
 
     const val IS_TEST_MODE_ENABLED: Boolean = false
-    const val ADMOB_APP_ID: String = "ca-app-pub-5204110379616479~8471497203"
-    const val BANNER_AD_UNIT_ID: String = "ca-app-pub-5204110379616479/4528382767"
-    const val REWARDED_INTERSTITIAL_AD_UNIT_ID: String = "ca-app-pub-5204110379616479/8561454550"
-    const val NATIVE_ADVANCED_AD_UNIT_ID: String = "ca-app-pub-5204110379616479/4267373368"
-    const val APP_OPEN_AD_UNIT_ID: String = "ca-app-pub-5204110379616479/4953382032"
-    const val APP_ADS_TXT_LINE: String = "google.com, pub-5204110379616479, DIRECT, f08c47fec0942fa0"
+    const val START_IO_APP_NAME: String = "Neliplay"
+    const val START_IO_APP_ID: String = "211775983"
+    const val START_IO_PUBLISHER_ID: String = "161782875"
+    const val APP_ADS_TXT_LINE: String = "start.io, 161782875, DIRECT"
 
-    private const val APP_OPEN_CACHE_VALIDITY_MS: Long = 4L * 60L * 60L * 1000L // 4 hours
-    private const val APP_OPEN_MIN_INTERVAL_MS: Long = 30_000L // avoid double-triggering on quick activity resume
-    private const val REWARDED_INTERSTITIAL_COOLDOWN_MS: Long = 20_000L // smooth UX while monetizing every action
+    private const val APP_OPEN_MIN_INTERVAL_MS: Long = 35_000L
+    private const val INTERSTITIAL_COOLDOWN_MS: Long = 22_000L
     private const val NATIVE_RELOAD_INTERVAL_MS: Long = 90_000L
+    private const val MAX_AD_RETRY_ATTEMPTS: Int = 4
+    private const val AD_SHOW_WATCHDOG_MS: Long = 2_800L
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val sdkInitialized = AtomicBoolean(false)
-    private val isAppOpenLoading = AtomicBoolean(false)
-    private val isRewardedInterstitialLoading = AtomicBoolean(false)
+    private val isInterstitialLoading = AtomicBoolean(false)
+    private val isVideoInterstitialLoading = AtomicBoolean(false)
+    private val isRewardedVideoLoading = AtomicBoolean(false)
     private val isNativeLoading = AtomicBoolean(false)
 
     private val _isSdkReady = MutableStateFlow(false)
@@ -118,23 +123,32 @@ object NeliAdManager {
     private val _isAdCurrentlyDisplaying = MutableStateFlow(false)
     val isAdCurrentlyDisplaying: StateFlow<Boolean> = _isAdCurrentlyDisplaying.asStateFlow()
 
-    private val _nativeAdState = MutableStateFlow<NativeAd?>(null)
-    val nativeAdState: StateFlow<NativeAd?> = _nativeAdState.asStateFlow()
+    private val _nativeAdsList = MutableStateFlow<List<NativeAdDetails>>(emptyList())
+    val nativeAdsList: StateFlow<List<NativeAdDetails>> = _nativeAdsList.asStateFlow()
 
     @Volatile
-    private var cachedAppOpenAd: AppOpenAd? = null
+    private var cachedInterstitialAd: StartAppAd? = null
 
     @Volatile
-    private var appOpenLoadedAtMs: Long = 0L
+    private var isInterstitialReady: Boolean = false
+
+    @Volatile
+    private var cachedVideoInterstitialAd: StartAppAd? = null
+
+    @Volatile
+    private var isVideoInterstitialReady: Boolean = false
+
+    @Volatile
+    private var cachedRewardedVideoAd: StartAppAd? = null
+
+    @Volatile
+    private var isRewardedVideoReady: Boolean = false
 
     @Volatile
     private var lastAppOpenShownAtMs: Long = 0L
 
     @Volatile
-    private var cachedRewardedInterstitialAd: RewardedInterstitialAd? = null
-
-    @Volatile
-    private var lastRewardedInterstitialShownAtMs: Long = 0L
+    private var lastInterstitialShownAtMs: Long = 0L
 
     @Volatile
     private var lastNativeLoadedAtMs: Long = 0L
@@ -143,16 +157,16 @@ object NeliAdManager {
     private var isKidsContentActive: Boolean = false
 
     @Volatile
-    private var appOpenRetryCount: Int = 0
+    private var interstitialRetryCount: Int = 0
+
+    @Volatile
+    private var videoRetryCount: Int = 0
 
     @Volatile
     private var rewardedRetryCount: Int = 0
 
     @Volatile
     private var nativeRetryCount: Int = 0
-
-    private const val MAX_AD_RETRY_ATTEMPTS: Int = 3
-    private const val AD_SHOW_WATCHDOG_MS: Long = 2_500L
 
     fun initialize(context: Context) {
         val appContext = context.applicationContext
@@ -165,44 +179,50 @@ object NeliAdManager {
             return
         }
         if (sdkInitialized.compareAndSet(false, true)) {
-            Thread({
+            mainHandler.post {
                 try {
-                    // Initialize Google Mobile Ads SDK off the main thread per AdMob best practices
-                    // to avoid blocking MainActivity's initial SurfaceSyncGroup frame transaction.
-                    val prodConfig = RequestConfiguration.Builder()
-                        .setTestDeviceIds(emptyList())
-                        .build()
-                    MobileAds.setRequestConfiguration(prodConfig)
-                    MobileAds.initialize(appContext) {
-                        _isSdkReady.value = true
-                        // Stagger WebView-backed ad loads across separate frames so MainActivity's
-                        // SurfaceSyncGroup never stalls waiting on simultaneous Chromium allocations.
-                        mainHandler.postDelayed({
+                    // Strictly Production Mode — NEVER enable Start.io test ads
+                    StartAppSDK.setTestAdsEnabled(false)
+                    StartAppSDK.setUserConsent(
+                        appContext,
+                        "pas",
+                        System.currentTimeMillis(),
+                        true
+                    )
+                    StartAppAd.disableSplash()
+
+                    StartAppSDK.initParams(appContext, START_IO_APP_ID)
+                        .setReturnAdsEnabled(false)
+                        .setCallback {
+                            _isSdkReady.value = true
                             if (isAdsAllowed(appContext) && isDeviceOnline(appContext)) {
-                                preloadAppOpenAd(appContext)
+                                mainHandler.postDelayed({ preloadInterstitialAd(appContext) }, 300L)
+                                mainHandler.postDelayed({ preloadVideoInterstitialAd(appContext) }, 900L)
+                                mainHandler.postDelayed({ preloadRewardedVideoAd(appContext) }, 1_500L)
+                                mainHandler.postDelayed({ preloadNativeAds(appContext) }, 2_000L)
                             }
-                        }, 450L)
-                        mainHandler.postDelayed({
-                            if (isAdsAllowed(appContext) && isDeviceOnline(appContext)) {
-                                preloadRewardedInterstitialAd(appContext)
-                            }
-                        }, 1_100L)
-                        mainHandler.postDelayed({
-                            if (isAdsAllowed(appContext) && isDeviceOnline(appContext)) {
-                                preloadNativeAd(appContext)
-                            }
-                        }, 1_800L)
+                        }
+                        .init()
+
+                    // Also ensure ready flag flips on SDKs that complete init synchronously
+                    _isSdkReady.value = true
+                    if (isAdsAllowed(appContext) && isDeviceOnline(appContext)) {
+                        mainHandler.postDelayed({ preloadInterstitialAd(appContext) }, 600L)
+                        mainHandler.postDelayed({ preloadVideoInterstitialAd(appContext) }, 1_200L)
+                        mainHandler.postDelayed({ preloadRewardedVideoAd(appContext) }, 1_800L)
+                        mainHandler.postDelayed({ preloadNativeAds(appContext) }, 2_400L)
                     }
                 } catch (e: Throwable) {
-                    Log.w(TAG, "AdMob init error: ${e.message}")
+                    Log.w(TAG, "Start.io production init error: ${e.message}")
                     sdkInitialized.set(false)
                 }
-            }, "NeliAdMobInit").start()
+            }
         } else if (_isSdkReady.value && isAdsAllowed(appContext) && isDeviceOnline(appContext)) {
             mainHandler.post {
-                if (cachedAppOpenAd == null) preloadAppOpenAd(appContext)
-                if (cachedRewardedInterstitialAd == null) preloadRewardedInterstitialAd(appContext)
-                if (_nativeAdState.value == null) preloadNativeAd(appContext)
+                if (!isInterstitialReady) preloadInterstitialAd(appContext)
+                if (!isVideoInterstitialReady) preloadVideoInterstitialAd(appContext)
+                if (!isRewardedVideoReady) preloadRewardedVideoAd(appContext)
+                if (_nativeAdsList.value.isEmpty()) preloadNativeAds(appContext)
             }
         }
     }
@@ -211,15 +231,17 @@ object NeliAdManager {
         val appContext = context.applicationContext
         if (isRunningInRobolectricTest()) return
         if (!isAdsAllowed(appContext) || !isDeviceOnline(appContext)) return
-        appOpenRetryCount = 0
+        interstitialRetryCount = 0
+        videoRetryCount = 0
         rewardedRetryCount = 0
         nativeRetryCount = 0
         if (!sdkInitialized.get()) {
             initialize(appContext)
-        } else if (_isSdkReady.value) {
-            preloadAppOpenAd(appContext)
-            preloadRewardedInterstitialAd(appContext)
-            preloadNativeAd(appContext)
+        } else {
+            preloadInterstitialAd(appContext)
+            preloadVideoInterstitialAd(appContext)
+            preloadRewardedVideoAd(appContext)
+            preloadNativeAds(appContext, forceReload = true)
         }
     }
 
@@ -249,59 +271,138 @@ object NeliAdManager {
         }
     }
 
-    fun buildProductionAdRequest(): AdRequest {
-        return AdRequest.Builder().build()
-    }
-
     // =========================================================================
-    // 1. APP OPEN AD (ca-app-pub-5204110379616479/4953382032)
+    // 1. INTERSTITIAL (FULLPAGE / AUTOMATIC) — App Open & Content Navigation
     // =========================================================================
 
-    fun preloadAppOpenAd(context: Context) {
+    fun preloadInterstitialAd(context: Context) {
         val appContext = context.applicationContext
         if (isRunningInRobolectricTest()) return
         if (!isAdsAllowed(appContext) || !isDeviceOnline(appContext)) return
-        if (isAppOpenAdAvailable()) return
-        if (!isAppOpenLoading.compareAndSet(false, true)) return
+        if (isInterstitialReady && cachedInterstitialAd != null) return
+        if (!isInterstitialLoading.compareAndSet(false, true)) return
 
         mainHandler.post {
             try {
-                AppOpenAd.load(
-                    appContext,
-                    APP_OPEN_AD_UNIT_ID,
-                    buildProductionAdRequest(),
-                    object : AppOpenAd.AppOpenAdLoadCallback() {
-                        override fun onAdLoaded(ad: AppOpenAd) {
-                            cachedAppOpenAd = ad
-                            appOpenLoadedAtMs = System.currentTimeMillis()
-                            appOpenRetryCount = 0
-                            isAppOpenLoading.set(false)
-                        }
+                val ad = StartAppAd(appContext)
+                ad.loadAd(StartAppAd.AdMode.AUTOMATIC, object : AdEventListener {
+                    override fun onReceiveAd(receivedAd: Ad) {
+                        cachedInterstitialAd = ad
+                        isInterstitialReady = true
+                        interstitialRetryCount = 0
+                        isInterstitialLoading.set(false)
+                    }
 
-                        override fun onAdFailedToLoad(error: LoadAdError) {
-                            cachedAppOpenAd = null
-                            isAppOpenLoading.set(false)
-                            Log.w(TAG, "AppOpen failed to load: ${error.code} ${error.message}")
-                            if (appOpenRetryCount < MAX_AD_RETRY_ATTEMPTS && isAdsAllowed(appContext) && isDeviceOnline(appContext)) {
-                                val delayMs = 30_000L * (1L shl appOpenRetryCount)
-                                appOpenRetryCount++
-                                mainHandler.postDelayed({ preloadAppOpenAd(appContext) }, delayMs)
-                            }
+                    override fun onFailedToReceiveAd(failedAd: Ad?) {
+                        isInterstitialReady = false
+                        isInterstitialLoading.set(false)
+                        Log.w(TAG, "Start.io Interstitial load failed: ${failedAd?.errorMessage}")
+                        if (interstitialRetryCount < MAX_AD_RETRY_ATTEMPTS &&
+                            isAdsAllowed(appContext) && isDeviceOnline(appContext)
+                        ) {
+                            val delayMs = 20_000L * (1L shl interstitialRetryCount)
+                            interstitialRetryCount++
+                            mainHandler.postDelayed({ preloadInterstitialAd(appContext) }, delayMs)
                         }
                     }
-                )
+                })
             } catch (e: Throwable) {
-                isAppOpenLoading.set(false)
-                Log.w(TAG, "AppOpen load exception: ${e.message}")
+                isInterstitialReady = false
+                isInterstitialLoading.set(false)
+                Log.w(TAG, "Start.io Interstitial load exception: ${e.message}")
             }
         }
     }
 
-    private fun isAppOpenAdAvailable(): Boolean {
-        val ad = cachedAppOpenAd ?: return false
-        val age = System.currentTimeMillis() - appOpenLoadedAtMs
-        return age in 0 until APP_OPEN_CACHE_VALIDITY_MS
+    // =========================================================================
+    // 2. VIDEO INTERSTITIAL — Opening Movies / Series / Live TV Channels
+    // =========================================================================
+
+    fun preloadVideoInterstitialAd(context: Context) {
+        val appContext = context.applicationContext
+        if (isRunningInRobolectricTest()) return
+        if (!isAdsAllowed(appContext) || !isDeviceOnline(appContext)) return
+        if (isVideoInterstitialReady && cachedVideoInterstitialAd != null) return
+        if (!isVideoInterstitialLoading.compareAndSet(false, true)) return
+
+        mainHandler.post {
+            try {
+                val ad = StartAppAd(appContext)
+                ad.loadAd(StartAppAd.AdMode.VIDEO, object : AdEventListener {
+                    override fun onReceiveAd(receivedAd: Ad) {
+                        cachedVideoInterstitialAd = ad
+                        isVideoInterstitialReady = true
+                        videoRetryCount = 0
+                        isVideoInterstitialLoading.set(false)
+                    }
+
+                    override fun onFailedToReceiveAd(failedAd: Ad?) {
+                        isVideoInterstitialReady = false
+                        isVideoInterstitialLoading.set(false)
+                        Log.w(TAG, "Start.io Video Interstitial load failed: ${failedAd?.errorMessage}")
+                        if (videoRetryCount < MAX_AD_RETRY_ATTEMPTS &&
+                            isAdsAllowed(appContext) && isDeviceOnline(appContext)
+                        ) {
+                            val delayMs = 25_000L * (1L shl videoRetryCount)
+                            videoRetryCount++
+                            mainHandler.postDelayed({ preloadVideoInterstitialAd(appContext) }, delayMs)
+                        }
+                    }
+                })
+            } catch (e: Throwable) {
+                isVideoInterstitialReady = false
+                isVideoInterstitialLoading.set(false)
+                Log.w(TAG, "Start.io Video Interstitial exception: ${e.message}")
+            }
+        }
     }
+
+    // =========================================================================
+    // 3. REWARDED VIDEO — Movie & Episode Downloads
+    // =========================================================================
+
+    fun preloadRewardedVideoAd(context: Context) {
+        val appContext = context.applicationContext
+        if (isRunningInRobolectricTest()) return
+        if (!isAdsAllowed(appContext) || !isDeviceOnline(appContext)) return
+        if (isRewardedVideoReady && cachedRewardedVideoAd != null) return
+        if (!isRewardedVideoLoading.compareAndSet(false, true)) return
+
+        mainHandler.post {
+            try {
+                val ad = StartAppAd(appContext)
+                ad.loadAd(StartAppAd.AdMode.REWARDED_VIDEO, object : AdEventListener {
+                    override fun onReceiveAd(receivedAd: Ad) {
+                        cachedRewardedVideoAd = ad
+                        isRewardedVideoReady = true
+                        rewardedRetryCount = 0
+                        isRewardedVideoLoading.set(false)
+                    }
+
+                    override fun onFailedToReceiveAd(failedAd: Ad?) {
+                        isRewardedVideoReady = false
+                        isRewardedVideoLoading.set(false)
+                        Log.w(TAG, "Start.io Rewarded Video load failed: ${failedAd?.errorMessage}")
+                        if (rewardedRetryCount < MAX_AD_RETRY_ATTEMPTS &&
+                            isAdsAllowed(appContext) && isDeviceOnline(appContext)
+                        ) {
+                            val delayMs = 25_000L * (1L shl rewardedRetryCount)
+                            rewardedRetryCount++
+                            mainHandler.postDelayed({ preloadRewardedVideoAd(appContext) }, delayMs)
+                        }
+                    }
+                })
+            } catch (e: Throwable) {
+                isRewardedVideoReady = false
+                isRewardedVideoLoading.set(false)
+                Log.w(TAG, "Start.io Rewarded Video exception: ${e.message}")
+            }
+        }
+    }
+
+    // =========================================================================
+    // SHOW FLOWS (Non-blocking with watchdog, strictly 0 ads on Smart TV / VIP)
+    // =========================================================================
 
     fun showAppOpenAdIfAvailable(activity: Activity, onComplete: () -> Unit = {}) {
         if (isRunningInRobolectricTest() || activity.isFinishing || activity.isDestroyed) {
@@ -321,115 +422,44 @@ object NeliAdManager {
             onComplete()
             return
         }
-        val ad = cachedAppOpenAd
-        if (ad == null || !isAppOpenAdAvailable()) {
-            preloadAppOpenAd(activity)
+
+        val adToShow = when {
+            isInterstitialReady && cachedInterstitialAd != null -> {
+                isInterstitialReady = false
+                cachedInterstitialAd.also { cachedInterstitialAd = null }
+            }
+            isVideoInterstitialReady && cachedVideoInterstitialAd != null -> {
+                isVideoInterstitialReady = false
+                cachedVideoInterstitialAd.also { cachedVideoInterstitialAd = null }
+            }
+            else -> null
+        }
+
+        if (adToShow == null) {
+            preloadInterstitialAd(activity)
+            preloadVideoInterstitialAd(activity)
             onComplete()
             return
         }
 
-        val completed = AtomicBoolean(false)
-        val safeComplete = {
-            if (completed.compareAndSet(false, true)) {
-                _isAdCurrentlyDisplaying.value = false
-                mainHandler.post { onComplete() }
-            }
-        }
-
-        mainHandler.post {
-            if (activity.isFinishing || activity.isDestroyed) {
-                safeComplete()
-                return@post
-            }
-            cachedAppOpenAd = null
-            _isAdCurrentlyDisplaying.value = true
-            lastAppOpenShownAtMs = System.currentTimeMillis()
-            val didShow = AtomicBoolean(false)
-            val watchdog = Runnable {
-                if (!didShow.get()) {
-                    Log.w(TAG, "AppOpen show watchdog triggered; continuing app flow seamlessly")
-                    safeComplete()
-                }
-            }
-            mainHandler.postDelayed(watchdog, AD_SHOW_WATCHDOG_MS)
-            ad.fullScreenContentCallback = object : FullScreenContentCallback() {
-                override fun onAdDismissedFullScreenContent() {
-                    mainHandler.removeCallbacks(watchdog)
-                    preloadAppOpenAd(activity.applicationContext)
-                    safeComplete()
-                }
-
-                override fun onAdFailedToShowFullScreenContent(adError: AdError) {
-                    mainHandler.removeCallbacks(watchdog)
-                    preloadAppOpenAd(activity.applicationContext)
-                    safeComplete()
-                }
-
-                override fun onAdShowedFullScreenContent() {
-                    didShow.set(true)
-                    mainHandler.removeCallbacks(watchdog)
-                    _isAdCurrentlyDisplaying.value = true
-                }
-            }
-            try {
-                ad.show(activity)
-            } catch (e: Throwable) {
-                mainHandler.removeCallbacks(watchdog)
-                Log.w(TAG, "AppOpen show error: ${e.message}")
-                preloadAppOpenAd(activity.applicationContext)
-                safeComplete()
-            }
-        }
+        lastAppOpenShownAtMs = now
+        displayStartAppAdSafely(
+            activity = activity,
+            ad = adToShow,
+            isRewarded = false,
+            placementTag = "app_open",
+            onReloadNext = {
+                preloadInterstitialAd(activity.applicationContext)
+                preloadVideoInterstitialAd(activity.applicationContext)
+            },
+            onComplete = onComplete
+        )
     }
 
-    // =========================================================================
-    // 2. REWARDED INTERSTITIAL AD (ca-app-pub-5204110379616479/8561454550)
-    //    Triggers when user plays a movie, plays any channel, or downloads.
-    // =========================================================================
-
-    fun preloadRewardedInterstitialAd(context: Context) {
-        val appContext = context.applicationContext
-        if (isRunningInRobolectricTest()) return
-        if (!isAdsAllowed(appContext) || !isDeviceOnline(appContext)) return
-        if (cachedRewardedInterstitialAd != null) return
-        if (!isRewardedInterstitialLoading.compareAndSet(false, true)) return
-
-        mainHandler.post {
-            try {
-                RewardedInterstitialAd.load(
-                    appContext,
-                    REWARDED_INTERSTITIAL_AD_UNIT_ID,
-                    buildProductionAdRequest(),
-                    object : RewardedInterstitialAdLoadCallback() {
-                        override fun onAdLoaded(ad: RewardedInterstitialAd) {
-                            cachedRewardedInterstitialAd = ad
-                            rewardedRetryCount = 0
-                            isRewardedInterstitialLoading.set(false)
-                        }
-
-                        override fun onAdFailedToLoad(error: LoadAdError) {
-                            cachedRewardedInterstitialAd = null
-                            isRewardedInterstitialLoading.set(false)
-                            Log.w(TAG, "RewardedInterstitial failed to load: ${error.code} ${error.message}")
-                            if (rewardedRetryCount < MAX_AD_RETRY_ATTEMPTS && isAdsAllowed(appContext) && isDeviceOnline(appContext)) {
-                                val delayMs = 30_000L * (1L shl rewardedRetryCount)
-                                rewardedRetryCount++
-                                mainHandler.postDelayed({ preloadRewardedInterstitialAd(appContext) }, delayMs)
-                            }
-                        }
-                    }
-                )
-            } catch (e: Throwable) {
-                isRewardedInterstitialLoading.set(false)
-                Log.w(TAG, "RewardedInterstitial load exception: ${e.message}")
-            }
-        }
-    }
-
-    fun showRewardedInterstitialAd(
+    fun showChannelOpeningAd(
         activity: Activity?,
-        placementTag: String,
-        enforceCooldown: Boolean = true,
+        channelName: String,
+        channelId: String,
         onProceed: () -> Unit
     ) {
         if (activity == null || isRunningInRobolectricTest() || activity.isFinishing || activity.isDestroyed) {
@@ -445,167 +475,220 @@ object NeliAdManager {
             return
         }
         val now = System.currentTimeMillis()
-        if (enforceCooldown && (now - lastRewardedInterstitialShownAtMs < REWARDED_INTERSTITIAL_COOLDOWN_MS)) {
-            if (cachedRewardedInterstitialAd == null) {
-                preloadRewardedInterstitialAd(activity)
+        if (now - lastInterstitialShownAtMs < INTERSTITIAL_COOLDOWN_MS) {
+            if (!isVideoInterstitialReady) preloadVideoInterstitialAd(activity)
+            if (!isInterstitialReady) preloadInterstitialAd(activity)
+            onProceed()
+            return
+        }
+
+        // Prefer Video Interstitial when opening Movies/Channels, falling back to Automatic Interstitial
+        val adToShow = when {
+            isVideoInterstitialReady && cachedVideoInterstitialAd != null -> {
+                isVideoInterstitialReady = false
+                cachedVideoInterstitialAd.also { cachedVideoInterstitialAd = null }
             }
+            isInterstitialReady && cachedInterstitialAd != null -> {
+                isInterstitialReady = false
+                cachedInterstitialAd.also { cachedInterstitialAd = null }
+            }
+            else -> null
+        }
+
+        if (adToShow == null) {
+            preloadVideoInterstitialAd(activity)
+            preloadInterstitialAd(activity)
             onProceed()
             return
         }
 
-        val ad = cachedRewardedInterstitialAd
-        if (ad == null) {
-            preloadRewardedInterstitialAd(activity)
+        lastInterstitialShownAtMs = now
+        displayStartAppAdSafely(
+            activity = activity,
+            ad = adToShow,
+            isRewarded = false,
+            placementTag = "play_$channelId",
+            onReloadNext = {
+                preloadVideoInterstitialAd(activity.applicationContext)
+                preloadInterstitialAd(activity.applicationContext)
+            },
+            onComplete = onProceed
+        )
+    }
+
+    fun showDownloadRewardedAd(
+        activity: Activity?,
+        onProceed: () -> Unit
+    ) {
+        if (activity == null || isRunningInRobolectricTest() || activity.isFinishing || activity.isDestroyed) {
+            onProceed()
+            return
+        }
+        if (!isAdsAllowed(activity) || !isDeviceOnline(activity)) {
+            onProceed()
+            return
+        }
+        if (_isAdCurrentlyDisplaying.value) {
             onProceed()
             return
         }
 
-        val proceeded = AtomicBoolean(false)
-        val safeProceed = {
-            if (proceeded.compareAndSet(false, true)) {
+        val (adToShow, isRewarded) = when {
+            isRewardedVideoReady && cachedRewardedVideoAd != null -> {
+                isRewardedVideoReady = false
+                cachedRewardedVideoAd.also { cachedRewardedVideoAd = null } to true
+            }
+            isVideoInterstitialReady && cachedVideoInterstitialAd != null -> {
+                isVideoInterstitialReady = false
+                cachedVideoInterstitialAd.also { cachedVideoInterstitialAd = null } to false
+            }
+            isInterstitialReady && cachedInterstitialAd != null -> {
+                isInterstitialReady = false
+                cachedInterstitialAd.also { cachedInterstitialAd = null } to false
+            }
+            else -> null to false
+        }
+
+        if (adToShow == null) {
+            preloadRewardedVideoAd(activity)
+            preloadVideoInterstitialAd(activity)
+            onProceed()
+            return
+        }
+
+        lastInterstitialShownAtMs = System.currentTimeMillis()
+        displayStartAppAdSafely(
+            activity = activity,
+            ad = adToShow,
+            isRewarded = isRewarded,
+            placementTag = "download_action",
+            onReloadNext = {
+                preloadRewardedVideoAd(activity.applicationContext)
+                preloadVideoInterstitialAd(activity.applicationContext)
+            },
+            onComplete = onProceed
+        )
+    }
+
+    private fun displayStartAppAdSafely(
+        activity: Activity,
+        ad: StartAppAd,
+        isRewarded: Boolean,
+        placementTag: String,
+        onReloadNext: () -> Unit,
+        onComplete: () -> Unit
+    ) {
+        val finished = AtomicBoolean(false)
+        val safeFinish = {
+            if (finished.compareAndSet(false, true)) {
                 _isAdCurrentlyDisplaying.value = false
-                mainHandler.post { onProceed() }
+                onReloadNext()
+                mainHandler.post { onComplete() }
             }
         }
 
         mainHandler.post {
             if (activity.isFinishing || activity.isDestroyed) {
-                safeProceed()
+                safeFinish()
                 return@post
             }
-            cachedRewardedInterstitialAd = null
             _isAdCurrentlyDisplaying.value = true
-            lastRewardedInterstitialShownAtMs = System.currentTimeMillis()
-            val didShow = AtomicBoolean(false)
+            val didDisplay = AtomicBoolean(false)
             val watchdog = Runnable {
-                if (!didShow.get()) {
-                    Log.w(TAG, "RewardedInterstitial ($placementTag) show watchdog triggered; proceeding without blocking")
-                    preloadRewardedInterstitialAd(activity.applicationContext)
-                    safeProceed()
+                if (!didDisplay.get()) {
+                    Log.w(TAG, "Start.io ($placementTag) watchdog triggered — proceeding cleanly")
+                    safeFinish()
                 }
             }
             mainHandler.postDelayed(watchdog, AD_SHOW_WATCHDOG_MS)
 
-            ad.fullScreenContentCallback = object : FullScreenContentCallback() {
-                override fun onAdDismissedFullScreenContent() {
-                    mainHandler.removeCallbacks(watchdog)
-                    preloadRewardedInterstitialAd(activity.applicationContext)
-                    safeProceed()
-                }
-
-                override fun onAdFailedToShowFullScreenContent(adError: AdError) {
-                    mainHandler.removeCallbacks(watchdog)
-                    Log.w(TAG, "RewardedInterstitial ($placementTag) show failed: ${adError.message}")
-                    preloadRewardedInterstitialAd(activity.applicationContext)
-                    safeProceed()
-                }
-
-                override fun onAdShowedFullScreenContent() {
-                    didShow.set(true)
-                    mainHandler.removeCallbacks(watchdog)
-                    _isAdCurrentlyDisplaying.value = true
-                }
-            }
-
             try {
-                ad.show(activity) { _ ->
-                    // User earned reward; proceed once ad closes in onAdDismissedFullScreenContent
+                if (isRewarded) {
+                    ad.setVideoListener {
+                        // Video reward completed; onComplete fires cleanly once ad dismisses in adHidden
+                    }
+                }
+                val shown = ad.showAd(object : AdDisplayListener {
+                    override fun adHidden(hiddenAd: Ad) {
+                        mainHandler.removeCallbacks(watchdog)
+                        safeFinish()
+                    }
+
+                    override fun adDisplayed(displayedAd: Ad) {
+                        didDisplay.set(true)
+                        mainHandler.removeCallbacks(watchdog)
+                        _isAdCurrentlyDisplaying.value = true
+                    }
+
+                    override fun adClicked(clickedAd: Ad) {
+                        didDisplay.set(true)
+                    }
+
+                    override fun adNotDisplayed(notDisplayedAd: Ad) {
+                        mainHandler.removeCallbacks(watchdog)
+                        Log.w(TAG, "Start.io ($placementTag) not displayed: ${notDisplayedAd.errorMessage}")
+                        safeFinish()
+                    }
+                })
+                if (!shown) {
+                    mainHandler.removeCallbacks(watchdog)
+                    safeFinish()
                 }
             } catch (e: Throwable) {
                 mainHandler.removeCallbacks(watchdog)
-                Log.w(TAG, "RewardedInterstitial ($placementTag) exception: ${e.message}")
-                preloadRewardedInterstitialAd(activity.applicationContext)
-                safeProceed()
+                Log.w(TAG, "Start.io ($placementTag) show exception: ${e.message}")
+                safeFinish()
             }
         }
     }
 
-    /**
-     * Shows a Rewarded Interstitial ad when opening any Live TV channel or Movie.
-     */
-    fun showChannelOpeningAd(
-        activity: Activity?,
-        channelName: String,
-        channelId: String,
-        onProceed: () -> Unit
-    ) {
-        showRewardedInterstitialAd(
-            activity = activity,
-            placementTag = "play_$channelId",
-            enforceCooldown = true,
-            onProceed = onProceed
-        )
-    }
-
-    /**
-     * Shows a Rewarded Interstitial ad when starting a movie or episode download.
-     */
-    fun showDownloadRewardedAd(
-        activity: Activity?,
-        onProceed: () -> Unit
-    ) {
-        showRewardedInterstitialAd(
-            activity = activity,
-            placementTag = "download_action",
-            enforceCooldown = false,
-            onProceed = onProceed
-        )
-    }
-
     // =========================================================================
-    // 3. NATIVE ADVANCED AD (ca-app-pub-5204110379616479/4267373368)
+    // 4. NATIVE ADS (StartAppNativeAd)
     // =========================================================================
 
-    fun preloadNativeAd(context: Context, forceReload: Boolean = false) {
+    fun preloadNativeAds(context: Context, forceReload: Boolean = false) {
         val appContext = context.applicationContext
         if (isRunningInRobolectricTest()) return
         if (!isAdsAllowed(appContext) || !isDeviceOnline(appContext)) return
         val now = System.currentTimeMillis()
-        if (!forceReload && _nativeAdState.value != null && (now - lastNativeLoadedAtMs < NATIVE_RELOAD_INTERVAL_MS)) {
+        if (!forceReload && _nativeAdsList.value.isNotEmpty() && (now - lastNativeLoadedAtMs < NATIVE_RELOAD_INTERVAL_MS)) {
             return
         }
         if (!isNativeLoading.compareAndSet(false, true)) return
 
         mainHandler.post {
             try {
-                val adLoader = AdLoader.Builder(appContext, NATIVE_ADVANCED_AD_UNIT_ID)
-                    .forNativeAd { loadedAd ->
-                        val previous = _nativeAdState.value
-                        _nativeAdState.value = loadedAd
-                        lastNativeLoadedAtMs = System.currentTimeMillis()
-                        nativeRetryCount = 0
+                val nativeAd = StartAppNativeAd(appContext)
+                val prefs = NativeAdPreferences()
+                    .setAdsNumber(3)
+                    .setAutoBitmapDownload(false)
+                    .setPrimaryImageSize(4)
+                nativeAd.loadAd(prefs, object : AdEventListener {
+                    override fun onReceiveAd(ad: Ad) {
+                        val list = nativeAd.nativeAds?.filterNotNull().orEmpty()
+                        if (list.isNotEmpty()) {
+                            _nativeAdsList.value = list
+                            lastNativeLoadedAtMs = System.currentTimeMillis()
+                            nativeRetryCount = 0
+                        }
                         isNativeLoading.set(false)
-                        if (previous != null && previous !== loadedAd) {
-                            mainHandler.postDelayed({
-                                try {
-                                    previous.destroy()
-                                } catch (_: Throwable) {
-                                }
-                            }, 2_000L)
+                    }
+
+                    override fun onFailedToReceiveAd(ad: Ad?) {
+                        isNativeLoading.set(false)
+                        Log.w(TAG, "Start.io Native load failed: ${ad?.errorMessage}")
+                        if (nativeRetryCount < MAX_AD_RETRY_ATTEMPTS &&
+                            isAdsAllowed(appContext) && isDeviceOnline(appContext)
+                        ) {
+                            val delayMs = 25_000L * (1L shl nativeRetryCount)
+                            nativeRetryCount++
+                            mainHandler.postDelayed({ preloadNativeAds(appContext, forceReload = true) }, delayMs)
                         }
                     }
-                    .withAdListener(object : AdListener() {
-                        override fun onAdFailedToLoad(error: LoadAdError) {
-                            isNativeLoading.set(false)
-                            Log.w(TAG, "NativeAd failed to load: ${error.code} ${error.message}")
-                            if (nativeRetryCount < MAX_AD_RETRY_ATTEMPTS && isAdsAllowed(appContext) && isDeviceOnline(appContext)) {
-                                val delayMs = 30_000L * (1L shl nativeRetryCount)
-                                nativeRetryCount++
-                                mainHandler.postDelayed({ preloadNativeAd(appContext) }, delayMs)
-                            }
-                        }
-                    })
-                    .withNativeAdOptions(
-                        NativeAdOptions.Builder()
-                            .setAdChoicesPlacement(NativeAdOptions.ADCHOICES_TOP_RIGHT)
-                            .build()
-                    )
-                    .build()
-
-                adLoader.loadAd(buildProductionAdRequest())
+                })
             } catch (e: Throwable) {
                 isNativeLoading.set(false)
-                Log.w(TAG, "NativeAd load exception: ${e.message}")
+                Log.w(TAG, "Start.io Native load exception: ${e.message}")
             }
         }
     }
@@ -618,11 +701,12 @@ object NeliAdManager {
 }
 
 /**
- * Production Google AdMob Adaptive Banner Composable (`ca-app-pub-5204110379616479/4528382767`).
- * Collapses completely to 0dp when user is VIP/Ad-Free, offline, TV, or if ad does not fill.
+ * Production Start.io Adaptive Banner Composable (320x50).
+ * Keeps non-zero container height while loading so Start.io Banner SDK always measures & displays reliably.
+ * Strictly renders nothing (0dp) on Smart TV, VIP/Ad-Free users, or offline mode.
  */
 @Composable
-fun AdMobBannerAd(
+fun StartIoBannerAd(
     adTag: String = "banner_default",
     modifier: Modifier = Modifier
 ) {
@@ -643,34 +727,30 @@ fun AdMobBannerAd(
         return
     }
 
-    var isLoaded by remember(adTag) { mutableStateOf(false) }
     var isFailed by remember(adTag) { mutableStateOf(false) }
-    var hasRequestedLoad by remember(adTag) { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        kotlinx.coroutines.delay(1_800L)
         NeliAdManager.initialize(context.applicationContext)
     }
 
-    // If a banner fails transiently (e.g., temporary no-fill), keep height 0dp and retry silently once after 45s
+    // Retry silently after 35s if transient no-fill occurred
     LaunchedEffect(isFailed, isSdkReady) {
         if (isFailed && isSdkReady) {
-            kotlinx.coroutines.delay(45_000L)
+            delay(35_000L)
             if (NeliAdManager.isAdsAllowed(context) && NeliAdManager.isDeviceOnline(context)) {
                 isFailed = false
-                hasRequestedLoad = false
             }
         }
     }
 
     if (!isSdkReady || isFailed) return
 
-    val adViewHolder = remember(adTag) { arrayOfNulls<AdView>(1) }
+    val bannerHolder = remember(adTag) { arrayOfNulls<Banner>(1) }
     DisposableEffect(adTag) {
         onDispose {
             try {
-                adViewHolder[0]?.destroy()
-                adViewHolder[0] = null
+                bannerHolder[0]?.hideBanner()
+                bannerHolder[0] = null
             } catch (_: Throwable) {
             }
         }
@@ -679,21 +759,15 @@ fun AdMobBannerAd(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .then(
-                if (isLoaded) {
-                    Modifier.padding(vertical = 4.dp)
-                } else {
-                    Modifier
-                }
-            )
-            .testTag("admob_banner_$adTag"),
+            .padding(vertical = 4.dp)
+            .testTag("startio_banner_$adTag"),
         contentAlignment = Alignment.Center
     ) {
         AndroidView(
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 720.dp)
-                .then(if (isLoaded) Modifier.heightIn(min = 50.dp) else Modifier.heightIn(max = 0.dp)),
+                .heightIn(min = 50.dp),
             factory = { ctx ->
                 val container = FrameLayout(ctx).apply {
                     layoutParams = ViewGroup.LayoutParams(
@@ -702,70 +776,158 @@ fun AdMobBannerAd(
                     )
                 }
                 try {
-                    val density = ctx.resources.displayMetrics.density.coerceAtLeast(1f)
-                    val widthDp = ((ctx.resources.displayMetrics.widthPixels / density).toInt() - 16)
-                        .coerceIn(320, 720)
-                    val adView = AdView(ctx).apply {
-                        adUnitId = NeliAdManager.BANNER_AD_UNIT_ID
-                        setAdSize(AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(ctx, widthDp))
-                        adListener = object : AdListener() {
-                            override fun onAdLoaded() {
-                                isLoaded = true
-                                isFailed = false
-                            }
-
-                            override fun onAdFailedToLoad(error: LoadAdError) {
-                                isLoaded = false
-                                isFailed = true
-                            }
+                    val banner = Banner(ctx, object : BannerListener {
+                        override fun onReceiveAd(bannerView: View?) {
+                            isFailed = false
                         }
-                    }
-                    adViewHolder[0] = adView
+
+                        override fun onFailedToReceiveAd(bannerView: View?) {
+                            isFailed = true
+                        }
+
+                        override fun onImpression(bannerView: View?) = Unit
+                        override fun onClick(bannerView: View?) = Unit
+                    })
+                    bannerHolder[0] = banner
                     container.addView(
-                        adView,
+                        banner,
                         FrameLayout.LayoutParams(
-                            FrameLayout.LayoutParams.MATCH_PARENT,
+                            FrameLayout.LayoutParams.WRAP_CONTENT,
                             FrameLayout.LayoutParams.WRAP_CONTENT,
                             Gravity.CENTER
                         )
                     )
-                    hasRequestedLoad = true
-                    adView.loadAd(NeliAdManager.buildProductionAdRequest())
+                    banner.loadAd()
                 } catch (_: Throwable) {
                     isFailed = true
                 }
                 container
-            },
-            update = { _ ->
-                if (isSdkReady && !isLoaded && !isFailed && !hasRequestedLoad) {
-                    adViewHolder[0]?.let { existing ->
-                        hasRequestedLoad = true
-                        try {
-                            existing.loadAd(NeliAdManager.buildProductionAdRequest())
-                        } catch (_: Throwable) {
-                            isFailed = true
-                        }
-                    }
-                }
             }
         )
     }
 }
 
 /**
- * Production Google AdMob Native Advanced Ad Card (`ca-app-pub-5204110379616479/4267373368`).
- * Renders inside a genuine `NativeAdView` with icon, headline, body, "Ad" badge, and CTA button.
- * Collapses completely to 0dp when no ad is available or for VIP/Ad-Free users.
+ * Production Start.io MREC (300x250 Medium Rectangle / Rich Video Display) Ad Composable.
+ * Ideal between Home categories, in Search/Discovery, and in Movie Details on Mobile & Tablet.
+ * Strictly hidden (0dp) on Smart TV, VIP/Ad-Free accounts, or offline mode.
  */
 @Composable
-fun AdMobNativeCardAd(
-    adTag: String = "native_default",
+fun StartIoMrecAd(
+    adTag: String = "mrec_default",
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val subState by NeliSubscriptionManager.subscriptionState.collectAsState()
     val isAdminSession by NeliAdminManager.isAdminSessionActive.collectAsState()
-    val nativeAd by NeliAdManager.nativeAdState.collectAsState()
+    val isSdkReady by NeliAdManager.isSdkReady.collectAsState()
+
+    val isVipAdFree = subState.isActiveNow ||
+        NeliFreeForeverAccountsManager.isAdFreeVipEmail(subState.linkedUserEmail) ||
+        isAdminSession
+
+    if (isVipAdFree ||
+        !NeliAdManager.isAdsAllowed(context) ||
+        !NeliAdManager.isDeviceOnline(context) ||
+        NeliAdManager.isRunningInRobolectricTest()
+    ) {
+        return
+    }
+
+    var isFailed by remember(adTag) { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        NeliAdManager.initialize(context.applicationContext)
+    }
+
+    LaunchedEffect(isFailed, isSdkReady) {
+        if (isFailed && isSdkReady) {
+            delay(35_000L)
+            if (NeliAdManager.isAdsAllowed(context) && NeliAdManager.isDeviceOnline(context)) {
+                isFailed = false
+            }
+        }
+    }
+
+    if (!isSdkReady || isFailed) return
+
+    val mrecHolder = remember(adTag) { arrayOfNulls<Mrec>(1) }
+    DisposableEffect(adTag) {
+        onDispose {
+            try {
+                mrecHolder[0]?.hideBanner()
+                mrecHolder[0] = null
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp)
+            .testTag("startio_mrec_$adTag"),
+        contentAlignment = Alignment.Center
+    ) {
+        AndroidView(
+            modifier = Modifier
+                .width(300.dp)
+                .height(250.dp),
+            factory = { ctx ->
+                val container = FrameLayout(ctx).apply {
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                }
+                try {
+                    val mrec = Mrec(ctx, object : BannerListener {
+                        override fun onReceiveAd(bannerView: View?) {
+                            isFailed = false
+                        }
+
+                        override fun onFailedToReceiveAd(bannerView: View?) {
+                            isFailed = true
+                        }
+
+                        override fun onImpression(bannerView: View?) = Unit
+                        override fun onClick(bannerView: View?) = Unit
+                    })
+                    mrecHolder[0] = mrec
+                    container.addView(
+                        mrec,
+                        FrameLayout.LayoutParams(
+                            FrameLayout.LayoutParams.WRAP_CONTENT,
+                            FrameLayout.LayoutParams.WRAP_CONTENT,
+                            Gravity.CENTER
+                        )
+                    )
+                    mrec.loadAd()
+                } catch (_: Throwable) {
+                    isFailed = true
+                }
+                container
+            }
+        )
+    }
+}
+
+/**
+ * Production Start.io Native Feed Card Ad Composable (`StartAppNativeAd`).
+ * Renders a sleek NeliPlay-styled card with icon/banner, "Ad" badge, title, description,
+ * and CTA button, registered via `details.registerViewForInteraction` for real Start.io tracking.
+ * Strictly hidden on Smart TV, VIP/Ad-Free users, or offline mode.
+ */
+@Composable
+fun StartIoNativeCardAd(
+    adTag: String = "native_default",
+    slotIndex: Int = 0,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val subState by NeliSubscriptionManager.subscriptionState.collectAsState()
+    val isAdminSession by NeliAdminManager.isAdminSessionActive.collectAsState()
+    val nativeAds by NeliAdManager.nativeAdsList.collectAsState()
     val isLightMode = NeliThemeManager.isLightMode
 
     val isVipAdFree = subState.isActiveNow ||
@@ -782,13 +944,14 @@ fun AdMobNativeCardAd(
 
     LaunchedEffect(adTag) {
         NeliAdManager.initialize(context.applicationContext)
-        NeliAdManager.preloadNativeAd(context.applicationContext)
+        NeliAdManager.preloadNativeAds(context.applicationContext)
     }
 
-    val activeAd = nativeAd ?: return
+    val details = nativeAds.getOrNull(slotIndex % nativeAds.size.coerceAtLeast(1)) ?: return
+    val trackerViewRef = remember(details) { arrayOfNulls<View>(1) }
 
-    val cardBg = if (isLightMode) Color(0xFFFDF2F6) else Color(0xFF10152B)
-    val cardBorder = if (isLightMode) Color(0x44FF2E7E) else Color(0x44FF2E7E)
+    val cardBg = if (isLightMode) Color(0xFFFDF2F6) else Color(0xFF14141D)
+    val cardBorder = Color(0x44FF2E7E)
 
     Box(
         modifier = modifier
@@ -797,179 +960,108 @@ fun AdMobNativeCardAd(
             .clip(RoundedCornerShape(14.dp))
             .background(cardBg)
             .border(1.dp, cardBorder, RoundedCornerShape(14.dp))
-            .padding(2.dp)
-            .testTag("admob_native_$adTag")
+            .clickable {
+                runCatching { trackerViewRef[0]?.performClick() }
+            }
+            .padding(12.dp)
+            .testTag("startio_native_$adTag")
     ) {
+        // Real Android view registered with Start.io SDK for verified impression & click attribution
         AndroidView(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.size(1.dp),
             factory = { ctx ->
-                buildStyledNativeAdView(ctx, isLightMode)
+                View(ctx).also { v ->
+                    trackerViewRef[0] = v
+                    runCatching { details.registerViewForInteraction(v) }
+                }
             },
-            update = { nativeAdView ->
-                bindNativeAdToView(nativeAdView, activeAd, isLightMode)
+            update = { v ->
+                trackerViewRef[0] = v
             }
         )
-    }
-}
 
-private fun dpToPx(context: Context, dp: Float): Int {
-    return TypedValue.applyDimension(
-        TypedValue.COMPLEX_UNIT_DIP,
-        dp,
-        context.resources.displayMetrics
-    ).toInt()
-}
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            val iconUrl = details.secondaryImageUrl?.takeIf { it.isNotBlank() }
+                ?: details.imageUrl.orEmpty()
+            if (iconUrl.isNotBlank()) {
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(iconUrl)
+                        .crossfade(true)
+                        .build(),
+                    contentDescription = details.title ?: "Sponsored",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(50.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFF1E1E28))
+                )
+            }
 
-private fun buildStyledNativeAdView(context: Context, isLightMode: Boolean): NativeAdView {
-    val pad = dpToPx(context, 12f)
-    val nativeAdView = NativeAdView(context).apply {
-        layoutParams = ViewGroup.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        )
-    }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(NeliMagenta)
+                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                    ) {
+                        Text(
+                            text = "Ad",
+                            color = Color.White,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Black
+                        )
+                    }
+                    Text(
+                        text = details.title?.takeIf { it.isNotBlank() } ?: "Sponsored",
+                        color = NeliTextPrimary,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                val desc = details.description.orEmpty()
+                if (desc.isNotBlank()) {
+                    Text(
+                        text = desc,
+                        color = NeliTextSecondary,
+                        fontSize = 11.5.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
 
-    val rootRow = LinearLayout(context).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        setPadding(pad, pad, pad, pad)
-        layoutParams = FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT,
-            FrameLayout.LayoutParams.WRAP_CONTENT
-        )
-    }
-
-    val iconSize = dpToPx(context, 48f)
-    val iconView = ImageView(context).apply {
-        id = android.R.id.icon
-        scaleType = ImageView.ScaleType.CENTER_CROP
-        layoutParams = LinearLayout.LayoutParams(iconSize, iconSize).apply {
-            marginEnd = dpToPx(context, 10f)
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(NeliLogoButtonBrush)
+                    .clickable {
+                        runCatching { trackerViewRef[0]?.performClick() }
+                    }
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = details.callToAction?.takeIf { it.isNotBlank() } ?: "Open",
+                    color = Color.White,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+            }
         }
     }
-
-    val textCol = LinearLayout(context).apply {
-        orientation = LinearLayout.VERTICAL
-        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-            marginEnd = dpToPx(context, 10f)
-        }
-    }
-
-    val headerRow = LinearLayout(context).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-    }
-
-    val badgeView = TextView(context).apply {
-        text = "Ad"
-        textSize = 9f
-        setTypeface(null, Typeface.BOLD)
-        setTextColor(AndroidColor.WHITE)
-        val badgeBg = GradientDrawable().apply {
-            cornerRadius = dpToPx(context, 4f).toFloat()
-            setColor(AndroidColor.parseColor("#FF2E7E"))
-        }
-        background = badgeBg
-        setPadding(dpToPx(context, 5f), dpToPx(context, 1f), dpToPx(context, 5f), dpToPx(context, 1f))
-        layoutParams = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply {
-            marginEnd = dpToPx(context, 6f)
-        }
-    }
-
-    val headlineView = TextView(context).apply {
-        id = android.R.id.text1
-        textSize = 13.5f
-        setTypeface(null, Typeface.BOLD)
-        maxLines = 1
-        ellipsize = TextUtils.TruncateAt.END
-        setTextColor(if (isLightMode) AndroidColor.parseColor("#111827") else AndroidColor.WHITE)
-        layoutParams = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        )
-    }
-
-    headerRow.addView(badgeView)
-    headerRow.addView(headlineView)
-
-    val bodyView = TextView(context).apply {
-        id = android.R.id.text2
-        textSize = 11.5f
-        maxLines = 2
-        ellipsize = TextUtils.TruncateAt.END
-        setTextColor(if (isLightMode) AndroidColor.parseColor("#4B5563") else AndroidColor.parseColor("#B8C3D9"))
-        layoutParams = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply {
-            topMargin = dpToPx(context, 3f)
-        }
-    }
-
-    textCol.addView(headerRow)
-    textCol.addView(bodyView)
-
-    val ctaButton = Button(context).apply {
-        id = android.R.id.button1
-        textSize = 11.5f
-        isAllCaps = false
-        setTypeface(null, Typeface.BOLD)
-        setTextColor(AndroidColor.WHITE)
-        minHeight = dpToPx(context, 38f)
-        minimumHeight = dpToPx(context, 38f)
-        minWidth = dpToPx(context, 78f)
-        val btnBg = GradientDrawable().apply {
-            cornerRadius = dpToPx(context, 10f).toFloat()
-            setColor(AndroidColor.parseColor("#FF2E7E"))
-        }
-        background = btnBg
-        setPadding(dpToPx(context, 12f), dpToPx(context, 6f), dpToPx(context, 12f), dpToPx(context, 6f))
-        layoutParams = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        )
-    }
-
-    rootRow.addView(iconView)
-    rootRow.addView(textCol)
-    rootRow.addView(ctaButton)
-    nativeAdView.addView(rootRow)
-
-    nativeAdView.iconView = iconView
-    nativeAdView.headlineView = headlineView
-    nativeAdView.bodyView = bodyView
-    nativeAdView.callToActionView = ctaButton
-
-    return nativeAdView
-}
-
-private fun bindNativeAdToView(nativeAdView: NativeAdView, ad: NativeAd, isLightMode: Boolean) {
-    (nativeAdView.headlineView as? TextView)?.apply {
-        text = ad.headline ?: "Sponsored"
-        setTextColor(if (isLightMode) AndroidColor.parseColor("#111827") else AndroidColor.WHITE)
-    }
-    (nativeAdView.bodyView as? TextView)?.apply {
-        val bodyText = ad.body?.takeIf { it.isNotBlank() } ?: ad.advertiser.orEmpty()
-        text = bodyText
-        visibility = if (bodyText.isNotBlank()) android.view.View.VISIBLE else android.view.View.GONE
-        setTextColor(if (isLightMode) AndroidColor.parseColor("#4B5563") else AndroidColor.parseColor("#B8C3D9"))
-    }
-    (nativeAdView.iconView as? ImageView)?.apply {
-        val iconDrawable = ad.icon?.drawable
-        if (iconDrawable != null) {
-            setImageDrawable(iconDrawable)
-            visibility = android.view.View.VISIBLE
-        } else {
-            visibility = android.view.View.GONE
-        }
-    }
-    (nativeAdView.callToActionView as? Button)?.apply {
-        val cta = ad.callToAction?.takeIf { it.isNotBlank() } ?: "Open"
-        text = cta
-        visibility = android.view.View.VISIBLE
-    }
-    nativeAdView.setNativeAd(ad)
 }

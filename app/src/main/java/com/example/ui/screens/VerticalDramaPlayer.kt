@@ -11,6 +11,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -54,6 +55,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -186,6 +188,33 @@ internal fun buildVerticalDramaSlots(
  * - Android TV (16:9 screen): Plays the 9:16 portrait video centered inside a sleek 16:9 cinema theater frame
  *   with D-Pad Up/Down remote episode scrolling and Center/OK Play/Pause.
  */
+enum class VerticalPlayerLayoutMode {
+    MOBILE_FULLSCREEN,
+    TABLET_PORTRAIT_STAGE,
+    TABLET_LANDSCAPE_THEATER,
+    TV_THEATER
+}
+
+/**
+ * Resolves the optimal 9:16 Short Drama layout mode based on real container constraints:
+ * - Smart TV -> 16:9 TV remote theater
+ * - Landscape Tablet / Foldable (`width >= 600dp && width >= height`) -> Centered 9:16 tablet theater with side panels
+ * - Portrait Tablet / Foldable (`width >= 600dp && height > width`) -> Centered 9:16 stage on dark cinema canvas (never stretched)
+ * - Mobile Phone (`width < 600dp`) -> Full-bleed TikTok / YouTube Shorts vertical experience
+ */
+fun resolveVerticalPlayerLayoutMode(
+    isTvDevice: Boolean,
+    widthDp: Int,
+    heightDp: Int
+): VerticalPlayerLayoutMode {
+    if (isTvDevice) return VerticalPlayerLayoutMode.TV_THEATER
+    return when {
+        widthDp >= 600 && widthDp >= heightDp -> VerticalPlayerLayoutMode.TABLET_LANDSCAPE_THEATER
+        widthDp >= 600 -> VerticalPlayerLayoutMode.TABLET_PORTRAIT_STAGE
+        else -> VerticalPlayerLayoutMode.MOBILE_FULLSCREEN
+    }
+}
+
 @OptIn(UnstableApi::class)
 @Composable
 fun VerticalDramaPlayerOverlay(
@@ -368,16 +397,29 @@ fun VerticalDramaPlayerOverlay(
         }
     }
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(Color.Black)
             .then(keyHandlerModifier)
             .testTag("vertical_drama_player_root")
     ) {
-        if (isTvDevice) {
-            // ANDROID TV 16:9 THEATRE MODE: Plays crisp 9:16 video centered inside the 16:9 TV screen!
-            Box(modifier = Modifier.fillMaxSize()) {
+        val layoutMode = resolveVerticalPlayerLayoutMode(
+            isTvDevice = isTvDevice,
+            widthDp = maxWidth.value.toInt(),
+            heightDp = maxHeight.value.toInt()
+        )
+        val useWidescreenTheater = layoutMode == VerticalPlayerLayoutMode.TV_THEATER ||
+            layoutMode == VerticalPlayerLayoutMode.TABLET_LANDSCAPE_THEATER
+
+        if (useWidescreenTheater) {
+            val isTabletTheater = layoutMode == VerticalPlayerLayoutMode.TABLET_LANDSCAPE_THEATER
+            // SMART TV & LANDSCAPE TABLET 16:9 THEATRE MODE: Plays crisp 9:16 video centered inside the widescreen canvas!
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag(if (isTabletTheater) "vertical_player_tablet_theater" else "vertical_player_tv_theater")
+            ) {
                 val backdropUrl = seriesMedia?.backdropUrl?.ifBlank { seriesMedia.posterUrl }
                     ?: activeChannel.thumbnailUrl
                 if (backdropUrl.isNotBlank()) {
@@ -403,11 +445,14 @@ fun VerticalDramaPlayerOverlay(
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = 28.dp, vertical = 18.dp),
+                        .padding(
+                            horizontal = if (isTabletTheater) 20.dp else 28.dp,
+                            vertical = if (isTabletTheater) 16.dp else 18.dp
+                        ),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(24.dp)
+                    horizontalArrangement = Arrangement.spacedBy(if (isTabletTheater) 18.dp else 24.dp)
                 ) {
-                    // Left TV Info Panel
+                    // Left Info Panel (TV / Landscape Tablet)
                     Column(
                         modifier = Modifier
                             .weight(1f)
@@ -422,7 +467,7 @@ fun VerticalDramaPlayerOverlay(
                                 IconButton(
                                     onClick = onBack,
                                     modifier = Modifier
-                                        .size(42.dp)
+                                        .size(48.dp)
                                         .clip(CircleShape)
                                         .background(Color.White.copy(alpha = 0.12f))
                                         .tvGeminiFocusable(shape = CircleShape, onClick = onBack)
@@ -431,7 +476,7 @@ fun VerticalDramaPlayerOverlay(
                                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
                                 }
                                 Text(
-                                    text = "9:16 VERTICAL CINEMA",
+                                    text = if (isTabletTheater) "TABLET SHORTS THEATER" else "9:16 VERTICAL CINEMA",
                                     color = NeliMagenta,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Black,
@@ -441,7 +486,7 @@ fun VerticalDramaPlayerOverlay(
                             Text(
                                 text = seriesTitle,
                                 color = Color.White,
-                                fontSize = 24.sp,
+                                fontSize = if (isTabletTheater) 21.sp else 24.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
@@ -467,7 +512,7 @@ fun VerticalDramaPlayerOverlay(
                             }
                         }
 
-                        // Remote Navigation Guide
+                        // Controls Guide (Remote on TV, Swipe/Tap on Tablet)
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -478,13 +523,17 @@ fun VerticalDramaPlayerOverlay(
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
-                                text = "TV Remote Controls",
+                                text = if (isTabletTheater) "Tablet Shorts Controls" else "TV Remote Controls",
                                 color = Color.White,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "▲ / ▼ Scroll Episodes  •  OK Play/Pause",
+                                text = if (isTabletTheater) {
+                                    "Swipe Up / Down for Episodes  •  Tap Video to Play/Pause"
+                                } else {
+                                    "▲ / ▼ Scroll Episodes  •  OK Play/Pause"
+                                },
                                 color = Color(0xFF94A3B8),
                                 fontSize = 11.5.sp
                             )
@@ -615,29 +664,88 @@ fun VerticalDramaPlayerOverlay(
                                     onClick = onOpenEpisodesDrawer
                                 )
                             }
+                            if (isTabletTheater) {
+                                TvVerticalActionRow(
+                                    icon = Icons.Default.Share,
+                                    label = "Share Link",
+                                    active = false,
+                                    tag = "vertical_tablet_share_btn",
+                                    onClick = {
+                                        val ep = currentEpisodeSlot?.episode
+                                        if (seriesMedia != null) {
+                                            com.example.data.NeliDeepLinkManager.shareMediaContent(
+                                                context = context,
+                                                media = seriesMedia,
+                                                episodeNumber = ep?.episodeNumber,
+                                                seasonNumber = ep?.seasonNumber
+                                            )
+                                        } else {
+                                            com.example.data.NeliDeepLinkManager.shareLiveChannel(
+                                                context = context,
+                                                channel = activeChannel
+                                            )
+                                        }
+                                    }
+                                )
+                            }
                         }
                     }
                 }
             }
         } else {
-            // MOBILE TIKTOK / YOUTUBE SHORTS FULLSCREEN 9:16 EXPERIENCE
+            // MOBILE FULLSCREEN OR PORTRAIT TABLET CENTERED 9:16 STAGE
+            val isPortraitTabletStage = layoutMode == VerticalPlayerLayoutMode.TABLET_PORTRAIT_STAGE
             val topCutout = WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
-            Box(modifier = Modifier.fillMaxSize()) {
-                VerticalDramaPagerSurface(
-                    slots = slots,
-                    pagerState = pagerState,
-                    playerController = playerController,
-                    uiState = uiState,
-                    playbackInfo = playbackInfo,
-                    showPlayPausePulse = showPlayPausePulse,
-                    onTapTogglePlay = {
-                        playerController.togglePlayPause()
-                        showPlayPausePulse = true
-                    },
-                    onStartNextSeason = startNextSeason,
-                    onReplaySeason = replayCurrentSeason,
-                    onBack = onBack
-                )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xFF05060A))
+                    .testTag(if (isPortraitTabletStage) "vertical_player_tablet_portrait_stage" else "vertical_player_mobile_stage"),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isPortraitTabletStage) {
+                    val backdropUrl = seriesMedia?.backdropUrl?.ifBlank { seriesMedia.posterUrl }
+                        ?: activeChannel.thumbnailUrl
+                    if (backdropUrl.isNotBlank()) {
+                        AsyncImage(
+                            model = ImageRequest.Builder(context).data(backdropUrl).crossfade(true).build(),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .alpha(0.18f)
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = if (isPortraitTabletStage) {
+                        Modifier
+                            .fillMaxHeight()
+                            .padding(vertical = 14.dp)
+                            .aspectRatio(9f / 16f)
+                            .clip(RoundedCornerShape(22.dp))
+                            .border(1.5.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(22.dp))
+                            .background(Color.Black)
+                    } else {
+                        Modifier.fillMaxSize()
+                    }
+                ) {
+                    VerticalDramaPagerSurface(
+                        slots = slots,
+                        pagerState = pagerState,
+                        playerController = playerController,
+                        uiState = uiState,
+                        playbackInfo = playbackInfo,
+                        showPlayPausePulse = showPlayPausePulse,
+                        onTapTogglePlay = {
+                            playerController.togglePlayPause()
+                            showPlayPausePulse = true
+                        },
+                        onStartNextSeason = startNextSeason,
+                        onReplaySeason = replayCurrentSeason,
+                        onBack = onBack
+                    )
 
                 // Top Header Bar
                 Row(
@@ -778,6 +886,28 @@ fun VerticalDramaPlayerOverlay(
                                 showSoundSheet = !showSoundSheet
                             }
                         )
+                        ShortsRailAction(
+                            icon = Icons.Default.Share,
+                            label = "Share",
+                            tint = Color.White,
+                            tag = "vertical_share_btn",
+                            onClick = {
+                                val ep = currentEpisodeSlot.episode
+                                if (seriesMedia != null) {
+                                    com.example.data.NeliDeepLinkManager.shareMediaContent(
+                                        context = context,
+                                        media = seriesMedia,
+                                        episodeNumber = ep.episodeNumber,
+                                        seasonNumber = ep.seasonNumber
+                                    )
+                                } else {
+                                    com.example.data.NeliDeepLinkManager.shareLiveChannel(
+                                        context = context,
+                                        channel = activeChannel
+                                    )
+                                }
+                            }
+                        )
                     }
 
                     // Bottom Metadata & Interactive Timeline
@@ -819,6 +949,7 @@ fun VerticalDramaPlayerOverlay(
                             }
                         )
                     }
+                }
                 }
             }
         }

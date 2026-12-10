@@ -6,7 +6,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -15,6 +14,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -25,31 +25,29 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -63,23 +61,25 @@ import coil.request.CachePolicy
 import coil.request.ImageRequest
 import com.example.data.HongniuApiService
 import com.example.data.MediaContentRepository
+import com.example.data.UserLocationManager
 import com.example.model.MediaContent
 import com.example.ui.theme.NeliBackground
-import com.example.ui.theme.NeliBorder
-import com.example.ui.theme.NeliGenreCyan
 import com.example.ui.theme.NeliGold
 import com.example.ui.theme.NeliLogoButtonBrush
 import com.example.ui.theme.NeliMagenta
-import com.example.ui.theme.NeliSurface
-import com.example.ui.theme.NeliSurfaceVariant
+import com.example.ui.theme.NeliNeonCyan
 import com.example.ui.theme.NeliTextPrimary
 import com.example.ui.theme.NeliTextSecondary
+import com.example.ui.theme.NeliThemeManager
+import com.example.ui.theme.NeliWarmOrange
 import com.example.ui.tv.tvGeminiFocusable
-import kotlinx.coroutines.launch
 
 /**
- * Dedicated Specific Genre / Category Page ("Action", "Drama", "Swahili", "Binge-Worthy Series", etc.)
- * Opened whenever the user taps "More", "See All", a Genre card in Discovery, or a genre pill in Movie Details.
+ * MovieBox-Style Split-Sidebar Ranking & Category Explorer Screen in NeliPlay Brand Colors:
+ * - Left vertical category rail (`Popular`, `TOP100`, `Movies`, `Series`, `Anime`, `Short Drama`,
+ *   `Action`, `Horror`, `Romance`, `Comedy`, `Sci-Fi`, `Drama`, `Swahili` in TZ/KE) with vertical NeliMagenta active indicator.
+ * - Right ranked scrollable list with `TOP 01` / `TOP 02` / `TOP 03` / `04+` badges, gold star ratings,
+ *   and sleek NeliPlay brand-colored Watch CTA pills.
  */
 @Composable
 fun NeliplayGenreScreen(
@@ -92,15 +92,44 @@ fun NeliplayGenreScreen(
 ) {
     BackHandler(onBack = onBack)
 
-    var activeSort by rememberSaveable(genreTitle) { mutableStateOf("All") }
-    val sortChips = remember { listOf("All", "Top Rated", "Newest", "Movies", "Series") }
-    val coroutineScope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val regionInfo by UserLocationManager.regionInfo.collectAsState()
+    val isFamilyMode = NeliThemeManager.isFamilyModeEnabled
 
-    val resolvedHongniuTypeId = remember(genreTitle) {
-        val key = genreTitle.trim().lowercase()
+    val initialCategory = remember(genreTitle) {
+        when {
+            genreTitle.equals("All", true) || genreTitle.equals("Trending", true) -> "Popular"
+            else -> genreTitle.trim().ifBlank { "Popular" }
+        }
+    }
+    var selectedCategory by rememberSaveable(genreTitle) { mutableStateOf(initialCategory) }
+
+    val sidebarCategories = remember(initialCategory, regionInfo.isSwahiliRegion) {
+        buildList {
+            add("Popular")
+            add("TOP100")
+            add("Movies")
+            add("Series")
+            add("Anime")
+            add("Short Drama")
+            add("Action")
+            add("Sci-Fi")
+            add("Horror")
+            add("Romance")
+            add("Comedy")
+            add("Drama")
+            if (regionInfo.isSwahiliRegion) add("Swahili")
+            if (none { it.equals(initialCategory, true) }) {
+                add(0, initialCategory)
+            }
+        }
+    }
+
+    val resolvedHongniuTypeId = remember(selectedCategory) {
+        val key = selectedCategory.trim().lowercase()
         val liveCats = HongniuApiService.categories.value
         liveCats.firstOrNull {
-            it.normalizedName.equals(genreTitle, true) || it.providerName.equals(genreTitle, true)
+            it.normalizedName.equals(selectedCategory, true) || it.providerName.equals(selectedCategory, true)
         }?.typeId ?: when {
             key == "action" -> 5
             key == "comedy" -> 6
@@ -108,8 +137,6 @@ fun NeliplayGenreScreen(
             key == "sci-fi" || key == "scifi" -> 8
             key == "horror" -> 9
             key == "drama" -> 10
-            key == "war" -> 11
-            key.contains("documentary") -> 19
             key.contains("anime") -> 37
             key.contains("short drama") -> 30
             key.contains("series") -> 2
@@ -118,467 +145,341 @@ fun NeliplayGenreScreen(
         }
     }
 
-    var currentPage by rememberSaveable(genreTitle) { mutableIntStateOf(1) }
-    var isLoadingMore by remember { mutableStateOf(false) }
-    var hasMoreRemotePages by rememberSaveable(genreTitle) { mutableStateOf(true) }
-    var remoteTotalCount by rememberSaveable(genreTitle) { mutableIntStateOf(0) }
-    var remoteError by remember { mutableStateOf<String?>(null) }
-
-    val supportsRemotePagination = remember(genreTitle) {
-        !genreTitle.contains("Swahili", ignoreCase = true)
-    }
-
-    // Fetch first page for this category or full catalog lazily when opened
-    LaunchedEffect(genreTitle, resolvedHongniuTypeId) {
-        if (supportsRemotePagination) {
-            isLoadingMore = true
-            val res = MediaContentRepository.loadHongniuCategoryPage(resolvedHongniuTypeId, page = 1, pageSize = 60)
-            isLoadingMore = false
-            hasMoreRemotePages = res.hasMorePages
-            if (res.totalRecords > 0) remoteTotalCount = res.totalRecords
-            remoteError = res.errorMessage.takeIf { it.isNotBlank() }
-        } else {
-            hasMoreRemotePages = false
+    var isLoadingRemote by remember { mutableStateOf(false) }
+    LaunchedEffect(selectedCategory, resolvedHongniuTypeId) {
+        if (!selectedCategory.contains("Swahili", true) && !selectedCategory.startsWith("Country:", true) && !selectedCategory.startsWith("Year:", true)) {
+            isLoadingRemote = true
+            runCatching {
+                MediaContentRepository.loadHongniuCategoryPage(resolvedHongniuTypeId, page = 1, pageSize = 50)
+            }
+            isLoadingRemote = false
         }
     }
 
-    val baseGenreItems = remember(genreTitle, mediaCatalog, resolvedHongniuTypeId) {
-        val safe = mediaCatalog.filter { !it.isAdult && it.published }
-        val key = genreTitle.trim()
-        when {
-            key.equals("All", true) ||
-                key.equals("Popular", true) ||
-                key.equals("Top 10 on Neliplay", true) ||
-                key.equals("Trending", true) -> {
-                safe.sortedByDescending { it.rating.toDoubleOrNull() ?: 0.0 }
-            }
-            key.contains("Swahili", ignoreCase = true) -> {
-                safe.filter {
-                    it.narrated || it.narrationLanguage.contains("swahili", true) ||
-                        it.originalLanguage.equals("sw", true) ||
-                        it.subGenres.any { g -> g.contains("swahili", true) }
-                }
-            }
-            key.contains("Anime", ignoreCase = true) -> {
-                safe.filter { it.isAnime }
-            }
-            key.contains("Short Drama", ignoreCase = true) -> {
-                safe.filter { it.isShortDrama }
-            }
-            key.contains("Documentary", ignoreCase = true) -> {
-                safe.filter { it.isDocumentary }
-            }
-            key.equals("Series", true) || key.contains("Series", ignoreCase = true) -> {
-                safe.filter { it.isSeries }
-            }
-            key.equals("Movies", true) || key.equals("New & Popular Movies", true) -> {
-                safe.filter { it.isMovie }
-            }
-            else -> {
+    val rankedItems = remember(selectedCategory, mediaCatalog, resolvedHongniuTypeId, isFamilyMode) {
+        val safe = mediaCatalog.filter {
+            it.published && !it.isSportsCategory &&
+                (!isFamilyMode || (!it.isAdult && it.contentTypeTag != "mature_romance" && !it.rating.equals("18+", true)))
+        }
+        val key = selectedCategory.trim()
+        val filtered = when {
+            key.equals("Popular", true) || key.equals("TOP100", true) || key.equals("All", true) || key.equals("Trending", true) -> safe
+            key.contains("Swahili", true) -> safe.filter { isSwahiliNarratedItem(it) }
+            key.contains("Anime", true) -> safe.filter { it.isAnime || it.genre.contains("Anime", true) }
+            key.contains("Short Drama", true) -> safe.filter { it.isVerticalShortDrama || it.isShortDrama }
+            key.equals("Series", true) || key.equals("TV", true) -> safe.filter { it.isSeries }
+            key.equals("Movies", true) || key.equals("Movie", true) -> safe.filter { it.isMovie && !it.isSeries }
+            key.startsWith("Country:", true) -> {
+                val c = key.substringAfter(":").trim()
                 safe.filter { m ->
-                    (resolvedHongniuTypeId != null && m.providerCategoryId == resolvedHongniuTypeId) ||
-                        m.primaryGenre.equals(key, true) ||
-                        m.genre.contains(key, true) ||
-                        m.subGenres.any { it.equals(key, true) || it.contains(key, true) }
+                    m.productionCountries.any { it.contains(c, true) } ||
+                        m.production.contains(c, true) ||
+                        m.originalLanguage.equals(c, true)
                 }
             }
+            key.startsWith("Year:", true) -> {
+                val y = key.substringAfter(":").trim()
+                safe.filter { it.releaseYear.contains(y, true) }
+            }
+            else -> safe.filter { m ->
+                (resolvedHongniuTypeId != null && m.providerCategoryId == resolvedHongniuTypeId) ||
+                    m.primaryGenre.equals(key, true) ||
+                    m.genre.contains(key, true) ||
+                    m.subGenres.any { it.contains(key, true) }
+            }
         }
-    }
-
-    val displayedItems = remember(baseGenreItems, activeSort) {
-        when (activeSort) {
-            "Top Rated" -> baseGenreItems.sortedByDescending { it.rating.toDoubleOrNull() ?: 0.0 }
-            "Newest" -> baseGenreItems.sortedByDescending { it.releaseYear.toIntOrNull() ?: 0 }
-            "Movies" -> baseGenreItems.filter { it.isMovie }
-            "Series" -> baseGenreItems.filter { it.isSeries }
-            else -> baseGenreItems
-        }
+        filtered
+            .sortedByDescending {
+                (if (it.releaseYear.startsWith("2026")) 25 else if (it.releaseYear.startsWith("2025")) 15 else 0) +
+                    (it.rating.toDoubleOrNull()?.times(4)?.toInt() ?: 20) +
+                    (if (it.tmdbId > 0L) 10 else 0)
+            }
+            .distinctBy { it.id }
+            .take(100)
     }
 
     val cutoutTop = WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val safeTop = if (isTvDevice) 12.dp else maxOf(cutoutTop, statusTop, 20.dp) + 8.dp
+    val safeTop = if (isTvDevice) 10.dp else maxOf(cutoutTop, statusTop, 22.dp) + 4.dp
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(NeliBackground)
             .windowInsetsPadding(WindowInsets.navigationBars)
-            .testTag("neliplay_genre_screen")
+            .testTag("genre_ranking_screen")
     ) {
-        // Subtle ambient header with transparent glass back button
+        // ── MovieBox Ranking Header ──
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            NeliMagenta.copy(alpha = 0.16f),
-                            Color.Transparent
-                        )
-                    )
-                )
-                .padding(top = safeTop, start = 16.dp, end = 16.dp, bottom = 12.dp)
+                .padding(top = safeTop, bottom = 10.dp, start = 8.dp, end = 14.dp)
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.08f))
-                            .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape)
-                            .tvGeminiFocusable(shape = CircleShape, onClick = onBack)
-                            .testTag("genre_back_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back",
-                            tint = NeliTextPrimary
-                        )
-                    }
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .size(42.dp)
+                    .testTag("genre_back_button")
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Back",
+                    tint = NeliTextPrimary
+                )
+            }
+            Text(
+                text = "Ranking",
+                color = NeliTextPrimary,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.ExtraBold,
+                modifier = Modifier.align(Alignment.Center)
+            )
+        }
+        HorizontalDivider(color = Color.White.copy(alpha = 0.06f))
 
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = genreTitle,
-                            color = NeliTextPrimary,
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.Black,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+        if (!isTvDevice) {
+            com.example.ads.StartIoBannerAd(
+                adTag = "genre_ranking_top_banner",
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        // ── MovieBox Split Sidebar + Ranked List ──
+        Row(modifier = Modifier.fillMaxSize()) {
+            // Left Vertical Sidebar
+            LazyColumn(
+                modifier = Modifier
+                    .width(96.dp)
+                    .fillMaxHeight()
+                    .background(Color(0xFF101016)),
+                contentPadding = PaddingValues(vertical = 8.dp)
+            ) {
+                items(sidebarCategories, key = { "side_$it" }) { cat ->
+                    val isSelected = selectedCategory.equals(cat, ignoreCase = true)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(if (isSelected) NeliBackground else Color.Transparent)
+                            .clickable { selectedCategory = cat }
+                            .padding(vertical = 14.dp, horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(3.dp)
+                                .height(18.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(if (isSelected) NeliMagenta else Color.Transparent)
                         )
+                        Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = if (remoteTotalCount > displayedItems.size) {
-                                "${displayedItems.size} loaded • ${"%,d".format(remoteTotalCount)} total in category"
-                            } else {
-                                "${displayedItems.size} title${if (displayedItems.size == 1) "" else "s"} available on Neliplay"
-                            },
-                            color = NeliTextSecondary,
-                            fontSize = 12.sp
+                            text = cat,
+                            color = if (isSelected) NeliMagenta else NeliTextSecondary,
+                            fontSize = 13.sp,
+                            fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
+            }
 
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    items(sortChips, key = { "genre_sort_$it" }) { chip ->
-                        val selected = activeSort == chip
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .then(
-                                    if (selected) Modifier.background(NeliLogoButtonBrush)
-                                    else Modifier
-                                        .background(Color.White.copy(alpha = 0.06f))
-                                        .border(1.dp, NeliBorder, RoundedCornerShape(50))
-                                )
-                                .tvGeminiFocusable(shape = RoundedCornerShape(50), onClick = { activeSort = chip })
-                                .clickable { activeSort = chip }
-                                .padding(horizontal = 14.dp, vertical = 7.dp)
-                        ) {
-                            Text(
-                                text = chip,
-                                color = if (selected) Color.White else NeliTextPrimary,
-                                fontSize = 12.sp,
-                                fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold
+            // Right Ranked Movie Cards List
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                item(key = "ranking_category_heading") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = selectedCategory,
+                            color = NeliTextPrimary,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        if (isLoadingRemote) {
+                            CircularProgressIndicator(
+                                color = NeliMagenta,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(16.dp)
                             )
                         }
                     }
                 }
-            }
-        }
 
-        if (displayedItems.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(32.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Movie,
-                        contentDescription = null,
-                        tint = NeliMagenta,
-                        modifier = Modifier.size(44.dp)
+                itemsIndexed(rankedItems, key = { _, m -> "rank_card_${selectedCategory}_${m.id}" }) { idx, media ->
+                    val rank = idx + 1
+                    val posterUrl = MediaContentRepository.resolveGuaranteedMediaImageUrl(
+                        media.posterUrl,
+                        media.backdropUrl,
+                        media.streamUrl
                     )
-                    Text(
-                        text = "No titles in \"$genreTitle\" yet",
-                        color = NeliTextPrimary,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "Pull down or tap refresh to explore more titles in this category.",
-                        color = NeliTextSecondary,
-                        fontSize = 12.5.sp
-                    )
-                }
-            }
-        } else {
-            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                val columns = when {
-                    isTvDevice || maxWidth >= 840.dp -> 5
-                    maxWidth >= 600.dp -> 4
-                    maxWidth < 350.dp -> 2
-                    else -> 3
-                }
-                val rows = remember(displayedItems, columns) {
-                    displayedItems.chunked(columns)
-                }
-
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .testTag("genre_poster_grid"),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 40.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    items(rows, key = { r -> r.joinToString("_") { it.id } }) { rowItems ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            rowItems.forEach { media ->
-                                GenreGridPosterCard(
-                                    media = media,
-                                    onClick = { onMediaSelected(media) },
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                            repeat(columns - rowItems.size) {
-                                Spacer(modifier = Modifier.weight(1f))
-                            }
-                        }
+                    val badgeColor = when (rank) {
+                        1 -> NeliMagenta
+                        2 -> NeliWarmOrange
+                        3 -> NeliGold
+                        else -> Color(0xFF2B6CB0)
                     }
 
-                    // Paginated Lazy Loading footer (loads next page from Hongniu without dumping full catalog)
-                    if (hasMoreRemotePages || isLoadingMore) {
-                        item(key = "genre_pagination_footer") {
-                            Box(
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .tvGeminiFocusable(shape = RoundedCornerShape(10.dp), onClick = { onMediaSelected(media) })
+                            .clickable { onMediaSelected(media) }
+                            .testTag("ranking_item_${media.id}"),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        // Poster with TOP 01 / TOP 02 / TOP 03 / 04 Badge
+                        Box(
+                            modifier = Modifier
+                                .width(78.dp)
+                                .aspectRatio(2f / 3f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0xFF181820))
+                        ) {
+                            AsyncImage(
+                                model = ImageRequest.Builder(context)
+                                    .data(posterUrl)
+                                    .crossfade(true)
+                                    .diskCachePolicy(CachePolicy.ENABLED)
+                                    .memoryCachePolicy(CachePolicy.ENABLED)
+                                    .build(),
+                                contentDescription = media.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            Column(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 10.dp),
-                                contentAlignment = Alignment.Center
+                                    .align(Alignment.TopStart)
+                                    .clip(RoundedCornerShape(topStart = 8.dp, bottomEnd = 8.dp))
+                                    .background(badgeColor)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                if (isLoadingMore) {
-                                    CircularProgressIndicator(
-                                        color = NeliMagenta,
-                                        strokeWidth = 2.5.dp,
-                                        modifier = Modifier.size(28.dp)
+                                if (rank <= 3) {
+                                    Text(
+                                        text = "TOP",
+                                        color = if (rank == 3) Color.Black else Color.White,
+                                        fontSize = 8.sp,
+                                        fontWeight = FontWeight.Black,
+                                        lineHeight = 9.sp
                                     )
-                                } else {
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(22.dp))
-                                            .background(Color.White.copy(alpha = 0.08f))
-                                            .border(1.dp, NeliGenreCyan.copy(alpha = 0.55f), RoundedCornerShape(22.dp))
-                                            .tvGeminiFocusable(shape = RoundedCornerShape(22.dp)) {
-                                                coroutineScope.launch {
-                                                    isLoadingMore = true
-                                                    val next = currentPage + 1
-                                                    val res = MediaContentRepository.loadHongniuCategoryPage(
-                                                        typeId = resolvedHongniuTypeId,
-                                                        page = next,
-                                                        pageSize = 60
-                                                    )
-                                                    isLoadingMore = false
-                                                    if (res.items.isNotEmpty()) currentPage = next
-                                                    if (res.totalRecords > 0) remoteTotalCount = res.totalRecords
-                                                    hasMoreRemotePages = res.hasMorePages
-                                                    remoteError = res.errorMessage.takeIf { it.isNotBlank() }
-                                                }
-                                            }
-                                            .clickable {
-                                                coroutineScope.launch {
-                                                    isLoadingMore = true
-                                                    val next = currentPage + 1
-                                                    val res = MediaContentRepository.loadHongniuCategoryPage(
-                                                        typeId = resolvedHongniuTypeId,
-                                                        page = next,
-                                                        pageSize = 60
-                                                    )
-                                                    isLoadingMore = false
-                                                    if (res.items.isNotEmpty()) currentPage = next
-                                                    if (res.totalRecords > 0) remoteTotalCount = res.totalRecords
-                                                    hasMoreRemotePages = res.hasMorePages
-                                                    remoteError = res.errorMessage.takeIf { it.isNotBlank() }
-                                                }
-                                            }
-                                            .padding(horizontal = 24.dp, vertical = 11.dp)
-                                            .testTag("genre_load_more_button")
-                                    ) {
-                                        Text(
-                                            text = "Load More (Page ${currentPage + 1})",
-                                            color = Color.White,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
+                                }
+                                Text(
+                                    text = rank.toString().padStart(2, '0'),
+                                    color = if (rank == 3) Color.Black else Color.White,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Black,
+                                    lineHeight = 13.sp
+                                )
+                            }
+                        }
+
+                        // Right Column: Title, Star Rating & Watch CTA Pill
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(114.dp),
+                            verticalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = media.title,
+                                    color = NeliTextPrimary,
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = listOfNotNull(
+                                        media.releaseYear.take(4).takeIf { it.isNotBlank() },
+                                        media.primaryGenre.takeIf { it.isNotBlank() }
+                                    ).joinToString(" • "),
+                                    color = NeliTextSecondary,
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                val ratingVal = media.rating.toDoubleOrNull()
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Star,
+                                        contentDescription = null,
+                                        tint = NeliGold,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = if (ratingVal != null && ratingVal > 0.0) "%.1f".format(ratingVal) else "HD",
+                                        color = NeliGold,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(NeliLogoButtonBrush)
+                                        .clickable { onMediaSelected(media) }
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.PlayArrow,
+                                        contentDescription = "Watch",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = "Watch",
+                                        color = Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
                                 }
                             }
                         }
                     }
+                }
 
-                    if (!remoteError.isNullOrBlank()) {
-                        item(key = "genre_remote_error") {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 6.dp, vertical = 4.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "Couldn't load more titles right now.",
-                                    color = Color(0xFFFCA5A5),
-                                    fontSize = 12.sp
-                                )
-                                Text(
-                                    text = "Retry",
-                                    color = NeliMagenta,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier
-                                        .clickable {
-                                            coroutineScope.launch {
-                                                isLoadingMore = true
-                                                remoteError = null
-                                                val res = MediaContentRepository.loadHongniuCategoryPage(
-                                                    typeId = resolvedHongniuTypeId,
-                                                    page = currentPage + 1,
-                                                    pageSize = 60
-                                                )
-                                                isLoadingMore = false
-                                                if (res.items.isNotEmpty()) currentPage += 1
-                                                hasMoreRemotePages = res.hasMorePages
-                                                remoteError = res.errorMessage.takeIf { it.isNotBlank() }
-                                            }
-                                        }
-                                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
-                            }
+                if (rankedItems.isEmpty() && !isLoadingRemote) {
+                    item(key = "ranking_empty") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 40.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "No titles found in $selectedCategory",
+                                color = NeliTextSecondary,
+                                fontSize = 13.5.sp
+                            )
                         }
                     }
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun GenreGridPosterCard(
-    media: MediaContent,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val context = LocalContext.current
-    Column(
-        modifier = modifier
-            .tvGeminiFocusable(shape = RoundedCornerShape(14.dp), onClick = onClick)
-            .clickable(onClick = onClick)
-            .testTag("genre_card_${media.id}"),
-        verticalArrangement = Arrangement.spacedBy(5.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(0.68f)
-                .clip(RoundedCornerShape(14.dp))
-                .background(NeliSurfaceVariant)
-                .border(1.dp, NeliBorder.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
-        ) {
-            AsyncImage(
-                model = ImageRequest.Builder(context)
-                    .data(media.posterUrl.ifBlank { media.backdropUrl })
-                    .crossfade(true)
-                    .diskCachePolicy(CachePolicy.ENABLED)
-                    .build(),
-                contentDescription = media.title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Transparent,
-                                Color.Transparent,
-                                Color.Black.copy(alpha = 0.72f)
-                            )
-                        )
-                    )
-            )
-
-            if (media.rating.isNotBlank()) {
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(6.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(Color.Black.copy(alpha = 0.62f))
-                        .padding(horizontal = 5.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Star,
-                        contentDescription = null,
-                        tint = NeliGold,
-                        modifier = Modifier.size(10.dp)
-                    )
-                    Text(
-                        text = media.rating,
-                        color = Color.White,
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-
-            if (media.isSeries || media.narrated) {
-                Text(
-                    text = if (media.isSeries) "SERIES" else "SWAHILI",
-                    color = if (media.isSeries) NeliGenreCyan else NeliGold,
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.Black,
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(horizontal = 7.dp, vertical = 5.dp)
-                )
-            }
-        }
-
-        Text(
-            text = media.title,
-            color = NeliTextPrimary,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        Text(
-            text = listOfNotNull(
-                media.releaseYear.takeIf { it.isNotBlank() },
-                media.primaryGenre.takeIf { it.isNotBlank() }
-            ).joinToString(" • "),
-            color = NeliTextSecondary,
-            fontSize = 10.5.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
     }
 }

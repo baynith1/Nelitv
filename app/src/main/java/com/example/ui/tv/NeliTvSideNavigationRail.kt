@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -59,7 +60,8 @@ val TvNavItems = listOf(
     TvNavItem(BottomNavTab.HOME, "Home", Icons.Default.Home, "tv_nav_home"),
     TvNavItem(BottomNavTab.LIVE_TV, "Live TV", Icons.Default.LiveTv, "tv_nav_live_tv"),
     TvNavItem(BottomNavTab.DISCOVERY, "Discovery", Icons.Default.Explore, "tv_nav_discovery"),
-    TvNavItem(BottomNavTab.LIBRARY, "Library", Icons.Default.VideoLibrary, "tv_nav_library")
+    TvNavItem(BottomNavTab.LIBRARY, "Library", Icons.Default.VideoLibrary, "tv_nav_library"),
+    TvNavItem(BottomNavTab.ACCOUNT, "Account", Icons.Default.Person, "tv_nav_account")
 )
 
 /**
@@ -176,7 +178,7 @@ fun NeliTvSideNavigationRail(
                             )
                             .tvGeminiFocusable(
                                 shape = RoundedCornerShape(14.dp),
-                                focusScale = 1.06f,
+                                focusScale = 1.03f,
                                 onClick = { onTabSelected(item.tab) }
                             )
                             .clickable { onTabSelected(item.tab) }

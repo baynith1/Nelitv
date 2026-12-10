@@ -68,8 +68,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
-import com.example.ads.AdMobBannerAd
-import com.example.ads.AdMobNativeCardAd
+import com.example.ads.StartIoBannerAd
+import com.example.ads.StartIoMrecAd
+import com.example.ads.StartIoNativeCardAd
 import com.example.ads.NeliAdManager
 import com.example.model.LiveChannel
 import com.example.model.MediaContent
@@ -365,9 +366,9 @@ fun SearchScreen(
                         }
                     }
 
-                    // Google AdMob Banner & Native Ad Placements in Search Results
+                    // Start.io Production Banner & Native Ad Placements in Search Results
                     item(span = { GridItemSpan(maxLineSpan) }) {
-                        AdMobBannerAd(
+                        StartIoBannerAd(
                             adTag = "search_active_banner",
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -376,7 +377,7 @@ fun SearchScreen(
                     }
 
                     item(span = { GridItemSpan(maxLineSpan) }) {
-                        AdMobNativeCardAd(
+                        StartIoNativeCardAd(
                             adTag = "search_results",
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -450,10 +451,10 @@ fun SearchScreen(
                     }
                 }
 
-                // 2. Google AdMob Banner Ad in Search
+                // 2. Start.io Production MREC (300x250) Ad in Search
                 item {
-                    AdMobBannerAd(
-                        adTag = "search_results_banner",
+                    StartIoMrecAd(
+                        adTag = "search_results_mrec",
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(vertical = 4.dp)
@@ -492,9 +493,9 @@ fun SearchScreen(
                     }
                 }
 
-                // 4. Google AdMob Native Advanced Ad in Search
+                // 4. Start.io Production Native Card Ad in Search
                 item {
-                    AdMobNativeCardAd(
+                    StartIoNativeCardAd(
                         adTag = "search_default",
                         modifier = Modifier
                             .fillMaxWidth()

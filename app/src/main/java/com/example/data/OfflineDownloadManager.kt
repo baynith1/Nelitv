@@ -50,8 +50,15 @@ import kotlin.coroutines.coroutineContext
 object OfflineDownloadManager {
 
     const val SPECIAL_DEVICE_FOLDER_NAME = "NeliTV"
-    const val SPECIAL_DEVICE_FOLDER_DISPLAY_PATH = "In-App Private Storage (NeliTV Only)"
-    const val PUBLIC_PHONE_MOVIE_FOLDER = "NeliTv Movie"
+    const val SPECIAL_DEVICE_FOLDER_DISPLAY_PATH = "In-App Private Storage (NeliPlay Only)"
+    const val PUBLIC_PHONE_MOVIE_FOLDER = "NeliPlay Movies"
+
+    data class DownloadCompletedPopupEvent(
+        val id: String,
+        val title: String,
+        val sizeLabel: String,
+        val timestamp: Long = System.currentTimeMillis()
+    )
 
     sealed interface SaveToPhoneResult {
         data class Saved(val folderPath: String, val fileName: String) : SaveToPhoneResult
@@ -60,10 +67,10 @@ object OfflineDownloadManager {
     }
 
     private const val NOTIFICATION_CHANNEL_ID = "neli_offline_downloads_channel"
-    private const val NOTIFICATION_CHANNEL_NAME = "Nelitv Background Downloads"
+    private const val NOTIFICATION_CHANNEL_NAME = "NeliPlay Background Downloads"
     private const val MIN_VALID_VIDEO_BYTES = 64 * 1024L // At least 64 KB of real media data
     private const val HLS_PARALLEL_SEGMENT_WORKERS = 12
-    private const val MAX_CONCURRENT_MULTI_DOWNLOADS = 4
+    const val MAX_CONCURRENT_MULTI_DOWNLOADS = 2
 
     /**
      * Application-scoped background coroutine scope so downloads continue automatically
@@ -90,6 +97,13 @@ object OfflineDownloadManager {
 
     private val _downloadBannerMessage = MutableStateFlow<String?>(null)
     val downloadBannerMessage: StateFlow<String?> = _downloadBannerMessage.asStateFlow()
+
+    private val _downloadCompletedPopup = MutableStateFlow<DownloadCompletedPopupEvent?>(null)
+    val downloadCompletedPopup: StateFlow<DownloadCompletedPopupEvent?> = _downloadCompletedPopup.asStateFlow()
+
+    fun dismissCompletedPopup() {
+        _downloadCompletedPopup.value = null
+    }
 
     /**
      * Returns true ONLY while [id] is actively downloading in the background.
@@ -202,7 +216,7 @@ object OfflineDownloadManager {
     }
 
     /**
-     * Builds a clean, single-copy public filename for the phone's `Movies/NeliTv Movie` folder
+     * Builds a clean, single-copy public filename for the phone's `Movies/NeliPlay Movies` folder
      * so saving the same movie twice never creates duplicates.
      */
     fun buildPublicPhoneMovieFileName(title: String, extension: String = "mp4"): String {
@@ -211,21 +225,75 @@ object OfflineDownloadManager {
             .replace(Regex("[\\\\/:*?\"<>|\\n\\r\\t]"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
-            .take(64)
-            .ifBlank { "NeliTv Movie" }
+            .take(72)
+            .ifBlank { "NeliPlay Movie" }
         return "$cleanTitle.$cleanExt"
     }
 
+    fun sanitizeFolderSegment(raw: String): String {
+        return raw
+            .replace(Regex("[\\\\/:*?\"<>|\\n\\r\\t]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(56)
+            .ifBlank { "Series" }
+    }
+
     /**
-     * Saves an already-downloaded movie/episode to the phone's public `Movies/NeliTv Movie` folder:
-     * - Independent copy: deleting it in the phone's Files/Gallery leaves the in-app copy intact,
-     *   and deleting it inside the app leaves the phone's `NeliTv Movie` file intact.
-     * - Strictly duplicate-free: if the movie already exists in `Movies/NeliTv Movie`, it is NOT
-     *   duplicated and returns [SaveToPhoneResult.AlreadyExists].
+     * Inspects magic bytes of the first segment/file so exported videos always carry the exact
+     * container extension and MIME type that Android Gallery/Video Players expect.
+     * Prevents fMP4 HLS segments from being mislabeled as `.ts` (which breaks playback on phones).
+     */
+    private fun detectContainerExtAndMime(firstFile: File, fallbackExt: String): Pair<String, String> {
+        val header = ByteArray(16)
+        val readCount = runCatching {
+            FileInputStream(firstFile).use { it.read(header) }
+        }.getOrDefault(0)
+        if (readCount >= 8) {
+            val boxType = String(header, 4, 4, Charsets.US_ASCII)
+            if (boxType == "ftyp" || boxType == "styp" || boxType == "moov" || boxType == "moof") {
+                return "mp4" to "video/mp4"
+            }
+        }
+        if (readCount >= 4 &&
+            header[0] == 0x1A.toByte() &&
+            header[1] == 0x45.toByte() &&
+            header[2] == 0xDF.toByte() &&
+            header[3] == 0xA3.toByte()
+        ) {
+            return "mkv" to "video/x-matroska"
+        }
+        if (readCount >= 1 && header[0] == 0x47.toByte()) {
+            return "ts" to "video/mp2t"
+        }
+        return when (fallbackExt.lowercase(Locale.US)) {
+            "ts" -> "ts" to "video/mp2t"
+            "mkv" -> "mkv" to "video/x-matroska"
+            else -> "mp4" to "video/mp4"
+        }
+    }
+
+    data class SeriesExportSummary(
+        val folderPath: String,
+        val exportedCount: Int,
+        val alreadyExistedCount: Int,
+        val failedCount: Int
+    )
+
+    /**
+     * Saves an already-downloaded movie/episode to the phone's public `Movies/NeliPlay Movies` folder
+     * (or `Movies/NeliPlay Movies/<subFolderName>` for Series):
+     * - Independent copy: deleting it in phone Files/Gallery leaves the in-app copy intact,
+     *   and deleting it inside the app leaves the phone copy intact.
+     * - Playable on every phone video player: detects real container format (`mp4`/`ts`/`mkv`) and
+     *   prepends `#EXT-X-MAP` init segments for fMP4 HLS bundles.
+     * - Strictly duplicate-free: returns [SaveToPhoneResult.AlreadyExists] if already exported.
      */
     suspend fun saveDownloadedMovieToPhone(
         context: Context,
         item: DownloadedItemEntity,
+        subFolderName: String? = null,
+        customTitleOverride: String? = null,
         onProgress: (percent: Int, copiedBytes: Long, totalBytes: Long) -> Unit = { _, _, _ -> }
     ): SaveToPhoneResult = withContext(Dispatchers.IO) {
         try {
@@ -233,34 +301,26 @@ object OfflineDownloadManager {
             val sourcePath = item.localFilePath.trim()
             val sourceFile = File(sourcePath)
             if (sourcePath.isBlank() || !sourceFile.exists()) {
-                return@withContext SaveToPhoneResult.Failed("Faili la movie halijakamilika bado kwenye simu.")
+                return@withContext SaveToPhoneResult.Failed("Video file is not completed on device yet.")
             }
 
             val isHlsPlaylist = sourceFile.name.endsWith(".m3u8", ignoreCase = true)
-            val ext = when {
-                isHlsPlaylist -> "ts"
-                sourceFile.extension.equals("mp4", true) -> "mp4"
-                sourceFile.extension.equals("ts", true) -> "ts"
-                sourceFile.extension.equals("mkv", true) -> "mkv"
-                else -> "mp4"
-            }
-            val mimeType = when (ext) {
-                "ts" -> "video/mp2t"
-                "mkv" -> "video/x-matroska"
-                else -> "video/mp4"
-            }
-            val displayName = buildPublicPhoneMovieFileName(item.title, ext)
-            val displayFolder = "Movies/$PUBLIC_PHONE_MOVIE_FOLDER"
-
             val orderedSegments: List<File> = if (isHlsPlaylist) {
                 val parent = sourceFile.parentFile
-                    ?: return@withContext SaveToPhoneResult.Failed("Folda ya video haikupatikana.")
+                    ?: return@withContext SaveToPhoneResult.Failed("Video folder not found.")
                 val lines = sourceFile.readLines()
+                val initSegRegex = Regex("""#EXT-X-MAP:.*URI="([^"]+)"""", RegexOption.IGNORE_CASE)
+                val initSegments = lines.mapNotNull { line ->
+                    initSegRegex.find(line)?.groupValues?.getOrNull(1)?.trim()
+                }.map { File(parent, it) }.filter { it.exists() && it.length() > 0L }
+
                 val playlistSegs = lines.map { it.trim() }
                     .filter { it.isNotBlank() && !it.startsWith("#") }
                     .map { File(parent, it) }
                     .filter { it.exists() && it.length() > 0L }
-                playlistSegs.ifEmpty {
+
+                val combined = (initSegments + playlistSegs).distinctBy { it.absolutePath }
+                combined.ifEmpty {
                     parent.listFiles()
                         ?.filter { it.isFile && !it.name.endsWith(".m3u8", true) && it.length() > 0L }
                         ?.sortedBy { it.name }
@@ -272,8 +332,29 @@ object OfflineDownloadManager {
 
             val totalBytes = orderedSegments.sumOf { it.length() }
             if (orderedSegments.isEmpty() || totalBytes <= MIN_VALID_VIDEO_BYTES) {
-                return@withContext SaveToPhoneResult.Failed("Video haina data ya kutosha kuhifadhiwa.")
+                return@withContext SaveToPhoneResult.Failed("Video does not have enough data to export.")
             }
+
+            val fallbackExt = when {
+                isHlsPlaylist -> "ts"
+                sourceFile.extension.equals("mp4", true) -> "mp4"
+                sourceFile.extension.equals("ts", true) -> "ts"
+                sourceFile.extension.equals("mkv", true) -> "mkv"
+                else -> "mp4"
+            }
+            val (ext, mimeType) = detectContainerExtAndMime(orderedSegments.first(), fallbackExt)
+
+            val cleanSubFolder = subFolderName?.takeIf { it.isNotBlank() }?.let { sanitizeFolderSegment(it) }
+            val folderSegment = if (cleanSubFolder != null) {
+                "$PUBLIC_PHONE_MOVIE_FOLDER/$cleanSubFolder"
+            } else {
+                PUBLIC_PHONE_MOVIE_FOLDER
+            }
+            val displayName = buildPublicPhoneMovieFileName(
+                title = customTitleOverride?.takeIf { it.isNotBlank() } ?: item.title,
+                extension = ext
+            )
+            val displayFolder = "Movies/$folderSegment"
 
             var lastReportedPercent = -1
             var lastReportTimeMs = 0L
@@ -295,13 +376,13 @@ object OfflineDownloadManager {
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val resolver = appContext.contentResolver
-                val relativePath = "${Environment.DIRECTORY_MOVIES}/$PUBLIC_PHONE_MOVIE_FOLDER/"
+                val relativePath = "${Environment.DIRECTORY_MOVIES}/$folderSegment/"
                 val projection = arrayOf(MediaStore.Video.Media._ID, MediaStore.Video.Media.SIZE)
                 val selection =
                     "${MediaStore.Video.Media.DISPLAY_NAME} = ? AND ${MediaStore.Video.Media.RELATIVE_PATH} LIKE ?"
-                val selectionArgs = arrayOf(displayName, "%$PUBLIC_PHONE_MOVIE_FOLDER%")
+                val selectionArgs = arrayOf(displayName, "%$folderSegment%")
 
-                // Duplicate guard: check if this exact movie already exists in Movies/NeliTv Movie
+                // Duplicate guard: check if this exact movie/episode already exists in target folder
                 resolver.query(
                     MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
                     projection,
@@ -325,7 +406,7 @@ object OfflineDownloadManager {
                 }
 
                 val insertedUri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
-                    ?: return@withContext SaveToPhoneResult.Failed("Imeshindikana kutengeneza faili kwenye $displayFolder.")
+                    ?: return@withContext SaveToPhoneResult.Failed("Could not create file in $displayFolder.")
 
                 try {
                     reportProgress(0L, force = true)
@@ -344,7 +425,7 @@ object OfflineDownloadManager {
                             }
                         }
                         outStream.flush()
-                    } ?: throw IllegalStateException("Imeshindikana kufungua hifadhi ya simu.")
+                    } ?: throw IllegalStateException("Could not open phone storage output.")
 
                     val finalizeValues = ContentValues().apply {
                         put(MediaStore.Video.Media.IS_PENDING, 0)
@@ -354,12 +435,12 @@ object OfflineDownloadManager {
                     SaveToPhoneResult.Saved(displayFolder, displayName)
                 } catch (writeErr: Throwable) {
                     runCatching { resolver.delete(insertedUri, null, null) }
-                    SaveToPhoneResult.Failed(writeErr.message ?: "Imeshindikana kuhifadhi kwenye simu.")
+                    SaveToPhoneResult.Failed(writeErr.message ?: "Could not save to phone storage.")
                 }
             } else {
                 @Suppress("DEPRECATION")
                 val moviesRoot = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
-                val targetDir = File(moviesRoot, PUBLIC_PHONE_MOVIE_FOLDER).apply {
+                val targetDir = File(moviesRoot, folderSegment).apply {
                     if (!exists()) mkdirs()
                 }
                 val targetFile = File(targetDir, displayName)
@@ -395,8 +476,51 @@ object OfflineDownloadManager {
                 SaveToPhoneResult.Saved(displayFolder, displayName)
             }
         } catch (e: Throwable) {
-            SaveToPhoneResult.Failed(e.message ?: "Hitilafu imetokea wakati wa kuhifadhi kwenye simu.")
+            SaveToPhoneResult.Failed(e.message ?: "Error occurred while exporting to phone.")
         }
+    }
+
+    /**
+     * Exports an entire downloaded Series into `Movies/NeliPlay Movies/<Series Name>/`
+     * with clean ascending episode numbering (`S01E01 - ...`, `S01E02 - ...`).
+     */
+    suspend fun saveDownloadedSeriesToPhone(
+        context: Context,
+        seriesTitle: String,
+        orderedEpisodes: List<Pair<String, DownloadedItemEntity>>,
+        onProgress: (currentIndex: Int, totalCount: Int, episodePercent: Int) -> Unit = { _, _, _ -> }
+    ): SeriesExportSummary = withContext(Dispatchers.IO) {
+        val cleanSeries = sanitizeFolderSegment(seriesTitle)
+        val completed = orderedEpisodes.filter { (_, ep) ->
+            ep.downloadStatus == "COMPLETED" && ep.localFilePath.isNotBlank()
+        }
+        var saved = 0
+        var existed = 0
+        var failed = 0
+        val total = completed.size
+        completed.forEachIndexed { idx, (codePrefix, entity) ->
+            val numberedTitle = "$codePrefix - $cleanSeries"
+            val res = saveDownloadedMovieToPhone(
+                context = context,
+                item = entity,
+                subFolderName = cleanSeries,
+                customTitleOverride = numberedTitle,
+                onProgress = { pct, _, _ ->
+                    onProgress(idx + 1, total, pct)
+                }
+            )
+            when (res) {
+                is SaveToPhoneResult.Saved -> saved++
+                is SaveToPhoneResult.AlreadyExists -> existed++
+                is SaveToPhoneResult.Failed -> failed++
+            }
+        }
+        SeriesExportSummary(
+            folderPath = "Movies/$PUBLIC_PHONE_MOVIE_FOLDER/$cleanSeries",
+            exportedCount = saved,
+            alreadyExistedCount = existed,
+            failedCount = failed
+        )
     }
 
     /**
@@ -913,7 +1037,7 @@ object OfflineDownloadManager {
             )
 
             // Crucial: clear active downloading flags BEFORE emitting completedEntity to Room
-            // so the UI immediately transitions from "Downloading" to playable "COMPLETED" state!
+            // so the UI immediately stops the download animation and transitions to playable COMPLETED state!
             activeDownloadIds.remove(item.id)
             removeActiveEntity(item.id)
             removeActiveTitle(item.id)
@@ -921,7 +1045,13 @@ object OfflineDownloadManager {
 
             dao.upsertDownload(completedEntity)
             _downloadBannerMessage.value = "Download complete: \"${item.title}\" ($finalSizeLabel) • Tap to play offline!"
+            _downloadCompletedPopup.value = DownloadCompletedPopupEvent(
+                id = item.id,
+                title = item.title,
+                sizeLabel = finalSizeLabel
+            )
             showDownloadNotification(appContext, item.id, item.title, 100, isCompleted = true)
+            syncForegroundServiceState(appContext)
             return@withContext true
         } catch (e: CancellationException) {
             if (pausedByUserIds.contains(item.id)) {

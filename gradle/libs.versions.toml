@@ -46,6 +46,7 @@ googleid = "1.1.1"
 jna = "5.14.0"
 inmobiAds = "11.5.1"
 inmobiOmsdk = "1.5.7.0"
+startioSdk = "5.+"
 
 
 [libraries]
@@ -112,6 +113,7 @@ googleid = { group = "com.google.android.libraries.identity.googleid", name = "g
 jna = { group = "net.java.dev.jna", name = "jna", version.ref = "jna" }
 inmobi-ads-kotlin = { group = "com.inmobi.monetization", name = "inmobi-ads-kotlin", version.ref = "inmobiAds" }
 inmobi-omsdk = { group = "com.inmobi.omsdk", name = "inmobi-omsdk", version.ref = "inmobiOmsdk" }
+startio-inapp-sdk = { group = "com.startapp", name = "inapp-sdk", version.ref = "startioSdk" }
 
 
 [plugins]

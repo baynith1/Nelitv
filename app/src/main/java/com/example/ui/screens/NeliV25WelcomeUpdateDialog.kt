@@ -59,20 +59,51 @@ import com.example.ui.theme.NeliNeonCyan
 import com.example.ui.theme.NeliTextSecondary
 
 private const val PREFS_WELCOME = "neli_v25_welcome_prefs"
-private const val KEY_SEEN_WELCOME_DIALOG = "seen_neliplay_welcome_popup_v2"
+private const val KEY_LAST_SEEN_WELCOME_VERSION = "seen_neliplay_welcome_version_stamp"
+
+internal fun shouldShowWelcomePopupForVersion(
+    lastSeenVersionStamp: String?,
+    currentVersionStamp: String
+): Boolean {
+    val cleanCurrent = currentVersionStamp.trim()
+    if (cleanCurrent.isBlank()) return false
+    return !lastSeenVersionStamp.orEmpty().trim().equals(cleanCurrent, ignoreCase = true)
+}
+
+internal fun resolveInstalledWelcomeVersionStamp(context: Context): String {
+    return try {
+        val pkg = context.packageManager.getPackageInfo(context.packageName, 0)
+        val vCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            pkg.longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            pkg.versionCode.toLong()
+        }
+        val vName = pkg.versionName?.trim().orEmpty().ifBlank { "2.5" }
+        "${vCode}_$vName"
+    } catch (_: Exception) {
+        "25_2.5"
+    }
+}
 
 /**
- * First-time launch Welcome Popup Dialog for NeliPlay:
- * - Greets first-time users with clean NeliPlay branding.
+ * Welcome & New Update Popup Dialog for NeliPlay:
+ * - Automatically shows on first launch AND once on every newly installed app update (new versionCode / versionName).
  * - Prompts for notification permission so sound-enabled new movie, AI drama & Swahili alerts arrive smoothly.
  */
 @Composable
 fun NeliV25WelcomeUpdateDialog() {
     val context = LocalContext.current
     val prefs = remember(context) { context.getSharedPreferences(PREFS_WELCOME, Context.MODE_PRIVATE) }
+    val currentVersionStamp = remember(context) { resolveInstalledWelcomeVersionStamp(context) }
 
-    var isVisible by remember {
-        mutableStateOf(!prefs.getBoolean(KEY_SEEN_WELCOME_DIALOG, false))
+    var isVisible by remember(currentVersionStamp) {
+        mutableStateOf(
+            shouldShowWelcomePopupForVersion(
+                lastSeenVersionStamp = prefs.getString(KEY_LAST_SEEN_WELCOME_VERSION, null),
+                currentVersionStamp = currentVersionStamp
+            )
+        )
     }
     var notificationPermissionRequested by remember { mutableStateOf(false) }
 
@@ -86,7 +117,7 @@ fun NeliV25WelcomeUpdateDialog() {
     if (!isVisible) return
 
     val dismissDialog = {
-        prefs.edit().putBoolean(KEY_SEEN_WELCOME_DIALOG, true).apply()
+        prefs.edit().putString(KEY_LAST_SEEN_WELCOME_VERSION, currentVersionStamp).apply()
         NeliNotificationScheduler.scheduleAllDailyNotifications(context)
         isVisible = false
     }

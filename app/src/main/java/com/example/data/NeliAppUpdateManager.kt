@@ -283,11 +283,29 @@ object NeliAppUpdateManager {
 
     fun triggerHomepageUpdatePopupForNewRelease(versionTag: String = _releaseInfo.value.versionTag) {
         val cleanTag = versionTag.trim()
-        if (dismissedPopupTagInSession != null && dismissedPopupTagInSession.equals(cleanTag, ignoreCase = true)) {
-            return
+        val dismissed = dismissedPopupTagInSession
+        if (dismissed != null) {
+            if (dismissed.equals(cleanTag, ignoreCase = true)) {
+                return
+            }
+            // A strictly newer release arrived mid-session — clear previous session dismissal and show popup!
+            if (isRemoteVersionNewer(dismissed, cleanTag)) {
+                dismissedPopupTagInSession = null
+            }
         }
         _isMandatoryUpdateRequired.value = false
         _showHomepageUpdatePopup.value = true
+    }
+
+    fun openInAppUpdatePopupFromHeader() {
+        dismissedPopupTagInSession = null
+        _isMandatoryUpdateRequired.value = false
+        _showHomepageUpdatePopup.value = true
+    }
+
+    internal fun resetSessionPopupStateForTest() {
+        dismissedPopupTagInSession = null
+        _showHomepageUpdatePopup.value = false
     }
 
     fun applyCloudUpdateInfo(
@@ -338,7 +356,8 @@ object NeliAppUpdateManager {
             val pendingTag = prefs.getString(KEY_PENDING_UPDATE_TAG, null)?.trim().orEmpty()
             val pendingFp = prefs.getString(KEY_PENDING_UPDATE_FINGERPRINT, null)?.trim().orEmpty()
 
-            if (pendingTag.isNotBlank() && (savedPkgUpdateTime == 0L || currentPkgUpdateTime >= savedPkgUpdateTime)) {
+            // Only promote pendingTag if the OS package's lastUpdateTime strictly advanced (user actually completed install)
+            if (pendingTag.isNotBlank() && savedPkgUpdateTime > 0L && currentPkgUpdateTime > savedPkgUpdateTime) {
                 effectiveInstalledVersionTag = pendingTag
                 if (pendingFp.isNotBlank()) {
                     installedReleaseFingerprint = pendingFp
@@ -483,17 +502,23 @@ object NeliAppUpdateManager {
                 parseIsoTimestampMs(assetUpdatedAtRaw)
             )
 
-            // Determine if this device has ALREADY installed this release (via in-app update or APK install timestamp)
+            // Determine whether this GitHub release is a new update:
+            // 1. A strictly higher semantic tag (e.g. v2.6 > v2.5) ALWAYS triggers the update popup unless its exact fingerprint was already installed.
+            // 2. A freshly published build for the same tag (published > 2 min after this APK was installed) also triggers the update popup.
             val isAlreadyInstalledByFingerprint = alreadyInstalledFingerprint.isNotBlank() &&
-                    alreadyInstalledFingerprint.equals(releaseFingerprint, ignoreCase = true)
-            val isPackageInstalledAfterReleasePublished = installedPackageUpdateTimeMs > 0L &&
-                    releasePublishedEpochMs > 0L &&
-                    installedPackageUpdateTimeMs >= (releasePublishedEpochMs - 2 * 60_000L)
+                alreadyInstalledFingerprint.equals(releaseFingerprint, ignoreCase = true)
+            val isStrictlyNewerTag = isRemoteVersionNewer(currentVersionTag, tagName)
+            val isNewerBuildForSameTag = !isStrictlyNewerTag &&
+                !isAlreadyInstalledByFingerprint &&
+                currentVersionTag.equals(tagName, ignoreCase = true) &&
+                installedPackageUpdateTimeMs > 0L &&
+                releasePublishedEpochMs > installedPackageUpdateTimeMs + 2 * 60_000L
 
-            val isNewer = if (isAlreadyInstalledByFingerprint || isPackageInstalledAfterReleasePublished) {
-                false
-            } else {
-                isRemoteVersionNewer(currentVersionTag, tagName)
+            val isNewer = when {
+                isAlreadyInstalledByFingerprint -> false
+                isStrictlyNewerTag -> true
+                isNewerBuildForSameTag -> true
+                else -> false
             }
 
             val statusMsg = if (isNewer) {

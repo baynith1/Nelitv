@@ -644,6 +644,320 @@ class HongniuApiIntegrationTest {
         assertEquals("Joel Miller", parsedCast.first().role)
         assertEquals("https://image.tmdb.org/t/p/w185/pedro.jpg", parsedCast.first().avatarUrl)
     }
+
+    @Test
+    fun `downloads enforce max 2 concurrent queue and export to NeliPlay Movies folder`() {
+        assertEquals(2, OfflineDownloadManager.MAX_CONCURRENT_MULTI_DOWNLOADS)
+        assertEquals("NeliPlay Movies", OfflineDownloadManager.PUBLIC_PHONE_MOVIE_FOLDER)
+        assertEquals("My Awesome Series", OfflineDownloadManager.sanitizeFolderSegment("My: Awesome/Series?*"))
+        assertEquals(
+            "Hexed 2026.mp4",
+            OfflineDownloadManager.buildPublicPhoneMovieFileName("Hexed 2026", "mp4")
+        )
+    }
+
+    @Test
+    fun `newline delimited 9-16 short drama episodes parse all episodes cleanly`() {
+        val sampleShortDramaJson = """
+            {
+              "code": 1,
+              "msg": "ok",
+              "page": 1,
+              "pagecount": 1,
+              "limit": "20",
+              "total": 1,
+              "list": [
+                {
+                  "vod_id": 889901,
+                  "type_id": 49,
+                  "type_name": "短剧",
+                  "vod_name": "Billionaire CEO Secret",
+                  "vod_pic": "https://img.example.com/short.jpg",
+                  "vod_year": "2026",
+                  "vod_play_from": "hnm3u8",
+                  "vod_play_url": "Ep 1${'$'}https://cdn.example.com/ep1.m3u8\nEp 2${'$'}https://cdn.example.com/ep2.m3u8\nEp 3${'$'}https://cdn.example.com/ep3.m3u8"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val parsed = HongniuApiService.parseJsonCatalogResponse(sampleShortDramaJson, "ShortDramaTest")
+        assertEquals(1, parsed.items.size)
+        val item = parsed.items.first()
+        val eps = parsed.episodesBySeriesId[item.id].orEmpty()
+        assertEquals("All 3 newline-separated short drama episodes must parse", 3, eps.size)
+        assertEquals(1, eps[0].episodeNumber)
+        assertEquals(2, eps[1].episodeNumber)
+        assertEquals(3, eps[2].episodeNumber)
+    }
+
+    @Test
+    fun `TMDB latest 2026 trending boost prioritizes fresh releases and spotlight titles`() {
+        val spotlight = TmdbRepository.TmdbTrendingSpotlight(
+            trendingTmdbIds = setOf(99001L),
+            trendingNormalizedTitles = setOf("hexed"),
+            topRatedTmdbIds = setOf(99001L),
+            fetchedAtMs = System.currentTimeMillis()
+        )
+        val fresh2026Trending = com.example.model.MediaContent(
+            id = "hn_2026_1",
+            title = "Hexed",
+            type = "movie",
+            posterUrl = "https://img.example.com/hexed.jpg",
+            backdropUrl = "https://img.example.com/hexed_bg.jpg",
+            streamUrl = "https://cdn.example.com/hexed.m3u8",
+            genre = "Animation",
+            duration = "1h 45m",
+            rating = "8.4",
+            synopsis = "A brand new 2026 animated adventure.",
+            releaseYear = "2026",
+            tmdbId = 99001L
+        )
+        val older2018 = fresh2026Trending.copy(
+            id = "hn_2018_1",
+            title = "Older Classic",
+            releaseYear = "2018",
+            tmdbId = 12345L
+        )
+        val freshScore = TmdbRepository.tmdbLatestAndTrendingBoost(fresh2026Trending, spotlight)
+        val olderScore = TmdbRepository.tmdbLatestAndTrendingBoost(older2018, spotlight)
+        assertTrue("2026 TMDB trending movie ($freshScore) must score far higher than 2018 movie ($olderScore)", freshScore > olderScore + 150.0)
+    }
+
+    @Test
+    fun `player brightness and volume swipe deltas change smoothly without jumping to 100 percent`() {
+        val startVolume = 0.30f
+        val slightSwipeUp = com.example.ui.components.PlayerGestureHelper.computeUpdatedGestureLevel(
+            currentLevel = startVolume,
+            verticalDragDeltaPx = -30f,
+            containerHeightPx = 1000f
+        )
+        assertTrue("Small swipe up from 30% should land near 34-36%, got $slightSwipeUp", slightSwipeUp in 0.31f..0.42f)
+
+        val slightSwipeDown = com.example.ui.components.PlayerGestureHelper.computeUpdatedGestureLevel(
+            currentLevel = 0.70f,
+            verticalDragDeltaPx = 45f,
+            containerHeightPx = 1000f
+        )
+        assertTrue("Small swipe down from 70% should land near 63%, got $slightSwipeDown", slightSwipeDown in 0.58f..0.69f)
+        assertEquals(30L * 60L * 1000L, com.example.notifications.NeliNotificationScheduler.HALF_HOUR_INTERVAL_MS)
+    }
+
+    @Test
+    fun `google signin falls back to firebase oauth on instant cancel or play services sha1 mismatch`() {
+        assertTrue(
+            AuthenticationRepository.shouldFallbackToFirebaseOAuthAfterCancellation(
+                message = "activity is cancelled by the user.",
+                elapsedMs = 320L
+            )
+        )
+        assertTrue(
+            AuthenticationRepository.shouldFallbackToFirebaseOAuthAfterCancellation(
+                message = "[16] Account reauth failed.",
+                elapsedMs = 3500L
+            )
+        )
+        assertTrue(
+            AuthenticationRepository.shouldFallbackToFirebaseOAuthAfterCancellation(
+                message = "Caller has been temporarily blocked due to too many canceled sign-in prompts",
+                elapsedMs = 2800L
+            )
+        )
+        assertTrue(
+            AuthenticationRepository.shouldFallbackToFirebaseOAuthAfterCancellation(
+                message = "",
+                elapsedMs = 2500L
+            )
+        )
+        assertFalse(
+            AuthenticationRepository.shouldFallbackToFirebaseOAuthAfterCancellation(
+                message = "activity is cancelled by the user.",
+                elapsedMs = 4500L
+            )
+        )
+    }
+
+    @Test
+    fun `smart tv live hero slides build curated widescreen slides with channel fallback`() {
+        val channels = listOf(
+            com.example.model.LiveChannel(
+                id = "azam_one",
+                name = "Azam One",
+                description = "Entertainment & Drama",
+                streamUrl = "https://cdn.example.com/azamone.m3u8",
+                streamFormat = "hls",
+                thumbnailUrl = "https://cdn.example.com/azamone.png",
+                categories = listOf("Entertainment")
+            ),
+            com.example.model.LiveChannel(
+                id = "azam_two",
+                name = "Azam Two",
+                description = "Primetime Drama",
+                streamUrl = "https://cdn.example.com/azamtwo.m3u8",
+                streamFormat = "hls",
+                thumbnailUrl = "https://cdn.example.com/azamtwo.png",
+                categories = listOf("Drama")
+            ),
+            com.example.model.LiveChannel(
+                id = "sinema_zetu",
+                name = "Sinema Zetu",
+                description = "Swahili Movies 24/7",
+                streamUrl = "https://cdn.example.com/sinema.m3u8",
+                streamFormat = "hls",
+                thumbnailUrl = "https://cdn.example.com/sinema.png",
+                categories = listOf("Movies")
+            ),
+            com.example.model.LiveChannel(
+                id = "utv",
+                name = "UTV",
+                description = "Live News",
+                streamUrl = "https://cdn.example.com/utv.m3u8",
+                streamFormat = "hls",
+                thumbnailUrl = "https://cdn.example.com/utv.png",
+                categories = listOf("News")
+            ),
+            com.example.model.LiveChannel(
+                id = "bbc_news",
+                name = "BBC News",
+                description = "Global News",
+                streamUrl = "https://cdn.example.com/bbc.m3u8",
+                streamFormat = "hls",
+                thumbnailUrl = "https://cdn.example.com/bbc.png",
+                categories = listOf("News")
+            )
+        )
+
+        val slides = com.example.ui.screens.buildSmartTvHeroSlides(channels)
+        assertTrue("TV Live Hero Slider should include at least 6 slides, got ${slides.size}", slides.size in 6..8)
+        assertTrue("First slide should showcase Azam One widescreen banner", slides.first().isTvLandscape)
+        assertTrue("Slides must cover Sinema Zetu", slides.any { it.channel.id == "sinema_zetu" })
+        assertTrue("Slides must cover UTV", slides.any { it.channel.id == "utv" })
+        slides.forEach { slide ->
+            assertTrue("Slide title must not be blank", slide.displayTitle.isNotBlank())
+            assertTrue("Slide subtitle must not be blank", slide.subtitle.isNotBlank())
+            assertTrue("Slide artwork must not be blank", slide.artworkUrl.isNotBlank())
+        }
+    }
+
+    @Test
+    fun `deep link parser handles all neliplay ai studio https app links and custom scheme routes`() {
+        val watchHttps = NeliDeepLinkManager.parseUri("https://neliplay.ai.studio/watch/W101?s=sh9&season=2&ep=4&t=135")
+        assertTrue(watchHttps is NeliDeepLinkRoute.Watch)
+        watchHttps as NeliDeepLinkRoute.Watch
+        assertEquals("W101", watchHttps.token)
+        assertEquals("sh9", watchHttps.shareId)
+        assertEquals(2, watchHttps.seasonNumber)
+        assertEquals(4, watchHttps.episodeNumber)
+        assertEquals(135L, watchHttps.resumeSeconds)
+
+        val watchQuery = NeliDeepLinkManager.parseUri("https://neliplay.ai.studio/?watch=tmdb-999&t=1m30s")
+        assertTrue(watchQuery is NeliDeepLinkRoute.Watch)
+        assertEquals("tmdb-999", (watchQuery as NeliDeepLinkRoute.Watch).token)
+        assertEquals(90L, watchQuery.resumeSeconds)
+
+        val watchCustom = NeliDeepLinkManager.parseUri("neliplay://watch/hexed-2026?ep=1&t=42")
+        assertTrue(watchCustom is NeliDeepLinkRoute.Watch)
+        assertEquals("hexed-2026", (watchCustom as NeliDeepLinkRoute.Watch).token)
+        assertEquals(1, watchCustom.episodeNumber)
+        assertEquals(42L, watchCustom.resumeSeconds)
+
+        val openCustom = NeliDeepLinkManager.parseUri("neliplay://open?id=hn_5512")
+        assertTrue(openCustom is NeliDeepLinkRoute.Watch)
+        assertEquals("hn_5512", (openCustom as NeliDeepLinkRoute.Watch).token)
+
+        val liveHttps = NeliDeepLinkManager.parseUri("https://neliplay.ai.studio/live/azam_one")
+        assertTrue(liveHttps is NeliDeepLinkRoute.Live)
+        assertEquals("azam_one", (liveHttps as NeliDeepLinkRoute.Live).token)
+
+        val liveCustom = NeliDeepLinkManager.parseUri("neliplay://live/sinema-zetu")
+        assertTrue(liveCustom is NeliDeepLinkRoute.Live)
+        assertEquals("sinema-zetu", (liveCustom as NeliDeepLinkRoute.Live).token)
+
+        val moviesTab = NeliDeepLinkManager.parseUri("https://neliplay.ai.studio/movies")
+        assertEquals(NeliDeepLinkRoute.CatalogTab("movies"), moviesTab)
+
+        val shortDramasTab = NeliDeepLinkManager.parseUri("https://neliplay.ai.studio/short-dramas")
+        assertEquals(NeliDeepLinkRoute.CatalogTab("short-dramas"), shortDramasTab)
+
+        val searchRoute = NeliDeepLinkManager.parseUri("https://neliplay.ai.studio/search?q=avengers+endgame")
+        assertEquals(NeliDeepLinkRoute.Search("avengers endgame"), searchRoute)
+
+        val genreRoute = NeliDeepLinkManager.parseUri("https://neliplay.ai.studio/genre/sci-fi")
+        assertEquals(NeliDeepLinkRoute.Filter("genre", "sci-fi"), genreRoute)
+
+        val countryRoute = NeliDeepLinkManager.parseUri("https://neliplay.ai.studio/country/us")
+        assertEquals(NeliDeepLinkRoute.Filter("country", "us"), countryRoute)
+
+        val yearRoute = NeliDeepLinkManager.parseUri("https://neliplay.ai.studio/year/2026")
+        assertEquals(NeliDeepLinkRoute.Filter("year", "2026"), yearRoute)
+
+        // Local video URIs must NEVER be misclassified as NeliPlay web deep links
+        assertEquals(false, NeliDeepLinkManager.isNeliPlayDeepLinkUri("content://media/external/video/media/42"))
+        assertEquals(false, NeliDeepLinkManager.isNeliPlayDeepLinkUri("file:///storage/emulated/0/Movies/sample.mp4"))
+    }
+
+    @Test
+    fun `deep link web api payload parser maps item episodes aspect ratio and share urls use https`() {
+        val samplePayload = """
+            {
+              "item": {
+                "id": "np_drama_88",
+                "watchId": "np_drama_88",
+                "shareId": "shr88",
+                "title": "Billionaire Secret",
+                "type": "series",
+                "videoAspectRatio": "9:16",
+                "tmdbId": 445566,
+                "releaseYear": "2026",
+                "genre": "Short Drama",
+                "posterUrl": "https://cdn.example.com/poster.jpg",
+                "streamUrl": "https://cdn.example.com/ep1.m3u8",
+                "subtitles": [{"lang": "en", "url": "https://cdn.example.com/en.vtt"}],
+                "episodes": [
+                  {"id": "ep_1", "seasonNumber": 1, "episodeNumber": 1, "title": "Pilot", "streamUrl": "https://cdn.example.com/ep1.m3u8"},
+                  {"id": "ep_2", "seasonNumber": 1, "episodeNumber": 2, "title": "The Reveal", "streamUrl": "https://cdn.example.com/ep2.m3u8"}
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val resolved = NeliDeepLinkManager.parseCatalogItemPayload(samplePayload)
+        assertNotNull(resolved)
+        assertEquals("np_drama_88", resolved!!.media.id)
+        assertEquals("Billionaire Secret", resolved.media.title)
+        assertEquals(445566L, resolved.media.tmdbId)
+        assertEquals("short_drama", resolved.media.contentTypeTag)
+        assertEquals(true, resolved.media.isVerticalShortDrama)
+        assertEquals(2, resolved.episodes.size)
+        assertEquals("https://cdn.example.com/en.vtt", resolved.media.subtitleUrl)
+
+        val shareUrl = NeliDeepLinkManager.buildWatchShareUrl(
+            media = resolved.media,
+            episodeNumber = 2,
+            seasonNumber = 1,
+            resumeSeconds = 45L
+        )
+        assertTrue("Share URL must use HTTPS web base", shareUrl.startsWith("https://neliplay.ai.studio/watch/np_drama_88?"))
+        assertTrue("Share URL must include shareId", shareUrl.contains("s="))
+        assertTrue("Share URL must include episode param", shareUrl.contains("ep=2"))
+        assertTrue("Share URL must include resume timestamp", shareUrl.contains("t=45"))
+        assertTrue("Share URL must never expose raw custom scheme", !shareUrl.startsWith("neliplay://"))
+
+        val liveShareUrl = NeliDeepLinkManager.buildLiveShareUrl(
+            com.example.model.LiveChannel(
+                id = "azam_one",
+                name = "Azam One",
+                description = "Live",
+                streamUrl = "https://cdn.example.com/azam.m3u8",
+                streamFormat = "hls",
+                thumbnailUrl = "",
+                categories = listOf("Live")
+            )
+        )
+        assertTrue("Live share URL must use HTTPS /live/", liveShareUrl.startsWith("https://neliplay.ai.studio/live/azam_one?s="))
+    }
 }
+
+
 
 

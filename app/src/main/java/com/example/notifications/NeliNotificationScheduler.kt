@@ -60,6 +60,11 @@ object NeliNotificationScheduler {
     private const val KEY_LAST_NEW_RELEASE_AT_MS = "last_new_release_notif_ms"
     private const val NEW_RELEASE_COOLDOWN_MS = 2L * 60L * 60L * 1000L
     const val NOTIFICATION_ID_NEW_RELEASE = 310
+    const val SLOT_HALF_HOUR_DUAL_CYCLE = 320
+    const val NOTIFICATION_ID_HALF_HOUR_PICK_1 = 320
+    const val NOTIFICATION_ID_HALF_HOUR_PICK_2 = 321
+    const val HALF_HOUR_INTERVAL_MS = 30L * 60L * 1000L
+    private const val KEY_HALF_HOUR_CYCLE_INDEX = "half_hour_dual_cycle_index"
 
     const val SLOT_MORNING_NEWS = 101                   // 07:00 -> Morning New Movies
     const val SLOT_AI_DRAMA_MORNING = 111               // 09:00 -> 9:16 AI Drama & Short Series
@@ -315,7 +320,47 @@ object NeliNotificationScheduler {
         for (slot in dailySlots) {
             scheduleSingleSlot(appContext, slot)
         }
+        scheduleHalfHourDualAlerts(appContext)
         dispatchAutoInstallOrDailyStartupNotificationIfNeeded(appContext)
+    }
+
+    /**
+     * Schedules an automatic 30-minute repeating AlarmManager cycle that delivers 2 distinct
+     * sound-enabled notifications every 30 minutes (Movie Spotlight + Series/AI Drama/Swahili pick).
+     */
+    fun scheduleHalfHourDualAlerts(
+        context: Context,
+        nowMillis: Long = System.currentTimeMillis()
+    ) {
+        try {
+            val appContext = context.applicationContext
+            val alarmManager = appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+            val nextTriggerMs = nowMillis + HALF_HOUR_INTERVAL_MS
+            val intent = Intent(appContext, DailyNotificationReceiver::class.java).apply {
+                action = ACTION_DAILY_NOTIFICATION
+                putExtra(EXTRA_SLOT_ID, SLOT_HALF_HOUR_DUAL_CYCLE)
+            }
+            val pendingIntent = PendingIntent.getBroadcast(
+                appContext,
+                SLOT_HALF_HOUR_DUAL_CYCLE,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                alarmManager.setAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP,
+                    nextTriggerMs,
+                    pendingIntent
+                )
+            } else {
+                alarmManager.set(
+                    AlarmManager.RTC_WAKEUP,
+                    nextTriggerMs,
+                    pendingIntent
+                )
+            }
+        } catch (_: Exception) {
+        }
     }
 
     private fun dispatchAutoInstallOrDailyStartupNotificationIfNeeded(context: Context) {
@@ -420,6 +465,7 @@ object NeliNotificationScheduler {
             slotId == SLOT_MISSED_MOVIE_POPUP_16_EAT ||
             slotId == SLOT_MISSED_MOVIE_POPUP_20_EAT
         val isMovieSlot = isMissedPopupSlot ||
+            slotId == SLOT_HALF_HOUR_DUAL_CYCLE ||
             slotId == SLOT_MORNING_NEWS ||
             slotId == SLOT_AI_DRAMA_MORNING ||
             slotId == SLOT_MORNING_MOVIE ||
@@ -431,7 +477,11 @@ object NeliNotificationScheduler {
             slotId == SLOT_SWAHILI_NIGHT ||
             slotId == SLOT_LATE_NIGHT_SINEMA_ZETU
         if (isMovieSlot && !notifPrefs.dailyMovieNotificationsEnabled) {
-            dailySlots.find { it.slotId == slotId }?.let { spec -> scheduleSingleSlot(appContext, spec) }
+            if (slotId == SLOT_HALF_HOUR_DUAL_CYCLE) {
+                scheduleHalfHourDualAlerts(appContext)
+            } else {
+                dailySlots.find { it.slotId == slotId }?.let { spec -> scheduleSingleSlot(appContext, spec) }
+            }
             onComplete?.invoke()
             return
         }
@@ -782,11 +832,97 @@ object NeliNotificationScheduler {
                     }
                 }
             }
+            SLOT_HALF_HOUR_DUAL_CYCLE -> {
+                // Automatic 30-Minute Dual Notifications: 2 rich sound-enabled picks per cycle
+                val cyclePrefs = appContext.getSharedPreferences(PREFS_NEW_RELEASE_NOTIFS, Context.MODE_PRIVATE)
+                val cycleIdx = cyclePrefs.getInt(KEY_HALF_HOUR_CYCLE_INDEX, 0)
+                cyclePrefs.edit().putInt(KEY_HALF_HOUR_CYCLE_INDEX, (cycleIdx + 1) % 10_000).apply()
+
+                val spotlight = TmdbRepository.tmdbTrendingSpotlight.value
+                val latestMovies = countryRankedMovies.sortedByDescending { item ->
+                    TmdbRepository.tmdbLatestAndTrendingBoost(item, spotlight)
+                }
+                val pick1 = if (latestMovies.isNotEmpty()) {
+                    latestMovies[cycleIdx % latestMovies.size]
+                } else baseCatalog.firstOrNull()
+
+                // Notification #1: Latest / Trending Movie Pick
+                if (pick1 != null) {
+                    val poster1 = pick1.posterUrl.ifBlank { pick1.backdropUrl }
+                    postRichMediaNotification(
+                        context = appContext,
+                        notificationId = NOTIFICATION_ID_HALF_HOUR_PICK_1,
+                        title = "Now Trending on NeliPlay: ${pick1.title}",
+                        message = pick1.synopsis.takeIf { it.isNotBlank() }?.take(105)
+                            ?: "Watch ${pick1.title} (${pick1.releaseYear}) in crisp HD now on NeliPlay.",
+                        badgeLabel = "TRENDING MOVIE • NELIPLAY",
+                        subtitleLabel = "${pick1.primaryGenre.ifBlank { "Cinema" }} • ${pick1.releaseYear} • ★ ${pick1.rating}",
+                        primaryImageUrl = poster1,
+                        backdropImageUrl = pick1.backdropUrl,
+                        primaryColorHex = 0xFF140B29.toInt(),
+                        secondaryColorHex = 0xFF7C3AED.toInt(),
+                        accentColorHex = 0xFFFF007A.toInt(),
+                        isChannelLogo = false,
+                        launchMediaId = pick1.id,
+                        launchChannelId = null
+                    )
+                }
+
+                // Notification #2: Rotating Series / 9:16 AI Short Drama / TZ-KE Swahili Pick
+                val secondaryPool = when {
+                    regionInfo.isSwahiliRegion && cycleIdx % 3 == 0 ->
+                        baseCatalog.filter { (it.narrated || it.isSwahiliNarratedMovie) && it.id != pick1?.id }
+                            .ifEmpty { baseCatalog.filter { it.isSeries && it.id != pick1?.id } }
+                    cycleIdx % 2 == 0 ->
+                        baseCatalog.filter { it.isVerticalShortDrama && it.id != pick1?.id }
+                            .ifEmpty { baseCatalog.filter { it.isSeries && it.id != pick1?.id } }
+                    else ->
+                        baseCatalog.filter { it.isSeries && it.id != pick1?.id }
+                            .ifEmpty { baseCatalog.filter { it.id != pick1?.id } }
+                }
+                val pick2 = if (secondaryPool.isNotEmpty()) {
+                    secondaryPool[(cycleIdx * 2 + 1) % secondaryPool.size]
+                } else null
+                if (pick2 != null) {
+                    val poster2 = pick2.posterUrl.ifBlank { pick2.backdropUrl }
+                    val label2 = when {
+                        pick2.narrated || pick2.isSwahiliNarratedMovie -> "SWAHILI CINEMA • NELIPLAY"
+                        pick2.isVerticalShortDrama -> "AI SHORT DRAMA • 9:16"
+                        else -> "NEW SERIES • NELIPLAY"
+                    }
+                    val title2 = when {
+                        pick2.narrated || pick2.isSwahiliNarratedMovie -> "Movie ya Kiswahili: ${pick2.title}"
+                        pick2.isVerticalShortDrama -> "9:16 Short Drama: ${pick2.title}"
+                        else -> "Binge Series: ${pick2.title}"
+                    }
+                    postRichMediaNotification(
+                        context = appContext,
+                        notificationId = NOTIFICATION_ID_HALF_HOUR_PICK_2,
+                        title = title2,
+                        message = pick2.synopsis.takeIf { it.isNotBlank() }?.take(105)
+                            ?: "Tap to watch ${pick2.title} now on NeliPlay!",
+                        badgeLabel = label2,
+                        subtitleLabel = "${pick2.primaryGenre.ifBlank { "Series" }} • ${pick2.releaseYear}",
+                        primaryImageUrl = poster2,
+                        backdropImageUrl = pick2.backdropUrl,
+                        primaryColorHex = 0xFF1A0826.toInt(),
+                        secondaryColorHex = 0xFFDB2777.toInt(),
+                        accentColorHex = 0xFF00E5FF.toInt(),
+                        isChannelLogo = false,
+                        launchMediaId = pick2.id,
+                        launchChannelId = null
+                    )
+                }
+                // Schedule next 30-minute dual cycle automatically
+                scheduleHalfHourDualAlerts(appContext)
+            }
         }
 
         // Reschedule the next day's alarm for this slot
-        dailySlots.find { it.slotId == slotId }?.let { spec ->
-            scheduleSingleSlot(appContext, spec)
+        if (slotId != SLOT_HALF_HOUR_DUAL_CYCLE) {
+            dailySlots.find { it.slotId == slotId }?.let { spec ->
+                scheduleSingleSlot(appContext, spec)
+            }
         }
         if (onComplete != null) {
             notificationScope.launch {

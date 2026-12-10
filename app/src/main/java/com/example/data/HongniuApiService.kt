@@ -954,7 +954,7 @@ object HongniuApiService {
         sourceGroups.forEachIndexed { groupIdx, groupBody ->
             val srcName = sourceNames.getOrElse(groupIdx) { "source_${groupIdx + 1}" }
                 .ifBlank { "source_${groupIdx + 1}" }
-            val epTokens = groupBody.split("#").map { it.trim() }.filter { it.isNotBlank() }
+            val epTokens = groupBody.split(Regex("[#\\r\\n]+")).map { it.trim() }.filter { it.isNotBlank() }
 
             epTokens.forEachIndexed { epIdx, token ->
                 val dollarIdx = token.indexOf('$')

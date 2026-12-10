@@ -16,8 +16,18 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -26,9 +36,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import android.view.WindowManager
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
@@ -40,6 +57,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import com.example.data.ChannelRepository
 import com.example.data.MediaContentRepository
+import com.example.data.NeliDeepLinkManager
+import com.example.data.NeliDeepLinkRoute
 import com.example.model.LiveChannel
 import com.example.notifications.NeliNotificationScheduler
 import com.example.player.LivePlayerController
@@ -75,6 +94,8 @@ class MainActivity : ComponentActivity() {
     private var pendingLaunchChannelId by mutableStateOf<String?>(null)
     private var pendingLaunchMovieId by mutableStateOf<String?>(null)
     private var pendingLaunchTab by mutableStateOf<String?>(null)
+    private var pendingDeepLinkUri by mutableStateOf<String?>(null)
+    private var pendingExternalLocalVideoUris by mutableStateOf<List<android.net.Uri>>(emptyList())
     private var assistVoiceTriggerTick by mutableStateOf(0)
     private var tvRemoteVoiceSearchTick by mutableStateOf(0)
     private var isHardwareTv by mutableStateOf(false)
@@ -251,6 +272,7 @@ class MainActivity : ComponentActivity() {
                 context = this@MainActivity,
                 force = false
             )
+            com.example.data.MediaContentRepository.startContinuousAutoPull(this@MainActivity)
             NeliNotificationScheduler.notifyNewCatalogReleases(
                 context = this@MainActivity,
                 freshItems = com.example.data.MediaContentRepository.mediaCatalog.value
@@ -289,7 +311,7 @@ class MainActivity : ComponentActivity() {
                 com.example.ui.tv.LocalTvConfiguration provides tvConfig
             ) {
                 NeliTVTheme {
-                    if (showSplash) {
+                    if (showSplash && pendingExternalLocalVideoUris.isEmpty() && pendingDeepLinkUri.isNullOrBlank()) {
                         com.example.ui.screens.NeliAnimatedSplashScreen(
                             onSplashFinished = { showSplash = false }
                         )
@@ -299,6 +321,14 @@ class MainActivity : ComponentActivity() {
                             pendingChannelId = pendingLaunchChannelId,
                             pendingMovieId = pendingLaunchMovieId,
                             pendingTab = pendingLaunchTab,
+                            pendingDeepLinkUri = pendingDeepLinkUri,
+                            onConsumeWebDeepLink = {
+                                pendingDeepLinkUri = null
+                            },
+                            pendingExternalLocalVideoUris = pendingExternalLocalVideoUris,
+                            onConsumeExternalLocalVideos = {
+                                pendingExternalLocalVideoUris = emptyList()
+                            },
                             assistVoiceTriggerTick = assistVoiceTriggerTick,
                             tvRemoteVoiceSearchTick = tvRemoteVoiceSearchTick,
                             recommendedOverlayTriggerTick = recommendedOverlayTriggerTick,
@@ -433,6 +463,42 @@ class MainActivity : ComponentActivity() {
 
     private fun extractDeepLinkFromIntent(intent: Intent?) {
         if (intent == null) return
+        if (intent.action == Intent.ACTION_VIEW) {
+            val dataUri = intent.data
+            val rawUri = dataUri?.toString().orEmpty()
+            // 1. NeliPlay HTTPS App Links (`https://neliplay.ai.studio/...`) and custom scheme (`neliplay://...`)
+            if (NeliDeepLinkManager.isNeliPlayDeepLinkUri(rawUri)) {
+                pendingDeepLinkUri = rawUri
+                return
+            }
+
+            // 2. Local phone video intents (`content://` or `file://`) offline without broad storage permission
+            val scheme = dataUri?.scheme?.lowercase().orEmpty()
+            val mime = intent.type.orEmpty()
+            val uris = buildList {
+                if (dataUri != null &&
+                    (scheme == "content" || scheme == "file") &&
+                    (mime.startsWith("video/", true) || mime.isBlank())
+                ) {
+                    add(dataUri)
+                }
+                val clip = intent.clipData
+                if (clip != null) {
+                    for (i in 0 until clip.itemCount) {
+                        clip.getItemAt(i)?.uri?.let { u ->
+                            val clipScheme = u.scheme?.lowercase().orEmpty()
+                            if ((clipScheme == "content" || clipScheme == "file") && u !in this) {
+                                add(u)
+                            }
+                        }
+                    }
+                }
+            }
+            if (uris.isNotEmpty()) {
+                pendingExternalLocalVideoUris = uris
+                return
+            }
+        }
         val channelId = intent.getStringExtra(EXTRA_LAUNCH_CHANNEL_ID)
             ?.takeIf { it.isNotBlank() }
             ?: intent.getStringExtra(com.example.ai.NeliAiSystemOverlayService.EXTRA_LAUNCH_CHANNEL_ID)
@@ -583,6 +649,10 @@ fun NeliApp(
     pendingChannelId: String? = null,
     pendingMovieId: String? = null,
     pendingTab: String? = null,
+    pendingDeepLinkUri: String? = null,
+    onConsumeWebDeepLink: () -> Unit = {},
+    pendingExternalLocalVideoUris: List<android.net.Uri> = emptyList(),
+    onConsumeExternalLocalVideos: () -> Unit = {},
     assistVoiceTriggerTick: Int = 0,
     tvRemoteVoiceSearchTick: Int = 0,
     recommendedOverlayTriggerTick: Int = 1,
@@ -595,6 +665,13 @@ fun NeliApp(
     neliViewModel: NeliViewModel = viewModel()
 ) {
     val context = LocalContext.current
+    var activeLocalVideoUris by remember { mutableStateOf<List<android.net.Uri>>(emptyList()) }
+    LaunchedEffect(pendingExternalLocalVideoUris) {
+        if (pendingExternalLocalVideoUris.isNotEmpty()) {
+            activeLocalVideoUris = pendingExternalLocalVideoUris
+            onConsumeExternalLocalVideos()
+        }
+    }
 
     // Request least-privilege coarse location (for country-based slider & TZ/KE Swahili personalization)
     // and Android 13+ notification permission cleanly via Compose runtime launcher.
@@ -667,6 +744,8 @@ fun NeliApp(
         )
     }
 
+    val selectedMediaId by neliViewModel.selectedMediaId.collectAsState()
+
     val startOrSwitchChannel: (LiveChannel) -> Unit = { selected ->
         com.example.ai.NeliAiMemoryStore.recordChannelPlayed(context, selected.name, selected.categories)
         if (!selected.isLiveBroadcast) {
@@ -677,8 +756,50 @@ fun NeliApp(
         if (existing == null) {
             sharedPlayerController = LivePlayerController(context, selected)
         } else {
-            existing.switchChannel(selected)
+            val currentCh = existing.currentChannel.value
+            val isSameStream = currentCh.id == selected.id &&
+                currentCh.streamUrl == selected.streamUrl &&
+                existing.getPlayer() != null
+            if (!isSameStream) {
+                existing.switchChannel(selected)
+            }
         }
+    }
+
+    val acquireInlinePortraitPlayer: (LiveChannel) -> LivePlayerController = { selected ->
+        val existing = sharedPlayerController
+        if (existing != null) {
+            val currentCh = existing.currentChannel.value
+            val isSameStream = currentCh.id == selected.id ||
+                (selected.streamUrl.isNotBlank() && currentCh.streamUrl == selected.streamUrl)
+            if (!isSameStream) {
+                existing.switchChannel(selected)
+            }
+            existing
+        } else {
+            val created = LivePlayerController(context, selected)
+            sharedPlayerController = created
+            created
+        }
+    }
+
+    val expandInlineToFullscreen: (LiveChannel) -> Unit = { selected ->
+        com.example.ai.NeliAiMemoryStore.recordChannelPlayed(context, selected.name, selected.categories)
+        if (!selected.isLiveBroadcast) {
+            com.example.ai.NeliAiMemoryStore.recordMovieWatched(context, selected.id)
+        }
+        val existing = sharedPlayerController
+        if (existing == null) {
+            sharedPlayerController = LivePlayerController(context, selected)
+        } else {
+            val currentCh = existing.currentChannel.value
+            val isSameStream = currentCh.id == selected.id ||
+                (selected.streamUrl.isNotBlank() && currentCh.streamUrl == selected.streamUrl)
+            if (!isSameStream) {
+                existing.switchChannel(selected)
+            }
+        }
+        activeChannel = selected
     }
 
     val restoreBrowseOrientationImmediately: () -> Unit = {
@@ -730,6 +851,13 @@ fun NeliApp(
         }
     }
 
+    // Automatically release shared player whenever neither Fullscreen Player nor Portrait Details is open
+    LaunchedEffect(activeChannel, selectedMediaId) {
+        if (activeChannel == null && selectedMediaId == null && sharedPlayerController != null) {
+            closeAndReleasePlayback()
+        }
+    }
+
     // Handle deep links from Home Screen Widget or Daily Notification taps
     LaunchedEffect(pendingChannelId, pendingMovieId, pendingTab) {
         if (!pendingTab.isNullOrBlank()) {
@@ -760,6 +888,118 @@ fun NeliApp(
             if (matchedMovie != null && matchedMovie.streamUrl.isNotBlank()) {
                 startOrSwitchChannel(matchedMovie.toPlayableChannel())
                 onConsumeDeepLink()
+            }
+        }
+    }
+
+    // Handle bi-directional HTTPS App Links (`https://neliplay.ai.studio/...`) and `neliplay://` deep links
+    var isResolvingDeepLink by remember { mutableStateOf(false) }
+    var deepLinkInitialSeekMs by remember { mutableStateOf<Long?>(null) }
+
+    LaunchedEffect(pendingDeepLinkUri) {
+        val rawUri = pendingDeepLinkUri?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        val parsedRoute = NeliDeepLinkManager.parseUri(rawUri)
+        onConsumeWebDeepLink()
+
+        when (parsedRoute) {
+            is NeliDeepLinkRoute.Watch -> {
+                isResolvingDeepLink = true
+                val resolved = try {
+                    NeliDeepLinkManager.resolveWatchItem(parsedRoute.token)
+                } finally {
+                    isResolvingDeepLink = false
+                }
+                if (resolved != null) {
+                    val media = resolved.media
+                    val allEpisodes = resolved.episodes.ifEmpty {
+                        MediaContentRepository.getEpisodesForSeries(media.id)
+                    }
+                    val targetEpisode = if (parsedRoute.episodeNumber != null && allEpisodes.isNotEmpty()) {
+                        allEpisodes.firstOrNull { ep ->
+                            (parsedRoute.seasonNumber == null || ep.seasonNumber == parsedRoute.seasonNumber) &&
+                                ep.episodeNumber == parsedRoute.episodeNumber
+                        } ?: allEpisodes.firstOrNull { it.episodeNumber == parsedRoute.episodeNumber }
+                            ?: allEpisodes.firstOrNull()
+                    } else {
+                        null
+                    }
+                    val shouldJumpDirectlyIntoPlayer =
+                        parsedRoute.episodeNumber != null || parsedRoute.resumeSeconds != null
+
+                    neliViewModel.openGenreFilter(null)
+                    neliViewModel.openMediaDetails(media.id)
+
+                    if (shouldJumpDirectlyIntoPlayer) {
+                        val playable = targetEpisode?.toPlayableChannel(media.title)
+                            ?: media.toPlayableChannel()
+                        if (playable.streamUrl.isNotBlank()) {
+                            deepLinkInitialSeekMs = parsedRoute.resumeSeconds?.takeIf { it > 0L }?.times(1_000L)
+                            startOrSwitchChannel(playable)
+                        }
+                    } else if (activeChannel != null) {
+                        closeAndReleasePlayback()
+                    }
+                } else {
+                    if (activeChannel != null) closeAndReleasePlayback()
+                    neliViewModel.openGenreFilter(null)
+                    neliViewModel.selectTab(BottomNavTab.HOME)
+                    Toast.makeText(
+                        context,
+                        "Content not found — returning to NeliPlay Home",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+
+            is NeliDeepLinkRoute.Live -> {
+                val matched = NeliDeepLinkManager.resolveLiveChannel(parsedRoute.token)
+                if (matched != null) {
+                    deepLinkInitialSeekMs = null
+                    startOrSwitchChannel(matched)
+                } else {
+                    if (activeChannel != null) closeAndReleasePlayback()
+                    neliViewModel.openGenreFilter(null)
+                    neliViewModel.selectTab(BottomNavTab.LIVE_TV)
+                    Toast.makeText(
+                        context,
+                        "Live channel not found — showing Live TV",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+
+            is NeliDeepLinkRoute.CatalogTab -> {
+                if (activeChannel != null) closeAndReleasePlayback()
+                if (parsedRoute.tabSlug == "live") {
+                    neliViewModel.openGenreFilter(null)
+                    neliViewModel.selectTab(BottomNavTab.LIVE_TV)
+                } else {
+                    neliViewModel.selectTab(BottomNavTab.HOME)
+                    neliViewModel.openGenreFilter(
+                        NeliDeepLinkManager.mapCatalogTabToGenreTitle(parsedRoute.tabSlug)
+                    )
+                }
+            }
+
+            is NeliDeepLinkRoute.Search -> {
+                if (activeChannel != null) closeAndReleasePlayback()
+                neliViewModel.openGenreFilter(null)
+                neliViewModel.selectTab(BottomNavTab.DISCOVERY)
+                neliViewModel.updateDiscoverySearchQuery(parsedRoute.query)
+            }
+
+            is NeliDeepLinkRoute.Filter -> {
+                if (activeChannel != null) closeAndReleasePlayback()
+                neliViewModel.selectTab(BottomNavTab.HOME)
+                neliViewModel.openGenreFilter(
+                    NeliDeepLinkManager.mapFilterToGenreTitle(parsedRoute.filterType, parsedRoute.value)
+                )
+            }
+
+            NeliDeepLinkRoute.Home, null -> {
+                if (activeChannel != null) closeAndReleasePlayback()
+                neliViewModel.openGenreFilter(null)
+                neliViewModel.selectTab(BottomNavTab.HOME)
             }
         }
     }
@@ -828,7 +1068,16 @@ fun NeliApp(
 
         val watchlistIds by neliViewModel.watchlistIds.collectAsState()
         val downloadedIds by neliViewModel.downloadedIds.collectAsState()
-        if (currentChan != null && currentCtrl != null) {
+        if (activeLocalVideoUris.isNotEmpty()) {
+            com.example.ui.screens.LocalOfflineVideoPlayerScreen(
+                videoUris = activeLocalVideoUris,
+                isTvDevice = com.example.ui.tv.NeliTvDetector.isTelevision(context),
+                onClose = {
+                    activeLocalVideoUris = emptyList()
+                    restoreBrowseOrientationImmediately()
+                }
+            )
+        } else if (currentChan != null && currentCtrl != null) {
             val activePlayerChan by currentCtrl.currentChannel.collectAsState()
             val activeLookupId = remember(activePlayerChan.seriesId, activePlayerChan.id) {
                 activePlayerChan.seriesId.ifBlank {
@@ -855,12 +1104,32 @@ fun NeliApp(
                     channel = currentChan,
                     onBack = {
                         val lastWatchedChannel = currentCtrl.currentChannel.value
-                        // Always route Movie/Series watchpage back navigation to its Movie Details page (and then Discovery)
+                        // Always route Movie/Series watchpage back navigation to its Movie Details page
                         neliViewModel.onReturnFromWatchPage(lastWatchedChannel)
-                        // Back button NEVER triggers PiP; it cleanly stops playback and returns to the previous screen.
-                        closeAndReleasePlayback()
+                        val isTvNow = com.example.ui.tv.NeliTvDetector.isTelevision(context)
+                        val resolvedDetailMedia = neliViewModel.selectedMediaId.value?.let {
+                            com.example.data.MediaContentRepository.getMediaById(it)
+                        }
+                        val returningToInlinePortraitDetails =
+                            !isTvNow &&
+                            !lastWatchedChannel.isLiveBroadcast &&
+                            !lastWatchedChannel.isEmbedded &&
+                            resolvedDetailMedia != null &&
+                            !resolvedDetailMedia.isVerticalShortDrama
+                        if (returningToInlinePortraitDetails) {
+                            // Seamless 0ms Fullscreen -> Portrait handoff: keep the exact same ExoPlayer
+                            // running at the exact timestamp without reloading or restarting!
+                            restoreBrowseOrientationImmediately()
+                            onActivePlaybackChanged(false)
+                            activeChannel = null
+                        } else {
+                            // Live TV, TV mode, or Short Drama: cleanly stop & release playback.
+                            closeAndReleasePlayback()
+                        }
                     },
                     sharedController = currentCtrl,
+                    initialSeekPositionMs = deepLinkInitialSeekMs,
+                    onConsumeInitialSeek = { deepLinkInitialSeekMs = null },
                     onEnterPipMode = {
                         // Enters Android OS Picture-in-Picture mode OUTSIDE the app (never inside the app)
                         onRequestSystemPipOutsideApp()
@@ -933,6 +1202,14 @@ fun NeliApp(
                     startOrSwitchChannel(selected)
                 },
                 neliViewModel = neliViewModel,
+                sharedInlinePlayerController = sharedPlayerController,
+                onAcquireInlinePlayer = acquireInlinePortraitPlayer,
+                onExpandInlineToFullscreen = expandInlineToFullscreen,
+                onReleaseInlinePlayer = {
+                    if (activeChannel == null && sharedPlayerController != null) {
+                        closeAndReleasePlayback()
+                    }
+                },
                 initialShowPremium = openPremiumAfterPlayerExit,
                 onConsumeInitialShowPremium = {
                     openPremiumAfterPlayerExit = false
@@ -941,6 +1218,9 @@ fun NeliApp(
                     if (com.example.ai.NeliAiFeatureFlags.IS_AI_ENABLED) {
                         isNeliAiOpen = true
                     }
+                },
+                onOpenLocalVideos = { uris ->
+                    activeLocalVideoUris = uris
                 },
                 externalTvVoiceSearchTick = tvRemoteVoiceSearchTick
             )
@@ -954,6 +1234,7 @@ fun NeliApp(
         val tvConfig = com.example.ui.tv.LocalTvConfiguration.current
         val isTvMode = tvConfig.isTvDevice || com.example.ui.tv.NeliTvDetector.isTelevision(context)
         val needsMandatorySignIn = !isTvMode &&
+            activeLocalVideoUris.isEmpty() &&
             hasResolvedInitialAuth &&
             requiresMandatoryGoogleSignIn(currentUser, isTelevision = isTvMode)
 
@@ -1149,5 +1430,38 @@ fun NeliApp(
 
         // 3-second floating notification when user device does not support split screen
         com.example.notifications.FloatingSplitScreenUnsupportedNotice()
+
+        // Sleek Deep Link Resolving Overlay while fetching `/api/catalog/item/{token}`
+        if (isResolvingDeepLink) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xB8080412))
+                    .testTag("deep_link_loading_overlay"),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(Color(0xEE140928))
+                        .border(1.dp, Color(0x44FF2E93), RoundedCornerShape(18.dp))
+                        .padding(horizontal = 26.dp, vertical = 20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    CircularProgressIndicator(
+                        color = Color(0xFFFF2E93),
+                        strokeWidth = 3.dp,
+                        modifier = Modifier.size(34.dp)
+                    )
+                    Text(
+                        text = "Opening NeliPlay link...",
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
     }
 }
