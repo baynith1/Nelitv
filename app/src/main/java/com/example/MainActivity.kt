@@ -152,6 +152,7 @@ class MainActivity : ComponentActivity() {
             com.example.ai.NeliAiSystemOverlayService.stop(this)
         }
         com.example.data.NeliAppUpdateManager.resumeInstallAfterPermissionGranted(this)
+        com.example.data.AzamResolverRepository.syncResolverAsync()
         // Expanding PiP back to full screen reaches onResume(); clear any pending PiP-exit timestamp
         lastExitedPipAtRealtimeMs = 0L
         window.decorView.post {
@@ -176,6 +177,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch(Dispatchers.IO) {
             com.example.data.NeliInAppLocalServer.ensureStarted(this@MainActivity)
             com.example.data.NeliTvRepository.preloadOnStartup(this@MainActivity)
+            com.example.data.AzamResolverRepository.init(this@MainActivity)
         }
         if (!com.example.ai.NeliAiFeatureFlags.IS_AI_ENABLED) {
             com.example.ai.NeliAiSystemOverlayService.stop(this)
@@ -709,7 +711,7 @@ fun NeliApp(
             }
         }
         if (permissionsToAsk.isNotEmpty()) {
-            kotlinx.coroutines.delay(1_200L)
+            kotlinx.coroutines.delay(2_400L)
             runCatching { runtimePermissionsLauncher.launch(permissionsToAsk.toTypedArray()) }
         }
     }
@@ -728,12 +730,14 @@ fun NeliApp(
     }
 
     val isPipAllowed = NeliThemeManager.isPipModeAllowed
-    LaunchedEffect(activeChannel, sharedPlayerController, isPipAllowed) {
-        val current = activeChannel
+    val sharedControllerChan = sharedPlayerController?.currentChannel?.collectAsState()?.value
+    LaunchedEffect(activeChannel, sharedPlayerController, sharedControllerChan, isPipAllowed) {
+        val current = activeChannel ?: sharedControllerChan
         val isYtEmbedNow = current != null && (current.isYoutubeEmbedded || !current.isPipAllowedForChannel)
         onYoutubeEmbedStateChanged(isYtEmbedNow)
-        val channelAllowsPip = current?.isPipAllowedForChannel ?: false
-        val hasActiveStream = channelAllowsPip && ((current != null && sharedPlayerController != null) || (current?.isEmbedded == true))
+        val hasActiveStream = current != null &&
+            current.isPipAllowedForChannel &&
+            (sharedPlayerController != null || current.isEmbedded)
         onActivePlaybackChanged(hasActiveStream && isPipAllowed && !isYtEmbedNow)
     }
 
@@ -747,21 +751,32 @@ fun NeliApp(
     val selectedMediaId by neliViewModel.selectedMediaId.collectAsState()
 
     val startOrSwitchChannel: (LiveChannel) -> Unit = { selected ->
-        com.example.ai.NeliAiMemoryStore.recordChannelPlayed(context, selected.name, selected.categories)
-        if (!selected.isLiveBroadcast) {
-            com.example.ai.NeliAiMemoryStore.recordMovieWatched(context, selected.id)
+        val resolvedSelected = if (selected.isLiveBroadcast) {
+            val overlaid = com.example.data.AzamResolverRepository
+                .overlayManagedAzamChannels(listOf(selected))
+                .firstOrNull() ?: selected
+            if (overlaid.isAzamPriority || com.example.data.AzamResolverRepository.findResolverItemForChannel(overlaid) != null) {
+                com.example.data.AzamResolverRepository.syncResolverAsync()
+            }
+            overlaid
+        } else {
+            selected
+        }
+        com.example.ai.NeliAiMemoryStore.recordChannelPlayed(context, resolvedSelected.name, resolvedSelected.categories)
+        if (!resolvedSelected.isLiveBroadcast) {
+            com.example.ai.NeliAiMemoryStore.recordMovieWatched(context, resolvedSelected.id)
         }
         val existing = sharedPlayerController
-        activeChannel = selected
+        activeChannel = resolvedSelected
         if (existing == null) {
-            sharedPlayerController = LivePlayerController(context, selected)
+            sharedPlayerController = LivePlayerController(context, resolvedSelected)
         } else {
             val currentCh = existing.currentChannel.value
-            val isSameStream = currentCh.id == selected.id &&
-                currentCh.streamUrl == selected.streamUrl &&
+            val isSameStream = currentCh.id == resolvedSelected.id &&
+                currentCh.streamUrl == resolvedSelected.streamUrl &&
                 existing.getPlayer() != null
             if (!isSameStream) {
-                existing.switchChannel(selected)
+                existing.switchChannel(resolvedSelected)
             }
         }
     }
@@ -784,22 +799,29 @@ fun NeliApp(
     }
 
     val expandInlineToFullscreen: (LiveChannel) -> Unit = { selected ->
-        com.example.ai.NeliAiMemoryStore.recordChannelPlayed(context, selected.name, selected.categories)
-        if (!selected.isLiveBroadcast) {
-            com.example.ai.NeliAiMemoryStore.recordMovieWatched(context, selected.id)
+        val resolvedSelected = if (selected.isLiveBroadcast) {
+            com.example.data.AzamResolverRepository
+                .overlayManagedAzamChannels(listOf(selected))
+                .firstOrNull() ?: selected
+        } else {
+            selected
+        }
+        com.example.ai.NeliAiMemoryStore.recordChannelPlayed(context, resolvedSelected.name, resolvedSelected.categories)
+        if (!resolvedSelected.isLiveBroadcast) {
+            com.example.ai.NeliAiMemoryStore.recordMovieWatched(context, resolvedSelected.id)
         }
         val existing = sharedPlayerController
         if (existing == null) {
-            sharedPlayerController = LivePlayerController(context, selected)
+            sharedPlayerController = LivePlayerController(context, resolvedSelected)
         } else {
             val currentCh = existing.currentChannel.value
-            val isSameStream = currentCh.id == selected.id ||
-                (selected.streamUrl.isNotBlank() && currentCh.streamUrl == selected.streamUrl)
+            val isSameStream = currentCh.id == resolvedSelected.id ||
+                (resolvedSelected.streamUrl.isNotBlank() && currentCh.streamUrl == resolvedSelected.streamUrl)
             if (!isSameStream) {
-                existing.switchChannel(selected)
+                existing.switchChannel(resolvedSelected)
             }
         }
-        activeChannel = selected
+        activeChannel = resolvedSelected
     }
 
     val restoreBrowseOrientationImmediately: () -> Unit = {
@@ -905,7 +927,10 @@ fun NeliApp(
             is NeliDeepLinkRoute.Watch -> {
                 isResolvingDeepLink = true
                 val resolved = try {
-                    NeliDeepLinkManager.resolveWatchItem(parsedRoute.token)
+                    NeliDeepLinkManager.resolveWatchItem(
+                        token = parsedRoute.token,
+                        shareId = parsedRoute.shareId
+                    )
                 } finally {
                     isResolvingDeepLink = false
                 }
@@ -1007,15 +1032,16 @@ fun NeliApp(
     // PiP is strictly ONLY supported OUTSIDE the app via Android System PiP (when user presses Home or switches to SMS/WhatsApp).
     // Never render a floating PiP overlay inside the NeliPlay app UI!
     val controller = sharedPlayerController
-    if (isSystemInPipMode && activeChannel != null && activeChannel!!.isPipAllowedForChannel) {
+    val pipChannel = activeChannel ?: controller?.currentChannel?.collectAsState()?.value
+    if (isSystemInPipMode && pipChannel != null && pipChannel.isPipAllowedForChannel) {
         val closePipAndFinishApp: () -> Unit = {
             closeAndReleasePlayback()
             onClosePipAndApp()
         }
-        if (activeChannel!!.isEmbedded) {
+        if (pipChannel.isEmbedded) {
             // Keep embedded channel playing smoothly inside system PiP window without black screen
             com.example.ui.screens.EmbeddedChannelWebViewPlayer(
-                channel = activeChannel!!,
+                channel = pipChannel,
                 onBack = closePipAndFinishApp
             )
             return
@@ -1104,27 +1130,36 @@ fun NeliApp(
                     channel = currentChan,
                     onBack = {
                         val lastWatchedChannel = currentCtrl.currentChannel.value
-                        // Always route Movie/Series watchpage back navigation to its Movie Details page
-                        neliViewModel.onReturnFromWatchPage(lastWatchedChannel)
                         val isTvNow = com.example.ui.tv.NeliTvDetector.isTelevision(context)
-                        val resolvedDetailMedia = neliViewModel.selectedMediaId.value?.let {
-                            com.example.data.MediaContentRepository.getMediaById(it)
-                        }
-                        val returningToInlinePortraitDetails =
-                            !isTvNow &&
-                            !lastWatchedChannel.isLiveBroadcast &&
-                            !lastWatchedChannel.isEmbedded &&
-                            resolvedDetailMedia != null &&
-                            !resolvedDetailMedia.isVerticalShortDrama
-                        if (returningToInlinePortraitDetails) {
-                            // Seamless 0ms Fullscreen -> Portrait handoff: keep the exact same ExoPlayer
-                            // running at the exact timestamp without reloading or restarting!
-                            restoreBrowseOrientationImmediately()
-                            onActivePlaybackChanged(false)
-                            activeChannel = null
-                        } else {
-                            // Live TV, TV mode, or Short Drama: cleanly stop & release playback.
+                        if (isTvNow) {
+                            // Android TV plays movies directly without opening portrait Details page
+                            if (lastWatchedChannel.isLiveBroadcast) {
+                                neliViewModel.onReturnFromWatchPage(lastWatchedChannel)
+                            } else {
+                                neliViewModel.navigateBackFromMediaDetails()
+                            }
                             closeAndReleasePlayback()
+                        } else {
+                            // Always route Mobile Movie/Series watchpage back navigation to its Movie Details page
+                            neliViewModel.onReturnFromWatchPage(lastWatchedChannel)
+                            val resolvedDetailMedia = neliViewModel.selectedMediaId.value?.let {
+                                com.example.data.MediaContentRepository.getMediaById(it)
+                            }
+                            val returningToInlinePortraitDetails =
+                                !lastWatchedChannel.isLiveBroadcast &&
+                                !lastWatchedChannel.isEmbedded &&
+                                resolvedDetailMedia != null &&
+                                !resolvedDetailMedia.isVerticalShortDrama
+                            if (returningToInlinePortraitDetails) {
+                                // Seamless 0ms Fullscreen -> Portrait handoff: keep the exact same ExoPlayer
+                                // running at the exact timestamp without reloading or restarting!
+                                restoreBrowseOrientationImmediately()
+                                onActivePlaybackChanged(false)
+                                activeChannel = null
+                            } else {
+                                // Live TV or Short Drama: cleanly stop & release playback.
+                                closeAndReleasePlayback()
+                            }
                         }
                     },
                     sharedController = currentCtrl,
@@ -1262,12 +1297,11 @@ fun NeliApp(
                     hasEvaluatedSessionGreeting = true
                     val hasCompletedWelcomeBefore = onboardingPrefs.getBoolean("has_completed_first_welcome", false)
                     if (hadSeenAuthPageThisSession && !hasCompletedWelcomeBefore) {
-                        showFirstTimeWelcome = true
-                    } else {
-                        // Existing / updated user who already had an account -> clean "Continue enjoying our app"
                         onboardingPrefs.edit().putBoolean("has_completed_first_welcome", true).apply()
-                        showReturningContinueBanner = true
+                    } else {
+                        onboardingPrefs.edit().putBoolean("has_completed_first_welcome", true).apply()
                     }
+                    showReturningContinueBanner = false
                 }
             }
         }
@@ -1318,13 +1352,19 @@ fun NeliApp(
             }
         }
 
-        // Trigger Google AdMob App Open Ad once on cold app entry when user is signed in, not on TV, and not in player
+        // Trigger Start.io App Open Ad gently after SDK init & preload settle (never on TV, never triggers duplicate requests if unfilled)
+        val isAdSdkReady by NeliAdManager.isSdkReady.collectAsState()
         var hasShownLaunchAppOpenAd by remember { mutableStateOf(false) }
-        LaunchedEffect(hasResolvedInitialAuth, needsMandatorySignIn, showFullPlayer, isTvMode) {
-            if (!isTvMode && !hasShownLaunchAppOpenAd && hasResolvedInitialAuth && !needsMandatorySignIn && !showFullPlayer) {
-                hasShownLaunchAppOpenAd = true
-                (context as? Activity)?.let { act ->
-                    NeliAdManager.showAppOpenAdIfAvailable(act)
+        LaunchedEffect(isAdSdkReady, hasResolvedInitialAuth, needsMandatorySignIn, showFullPlayer, isTvMode) {
+            if (!isTvMode && !hasShownLaunchAppOpenAd && isAdSdkReady && hasResolvedInitialAuth && !needsMandatorySignIn && !showFullPlayer) {
+                kotlinx.coroutines.delay(800L)
+                if (NeliAdManager.hasReadyInterstitialAd()) {
+                    hasShownLaunchAppOpenAd = true
+                    (context as? Activity)?.let { act ->
+                        NeliAdManager.showAppOpenAdIfAvailable(act)
+                    }
+                } else {
+                    hasShownLaunchAppOpenAd = true
                 }
             }
         }

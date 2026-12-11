@@ -51,6 +51,10 @@ class NeliApplication : Application(), ImageLoaderFactory {
             } catch (_: Throwable) {
             }
             try {
+                com.example.data.AzamResolverRepository.init(appCtx)
+            } catch (_: Throwable) {
+            }
+            try {
                 com.example.data.NeliAppUpdateManager.initialize(appCtx)
             } catch (_: Throwable) {
             }

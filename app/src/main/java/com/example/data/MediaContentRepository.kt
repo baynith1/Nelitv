@@ -512,7 +512,6 @@ object MediaContentRepository {
 
     fun initializeAndPrewarmFromCache(context: Context) {
         TitleTranslationService.initPersistentCache(context)
-        rotateMovieCatalogOrder()
         loadSwahiliMoviesFromAssetIfNeeded(context)
     }
 
@@ -558,12 +557,18 @@ object MediaContentRepository {
                 TitleTranslationService.initPersistentCache(context)
                 loadSwahiliMoviesFromAssetIfNeeded(context)
 
-                // 2. Fetch full multi-page Hongniu catalog (`ac=videolist&pagesize=100`)
+                // 2. Fetch paginated NeliPlay Web catalog (/api/v1/android/catalog) + Hongniu catalog
+                val webCatalogJob = async {
+                    runCatching { NeliDeepLinkManager.syncWebAndroidCatalog(maxPages = 3, limit = 40) }
+                }
                 if (forceRefresh || !hasSyncedInitialCatalog || _mediaCatalog.value.none { it.providerName == HongniuApiService.PROVIDER_NAME }) {
-                    rotateMovieCatalogOrder()
+                    if (forceRefresh) {
+                        rotateMovieCatalogOrder()
+                    }
                     syncHongniuInitialCatalogLocked(forceRefresh = forceRefresh)
                     hasSyncedInitialCatalog = _mediaCatalog.value.any { it.providerName == HongniuApiService.PROVIDER_NAME }
                 }
+                webCatalogJob.await()
 
                 // 3. Auto-translate all Chinese titles to English immediately, then auto-match & approve TMDB links
                 translateCatalogCjkTitlesToEnglish(context = context)
@@ -797,14 +802,15 @@ object MediaContentRepository {
                     continue
                 }
                 if (pageRes.items.isNotEmpty()) {
+                    val orderedItems = if (forceRefresh) pageRes.items.shuffled(sessionRandom) else pageRes.items
                     val counts = mergeProviderRecordsSafely(
-                        pageRes.items.shuffled(sessionRandom),
+                        orderedItems,
                         pageRes.episodesBySeriesId
                     )
                     recordPageMetricsLocked(pageRes, counts, syncMode = "all")
                     importedTotal += counts.savedNew + counts.updated
                     _hasSyncedRealFirebaseMovies.value = true
-                    if (offset == 0) rotateMovieCatalogOrder()
+                    if (offset == 0 && forceRefresh) rotateMovieCatalogOrder()
                 }
             }
 
@@ -878,11 +884,18 @@ object MediaContentRepository {
      * Merges matching titles into the repository cache and returns the canonical merged items
      * so tapping ANY search result reliably opens full details & playback.
      */
+    private val remoteSearchCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, com.example.model.HongniuCatalogPage>>()
+
     suspend fun searchHongniuRemote(
         keyword: String,
         page: Int = 1
     ): com.example.model.HongniuCatalogPage = withContext(Dispatchers.IO) {
         val cleanKeyword = keyword.trim()
+        val cacheKey = "${cleanKeyword.lowercase()}_$page"
+        val cached = remoteSearchCache[cacheKey]
+        if (cached != null && (System.currentTimeMillis() - cached.first) < 180_000L) {
+            return@withContext cached.second
+        }
         val directDeferred = async {
             HongniuApiService.searchProvider(keyword = cleanKeyword, page = page, pageSize = 40)
         }
@@ -922,7 +935,10 @@ object MediaContentRepository {
                 val provKey = if (item.providerId.isNotBlank()) "${item.providerName}:${item.providerId}" else ""
                 byProv[provKey] ?: byId[item.id] ?: ensureMediaInCatalog(item)
             }.distinctBy { it.id }
-            return@withContext mergedResult.copy(items = canonicalItems)
+            val finalPage = mergedResult.copy(items = canonicalItems)
+            if (remoteSearchCache.size > 40) remoteSearchCache.clear()
+            remoteSearchCache[cacheKey] = System.currentTimeMillis() to finalPage
+            return@withContext finalPage
         }
         directRes
     }
@@ -933,13 +949,41 @@ object MediaContentRepository {
      */
     fun ensureMediaInCatalog(media: MediaContent): MediaContent {
         val current = _mediaCatalog.value
-        val byId = current.firstOrNull { it.id == media.id }
-        if (byId != null) return byId
-        if (media.providerId.isNotBlank()) {
-            val byProv = current.firstOrNull {
-                it.providerName == media.providerName && it.providerId == media.providerId
+        val existingIdx = current.indexOfFirst { it.id == media.id }.takeIf { it >= 0 }
+            ?: if (media.providerId.isNotBlank()) {
+                current.indexOfFirst {
+                    it.providerName == media.providerName && it.providerId == media.providerId
+                }.takeIf { it >= 0 }
+            } else {
+                null
             }
-            if (byProv != null) return byProv
+            ?: if (media.watchId.isNotBlank()) {
+                current.indexOfFirst {
+                    it.watchId.isNotBlank() && it.watchId.equals(media.watchId, ignoreCase = true)
+                }.takeIf { it >= 0 }
+            } else {
+                null
+            }
+
+        if (existingIdx != null && existingIdx in current.indices) {
+            val old = current[existingIdx]
+            val enriched = old.copy(
+                watchId = media.watchId.ifBlank { old.watchId },
+                shareId = media.shareId.ifBlank { old.shareId },
+                contentId = media.contentId.ifBlank { old.contentId },
+                sourceId = media.sourceId.ifBlank { old.sourceId },
+                watchUrl = media.watchUrl.ifBlank { old.watchUrl },
+                shareUrl = media.shareUrl.ifBlank { old.shareUrl },
+                streamUrl = old.streamUrl.ifBlank { media.streamUrl },
+                playbackUrl = old.playbackUrl.ifBlank { media.playbackUrl },
+                tmdbId = if (old.tmdbId > 0L) old.tmdbId else media.tmdbId
+            )
+            if (enriched != old) {
+                val mutable = current.toMutableList()
+                mutable[existingIdx] = enriched
+                _mediaCatalog.value = mutable
+            }
+            return enriched
         }
         val normalized = applyCachedEnglishFields(media)
         _mediaCatalog.value = current + normalized
@@ -1134,7 +1178,13 @@ object MediaContentRepository {
                     production = if (old.productionCountries.isNotEmpty()) old.production.ifBlank { item.production } else item.production.ifBlank { old.production },
                     director = old.director.ifBlank { item.director },
                     streamUrl = item.streamUrl.ifBlank { old.streamUrl },
-                    playbackSources = item.playbackSources.ifEmpty { old.playbackSources }
+                    playbackSources = item.playbackSources.ifEmpty { old.playbackSources },
+                    watchId = item.watchId.ifBlank { old.watchId },
+                    shareId = item.shareId.ifBlank { old.shareId },
+                    contentId = item.contentId.ifBlank { old.contentId },
+                    sourceId = item.sourceId.ifBlank { old.sourceId },
+                    watchUrl = item.watchUrl.ifBlank { old.watchUrl },
+                    shareUrl = item.shareUrl.ifBlank { old.shareUrl }
                 )
             } else {
                 val newIdx = current.size

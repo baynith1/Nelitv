@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -732,7 +733,9 @@ fun MediaDetailScreen(
                                     },
                                     isActive = isMediaAlreadyDownloaded,
                                     onClick = {
-                                        if (media.isSeries && filteredEpisodes.isNotEmpty()) {
+                                        if (mediaDownloadingPct != null && mediaDownloadingPct in 0..99) {
+                                            onOpenDownloadsTab()
+                                        } else if (media.isSeries && filteredEpisodes.isNotEmpty()) {
                                             showSeriesDownloadSelectionDialog = true
                                         } else {
                                             showQualityDialogForMedia = true
@@ -939,7 +942,13 @@ fun MediaDetailScreen(
                                             )
                                         }
                                         IconButton(
-                                            onClick = { pendingEpisodeForQualityDialog = ep },
+                                            onClick = {
+                                                if (epPct != null && epPct in 0..99) {
+                                                    onOpenDownloadsTab()
+                                                } else {
+                                                    pendingEpisodeForQualityDialog = ep
+                                                }
+                                            },
                                             modifier = Modifier.size(30.dp)
                                         ) {
                                             when {
@@ -1144,7 +1153,9 @@ fun MediaDetailScreen(
                     .clip(RoundedCornerShape(28.dp))
                     .background(NeliLogoButtonBrush)
                     .clickable {
-                        if (media.isSeries && filteredEpisodes.isNotEmpty()) {
+                        if (isActivelyDownloading) {
+                            onOpenDownloadsTab()
+                        } else if (media.isSeries && filteredEpisodes.isNotEmpty()) {
                             showSeriesDownloadSelectionDialog = true
                         } else {
                             showQualityDialogForMedia = true
@@ -1413,6 +1424,7 @@ private fun MovieBoxCleanPortraitVideoPlayer(
                             )
                         }
 
+                        @kotlin.OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
                         Slider(
                             value = progressFraction,
                             onValueChange = { frac ->
@@ -1426,13 +1438,38 @@ private fun MovieBoxCleanPortraitVideoPlayer(
                                 isDraggingSlider = false
                             },
                             colors = SliderDefaults.colors(
-                                thumbColor = Color.White,
+                                thumbColor = NeliMagenta,
                                 activeTrackColor = NeliMagenta,
                                 inactiveTrackColor = Color.White.copy(alpha = 0.32f)
                             ),
+                            thumb = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(if (isDraggingSlider) 13.dp else 9.dp)
+                                        .clip(CircleShape)
+                                        .background(NeliMagenta)
+                                )
+                            },
+                            track = { sliderState ->
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(2.5.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.White.copy(alpha = 0.30f))
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth(sliderState.value.coerceIn(0f, 1f))
+                                            .fillMaxHeight()
+                                            .clip(CircleShape)
+                                            .background(NeliMagenta)
+                                    )
+                                }
+                            },
                             modifier = Modifier
                                 .weight(1f)
-                                .height(26.dp)
+                                .height(22.dp)
                         )
 
                         Text(

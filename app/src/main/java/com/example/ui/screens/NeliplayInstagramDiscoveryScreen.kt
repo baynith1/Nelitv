@@ -55,9 +55,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -94,7 +99,7 @@ import com.example.ui.tv.tvGeminiFocusable
 private const val PREFS_RECENT_SEARCHES = "neli_recent_searches_prefs"
 private const val KEY_RECENT_SEARCH_LIST = "recent_search_queries"
 
-private fun loadRecentSearches(context: Context): List<String> {
+internal fun loadRecentSearches(context: Context): List<String> {
     return try {
         val raw = context.getSharedPreferences(PREFS_RECENT_SEARCHES, Context.MODE_PRIVATE)
             .getString(KEY_RECENT_SEARCH_LIST, "")
@@ -105,7 +110,7 @@ private fun loadRecentSearches(context: Context): List<String> {
     }
 }
 
-private fun saveRecentSearch(context: Context, query: String): List<String> {
+internal fun saveRecentSearch(context: Context, query: String): List<String> {
     val clean = query.trim()
     if (clean.length < 2) return loadRecentSearches(context)
     val updated = (listOf(clean) + loadRecentSearches(context).filterNot { it.equals(clean, true) }).take(10)
@@ -118,7 +123,7 @@ private fun saveRecentSearch(context: Context, query: String): List<String> {
     return updated
 }
 
-private fun clearRecentSearches(context: Context) {
+internal fun clearRecentSearches(context: Context) {
     runCatching {
         context.getSharedPreferences(PREFS_RECENT_SEARCHES, Context.MODE_PRIVATE)
             .edit()
@@ -170,11 +175,42 @@ fun NeliplayInstagramDiscoveryScreen(
     var recentSearches by remember { mutableStateOf(loadRecentSearches(context)) }
     var idleRankTab by rememberSaveable { mutableStateOf("Movie") }
     var resultFilterTab by rememberSaveable { mutableStateOf("All") }
+    val discoveryScrollScope = rememberCoroutineScope()
+
+    LaunchedEffect(query) {
+        if (query.isEmpty()) {
+            recentSearches = loadRecentSearches(context)
+        }
+    }
 
     val safeCatalog = remember(mediaCatalog, isFamilyMode) {
         mediaCatalog.filter {
             it.published && !it.isSportsCategory &&
                 (!isFamilyMode || (!it.isAdult && it.contentTypeTag != "mature_romance" && !it.rating.equals("18+", true)))
+        }
+    }
+
+    val indexedMedia by produceState<List<Pair<MediaContent, String>>>(
+        initialValue = emptyList(),
+        key1 = safeCatalog
+    ) {
+        value = withContext(Dispatchers.Default) {
+            safeCatalog.map { media ->
+                val searchable = buildString(192) {
+                    append(media.title).append(' ')
+                    append(media.originalTitle).append(' ')
+                    append(media.alternativeTitle).append(' ')
+                    append(media.genre).append(' ')
+                    append(media.primaryGenre).append(' ')
+                    media.subGenres.forEach { append(it).append(' ') }
+                    append(media.synopsis).append(' ')
+                    append(media.releaseYear).append(' ')
+                    append(media.production).append(' ')
+                    media.productionCountries.forEach { append(it).append(' ') }
+                    media.cast.forEach { append(it.name).append(' ') }
+                }.lowercase()
+                media to searchable
+            }
         }
     }
 
@@ -184,42 +220,65 @@ fun NeliplayInstagramDiscoveryScreen(
         queryLower.split(Regex("\\s+")).filter { it.length >= 2 }
     }
 
-    // Trigger remote Hongniu search sync when query changes so missing English/keyword titles pull live
+    // Scroll search results back to the top whenever the user enters/updates a query or switches filter tabs
+    LaunchedEffect(cleanQuery, resultFilterTab) {
+        if (cleanQuery.isNotBlank()) {
+            searchListState.scrollToItem(0)
+        }
+    }
+
+    // Trigger remote Hongniu search sync when query changes so missing English/keyword titles pull live quickly
     LaunchedEffect(cleanQuery) {
         if (cleanQuery.length >= 2) {
-            kotlinx.coroutines.delay(350L)
+            kotlinx.coroutines.delay(150L)
             MediaContentRepository.searchHongniuRemote(cleanQuery)
         }
     }
 
-    val searchResultsMedia = remember(safeCatalog, queryLower, queryTokens, resultFilterTab) {
+    val searchResultsMedia = remember(safeCatalog, indexedMedia, queryLower, queryTokens, resultFilterTab) {
         if (queryLower.isBlank()) {
             emptyList()
         } else {
-            val matched = safeCatalog.filter { media ->
-                val searchable = buildString {
-                    append(media.title).append(' ')
-                    append(media.originalTitle).append(' ')
-                    append(media.alternativeTitle).append(' ')
-                    append(media.genre).append(' ')
-                    append(media.primaryGenre).append(' ')
-                    append(media.subGenres.joinToString(" ")).append(' ')
-                    append(media.synopsis).append(' ')
-                    append(media.releaseYear).append(' ')
-                    append(media.production).append(' ')
-                    append(media.productionCountries.joinToString(" ")).append(' ')
-                    append(media.cast.joinToString(" ") { it.name })
-                }.lowercase()
+            val matched = if (indexedMedia.isNotEmpty()) {
+                indexedMedia.mapNotNull { (media, searchable) ->
+                    val directMatch = searchable.contains(queryLower)
+                    val tokenMatch = queryTokens.isNotEmpty() && queryTokens.all { searchable.contains(it) }
+                    if (!directMatch && !tokenMatch) return@mapNotNull null
 
-                val directMatch = searchable.contains(queryLower)
-                val tokenMatch = queryTokens.isNotEmpty() && queryTokens.all { searchable.contains(it) }
-                if (!directMatch && !tokenMatch) return@filter false
+                    val matchesTab = when (resultFilterTab) {
+                        "Movie" -> media.isMovie && !media.isSeries
+                        "Series" -> media.isSeries
+                        "Live TV" -> false
+                        else -> true
+                    }
+                    if (matchesTab) media else null
+                }
+            } else {
+                safeCatalog.filter { media ->
+                    val searchable = buildString {
+                        append(media.title).append(' ')
+                        append(media.originalTitle).append(' ')
+                        append(media.alternativeTitle).append(' ')
+                        append(media.genre).append(' ')
+                        append(media.primaryGenre).append(' ')
+                        append(media.subGenres.joinToString(" ")).append(' ')
+                        append(media.synopsis).append(' ')
+                        append(media.releaseYear).append(' ')
+                        append(media.production).append(' ')
+                        append(media.productionCountries.joinToString(" ")).append(' ')
+                        append(media.cast.joinToString(" ") { it.name })
+                    }.lowercase()
 
-                when (resultFilterTab) {
-                    "Movie" -> media.isMovie && !media.isSeries
-                    "Series" -> media.isSeries
-                    "Live TV" -> false
-                    else -> true
+                    val directMatch = searchable.contains(queryLower)
+                    val tokenMatch = queryTokens.isNotEmpty() && queryTokens.all { searchable.contains(it) }
+                    if (!directMatch && !tokenMatch) return@filter false
+
+                    when (resultFilterTab) {
+                        "Movie" -> media.isMovie && !media.isSeries
+                        "Series" -> media.isSeries
+                        "Live TV" -> false
+                        else -> true
+                    }
                 }
             }
             matched.sortedByDescending { m ->
@@ -279,6 +338,9 @@ fun NeliplayInstagramDiscoveryScreen(
         setQuery(clean)
         if (clean.length >= 2) {
             recentSearches = saveRecentSearch(context, clean)
+        }
+        discoveryScrollScope.launch {
+            searchListState.scrollToItem(0)
         }
         focusManager.clearFocus()
     }
@@ -777,12 +839,15 @@ private fun MovieBoxSearchRankedRow(
                 .background(Color(0xFF1D1D25))
         ) {
             AsyncImage(
-                model = ImageRequest.Builder(context)
-                    .data(posterUrl)
-                    .crossfade(true)
-                    .diskCachePolicy(CachePolicy.ENABLED)
-                    .memoryCachePolicy(CachePolicy.ENABLED)
-                    .build(),
+                model = remember(posterUrl) {
+                    ImageRequest.Builder(context)
+                        .data(posterUrl)
+                        .size(180, 270)
+                        .crossfade(false)
+                        .diskCachePolicy(CachePolicy.ENABLED)
+                        .memoryCachePolicy(CachePolicy.ENABLED)
+                        .build()
+                },
                 contentDescription = media.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -848,12 +913,15 @@ private fun MovieBoxSearchResultRow(
                 .background(Color(0xFF1A1A22))
         ) {
             AsyncImage(
-                model = ImageRequest.Builder(context)
-                    .data(posterUrl)
-                    .crossfade(true)
-                    .diskCachePolicy(CachePolicy.ENABLED)
-                    .memoryCachePolicy(CachePolicy.ENABLED)
-                    .build(),
+                model = remember(posterUrl) {
+                    ImageRequest.Builder(context)
+                        .data(posterUrl)
+                        .size(180, 270)
+                        .crossfade(false)
+                        .diskCachePolicy(CachePolicy.ENABLED)
+                        .memoryCachePolicy(CachePolicy.ENABLED)
+                        .build()
+                },
                 contentDescription = media.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()

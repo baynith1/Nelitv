@@ -183,10 +183,15 @@ object NeliTvRepository {
 
         val isStreamZone = streamUrl.contains("streamzone.fun", ignoreCase = true)
         val isAzamOrCdn = isAzamOrDynamicCdnUrl(streamUrl)
+        val isAzamResolverHost = streamUrl.contains("ai.studio", ignoreCase = true)
 
         if (isStreamZone) {
             headers["Referer"] = "${StreamZoneBackendClient.BASE_URL}/"
             headers["Origin"] = StreamZoneBackendClient.BASE_URL
+        } else if (isAzamResolverHost) {
+            headers["User-Agent"] = AzamResolverRepository.USER_AGENT_VALUE
+            headers[AzamResolverRepository.HEADER_CLIENT] = AzamResolverRepository.HEADER_CLIENT_VALUE
+            headers[AzamResolverRepository.HEADER_API_KEY] = AzamResolverRepository.HEADER_API_KEY_VALUE
         } else if (isAzamOrCdn) {
             headers["Referer"] = serverReferer.ifBlank { "${StreamZoneBackendClient.BASE_URL}/" }
             headers["Origin"] = StreamZoneBackendClient.BASE_URL
@@ -288,6 +293,9 @@ object NeliTvRepository {
                 }
             }
         }
+        AzamResolverRepository.findResolverItemForChannel(channel)?.let { resolverMatch ->
+            putClean(resolverMatch.clearKeys)
+        }
         putClean(channel.clearKeys)
         // Check cached bootstrap channel by id/slug/name for any refreshed keys
         val cachedMatch = findCachedChannel(channel)
@@ -337,11 +345,14 @@ object NeliTvRepository {
         NeliInAppLocalServer.ensureStarted(context.applicationContext)
         StreamZoneBackendClient.initialize(context.applicationContext)
         GitHubChannelsSyncClient.initializeFromCache(context.applicationContext)
+        AzamResolverRepository.init(context.applicationContext)
         if (initialized.compareAndSet(false, true)) {
             loadDiskCacheIntoRam(context.applicationContext)
             if (_bootstrapState.value.channels.isEmpty()) {
                 val localState = NeliInAppLocalServer.buildLocalBootstrapState()
-                val enrichedChannels = GitHubChannelsSyncClient.applyGitHubOverrides(localState.channels)
+                val enrichedChannels = AzamResolverRepository.overlayManagedAzamChannels(
+                    GitHubChannelsSyncClient.applyGitHubOverrides(localState.channels)
+                )
                 val initialState = localState.copy(channels = enrichedChannels)
                 _bootstrapState.value = initialState
                 ChannelRepository.applyNeliTvBootstrapState(initialState)
@@ -531,9 +542,10 @@ object NeliTvRepository {
             NeliInAppLocalServer.ensureStarted(appContext)
             val syncedNow = System.currentTimeMillis()
 
-            // Sync live GitHub channels.json + StreamZone backend state cleanly
+            // Sync live GitHub channels.json + StreamZone backend + Managed Azam Resolver cleanly
             val githubOverrides = GitHubChannelsSyncClient.fetchRemoteOverridesSync(forceFresh = forceRefresh)
             val szSnapshot = StreamZoneBackendClient.syncBackendState(forceFreshToken = forceRefresh)
+            val azamResolverState = AzamResolverRepository.syncResolver(forceRefresh = forceRefresh)
             val szToken = szSnapshot.tokenInfo.token.ifBlank { ChannelRepository.AZAM_CDN_TOKEN }
             val szHost = szSnapshot.tokenInfo.cdnHost.ifBlank { DEFAULT_CDN_HOST }
             val szLiveChannels = StreamZoneBackendClient.toLiveChannels(szSnapshot.channels, szSnapshot.tokenInfo)
@@ -564,12 +576,14 @@ object NeliTvRepository {
                 },
                 supplementary = szLiveChannels
             )
-            // Apply GitHub channels.json overrides LAST so live GitHub edits always win without APK updates
-            val mergedChannels = GitHubChannelsSyncClient.applyGitHubOverrides(
+            // Apply GitHub channels.json overrides, then overlay ONLY the 15 Managed Azam Channels via AzamResolverRepository
+            val withGithubOverrides = GitHubChannelsSyncClient.applyGitHubOverrides(
                 baseChannels = mergedWithStreamZone,
                 overrides = githubOverrides
             )
+            val mergedChannels = AzamResolverRepository.overlayManagedAzamChannels(withGithubOverrides)
             val mergedKeys = LinkedHashMap<String, String>().apply {
+                azamResolverState.channels.forEach { putAll(it.clearKeys) }
                 putAll(_bootstrapState.value.clearKeys)
                 putAll(localState.clearKeys)
                 szLiveChannels.forEach { putAll(it.clearKeys) }
@@ -577,8 +591,8 @@ object NeliTvRepository {
             }
 
             val finalState = localState.copy(
-                token = szToken,
-                cdnHost = szHost,
+                token = azamResolverState.token.ifBlank { szToken },
+                cdnHost = azamResolverState.cdnHost.takeIf { it.startsWith("http", ignoreCase = true) } ?: szHost,
                 neverExpires = true,
                 exp = maxOf(szSnapshot.tokenInfo.exp, ChannelRepository.EXTENDED_TOKEN_EXPIRY_EPOCH_SEC),
                 clearKeys = mergedKeys,

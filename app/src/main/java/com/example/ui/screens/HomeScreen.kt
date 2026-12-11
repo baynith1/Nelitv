@@ -176,17 +176,6 @@ fun HomeScreen(
             onOpenLocalVideos(uris)
         }
     }
-    val openMediaSafely: (MediaContent) -> Unit = { media ->
-        MediaContentRepository.ensureMediaInCatalog(media)
-        val activity = com.example.data.AuthenticationRepository.findActivity(context)
-        if (!isTvDevice && activity != null) {
-            NeliAdManager.showChannelOpeningAd(activity, media.title, media.id) {
-                neliViewModel.openMediaDetails(media.id)
-            }
-        } else {
-            neliViewModel.openMediaDetails(media.id)
-        }
-    }
     val completedDownloadPopup by OfflineDownloadManager.downloadCompletedPopup.collectAsState()
     val discoverySearchQuery by neliViewModel.discoverySearchQuery.collectAsState()
     LaunchedEffect(completedDownloadPopup?.timestamp) {
@@ -197,6 +186,18 @@ fun HomeScreen(
     }
     val isOfflineMode by neliViewModel.isOfflineMode.collectAsState()
     val selectedTab by neliViewModel.selectedTab.collectAsState()
+
+    var previousTab by remember { mutableStateOf(selectedTab) }
+    LaunchedEffect(selectedTab) {
+        if (previousTab == BottomNavTab.DISCOVERY && selectedTab != BottomNavTab.DISCOVERY) {
+            val pendingQ = neliViewModel.discoverySearchQuery.value.trim()
+            if (pendingQ.length >= 2) {
+                saveRecentSearch(context, pendingQ)
+            }
+            neliViewModel.updateDiscoverySearchQuery("")
+        }
+        previousTab = selectedTab
+    }
 
     // Android Smart TV is 100% free with no Account/Login/Premium screen
     LaunchedEffect(isTvDevice, selectedTab) {
@@ -210,6 +211,11 @@ fun HomeScreen(
     var selectedDiscoveryFilter by rememberSaveable { mutableStateOf("All") }
     var selectedSearchCategory by rememberSaveable { mutableStateOf("All") }
     var isSearchOpen by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(isSearchOpen) {
+        if (!isSearchOpen && searchQuery.isNotBlank()) {
+            searchQuery = ""
+        }
+    }
     var activeGenrePage by rememberSaveable { mutableStateOf<String?>(null) }
     var activeLibrarySection by rememberSaveable { mutableStateOf(LibrarySectionTab.DOWNLOADS) }
     val pendingGenreFilter by neliViewModel.pendingGenreFilter.collectAsState()
@@ -326,6 +332,41 @@ fun HomeScreen(
                         onChannelSelected(ch)
                     }
                 }
+            }
+        }
+    }
+
+    val tvDirectPlayScope = rememberCoroutineScope()
+    val openMediaSafely: (MediaContent) -> Unit = { media ->
+        MediaContentRepository.ensureMediaInCatalog(media)
+        if (isTvDevice) {
+            // Android TV opens directly into fullscreen landscape player without portrait details
+            tvDirectPlayScope.launch {
+                val (hydrated, hydratedEpisodes) = MediaContentRepository.hydrateHongniuDetailIfNeeded(media)
+                val seriesEps = hydratedEpisodes.ifEmpty {
+                    if (hydrated.isSeries) {
+                        MediaContentRepository.getEpisodesForSeries(hydrated.id)
+                    } else {
+                        emptyList()
+                    }
+                }
+                val rawPlayable = seriesEps.firstOrNull()?.toPlayableChannel(hydrated.title)
+                    ?: hydrated.toPlayableChannel()
+                val resolved = OfflineDownloadManager.resolveOfflineAwareChannel(
+                    context = context,
+                    channel = rawPlayable,
+                    downloads = downloads
+                )
+                handleChannelSelection(resolved)
+            }
+        } else {
+            val activity = com.example.data.AuthenticationRepository.findActivity(context)
+            if (activity != null) {
+                NeliAdManager.showChannelOpeningAd(activity, media.title, media.id) {
+                    neliViewModel.openMediaDetails(media.id)
+                }
+            } else {
+                neliViewModel.openMediaDetails(media.id)
             }
         }
     }
@@ -525,6 +566,7 @@ fun HomeScreen(
                     onReleaseInlinePlayer?.invoke()
                     neliViewModel.navigateBackFromMediaDetails()
                     activeGenrePage = null
+                    activeLibrarySection = LibrarySectionTab.DOWNLOADS
                     neliViewModel.selectTab(BottomNavTab.LIBRARY)
                 },
                 onDismissDownloadBanner = {
@@ -675,7 +717,7 @@ fun HomeScreen(
                                 neliViewModel.selectTab(BottomNavTab.DISCOVERY)
                             },
                             onMediaSelected = { media ->
-                                neliViewModel.openMediaDetails(media.id)
+                                openMediaSafely(media)
                             },
                             onRefresh = { neliViewModel.refreshLiveTvFeed() },
                             onOpenDownloads = {
@@ -814,18 +856,48 @@ fun HomeScreen(
                         val hostActivity = remember(context) {
                             com.example.data.AuthenticationRepository.findActivity(context)
                         }
-                        NeliplayMovieAccountScreen(
+                        val googleFallbackMessage by neliViewModel.googleFallbackMessage.collectAsState()
+                        val showGoogleSignInSheet by neliViewModel.showGoogleSignInSheet.collectAsState()
+                        val savedGoogleAccounts by neliViewModel.savedGoogleAccounts.collectAsState()
+                        AccountTabContent(
                             currentUser = currentUser,
                             authError = authError,
+                            googleFallbackMessage = googleFallbackMessage,
                             isAuthLoading = isAuthLoading,
+                            showGoogleSignInSheet = showGoogleSignInSheet,
+                            savedGoogleAccounts = savedGoogleAccounts,
                             firebaseConfig = firebaseConfig,
                             watchlist = watchlist,
                             downloadsCount = downloads.count { it.downloadStatus == "COMPLETED" },
-                            isPremiumActive = isPremiumActive,
-                            isTvDevice = isTvDevice,
-                            usernameUpdateMessage = usernameUpdateMessage,
                             onSignInWithGoogle = {
                                 neliViewModel.signInWithGoogle(hostActivity ?: context)
+                            },
+                            onChooseGoogleAccount = {
+                                neliViewModel.chooseGoogleAccount(hostActivity ?: context)
+                            },
+                            onCompleteGoogleSignIn = { emailArg, displayNameArg ->
+                                neliViewModel.completeGoogleSignIn(emailArg, displayNameArg, hostActivity ?: context)
+                            },
+                            onDismissGoogleSignInSheet = {
+                                neliViewModel.dismissGoogleSignInSheet()
+                            },
+                            onSignUp = { realNameArg, emailArg, passwordArg ->
+                                neliViewModel.signUpUser(realNameArg, emailArg, passwordArg)
+                            },
+                            onSignIn = { emailArg, passwordArg ->
+                                neliViewModel.signInUser(emailArg, passwordArg)
+                            },
+                            onSignInAsGuest = { guestNameArg ->
+                                neliViewModel.signInAsGuest(guestNameArg)
+                            },
+                            onSignInWithPhone = { phoneArg, realNameArg, passwordArg ->
+                                neliViewModel.signInWithPhone(phoneArg, realNameArg, passwordArg)
+                            },
+                            onSignInWithPhoneCredentials = { phoneOrUsernameArg, passwordArg ->
+                                neliViewModel.signInWithPhoneCredentials(phoneOrUsernameArg, passwordArg)
+                            },
+                            onSignUpWithPhone = { usernameArg, phoneArg, passwordArg ->
+                                neliViewModel.signUpWithPhone(usernameArg, phoneArg, passwordArg)
                             },
                             onSignOut = {
                                 neliViewModel.signOutUser()
@@ -836,18 +908,26 @@ fun HomeScreen(
                             onUpdateNetworkPreferences = { mode, allowMobile ->
                                 neliViewModel.updateNetworkPreferences(mode, allowMobile)
                             },
-                            onResumeContinueWatching = resumeContinueWatchingEntry,
-                            onOpenLibrarySection = { section ->
-                                activeLibrarySection = section
-                                isSearchOpen = false
-                                neliViewModel.selectTab(BottomNavTab.LIBRARY)
+                            onPlayWatchlistItem = { wItem ->
+                                val existingChannel = ChannelRepository.getChannelById(wItem.id)
+                                if (existingChannel != null) {
+                                    handleChannelSelection(existingChannel)
+                                } else {
+                                    val existingMedia = MediaContentRepository.getMediaById(wItem.id)
+                                    if (existingMedia != null) {
+                                        openMediaSafely(existingMedia)
+                                    }
+                                }
                             },
+                            onResumeContinueWatching = resumeContinueWatchingEntry,
+                            usernameUpdateMessage = usernameUpdateMessage,
                             onUpdateUsername = { newUsername ->
                                 neliViewModel.updateUsername(newUsername)
                             },
                             onClearUsernameUpdateMessage = {
                                 neliViewModel.clearUsernameUpdateMessage()
-                            }
+                            },
+                            onOpenNeliAi = onOpenNeliAi
                         )
                     }
                 }
@@ -1361,13 +1441,19 @@ private fun LiveTvHomeTab(
                     ) { category ->
                         val isSelected = category.equals(selectedCategory, ignoreCase = true) ||
                             (category == "All Channels" && isAllSelected)
+                        val selectLiveCatAction: () -> Unit = {
+                            onCategorySelected(if (category == "All Channels") "All" else category)
+                            coroutineScope.launch {
+                                listState.scrollToItem(0)
+                            }
+                        }
                         Box(
                             modifier = Modifier
                                 .tvGeminiFocusable(
                                     shape = RoundedCornerShape(20.dp),
                                     focusScale = if (isTvDevice) 1.04f else 1.06f,
                                     borderWidth = 2.dp,
-                                    onClick = { onCategorySelected(if (category == "All Channels") "All" else category) }
+                                    onClick = selectLiveCatAction
                                 )
                                 .clip(RoundedCornerShape(20.dp))
                                 .then(
@@ -1382,7 +1468,7 @@ private fun LiveTvHomeTab(
                                     color = if (isSelected) Color(0xAA00E5FF) else Color.White.copy(alpha = if (isTvDevice) 0.16f else 0.12f),
                                     shape = RoundedCornerShape(20.dp)
                                 )
-                                .clickable { onCategorySelected(if (category == "All Channels") "All" else category) }
+                                .clickable(onClick = selectLiveCatAction)
                                 .padding(
                                     horizontal = if (isTvDevice) 18.dp else 16.dp,
                                     vertical = if (isTvDevice) 9.dp else 8.dp
@@ -1411,6 +1497,9 @@ private fun LiveTvHomeTab(
                     onActionClick = {
                         if (!isAllSelected) {
                             onCategorySelected("All")
+                            coroutineScope.launch {
+                                listState.scrollToItem(0)
+                            }
                         }
                     },
                     onRefreshClick = onRefresh,

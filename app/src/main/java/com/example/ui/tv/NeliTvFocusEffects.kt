@@ -42,6 +42,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.compositionLocalOf
+import com.example.ui.theme.NeliThemeManager
 
 @Immutable
 data class NeliTvConfiguration(
@@ -94,7 +95,7 @@ object NeliTvDetector {
      * Automatically detects whether the running device is a Smart TV / TV Box or a Mobile Phone/Tablet.
      */
     fun isTelevision(context: Context): Boolean {
-        return isHardwareTelevision(context)
+        return NeliThemeManager.forceTvMode ?: isHardwareTelevision(context)
     }
 
     /**
@@ -146,6 +147,8 @@ fun Modifier.growingInteractiveEffect(
     interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
     onClick: (() -> Unit)? = null
 ): Modifier {
+    if (!LocalTvConfiguration.current.isTvDevice) return this
+
     var isFocused by remember { mutableStateOf(false) }
     val isPressed by interactionSource.collectIsPressedAsState()
 

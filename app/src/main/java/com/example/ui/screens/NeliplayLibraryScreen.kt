@@ -889,7 +889,7 @@ private fun LibraryMoreSection(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Manage Offline Downloads & Phone Exports",
+                        text = "Manage Offline Downloads",
                         color = NeliTextPrimary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold

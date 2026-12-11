@@ -1299,7 +1299,7 @@ class LivePlayerController(
                     }
                 }
 
-                // Final silent rescue step: force-refresh /baynithalex/api/app ONCE to pull fresh server URLs & ClearKeys
+                // Final silent rescue step: force-refresh /baynithalex/api/app + /baynithalex/api/azam-resolver ONCE to pull fresh server URLs & ClearKeys
                 if (liveFailoverStep < 5) {
                     liveFailoverStep = 5
                     _uiState.value = PlayerUiState.Buffering
@@ -1310,26 +1310,36 @@ class LivePlayerController(
                                 com.example.data.NeliTvRepository.fetchAppBootstrapBlocking(forceRefresh = true)
                             } catch (_: Exception) {
                             }
+                            try {
+                                kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                                    com.example.data.AzamResolverRepository.syncResolver(forceRefresh = true)
+                                }
+                            } catch (_: Exception) {
+                            }
                             mainHandler.post {
                                 exoPlayer?.let { p ->
-                                    val refreshed = com.example.data.NeliTvRepository.findCachedChannel(channel)
+                                    val baseRefreshed = com.example.data.NeliTvRepository.findCachedChannel(channel)
                                         ?: com.example.data.ChannelRepository.getChannelById(channel.id)
-                                    val refreshedDirect = refreshed?.streamUrl?.trim().orEmpty()
-                                    val refreshedProxy = refreshed?.proxyStreamUrl?.trim().orEmpty()
-                                    val refreshedBackup = refreshed?.backupStreamUrl?.trim().orEmpty()
-                                    val nextUrl = listOf(refreshedDirect, refreshedProxy, refreshedBackup)
+                                        ?: channel
+                                    val refreshed = com.example.data.AzamResolverRepository
+                                        .overlayManagedAzamChannels(listOf(baseRefreshed))
+                                        .firstOrNull() ?: baseRefreshed
+                                    val resolverItem = com.example.data.AzamResolverRepository.findResolverItemForChannel(refreshed)
+                                    val refreshedDirect = refreshed.streamUrl.trim()
+                                    val refreshedProxy = refreshed.proxyStreamUrl.trim()
+                                    val refreshedBackup = refreshed.backupStreamUrl.trim()
+                                    val resolverProxyFallback = resolverItem?.proxyFallbackUrl?.trim().orEmpty()
+                                    val nextUrl = listOf(refreshedDirect, refreshedProxy, resolverProxyFallback, refreshedBackup)
                                         .firstOrNull { it.isNotBlank() && it !in triedLiveFailoverUrls }
                                         ?: refreshedDirect.ifBlank { originalLiveStreamUrl.ifBlank { channel.streamUrl } }
                                     triedLiveFailoverUrls.add(nextUrl)
-                                    val mergedKeys = com.example.data.NeliTvRepository.getMergedClearKeysForChannel(
-                                        refreshed ?: channel
-                                    )
-                                    channel = (refreshed ?: channel).copy(
+                                    val mergedKeys = com.example.data.NeliTvRepository.getMergedClearKeysForChannel(refreshed)
+                                    channel = refreshed.copy(
                                         streamUrl = nextUrl,
                                         proxyStreamUrl = refreshedProxy.ifBlank { channel.proxyStreamUrl },
                                         backupStreamUrl = refreshedBackup.ifBlank { originalBackupStreamUrl },
                                         clearKeys = mergedKeys,
-                                        encryptionType = if (mergedKeys.isNotEmpty()) "clearkey" else (refreshed?.encryptionType ?: channel.encryptionType)
+                                        encryptionType = if (mergedKeys.isNotEmpty()) "clearkey" else refreshed.encryptionType
                                     )
                                     _currentChannel.value = channel
                                     TokenManager.injectHeadersIntoFactory(sharedBaseHttpDataSourceFactory, nextUrl)
@@ -2365,10 +2375,18 @@ class LivePlayerController(
                     )
                     _currentChannel.value = channel
                 }
-                if (channel.streamUrl.contains("azamtvltd.co.tz", ignoreCase = true) ||
-                    channel.streamUrl.contains("cdntoken=", ignoreCase = true)
+                if (channel.isAzamPriority ||
+                    channel.streamUrl.contains("azamtvltd.co.tz", ignoreCase = true) ||
+                    channel.streamUrl.contains("cdntoken=", ignoreCase = true) ||
+                    com.example.data.AzamResolverRepository.findResolverItemForChannel(channel) != null
                 ) {
                     Thread {
+                        try {
+                            kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                                com.example.data.AzamResolverRepository.syncResolver(forceRefresh = true)
+                            }
+                        } catch (_: Exception) {
+                        }
                         try {
                             TokenManager.renewCdnKeysAndChannelsBlocking(
                                 failedChannel = channel,
@@ -2380,6 +2398,10 @@ class LivePlayerController(
                         }
                         mainHandler.post {
                             exoPlayer?.let { p ->
+                                channel = com.example.data.AzamResolverRepository
+                                    .overlayManagedAzamChannels(listOf(channel))
+                                    .firstOrNull() ?: channel
+                                _currentChannel.value = channel
                                 loadChannelStream(p, preserveVodPosition = false)
                             }
                         }
@@ -2581,12 +2603,12 @@ class LivePlayerController(
     }
 
     private fun createMediaSource(channel: LiveChannel): MediaSource {
-        // 0ms Instant Open: enrich from in-memory NeliTvRepository cache without ever blocking on network
+        // 0ms Instant Open: enrich from in-memory NeliTvRepository cache + Managed Azam Resolver without blocking
         val isProxyMode = channel.streamUrl.contains("/api/proxy-stream", ignoreCase = true)
         val liveServerChannel = if (channel.isLiveBroadcast && !channel.id.startsWith("dl_") && !isProxyMode && !channel.isWidevine && liveFailoverStep == 0) {
             val cachedServer = com.example.data.NeliTvRepository.findCachedChannel(channel)
                 ?: com.example.data.ChannelRepository.getChannelById(channel.id)
-            val baseChannel = if (cachedServer != null && cachedServer.streamUrl.isNotBlank()) {
+            val mergedCacheChannel = if (cachedServer != null && cachedServer.streamUrl.isNotBlank()) {
                 channel.copy(
                     slug = cachedServer.slug.ifBlank { channel.slug },
                     streamUrl = cachedServer.streamUrl,
@@ -2601,6 +2623,9 @@ class LivePlayerController(
             } else {
                 channel
             }
+            val baseChannel = com.example.data.AzamResolverRepository
+                .overlayManagedAzamChannels(listOf(mergedCacheChannel))
+                .firstOrNull() ?: mergedCacheChannel
             val preferredUrl = com.example.data.ChannelHealthGuardian.resolvePreferredStreamUrl(baseChannel)
             if (preferredUrl.isNotBlank() && preferredUrl != baseChannel.streamUrl) {
                 baseChannel.copy(streamUrl = preferredUrl)
@@ -2649,6 +2674,7 @@ class LivePlayerController(
                 targetLower.contains("azamtvltd.co.tz") ||
                 targetLower.contains("streamzone.fun") ||
                 targetLower.contains("cdn77.org") ||
+                targetLower.contains("ai.studio") ||
                 targetLower.contains("/api/proxy-stream")
             val streamHeaders = LinkedHashMap<String, String>().apply {
                 if (attachNeliHeaders) {
@@ -2657,6 +2683,14 @@ class LivePlayerController(
                 } else {
                     put("User-Agent", TokenManager.USER_AGENT)
                     put("Accept", "*/*")
+                }
+                if (liveServerChannel.isLiveBroadcast) {
+                    putAll(
+                        com.example.data.AzamResolverRepository.buildPlaybackHeadersForChannel(
+                            channel = liveServerChannel,
+                            targetUrl = effectiveStreamUrl
+                        )
+                    )
                 }
             }
             NeliLocalStreamEngine.createPooledHttpDataSourceFactory(
@@ -2851,21 +2885,31 @@ class LivePlayerController(
                     com.example.data.NeliTvRepository.fetchAppBootstrapBlocking(forceRefresh = true)
                 } catch (_: Exception) {
                 }
+                try {
+                    kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                        com.example.data.AzamResolverRepository.syncResolver(forceRefresh = true)
+                    }
+                } catch (_: Exception) {
+                }
                 mainHandler.post {
                     val activePlayer = exoPlayer ?: return@post
-                    val refreshed = com.example.data.NeliTvRepository.findCachedChannel(channel)
+                    val baseRefreshed = com.example.data.NeliTvRepository.findCachedChannel(channel)
                         ?: com.example.data.ChannelRepository.getChannelById(channel.id)
-                    val primaryUrl = refreshed?.streamUrl?.trim()?.takeIf { it.isNotBlank() }
+                        ?: channel
+                    val refreshed = com.example.data.AzamResolverRepository
+                        .overlayManagedAzamChannels(listOf(baseRefreshed))
+                        .firstOrNull() ?: baseRefreshed
+                    val primaryUrl = refreshed.streamUrl.trim().takeIf { it.isNotBlank() }
                         ?: originalLiveStreamUrl.ifBlank { channel.streamUrl }
-                    val backupUrl = refreshed?.backupStreamUrl?.trim()?.takeIf { it.isNotBlank() }
+                    val backupUrl = refreshed.backupStreamUrl.trim().takeIf { it.isNotBlank() }
                         ?: originalBackupStreamUrl
-                    val mergedKeys = com.example.data.NeliTvRepository.getMergedClearKeysForChannel(refreshed ?: channel)
-                    channel = (refreshed ?: channel).copy(
+                    val mergedKeys = com.example.data.NeliTvRepository.getMergedClearKeysForChannel(refreshed)
+                    channel = refreshed.copy(
                         streamUrl = primaryUrl,
-                        proxyStreamUrl = refreshed?.proxyStreamUrl?.ifBlank { channel.proxyStreamUrl } ?: channel.proxyStreamUrl,
+                        proxyStreamUrl = refreshed.proxyStreamUrl.ifBlank { channel.proxyStreamUrl },
                         backupStreamUrl = backupUrl,
                         clearKeys = mergedKeys,
-                        encryptionType = if (mergedKeys.isNotEmpty()) "clearkey" else (refreshed?.encryptionType ?: channel.encryptionType)
+                        encryptionType = if (mergedKeys.isNotEmpty()) "clearkey" else refreshed.encryptionType
                     )
                     originalLiveStreamUrl = primaryUrl
                     originalBackupStreamUrl = backupUrl

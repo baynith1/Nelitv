@@ -152,9 +152,17 @@ fun NeliplayMovieHomeTab(
     val isFamilyMode = NeliThemeManager.isFamilyModeEnabled
     val isLightMode = NeliThemeManager.isLightMode
     val screenProfile = rememberNeliScreenProfile()
+    val movieHomeContext = LocalContext.current
+    val categoryTabScope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
         TmdbRepository.refreshTmdbTrendingAndLatest()
+    }
+
+    LaunchedEffect(isTvDevice, mediaCatalog.size) {
+        if (isTvDevice && mediaCatalog.none { it.providerName == HongniuApiService.PROVIDER_NAME }) {
+            MediaContentRepository.syncLocalJsonCatalogWithTmdb(movieHomeContext, forceRefresh = false)
+        }
     }
 
     val continueMovies = remember(continueWatchingAll) {
@@ -169,13 +177,17 @@ fun NeliplayMovieHomeTab(
     }
 
     val safeCatalog = remember(mediaCatalog, regionInfo.isSwahiliRegion) {
-        mediaCatalog.filter {
+        val base = mediaCatalog.filter {
             !it.isAdult &&
                 !it.isSportsCategory &&
                 it.contentTypeTag != "mature_romance" &&
                 !it.rating.equals("18+", true) &&
-                it.published &&
-                (regionInfo.isSwahiliRegion || !isSwahiliNarratedItem(it))
+                it.published
+        }
+        if (regionInfo.isSwahiliRegion) {
+            base
+        } else {
+            base.filter { !isSwahiliNarratedItem(it) }.ifEmpty { base }
         }
     }
 
@@ -521,7 +533,12 @@ fun NeliplayMovieHomeTab(
             selectedTab = selectedTopTab,
             isLightMode = isLightMode,
             onOpenLiveTv = onOpenLiveTv,
-            onSelectTab = { selectedTopTab = it }
+            onSelectTab = { tab ->
+                selectedTopTab = tab
+                categoryTabScope.launch {
+                    homeListState.scrollToItem(0)
+                }
+            }
         )
 
         PullToRefreshBox(
@@ -1028,6 +1045,7 @@ private fun MovieBoxHomeCategoryTabBar(
         item(key = "tab_live_pill") {
             Row(
                 modifier = Modifier
+                    .tvGeminiFocusable(shape = RoundedCornerShape(14.dp), onClick = onOpenLiveTv)
                     .clip(RoundedCornerShape(14.dp))
                     .background(
                         Brush.horizontalGradient(listOf(NeliLiveRed, NeliMagenta))
@@ -1058,8 +1076,9 @@ private fun MovieBoxHomeCategoryTabBar(
             val isSelected = selectedTab.equals(tab, ignoreCase = true)
             Row(
                 modifier = Modifier
+                    .tvGeminiFocusable(shape = RoundedCornerShape(10.dp), onClick = { onSelectTab(tab) })
                     .clickable { onSelectTab(tab) }
-                    .padding(vertical = 4.dp)
+                    .padding(horizontal = 4.dp, vertical = 4.dp)
                     .testTag("home_genre_chip_${tab.lowercase()}"),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -1106,7 +1125,7 @@ private fun MovieBoxHeroCarouselSection(
     val context = LocalContext.current
     val screenProfile = rememberNeliScreenProfile()
     val heroBannerHeight = when {
-        isTvDevice -> 370.dp
+        isTvDevice -> 225.dp
         screenProfile.isTablet && screenProfile.widthDp >= screenProfile.heightDp -> 330.dp
         screenProfile.isTablet -> 350.dp
         screenProfile.isSmallPhone -> 255.dp
@@ -1189,7 +1208,7 @@ private fun MovieBoxHeroCarouselSection(
                     AsyncImage(
                         model = ImageRequest.Builder(context)
                             .data(artUrl)
-                            .crossfade(true)
+                            .crossfade(false)
                             .diskCachePolicy(CachePolicy.ENABLED)
                             .memoryCachePolicy(CachePolicy.ENABLED)
                             .build(),
@@ -1227,7 +1246,13 @@ private fun MovieBoxHeroCarouselSection(
             ) {
                 MovieBoxHeroFloatingStripCard(
                     media = activeHero,
-                    onClick = { onMediaSelected(activeHero) },
+                    onClick = {
+                        if (isTvDevice) {
+                            onPlayMedia(activeHero)
+                        } else {
+                            onMediaSelected(activeHero)
+                        }
+                    },
                     onQuickAction = {
                         // On TV, Play launches Landscape PlayerScreen directly (NO portrait!);
                         // on mobile/tablet, Play launches landscape or portrait detail seamlessly
@@ -1823,10 +1848,15 @@ private fun ContinueWatchingMovieCard(
                 .background(Color(0xFF16161C))
         ) {
             AsyncImage(
-                model = ImageRequest.Builder(context)
-                    .data(entry.posterUrl)
-                    .crossfade(true)
-                    .build(),
+                model = remember(entry.id, entry.posterUrl) {
+                    ImageRequest.Builder(context)
+                        .data(entry.posterUrl)
+                        .size(320, 200)
+                        .crossfade(false)
+                        .diskCachePolicy(CachePolicy.ENABLED)
+                        .memoryCachePolicy(CachePolicy.ENABLED)
+                        .build()
+                },
                 contentDescription = entry.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -1903,12 +1933,15 @@ private fun TopRankedMovieCard(
                 .background(Color(0xFF15151C))
         ) {
             AsyncImage(
-                model = ImageRequest.Builder(context)
-                    .data(posterUrl)
-                    .crossfade(true)
-                    .diskCachePolicy(CachePolicy.ENABLED)
-                    .memoryCachePolicy(CachePolicy.ENABLED)
-                    .build(),
+                model = remember(media.id, posterUrl) {
+                    ImageRequest.Builder(context)
+                        .data(posterUrl)
+                        .size(240, 360)
+                        .crossfade(false)
+                        .diskCachePolicy(CachePolicy.ENABLED)
+                        .memoryCachePolicy(CachePolicy.ENABLED)
+                        .build()
+                },
                 contentDescription = media.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -2013,12 +2046,15 @@ fun NeliplayMoviePosterCard(
                 .background(Color(0xFF15151C))
         ) {
             AsyncImage(
-                model = ImageRequest.Builder(context)
-                    .data(posterUrl)
-                    .crossfade(true)
-                    .diskCachePolicy(CachePolicy.ENABLED)
-                    .memoryCachePolicy(CachePolicy.ENABLED)
-                    .build(),
+                model = remember(media.id, posterUrl) {
+                    ImageRequest.Builder(context)
+                        .data(posterUrl)
+                        .size(240, 360)
+                        .crossfade(false)
+                        .diskCachePolicy(CachePolicy.ENABLED)
+                        .memoryCachePolicy(CachePolicy.ENABLED)
+                        .build()
+                },
                 contentDescription = media.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -2088,12 +2124,15 @@ private fun EndlessHomeFeedCard(
                 .background(Color(0xFF15151C))
         ) {
             AsyncImage(
-                model = ImageRequest.Builder(context)
-                    .data(posterUrl)
-                    .crossfade(true)
-                    .diskCachePolicy(CachePolicy.ENABLED)
-                    .memoryCachePolicy(CachePolicy.ENABLED)
-                    .build(),
+                model = remember(media.id, posterUrl) {
+                    ImageRequest.Builder(context)
+                        .data(posterUrl)
+                        .size(240, 360)
+                        .crossfade(false)
+                        .diskCachePolicy(CachePolicy.ENABLED)
+                        .memoryCachePolicy(CachePolicy.ENABLED)
+                        .build()
+                },
                 contentDescription = media.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()

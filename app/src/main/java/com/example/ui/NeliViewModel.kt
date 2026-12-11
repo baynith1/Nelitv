@@ -273,11 +273,14 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
+            val wasOffline = _isOfflineMode.value
             updateOfflineState(false)
             // Automatically resume any downloads that were interrupted by network loss
             OfflineDownloadManager.resumeInterruptedDownloads(appContext, dao)
-            // Reload AdMob inventory on mobile/tablet when internet returns (no-op on Smart TV)
-            com.example.ads.NeliAdManager.onNetworkRestored(appContext)
+            // Only reload Start.io inventory when actually recovering from an offline state
+            if (wasOffline) {
+                com.example.ads.NeliAdManager.onNetworkRestored(appContext)
+            }
             // Automatically sync Azam TV Cloud Token, catalog, and GitHub app updates when internet returns
             triggerAutomaticBackgroundSync()
         }
@@ -306,6 +309,7 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         com.example.data.NeliTvRepository.preloadOnStartup(appContext)
+        com.example.data.AzamResolverRepository.init(appContext)
 
         viewModelScope.launch(Dispatchers.IO) {
             _isOfflineMode.value = !OfflineDownloadManager.isDeviceOnline(appContext)
@@ -419,6 +423,7 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 com.example.data.NeliTvRepository.fetchAppBootstrap(forceRefresh = false)
             } catch (_: Exception) {
+                runCatching { com.example.data.AzamResolverRepository.syncResolver(forceRefresh = false) }
                 ChannelRepository.refreshLiveChannels()
             }
             MediaContentRepository.syncLocalJsonCatalogWithTmdb(
@@ -1133,6 +1138,7 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 com.example.data.NeliTvRepository.fetchAppBootstrap(forceRefresh = true)
+                com.example.data.AzamResolverRepository.syncResolver(forceRefresh = true)
                 ChannelRepository.refreshLiveChannels()
                 delay(250)
             } catch (_: Exception) {

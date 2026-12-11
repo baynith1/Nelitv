@@ -196,7 +196,7 @@ object ChannelRepository {
         val adminChannels = NeliAdminManager.customAddedChannels.value
         val current = (adminChannels + channels + _liveChannelsFlow.value).distinctBy { it.id }
             .filter { !NeliAdminManager.isChannelHidden(it.id) && !isExcludedChannel(it.name, it.id) && it.priorityTier >= 0 }
-        val refreshed = mergeWithBackupChannels(
+        val merged = mergeWithBackupChannels(
             getPrioritizedAllChannels(current).map { ch ->
                 ch.copy(
                     streamUrl = normalizeDashStreamUrl(ch.streamUrl),
@@ -205,6 +205,7 @@ object ChannelRepository {
             },
             cachedBackupApiChannels.filter { !NeliAdminManager.isChannelHidden(it.id) && !isExcludedChannel(it.name, it.id) && it.priorityTier >= 0 }
         ).filter { !NeliAdminManager.isChannelHidden(it.id) && !isExcludedChannel(it.name, it.id) && it.priorityTier >= 0 }
+        val refreshed = AzamResolverRepository.overlayManagedAzamChannels(merged)
         _liveChannelsFlow.value = refreshed
         lastRefreshedEpochMs = System.currentTimeMillis()
         return refreshed

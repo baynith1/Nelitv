@@ -3056,6 +3056,140 @@ class ExampleRobolectricTest {
         assertTrue(com.example.data.HarakaPayRepository.resolveApiKey().startsWith("hpk_"))
         org.junit.Assert.assertFalse(com.example.data.NeliAdminManager.isChannelLockedForUser("azam_sports_1"))
     }
+
+    @Test
+    fun `azam resolver repository overlays managed azam channels while preserving non azam channels`() {
+        val sampleJson = """
+            {
+              "versionHash": "v_test_2026_12",
+              "cdnHost": "https://1445733302.rsc.cdn77.org",
+              "token": "tok_test_123",
+              "channels": [
+                {
+                  "id": "c405ae74-c4c5-4842-9f26-130ce380b307",
+                  "slug": "AzamOne",
+                  "name": "Azam One",
+                  "aliases": ["Azam One HD"],
+                  "directUrl": "https://cdn-live.nelitv.test/live/eds/AzamOne/DASH/AzamOne.mpd",
+                  "proxyStreamUrl": "https://your-max-tv-tanzania-live-tv-sports.ai.studio/baynithalex/api/proxy?ch=AzamOne",
+                  "streamFormat": "dash",
+                  "preferProxy": false,
+                  "clearKeys": {
+                    "aa11bb22-cc33-44dd-ee55-ff6677889900": "11223344-5566-7788-99aa-bbccddeeff00"
+                  },
+                  "headers": {
+                    "Referer": "https://your-max-tv-tanzania-live-tv-sports.ai.studio/"
+                  }
+                },
+                {
+                  "id": "azam_sport_1_resolver",
+                  "slug": "AzamSport1",
+                  "name": "Azam Sports 1 HD",
+                  "aliases": ["Azam Sport 1 HD", "Azam Sport 1"],
+                  "directUrl": "https://cdn-live.nelitv.test/live/eds/AzamSport1/DASH/AzamSport1.mpd",
+                  "proxyStreamUrl": "https://your-max-tv-tanzania-live-tv-sports.ai.studio/baynithalex/api/proxy?ch=AzamSport1",
+                  "streamFormat": "dash",
+                  "preferProxy": true,
+                  "clearKeys": {
+                    "00112233445566778899aabbccddeeff": "ffeeddccbbaa99887766554433221100"
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+
+        com.example.data.AzamResolverRepository.resetForTesting()
+        try {
+            val parsed = com.example.data.AzamResolverRepository.parseResolverResponse(
+                jsonStr = sampleJson,
+                fromCache = false,
+                syncedAtMs = 1_760_000_000_000L
+            )
+            assertEquals("v_test_2026_12", parsed.versionHash)
+            assertEquals(2, parsed.channels.size)
+            assertEquals(
+                "112233445566778899aabbccddeeff00",
+                parsed.channels[0].clearKeys["aa11bb22cc3344ddee55ff6677889900"]
+            )
+
+            com.example.data.AzamResolverRepository.setResolverStateForTesting(parsed)
+
+            val localAzamOne = com.example.model.LiveChannel(
+                id = "c405ae74-c4c5-4842-9f26-130ce380b307",
+                slug = "AzamOne",
+                name = "Azam One HD",
+                description = "Azam One",
+                streamUrl = "https://old.local/AzamOne.mpd",
+                streamFormat = "dash",
+                thumbnailUrl = ""
+            )
+            val localSport1 = com.example.model.LiveChannel(
+                id = "sport1_local",
+                slug = "AzamSport1",
+                name = "Azam Sports 1 HD",
+                description = "Azam Sports 1",
+                streamUrl = "https://old.local/AzamSport1.mpd",
+                streamFormat = "dash",
+                thumbnailUrl = ""
+            )
+            val untouchedNonAzam = com.example.model.LiveChannel(
+                id = "bbc_world_local",
+                name = "BBC World News",
+                description = "International News",
+                streamUrl = "https://bbc.example.com/master.m3u8",
+                streamFormat = "hls",
+                thumbnailUrl = ""
+            )
+
+            val overlaid = com.example.data.AzamResolverRepository.overlayManagedAzamChannels(
+                listOf(localAzamOne, localSport1, untouchedNonAzam)
+            )
+            assertEquals(3, overlaid.size)
+
+            assertEquals(
+                "https://cdn-live.nelitv.test/live/eds/AzamOne/DASH/AzamOne.mpd",
+                overlaid[0].streamUrl
+            )
+            assertEquals(
+                "https://your-max-tv-tanzania-live-tv-sports.ai.studio/baynithalex/api/proxy?ch=AzamOne",
+                overlaid[0].proxyStreamUrl
+            )
+            assertEquals("clearkey", overlaid[0].encryptionType)
+
+            assertEquals(
+                "https://your-max-tv-tanzania-live-tv-sports.ai.studio/baynithalex/api/proxy?ch=AzamSport1",
+                overlaid[1].streamUrl
+            )
+            assertEquals(
+                "https://cdn-live.nelitv.test/live/eds/AzamSport1/DASH/AzamSport1.mpd",
+                overlaid[1].backupStreamUrl
+            )
+
+            assertEquals(untouchedNonAzam, overlaid[2])
+
+            val azamHeaders = com.example.data.AzamResolverRepository.buildPlaybackHeadersForChannel(
+                overlaid[0],
+                overlaid[0].proxyStreamUrl
+            )
+            assertEquals(
+                com.example.data.AzamResolverRepository.HEADER_API_KEY_VALUE,
+                azamHeaders[com.example.data.AzamResolverRepository.HEADER_API_KEY]
+            )
+            val thirdPartyHeaders = com.example.data.AzamResolverRepository.buildPlaybackHeadersForChannel(
+                overlaid[0],
+                "https://unrelated-third-party.example.com/stream.m3u8"
+            )
+            assertTrue(thirdPartyHeaders.isEmpty())
+
+            val mergedKeys = com.example.data.NeliTvRepository.getMergedClearKeysForChannel(localSport1)
+            assertEquals(
+                "ffeeddccbbaa99887766554433221100",
+                mergedKeys["00112233445566778899aabbccddeeff"]
+            )
+        } finally {
+            com.example.data.AzamResolverRepository.resetForTesting()
+        }
+    }
 }
 
 

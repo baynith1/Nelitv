@@ -94,7 +94,13 @@ data class LiveChannel(
     val streamZoneProvider: String = "",
     val streamZoneProviderChannelId: String = "",
     val widevineLicenseUrl: String = "",
-    val widevineAuthToken: String = ""
+    val widevineAuthToken: String = "",
+    val watchId: String = "",
+    val shareId: String = "",
+    val contentId: String = "",
+    val sourceId: String = "",
+    val watchUrl: String = "",
+    val shareUrl: String = ""
 ) {
     val isWidevine: Boolean
         get() = widevineLicenseUrl.isNotBlank() &&

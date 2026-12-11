@@ -24,7 +24,9 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -46,6 +48,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -104,8 +107,18 @@ fun SearchScreen(
     val isLightMode = NeliThemeManager.isLightMode
     var query by rememberSaveable { mutableStateOf("") }
     var selectedFilter by rememberSaveable { mutableStateOf(SearchCategoryFilter.ALL) }
+    val resultsGridState = rememberLazyGridState()
+    val idleListState = rememberLazyListState()
 
     val cleanQuery = query.trim().lowercase()
+
+    LaunchedEffect(cleanQuery, selectedFilter) {
+        if (cleanQuery.isNotEmpty()) {
+            resultsGridState.scrollToItem(0)
+        } else {
+            idleListState.scrollToItem(0)
+        }
+    }
 
     // Filtered Live Channels
     val filteredChannels by remember(cleanQuery, selectedFilter, channels) {
@@ -334,6 +347,7 @@ fun SearchScreen(
                 }
             } else {
                 LazyVerticalGrid(
+                    state = resultsGridState,
                     columns = GridCells.Adaptive(minSize = 140.dp),
                     modifier = Modifier
                         .fillMaxSize()
@@ -407,6 +421,7 @@ fun SearchScreen(
         } else {
             // Default: Trending, Recommendations & Genres
             LazyColumn(
+                state = idleListState,
                 modifier = Modifier
                     .fillMaxSize()
                     .testTag("search_recommendations_list"),
@@ -604,11 +619,15 @@ private fun SearchMediaCard(
                     .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
                     .background(Color(0xFF1E293B))
             ) {
+                val posterContext = LocalContext.current
                 AsyncImage(
-                    model = ImageRequest.Builder(LocalContext.current)
-                        .data(media.posterUrl)
-                        .crossfade(true)
-                        .build(),
+                    model = remember(media.posterUrl) {
+                        ImageRequest.Builder(posterContext)
+                            .data(media.posterUrl)
+                            .size(220, 330)
+                            .crossfade(false)
+                            .build()
+                    },
                     contentDescription = media.title,
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop

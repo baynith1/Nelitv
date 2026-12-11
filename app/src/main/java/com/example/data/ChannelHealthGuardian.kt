@@ -124,11 +124,25 @@ object ChannelHealthGuardian {
             addIfValid(NeliInAppLocalServer.buildLocalProxyUrl(normalizedBackup))
         }
 
-        // 6. Server-cached updated channel stream URL if newer and not pointing to dead nelitv.online
+        // 6. Server-cached updated channel stream URL + Managed Azam Resolver direct/proxy candidates
         val cached = NeliTvRepository.findCachedChannel(channel)
         if (cached != null) {
             addIfValid(ChannelRepository.normalizeDashStreamUrl(cached.streamUrl))
             if (cached.backupStreamUrl.isNotBlank()) addIfValid(cached.backupStreamUrl)
+        }
+        val resolverItem = AzamResolverRepository.findResolverItemForChannel(channel)
+        if (resolverItem != null) {
+            if (resolverItem.preferProxy) {
+                addIfValid(resolverItem.proxyStreamUrl)
+                addIfValid(resolverItem.proxyFallbackUrl)
+                addIfValid(resolverItem.directUrl)
+                addIfValid(resolverItem.streamUrl)
+            } else {
+                addIfValid(resolverItem.directUrl)
+                addIfValid(resolverItem.streamUrl)
+                addIfValid(resolverItem.proxyStreamUrl)
+                addIfValid(resolverItem.proxyFallbackUrl)
+            }
         }
 
         return candidates.toList()

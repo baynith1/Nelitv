@@ -73,6 +73,13 @@
         android:networkSecurityConfig="@xml/network_security_config"
         android:theme="@style/Theme.MyApplication">
 
+        <!-- Disable Start.io automatic ContentProvider init so NeliAdManager initializes once with accountId 161782875 and strictly 0 ads on TV/VIP/Admin -->
+        <provider
+            android:name="com.startapp.sdk.adsbase.StartAppInitProvider"
+            android:authorities="${applicationId}.startappinitprovider"
+            android:exported="false"
+            tools:node="remove" />
+
         <!-- Start.io Production App ID for Neliplay (Strict Production Mode; Return Ads managed via NeliAdManager so TV gets 0 ads) -->
         <meta-data
             android:name="com.startapp.sdk.APPLICATION_ID"
@@ -110,17 +117,19 @@
                 <data android:scheme="file" />
                 <data android:mimeType="video/*" />
             </intent-filter>
-            <!-- Custom URI Scheme: neliplay://watch/..., neliplay://live/..., neliplay://open?watch=..., neliplay://search?q=... -->
+            <!-- Custom URI Scheme: neliplay://watch/..., neliplay://live/..., neliplay://movie/..., neliplay://open?watch=..., neliplay://search?q=... -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="neliplay" android:host="watch" />
                 <data android:scheme="neliplay" android:host="live" />
+                <data android:scheme="neliplay" android:host="movie" />
                 <data android:scheme="neliplay" android:host="open" />
                 <data android:scheme="neliplay" android:host="movies" />
                 <data android:scheme="neliplay" android:host="series" />
                 <data android:scheme="neliplay" android:host="anime" />
+                <data android:scheme="neliplay" android:host="short-drama" />
                 <data android:scheme="neliplay" android:host="short-dramas" />
                 <data android:scheme="neliplay" android:host="search" />
                 <data android:scheme="neliplay" android:host="genre" />
@@ -132,22 +141,38 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="neliplay.ai.studio" android:pathPrefix="/watch/" />
+                <data android:scheme="https" android:host="neliplay.ai.studio" android:pathPrefix="/live/" />
+                <data android:scheme="https" android:host="neliplay.ai.studio" android:pathPrefix="/movie/" />
+                <data android:scheme="https" android:host="neliplay.ai.studio" android:pathPrefix="/series/" />
+                <data android:scheme="https" android:host="neliplay.ai.studio" android:pathPrefix="/anime/" />
+                <data android:scheme="https" android:host="neliplay.ai.studio" android:pathPrefix="/short-drama/" />
                 <data android:scheme="https" android:host="neliplay.ai.studio" android:pathPrefix="/watch" />
                 <data android:scheme="https" android:host="neliplay.ai.studio" android:pathPrefix="/live" />
+                <data android:scheme="https" android:host="neliplay.ai.studio" android:pathPrefix="/movie" />
                 <data android:scheme="https" android:host="neliplay.ai.studio" android:pathPrefix="/movies" />
                 <data android:scheme="https" android:host="neliplay.ai.studio" android:pathPrefix="/series" />
                 <data android:scheme="https" android:host="neliplay.ai.studio" android:pathPrefix="/anime" />
+                <data android:scheme="https" android:host="neliplay.ai.studio" android:pathPrefix="/short-drama" />
                 <data android:scheme="https" android:host="neliplay.ai.studio" android:pathPrefix="/short-dramas" />
                 <data android:scheme="https" android:host="neliplay.ai.studio" android:pathPrefix="/search" />
                 <data android:scheme="https" android:host="neliplay.ai.studio" android:pathPrefix="/genre" />
                 <data android:scheme="https" android:host="neliplay.ai.studio" android:pathPrefix="/country" />
                 <data android:scheme="https" android:host="neliplay.ai.studio" android:pathPrefix="/year" />
                 <data android:scheme="https" android:host="neliplay.ai.studio" android:path="/" />
+                <data android:scheme="https" android:host="www.neliplay.ai.studio" android:pathPrefix="/watch/" />
+                <data android:scheme="https" android:host="www.neliplay.ai.studio" android:pathPrefix="/live/" />
+                <data android:scheme="https" android:host="www.neliplay.ai.studio" android:pathPrefix="/movie/" />
+                <data android:scheme="https" android:host="www.neliplay.ai.studio" android:pathPrefix="/series/" />
+                <data android:scheme="https" android:host="www.neliplay.ai.studio" android:pathPrefix="/anime/" />
+                <data android:scheme="https" android:host="www.neliplay.ai.studio" android:pathPrefix="/short-drama/" />
                 <data android:scheme="https" android:host="www.neliplay.ai.studio" android:pathPrefix="/watch" />
                 <data android:scheme="https" android:host="www.neliplay.ai.studio" android:pathPrefix="/live" />
+                <data android:scheme="https" android:host="www.neliplay.ai.studio" android:pathPrefix="/movie" />
                 <data android:scheme="https" android:host="www.neliplay.ai.studio" android:pathPrefix="/movies" />
                 <data android:scheme="https" android:host="www.neliplay.ai.studio" android:pathPrefix="/series" />
                 <data android:scheme="https" android:host="www.neliplay.ai.studio" android:pathPrefix="/anime" />
+                <data android:scheme="https" android:host="www.neliplay.ai.studio" android:pathPrefix="/short-drama" />
                 <data android:scheme="https" android:host="www.neliplay.ai.studio" android:pathPrefix="/short-dramas" />
                 <data android:scheme="https" android:host="www.neliplay.ai.studio" android:pathPrefix="/search" />
                 <data android:scheme="https" android:host="www.neliplay.ai.studio" android:pathPrefix="/genre" />

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -714,6 +715,7 @@ private fun PipPlayerSurfaceAndControls(
                             fontSize = 9.sp,
                             fontWeight = FontWeight.Bold
                         )
+                        @kotlin.OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
                         Slider(
                             value = displayFraction,
                             onValueChange = { fraction ->
@@ -732,6 +734,31 @@ private fun PipPlayerSurfaceAndControls(
                                 activeTrackColor = NeliMagenta,
                                 inactiveTrackColor = Color(0x55FFFFFF)
                             ),
+                            thumb = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(if (isScrubbing) 13.dp else 9.dp)
+                                        .clip(CircleShape)
+                                        .background(NeliMagenta)
+                                )
+                            },
+                            track = { sliderState ->
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(2.5.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0x55FFFFFF))
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth(sliderState.value.coerceIn(0f, 1f))
+                                            .fillMaxHeight()
+                                            .clip(CircleShape)
+                                            .background(NeliMagenta)
+                                    )
+                                }
+                            },
                             modifier = Modifier
                                 .weight(1f)
                                 .height(22.dp)

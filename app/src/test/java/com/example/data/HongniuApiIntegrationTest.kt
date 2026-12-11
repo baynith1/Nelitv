@@ -646,13 +646,12 @@ class HongniuApiIntegrationTest {
     }
 
     @Test
-    fun `downloads enforce max 2 concurrent queue and export to NeliPlay Movies folder`() {
+    fun `downloads enforce max 2 concurrent queue and private in-app storage filenames`() {
         assertEquals(2, OfflineDownloadManager.MAX_CONCURRENT_MULTI_DOWNLOADS)
-        assertEquals("NeliPlay Movies", OfflineDownloadManager.PUBLIC_PHONE_MOVIE_FOLDER)
-        assertEquals("My Awesome Series", OfflineDownloadManager.sanitizeFolderSegment("My: Awesome/Series?*"))
-        assertEquals(
-            "Hexed 2026.mp4",
-            OfflineDownloadManager.buildPublicPhoneMovieFileName("Hexed 2026", "mp4")
+        assertEquals("NeliTV", OfflineDownloadManager.SPECIAL_DEVICE_FOLDER_NAME)
+        assertTrue(
+            OfflineDownloadManager.buildCleanDeviceFileName("Hexed 2026", "hn_123", "mp4")
+                .startsWith("Hexed_2026_")
         )
     }
 

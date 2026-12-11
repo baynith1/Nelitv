@@ -99,13 +99,22 @@ object AzamResolverRepository {
     fun init(context: Context) {
         if (prefs != null) return
         val appContext = context.applicationContext
-        prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val sp = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs = sp
 
-        val cachedJson = prefs?.getString(KEY_RESOLVER_JSON, "") ?: ""
+        val cachedJson = sp.getString(KEY_RESOLVER_JSON, "") ?: ""
+        val savedSyncMs = sp.getLong(KEY_LAST_SYNC_MS, 0L)
         if (cachedJson.isNotBlank()) {
             try {
-                val parsed = parseResolverResponse(cachedJson, fromCache = true)
+                val parsed = parseResolverResponse(
+                    jsonStr = cachedJson,
+                    fromCache = true,
+                    syncedAtMs = savedSyncMs
+                )
                 _resolverState.value = parsed
+                if (parsed.channels.isNotEmpty()) {
+                    ChannelRepository.refreshLiveChannels()
+                }
             } catch (e: Exception) {
                 Log.w(TAG, "Failed parsing cached azam-resolver JSON: ${e.message}")
             }
@@ -123,7 +132,11 @@ object AzamResolverRepository {
     suspend fun syncResolver(forceRefresh: Boolean = false): ResolverResponseState = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         val current = _resolverState.value
-        if (!forceRefresh && (now - current.lastSyncedAtMs < SYNC_COOLDOWN_MS) && current.channels.isNotEmpty()) {
+        if (!forceRefresh &&
+            current.lastSyncedAtMs > 0L &&
+            (now - current.lastSyncedAtMs < SYNC_COOLDOWN_MS) &&
+            current.channels.isNotEmpty()
+        ) {
             return@withContext current
         }
 
@@ -132,30 +145,48 @@ object AzamResolverRepository {
         }
 
         try {
-            val url = if (forceRefresh) "$ENDPOINT_AZAM_RESOLVER?refresh=true" else ENDPOINT_AZAM_RESOLVER
-            val req = Request.Builder()
-                .url(url)
-                .header(HEADER_CLIENT, HEADER_CLIENT_VALUE)
-                .header(HEADER_API_KEY, HEADER_API_KEY_VALUE)
-                .header("User-Agent", USER_AGENT_VALUE)
-                .build()
+            val candidateEndpoints = listOf(ENDPOINT_AZAM_RESOLVER, ALIAS_AZAM_RESOLVER)
+            for (endpoint in candidateEndpoints) {
+                val url = if (forceRefresh) "$endpoint?refresh=true" else endpoint
+                val req = Request.Builder()
+                    .url(url)
+                    .header(HEADER_CLIENT, HEADER_CLIENT_VALUE)
+                    .header(HEADER_API_KEY, HEADER_API_KEY_VALUE)
+                    .header("User-Agent", USER_AGENT_VALUE)
+                    .build()
 
-            val response = httpClient.newCall(req).execute()
-            val body = response.body?.string() ?: ""
-            if (response.isSuccessful && body.isNotBlank()) {
-                val parsed = parseResolverResponse(body, fromCache = false)
-                _resolverState.value = parsed
+                try {
+                    httpClient.newCall(req).execute().use { response ->
+                        val body = response.body?.string().orEmpty()
+                        if (response.isSuccessful && body.isNotBlank()) {
+                            val syncedAt = System.currentTimeMillis()
+                            val parsed = parseResolverResponse(
+                                jsonStr = body,
+                                fromCache = false,
+                                syncedAtMs = syncedAt
+                            )
+                            if (parsed.channels.isNotEmpty()) {
+                                _resolverState.value = parsed
 
-                prefs?.edit()
-                    ?.putString(KEY_RESOLVER_JSON, body)
-                    ?.putLong(KEY_LAST_SYNC_MS, now)
-                    ?.putString(KEY_VERSION_HASH, parsed.versionHash)
-                    ?.apply()
+                                prefs?.edit()
+                                    ?.putString(KEY_RESOLVER_JSON, body)
+                                    ?.putLong(KEY_LAST_SYNC_MS, syncedAt)
+                                    ?.putString(KEY_VERSION_HASH, parsed.versionHash)
+                                    ?.apply()
 
-                Log.i(TAG, "Successfully synced azam-resolver: ${parsed.channels.size} channels, versionHash=${parsed.versionHash}")
-                return@withContext parsed
-            } else {
-                Log.w(TAG, "azam-resolver HTTP ${response.code}: $body")
+                                ChannelRepository.refreshLiveChannels()
+                                Log.i(TAG, "Successfully synced azam-resolver ($endpoint): ${parsed.channels.size} channels, versionHash=${parsed.versionHash}")
+                                return@withContext parsed
+                            } else {
+                                Log.w(TAG, "azam-resolver returned 0 channels from $endpoint")
+                            }
+                        } else {
+                            Log.w(TAG, "azam-resolver HTTP ${response.code} from $endpoint: ${body.take(200)}")
+                        }
+                    }
+                } catch (endpointEx: Exception) {
+                    Log.w(TAG, "Error calling $endpoint: ${endpointEx.message}")
+                }
             }
         } catch (e: Exception) {
             Log.e(TAG, "Error syncing azam-resolver: ${e.message}", e)
@@ -166,65 +197,86 @@ object AzamResolverRepository {
         return@withContext _resolverState.value
     }
 
-    fun parseResolverResponse(jsonStr: String, fromCache: Boolean): ResolverResponseState {
+    fun parseResolverResponse(
+        jsonStr: String,
+        fromCache: Boolean,
+        syncedAtMs: Long = System.currentTimeMillis()
+    ): ResolverResponseState {
         val root = JSONObject(jsonStr)
+        val nestedData = root.optJSONObject("data")
         val versionHash = root.optString("versionHash", root.optString("version", ""))
+            .ifBlank { nestedData?.optString("versionHash", nestedData.optString("version", "")) ?: "" }
         val cdnHost = root.optString("cdnHost", "")
+            .ifBlank { nestedData?.optString("cdnHost", "") ?: "" }
         val token = root.optString("token", "")
-        val channelsArray = root.optJSONArray("channels") ?: root.optJSONArray("data") ?: JSONArray()
+            .ifBlank { nestedData?.optString("token", "") ?: "" }
+        val channelsArray = root.optJSONArray("channels")
+            ?: root.optJSONArray("data")
+            ?: nestedData?.optJSONArray("channels")
+            ?: nestedData?.optJSONArray("data")
+            ?: JSONArray()
 
         val items = mutableListOf<ResolverChannelItem>()
         for (i in 0 until channelsArray.length()) {
             val obj = channelsArray.optJSONObject(i) ?: continue
-            val id = obj.optString("id", "")
-            val slug = obj.optString("slug", "")
-            val name = obj.optString("name", "")
+            val id = obj.optString("id", "").trim()
+            val slug = obj.optString("slug", "").trim()
+            val name = obj.optString("name", obj.optString("title", "")).trim()
 
             val aliasesList = mutableListOf<String>()
             val aliasesArray = obj.optJSONArray("aliases")
             if (aliasesArray != null) {
                 for (j in 0 until aliasesArray.length()) {
-                    val a = aliasesArray.optString(j, "")
+                    val a = aliasesArray.optString(j, "").trim()
                     if (a.isNotBlank()) aliasesList.add(a)
                 }
             }
 
-            val directUrl = obj.optString("directUrl", obj.optString("streamUrl", ""))
-            val streamUrl = obj.optString("streamUrl", directUrl)
-            val proxyStreamUrl = obj.optString("proxyStreamUrl", obj.optString("proxyFallbackUrl", ""))
-            val proxyFallbackUrl = obj.optString("proxyFallbackUrl", proxyStreamUrl)
-            val streamFormat = obj.optString("streamFormat", "dash")
+            val directUrl = obj.optString("directUrl", obj.optString("streamUrl", "")).trim()
+            val streamUrl = obj.optString("streamUrl", directUrl).trim()
+            val proxyStreamUrl = obj.optString("proxyStreamUrl", obj.optString("proxyFallbackUrl", "")).trim()
+            val proxyFallbackUrl = obj.optString("proxyFallbackUrl", proxyStreamUrl).trim()
+            val streamFormat = obj.optString("streamFormat", "dash").trim()
             val preferProxy = obj.optBoolean("preferProxy", false)
 
-            val clearKeysMap = mutableMapOf<String, String>()
-            val clearKeysObj = obj.optJSONObject("clearKeys")
+            val clearKeysMap = LinkedHashMap<String, String>()
+            val clearKeysObj = obj.optJSONObject("clearKeys") ?: obj.optJSONObject("clear_keys")
             if (clearKeysObj != null) {
                 val keys = clearKeysObj.keys()
                 while (keys.hasNext()) {
-                    val k = keys.next()
-                    val v = clearKeysObj.optString(k, "")
-                    if (k.isNotBlank() && v.isNotBlank()) {
-                        clearKeysMap[k] = v
+                    val rawKid = keys.next()
+                    val rawVal = clearKeysObj.optString(rawKid, "")
+                    val cleanKid = rawKid.trim().replace("-", "").replace(" ", "").lowercase()
+                    val cleanVal = rawVal.trim().replace("-", "").replace(" ", "").lowercase()
+                    if (cleanKid.isNotBlank() && cleanVal.isNotBlank()) {
+                        clearKeysMap[cleanKid] = cleanVal
                     }
                 }
             }
 
-            val headersMap = mutableMapOf<String, String>()
+            val headersMap = LinkedHashMap<String, String>()
             val headersObj = obj.optJSONObject("headers")
             if (headersObj != null) {
                 val keys = headersObj.keys()
                 while (keys.hasNext()) {
-                    val k = keys.next()
-                    val v = headersObj.optString(k, "")
+                    val rawKey = keys.next()
+                    val k = rawKey.trim()
+                    val v = headersObj.optString(rawKey, "").trim()
                     if (k.isNotBlank() && v.isNotBlank()) {
                         headersMap[k] = v
                     }
                 }
             }
 
-            if (!headersMap.containsKey("User-Agent")) headersMap["User-Agent"] = USER_AGENT_VALUE
-            if (!headersMap.containsKey(HEADER_CLIENT)) headersMap[HEADER_CLIENT] = HEADER_CLIENT_VALUE
-            if (!headersMap.containsKey(HEADER_API_KEY)) headersMap[HEADER_API_KEY] = HEADER_API_KEY_VALUE
+            if (headersMap.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
+                headersMap["User-Agent"] = USER_AGENT_VALUE
+            }
+            if (headersMap.keys.none { it.equals(HEADER_CLIENT, ignoreCase = true) }) {
+                headersMap[HEADER_CLIENT] = HEADER_CLIENT_VALUE
+            }
+            if (headersMap.keys.none { it.equals(HEADER_API_KEY, ignoreCase = true) }) {
+                headersMap[HEADER_API_KEY] = HEADER_API_KEY_VALUE
+            }
 
             items.add(
                 ResolverChannelItem(
@@ -249,7 +301,7 @@ object AzamResolverRepository {
             cdnHost = cdnHost,
             token = token,
             channels = items,
-            lastSyncedAtMs = System.currentTimeMillis(),
+            lastSyncedAtMs = syncedAtMs,
             isFromCache = fromCache
         )
     }
@@ -270,15 +322,26 @@ object AzamResolverRepository {
             if (matched != null) {
                 val activeDirect = matched.directUrl.ifBlank { matched.streamUrl }
                 val activeProxy = matched.proxyStreamUrl.ifBlank { matched.proxyFallbackUrl }
-                val activeHeaders = matched.headers + mapOf(
-                    HEADER_CLIENT to HEADER_CLIENT_VALUE,
-                    HEADER_API_KEY to HEADER_API_KEY_VALUE,
-                    "User-Agent" to USER_AGENT_VALUE
-                )
-                val effectiveClearKeys = if (matched.clearKeys.isNotEmpty()) matched.clearKeys else local.clearKeys
+                val resolvedPrimaryUrl = if (matched.preferProxy && activeProxy.isNotBlank()) {
+                    activeProxy
+                } else {
+                    activeDirect.ifBlank { activeProxy }
+                }
+                val resolvedBackupUrl = if (matched.preferProxy) {
+                    activeDirect.ifBlank { local.backupStreamUrl }
+                } else {
+                    activeProxy.ifBlank { local.backupStreamUrl }
+                }
+                val effectiveClearKeys = if (matched.clearKeys.isNotEmpty()) {
+                    matched.clearKeys
+                } else {
+                    local.clearKeys
+                }
 
                 local.copy(
-                    streamUrl = activeDirect.ifBlank { local.streamUrl },
+                    slug = matched.slug.ifBlank { local.slug },
+                    streamUrl = resolvedPrimaryUrl.ifBlank { local.streamUrl },
+                    backupStreamUrl = resolvedBackupUrl.ifBlank { local.backupStreamUrl },
                     proxyStreamUrl = activeProxy.ifBlank { local.proxyStreamUrl },
                     streamFormat = matched.streamFormat.ifBlank { local.streamFormat },
                     clearKeys = effectiveClearKeys,
@@ -289,6 +352,30 @@ object AzamResolverRepository {
             } else {
                 local
             }
+        }
+    }
+
+    /**
+     * Builds playback HTTP headers for a resolver-managed channel URL while protecting resolver API credentials
+     * from being leaked to unrelated third-party hosts.
+     */
+    fun buildPlaybackHeadersForChannel(channel: LiveChannel, targetUrl: String): Map<String, String> {
+        val item = findResolverItemForChannel(channel) ?: return emptyMap()
+        val lower = targetUrl.trim().lowercase()
+        val isResolverOrAzamHost = lower.contains("ai.studio") ||
+            lower.contains("nelitv") ||
+            lower.contains("azamtvltd.co.tz") ||
+            lower.contains("cdn77.org") ||
+            lower.contains("/live/eds/") ||
+            (item.proxyStreamUrl.isNotBlank() && lower.startsWith(item.proxyStreamUrl.substringBefore("?").lowercase())) ||
+            (item.directUrl.isNotBlank() && lower.startsWith(item.directUrl.substringBefore("?").lowercase()))
+
+        if (!isResolverOrAzamHost) return emptyMap()
+        return LinkedHashMap<String, String>().apply {
+            putAll(item.headers)
+            putIfAbsent("User-Agent", USER_AGENT_VALUE)
+            putIfAbsent(HEADER_CLIENT, HEADER_CLIENT_VALUE)
+            putIfAbsent(HEADER_API_KEY, HEADER_API_KEY_VALUE)
         }
     }
 
@@ -329,5 +416,15 @@ object AzamResolverRepository {
     fun findResolverItemForChannel(local: LiveChannel): ResolverChannelItem? {
         val resolverChannels = _resolverState.value.channels
         return resolverChannels.firstOrNull { matchesChannel(local, it) }
+    }
+
+    fun setResolverStateForTesting(state: ResolverResponseState) {
+        _resolverState.value = state
+    }
+
+    fun resetForTesting() {
+        _resolverState.value = ResolverResponseState()
+        prefs = null
+        isSyncing.set(false)
     }
 }

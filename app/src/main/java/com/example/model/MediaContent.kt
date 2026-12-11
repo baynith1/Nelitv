@@ -317,7 +317,13 @@ data class MediaContent(
     val tmdbMatchStatus: TmdbMatchStatus = TmdbMatchStatus.UNMATCHED,
     val lastSyncedAtMs: Long = 0L,
     val updatedAtMs: Long = 0L,
-    val remarks: String = ""
+    val remarks: String = "",
+    val watchId: String = "",
+    val shareId: String = "",
+    val contentId: String = "",
+    val sourceId: String = "",
+    val watchUrl: String = "",
+    val shareUrl: String = ""
 ) {
     val isYoutubeSource: Boolean
         get() = com.example.player.NeliEmbedPlayerHelper.isYoutubeOrEmbedNeliSource(
@@ -494,7 +500,13 @@ data class MediaContent(
             } else "",
             allowPip = !isYtEmbed,
             isYoutubeEmbedded = isYtEmbed,
-            channelAttribution = attribution
+            channelAttribution = attribution,
+            watchId = watchId,
+            shareId = shareId,
+            contentId = contentId,
+            sourceId = sourceId,
+            watchUrl = watchUrl,
+            shareUrl = shareUrl
         )
     }
 }

@@ -83,6 +83,9 @@ object NeliDeepLinkManager {
         "nelitv.firebaseapp.com"
     )
 
+    @Volatile
+    private var cachedWebLiveChannels: List<LiveChannel> = emptyList()
+
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(8, TimeUnit.SECONDS)
@@ -110,6 +113,9 @@ object NeliDeepLinkManager {
 
     /**
      * Pure JVM-safe parser for all NeliPlay App Links and `neliplay://` URIs.
+     * Supports `/watch/{token}`, `/live/{token}`, `/movie/{token}`, `/series/{token}`,
+     * `/anime/{token}`, `/short-drama/{token}`, and query params
+     * (`watch`, `id`, `s`, `v`, `movie`, `contentId`, `sourceId`, `watchId`, `tmdbId`).
      */
     fun parseUri(rawUri: String?): NeliDeepLinkRoute? {
         if (!isNeliPlayDeepLinkUri(rawUri)) return null
@@ -135,16 +141,21 @@ object NeliDeepLinkManager {
             rawSegments
         }
 
-        val watchQueryToken = query["watch"]?.takeIf { it.isNotBlank() }
-            ?: query["id"]?.takeIf { it.isNotBlank() }
-            ?: query["contentId"]?.takeIf { it.isNotBlank() }
-            ?: query["watchId"]?.takeIf { it.isNotBlank() }
-            ?: query["tmdbId"]?.takeIf { it.isNotBlank() }
-        val shareId = query["s"]?.takeIf { it.isNotBlank() }
-            ?: query["shareId"]?.takeIf { it.isNotBlank() }
-        val seasonNum = query["season"]?.toIntOrNull()?.takeIf { it > 0 }
-        val epNum = (query["ep"] ?: query["episode"])?.toIntOrNull()?.takeIf { it > 0 }
-        val resumeSeconds = (query["t"] ?: query["time"] ?: query["start"])
+        val shareId = optQuery(query, "s", "shareId")
+        val watchQueryToken = optQuery(
+            query,
+            "watch",
+            "id",
+            "v",
+            "movie",
+            "contentId",
+            "sourceId",
+            "watchId",
+            "tmdbId"
+        )
+        val seasonNum = optQuery(query, "season")?.toIntOrNull()?.takeIf { it > 0 }
+        val epNum = optQuery(query, "ep", "episode")?.toIntOrNull()?.takeIf { it > 0 }
+        val resumeSeconds = optQuery(query, "t", "time", "start")
             ?.let { parseResumeSeconds(it) }
 
         val first = segments.firstOrNull()?.lowercase(Locale.US).orEmpty()
@@ -152,7 +163,7 @@ object NeliDeepLinkManager {
 
         return when (first) {
             "watch", "movie", "movies-watch", "play", "title" -> {
-                val token = second.ifBlank { watchQueryToken.orEmpty() }
+                val token = second.ifBlank { watchQueryToken.orEmpty() }.ifBlank { shareId.orEmpty() }
                 if (token.isNotBlank()) {
                     NeliDeepLinkRoute.Watch(
                         token = token,
@@ -168,10 +179,19 @@ object NeliDeepLinkManager {
 
             "live", "tv", "channel" -> {
                 val token = second.ifBlank {
-                    query["channel"]?.takeIf { it.isNotBlank() }
-                        ?: query["id"]?.takeIf { it.isNotBlank() }
-                        ?: ""
-                }
+                    optQuery(
+                        query,
+                        "channel",
+                        "live",
+                        "watch",
+                        "id",
+                        "v",
+                        "movie",
+                        "contentId",
+                        "sourceId",
+                        "watchId"
+                    ).orEmpty()
+                }.ifBlank { shareId.orEmpty() }
                 if (token.isNotBlank()) {
                     NeliDeepLinkRoute.Live(token = token, shareId = shareId)
                 } else {
@@ -179,23 +199,32 @@ object NeliDeepLinkManager {
                 }
             }
 
-            "movies", "series", "anime", "short-dramas", "short_dramas", "shorts" -> {
-                val canonical = when (first) {
-                    "short_dramas", "shorts" -> "short-dramas"
-                    else -> first
+            "movies", "series", "anime", "short-drama", "short-dramas", "short_dramas", "shorts" -> {
+                val itemToken = second.ifBlank { watchQueryToken.orEmpty() }
+                if (itemToken.isNotBlank()) {
+                    NeliDeepLinkRoute.Watch(
+                        token = itemToken,
+                        shareId = shareId,
+                        seasonNumber = seasonNum,
+                        episodeNumber = epNum,
+                        resumeSeconds = resumeSeconds
+                    )
+                } else {
+                    val canonical = when (first) {
+                        "short-drama", "short_dramas", "shorts" -> "short-dramas"
+                        else -> first
+                    }
+                    NeliDeepLinkRoute.CatalogTab(canonical)
                 }
-                NeliDeepLinkRoute.CatalogTab(canonical)
             }
 
             "search" -> {
-                val q = query["q"]
-                    ?: query["query"]
-                    ?: second
+                val q = optQuery(query, "q", "query") ?: second
                 NeliDeepLinkRoute.Search(q.trim())
             }
 
             "genre", "country", "year" -> {
-                val slug = second.ifBlank { query[first].orEmpty() }
+                val slug = second.ifBlank { optQuery(query, first).orEmpty() }
                 if (slug.isNotBlank()) {
                     NeliDeepLinkRoute.Filter(filterType = first, value = slug)
                 } else {
@@ -204,27 +233,37 @@ object NeliDeepLinkManager {
             }
 
             "" -> {
-                if (!watchQueryToken.isNullOrBlank()) {
-                    NeliDeepLinkRoute.Watch(
+                val liveQueryToken = optQuery(query, "live", "channel")
+                val searchQueryToken = optQuery(query, "q", "query")
+                when {
+                    !watchQueryToken.isNullOrBlank() -> NeliDeepLinkRoute.Watch(
                         token = watchQueryToken,
                         shareId = shareId,
                         seasonNumber = seasonNum,
                         episodeNumber = epNum,
                         resumeSeconds = resumeSeconds
                     )
-                } else if (!query["live"].isNullOrBlank()) {
-                    NeliDeepLinkRoute.Live(token = query["live"]!!, shareId = shareId)
-                } else if (!query["q"].isNullOrBlank()) {
-                    NeliDeepLinkRoute.Search(query["q"]!!.trim())
-                } else {
-                    NeliDeepLinkRoute.Home
+                    !liveQueryToken.isNullOrBlank() -> NeliDeepLinkRoute.Live(
+                        token = liveQueryToken,
+                        shareId = shareId
+                    )
+                    !searchQueryToken.isNullOrBlank() -> NeliDeepLinkRoute.Search(searchQueryToken.trim())
+                    !shareId.isNullOrBlank() -> NeliDeepLinkRoute.Watch(
+                        token = shareId,
+                        shareId = shareId,
+                        seasonNumber = seasonNum,
+                        episodeNumber = epNum,
+                        resumeSeconds = resumeSeconds
+                    )
+                    else -> NeliDeepLinkRoute.Home
                 }
             }
 
             else -> {
-                if (!watchQueryToken.isNullOrBlank()) {
+                val effectiveToken = watchQueryToken?.takeIf { it.isNotBlank() } ?: shareId
+                if (!effectiveToken.isNullOrBlank()) {
                     NeliDeepLinkRoute.Watch(
-                        token = watchQueryToken,
+                        token = effectiveToken,
                         shareId = shareId,
                         seasonNumber = seasonNum,
                         episodeNumber = epNum,
@@ -238,18 +277,48 @@ object NeliDeepLinkManager {
     }
 
     /**
-     * Resolves a `/watch/:token` deep link by calling `GET https://neliplay.ai.studio/api/catalog/item/{token}`
-     * with automatic fallback to the local NeliPlay catalog so links work online and offline.
+     * Resolves a `/watch/:token` (or `/movie/:token`, query param) deep link:
+     * 1. Searches the paginated catalog cache first case-insensitively across
+     *    `watchId`, `shareId`, `id`, `contentId`, `sourceId`, `tmdbId`, and title slug.
+     * 2. If not found in the paginated cache (or cached entry lacks playable stream),
+     *    fetches `GET https://neliplay.ai.studio/api/catalog/item/{token}` before opening details.
+     * 3. Falls back cleanly to offline cached match or Hongniu catalog lookup.
      */
     suspend fun resolveWatchItem(
         token: String,
-        preferredWebOrigin: String = WEB_BASE_URL
+        preferredWebOrigin: String = WEB_BASE_URL,
+        shareId: String? = null
     ): ResolvedDeepLinkItem? = withContext(Dispatchers.IO) {
         val cleanToken = token.trim()
         if (cleanToken.isBlank()) return@withContext null
+        val cleanShare = shareId?.trim()?.takeIf { it.isNotBlank() }
 
-        // 1. Try NeliPlay Web API contract: GET {WEB_BASE_URL}/api/catalog/item/{encodeURIComponent(token)}
+        // 1. Check paginated local catalog cache first (case-insensitive across watchId, shareId, id, contentId, sourceId, tmdbId)
+        val localMatch = findLocalMediaByToken(cleanToken)
+            ?: cleanShare?.let { findLocalMediaByToken(it) }
+        if (localMatch != null) {
+            val localEpisodes = MediaContentRepository.getEpisodesForSeries(localMatch.id)
+            val hasPlayableSource = localMatch.streamUrl.isNotBlank() ||
+                localMatch.youtubeVideoId.isNotBlank() ||
+                localMatch.youtubeUrl.isNotBlank() ||
+                localEpisodes.isNotEmpty()
+            if (hasPlayableSource) {
+                return@withContext ResolvedDeepLinkItem(
+                    media = localMatch,
+                    episodes = localEpisodes,
+                    shareId = localMatch.shareId,
+                    fromWebApi = false
+                )
+            }
+        }
+
+        // 2. If not found in the paginated cache (or needs hydration), fetch GET {WEB_BASE_URL}/api/catalog/item/{token}
         val apiResolved = fetchCatalogItemFromWebApi(cleanToken, preferredWebOrigin)
+            ?: if (cleanShare != null && !cleanShare.equals(cleanToken, ignoreCase = true)) {
+                fetchCatalogItemFromWebApi(cleanShare, preferredWebOrigin)
+            } else {
+                null
+            }
         if (apiResolved != null) {
             val registered = MediaContentRepository.ensureMediaInCatalog(apiResolved.media)
             if (apiResolved.episodes.isNotEmpty()) {
@@ -258,18 +327,18 @@ object NeliDeepLinkManager {
             return@withContext apiResolved.copy(media = registered)
         }
 
-        // 2. Fallback to already-loaded local catalog (matches id, providerId, tmdbId, or slug)
-        val localMatch = findLocalMediaByToken(cleanToken)
+        // 3. Return cached local match even if stream URL is empty so DetailScreen can still hydrate/display
         if (localMatch != null) {
             val episodes = MediaContentRepository.getEpisodesForSeries(localMatch.id)
             return@withContext ResolvedDeepLinkItem(
                 media = localMatch,
                 episodes = episodes,
+                shareId = localMatch.shareId,
                 fromWebApi = false
             )
         }
 
-        // 3. Final fallback: search Hongniu catalog by token if it looks like a title slug
+        // 4. Final fallback: search Hongniu catalog by token if it looks like a title slug
         val searchTerm = cleanToken.replace("-", " ").replace("_", " ").trim()
         if (searchTerm.length >= 3 && !searchTerm.all { it.isDigit() }) {
             val remoteHit = runCatching {
@@ -309,7 +378,7 @@ object NeliDeepLinkManager {
 
     /**
      * Paginated Android catalog sync contract:
-     * `GET {WEB_BASE_URL}/api/v1/android/catalog?page=1&limit=40`
+     * `GET {WEB_BASE_URL}/api/v1/android/catalog`
      */
     suspend fun fetchAndroidCatalogPage(
         page: Int = 1,
@@ -319,14 +388,68 @@ object NeliDeepLinkManager {
         val safePage = page.coerceAtLeast(1)
         val safeLimit = limit.coerceIn(1, 100)
         val base = webBaseUrl.trimEnd('/')
-        val url = "$base/api/v1/android/catalog?page=$safePage&limit=$safeLimit"
-        val body = executeGetJson(url) ?: return@withContext emptyList()
+        val paginatedUrl = "$base/api/v1/android/catalog?page=$safePage&limit=$safeLimit"
+        val body = executeGetJson(paginatedUrl)
+            ?: (if (safePage == 1) executeGetJson("$base/api/v1/android/catalog") else null)
+            ?: return@withContext emptyList()
+        val liveChannels = parseAndroidCatalogChannelsPayload(body)
+        if (liveChannels.isNotEmpty()) {
+            cacheWebLiveChannels(liveChannels)
+        }
         parseAndroidCatalogPagePayload(body)
     }
 
     /**
-     * Parses a single item JSON payload from `GET /api/catalog/item/{token}` into [ResolvedDeepLinkItem].
-     * Exposed as internal/public for JVM unit testing.
+     * Fetches paginated catalog pages from `GET https://neliplay.ai.studio/api/v1/android/catalog`
+     * and merges items, episodes, and Live TV channels into the local repositories.
+     */
+    suspend fun syncWebAndroidCatalog(
+        maxPages: Int = 3,
+        limit: Int = 40,
+        webBaseUrl: String = WEB_BASE_URL
+    ): Int = withContext(Dispatchers.IO) {
+        var totalImported = 0
+        val base = webBaseUrl.trimEnd('/')
+        for (page in 1..maxPages.coerceIn(1, 10)) {
+            val url = if (page == 1) {
+                "$base/api/v1/android/catalog?page=1&limit=${limit.coerceIn(1, 100)}"
+            } else {
+                "$base/api/v1/android/catalog?page=$page&limit=${limit.coerceIn(1, 100)}"
+            }
+            val body = executeGetJson(url)
+                ?: (if (page == 1) executeGetJson("$base/api/v1/android/catalog") else null)
+                ?: break
+
+            val resolvedItems = parseAndroidCatalogResolvedItems(body)
+            val liveChannels = parseAndroidCatalogChannelsPayload(body)
+            if (liveChannels.isNotEmpty()) {
+                cacheWebLiveChannels(liveChannels)
+            }
+            if (resolvedItems.isEmpty() && liveChannels.isEmpty()) break
+
+            resolvedItems.forEach { resolved ->
+                MediaContentRepository.ensureMediaInCatalog(resolved.media)
+                if (resolved.episodes.isNotEmpty()) {
+                    MediaContentRepository.ensureEpisodesInCatalog(resolved.episodes)
+                }
+            }
+            totalImported += resolvedItems.size
+
+            val hasNextPage = runCatching {
+                if (!body.trim().startsWith("{")) return@runCatching false
+                val obj = JSONObject(body)
+                val explicitMore = obj.optBoolean("hasMore", false) || obj.optBoolean("hasNext", false)
+                val totalPages = obj.optInt("totalPages", 0)
+                explicitMore || (totalPages > page)
+            }.getOrDefault(false)
+            if (!hasNextPage) break
+        }
+        totalImported
+    }
+
+    /**
+     * Parses a single item JSON payload from `GET /api/catalog/item/{token}` or `/api/v1/android/catalog`
+     * into [ResolvedDeepLinkItem].
      */
     fun parseCatalogItemPayload(
         jsonBody: String,
@@ -341,36 +464,29 @@ object NeliDeepLinkManager {
                 ?: root.optJSONObject("content")
                 ?: root
 
-            val id = itemObj.optString("id")
-                .ifBlank { itemObj.optString("contentId") }
-                .ifBlank { itemObj.optString("watchId") }
+            val rawId = optStringAny(itemObj, "id", "contentId", "content_id", "watchId", "watch_id")
                 .ifBlank { fallbackToken }
-                .trim()
-            val title = itemObj.optString("title")
-                .ifBlank { itemObj.optString("name") }
-                .trim()
+            val watchId = optStringAny(itemObj, "watchId", "watch_id")
+            val shareId = optStringAny(itemObj, "shareId", "share_id", "s")
+            val contentId = optStringAny(itemObj, "contentId", "content_id")
+            val sourceId = optStringAny(itemObj, "sourceId", "source_id")
+            val watchUrl = normalizeHttpsShareUrl(optStringAny(itemObj, "watchUrl", "watch_url"))
+            val shareUrl = normalizeHttpsShareUrl(optStringAny(itemObj, "shareUrl", "share_url"))
+
+            val id = rawId.trim()
+            val title = optStringAny(itemObj, "title", "name")
             if (id.isBlank() || title.isBlank()) return@runCatching null
 
-            val streamUrl = itemObj.optString("streamUrl")
-                .ifBlank { itemObj.optString("playbackUrl") }
-                .ifBlank { itemObj.optString("videoUrl") }
-                .trim()
-            val posterUrl = itemObj.optString("posterUrl")
-                .ifBlank { itemObj.optString("poster") }
-                .ifBlank { itemObj.optString("thumbnailUrl") }
-                .trim()
-            val backdropUrl = itemObj.optString("backdropUrl")
-                .ifBlank { itemObj.optString("backdrop") }
+            val streamUrl = optStringAny(itemObj, "streamUrl", "stream_url", "playbackUrl", "playback_url", "videoUrl", "video_url")
+            val posterUrl = optStringAny(itemObj, "posterUrl", "poster_url", "poster", "thumbnailUrl", "thumbnail_url")
+            val backdropUrl = optStringAny(itemObj, "backdropUrl", "backdrop_url", "backdrop")
                 .ifBlank { posterUrl }
-                .trim()
-            val videoAspectRatio = itemObj.optString("videoAspectRatio")
-                .ifBlank { itemObj.optString("aspectRatio") }
-                .trim()
-            val rawType = itemObj.optString("type")
-                .ifBlank { itemObj.optString("contentType") }
-                .ifBlank { itemObj.optString("category") }
-                .trim()
+            val videoAspectRatio = optStringAny(itemObj, "videoAspectRatio", "video_aspect_ratio", "aspectRatio", "aspect_ratio")
+            val rawType = optStringAny(itemObj, "type", "contentType", "content_type", "category")
                 .lowercase(Locale.US)
+            if (rawType == "live" || rawType == "channel" || rawType == "live_tv") {
+                return@runCatching null
+            }
 
             val parsedEpisodes = parseEpisodesArray(itemObj.optJSONArray("episodes"), id, posterUrl)
             val isVertical = videoAspectRatio.contains("9:16") ||
@@ -394,15 +510,20 @@ object NeliDeepLinkManager {
 
             val genres = parseStringList(itemObj.opt("genres") ?: itemObj.opt("genre"))
             val primaryGenre = genres.firstOrNull().orEmpty()
-                .ifBlank { itemObj.optString("genre").ifBlank { if (isVertical) "Short Drama" else if (isSeries) "Drama" else "Action" } }
-            val countries = parseStringList(itemObj.opt("productionCountries") ?: itemObj.opt("countries") ?: itemObj.opt("country"))
+                .ifBlank {
+                    optStringAny(itemObj, "genre")
+                        .ifBlank { if (isVertical) "Short Drama" else if (isSeries) "Drama" else "Action" }
+                }
+            val countries = parseStringList(
+                itemObj.opt("productionCountries") ?: itemObj.opt("countries") ?: itemObj.opt("country")
+            )
 
-            val subtitleUrl = itemObj.optString("subtitleUrl").ifBlank {
+            val subtitleUrl = optStringAny(itemObj, "subtitleUrl", "subtitle_url").ifBlank {
                 val subsArr = itemObj.optJSONArray("subtitles")
                 if (subsArr != null && subsArr.length() > 0) {
                     val firstSub = subsArr.opt(0)
                     when (firstSub) {
-                        is JSONObject -> firstSub.optString("url").ifBlank { firstSub.optString("src") }
+                        is JSONObject -> optStringAny(firstSub, "url", "src")
                         is String -> firstSub
                         else -> ""
                     }
@@ -410,24 +531,19 @@ object NeliDeepLinkManager {
             }
 
             val tmdbId = itemObj.optLong("tmdbId", 0L).takeIf { it > 0L }
-                ?: itemObj.optString("tmdbId").toLongOrNull()
+                ?: itemObj.optLong("tmdb_id", 0L).takeIf { it > 0L }
+                ?: optStringAny(itemObj, "tmdbId", "tmdb_id").toLongOrNull()
                 ?: 0L
-            val releaseYear = itemObj.optString("releaseYear")
-                .ifBlank { itemObj.optString("year") }
+            val releaseYear = optStringAny(itemObj, "releaseYear", "release_year", "year")
                 .ifBlank { "2026" }
-            val duration = itemObj.optString("duration")
+            val duration = optStringAny(itemObj, "duration")
                 .ifBlank {
-                    val mins = itemObj.optInt("runtimeMinutes", 0)
+                    val mins = itemObj.optInt("runtimeMinutes", itemObj.optInt("runtime_minutes", 0))
                     if (mins > 0) "${mins}m" else "HD"
                 }
-            val rating = itemObj.optString("rating")
-                .ifBlank { itemObj.optString("voteAverage") }
+            val rating = optStringAny(itemObj, "rating", "voteAverage", "vote_average")
                 .ifBlank { "8.0" }
-            val synopsis = itemObj.optString("synopsis")
-                .ifBlank { itemObj.optString("overview") }
-                .ifBlank { itemObj.optString("description") }
-                .trim()
-            val shareId = itemObj.optString("shareId").trim()
+            val synopsis = optStringAny(itemObj, "synopsis", "overview", "description")
 
             val effectiveStream = streamUrl.ifBlank {
                 parsedEpisodes.firstOrNull()?.streamUrl.orEmpty()
@@ -454,7 +570,13 @@ object NeliDeepLinkManager {
                 categoryId = contentTypeTag,
                 contentTypeTag = contentTypeTag,
                 providerName = "neliplay_web",
-                providerId = itemObj.optString("watchId").ifBlank { id }
+                providerId = watchId.ifBlank { contentId }.ifBlank { id },
+                watchId = watchId,
+                shareId = shareId,
+                contentId = contentId,
+                sourceId = sourceId,
+                watchUrl = watchUrl,
+                shareUrl = shareUrl
             )
 
             ResolvedDeepLinkItem(
@@ -468,9 +590,16 @@ object NeliDeepLinkManager {
     }
 
     /**
-     * Parses paginated response from `GET /api/v1/android/catalog?page=1&limit=40`.
+     * Parses paginated response from `GET /api/v1/android/catalog` into [MediaContent] items.
      */
     fun parseAndroidCatalogPagePayload(jsonBody: String): List<MediaContent> {
+        return parseAndroidCatalogResolvedItems(jsonBody).map { it.media }
+    }
+
+    /**
+     * Parses paginated response from `GET /api/v1/android/catalog` including attached episodes.
+     */
+    fun parseAndroidCatalogResolvedItems(jsonBody: String): List<ResolvedDeepLinkItem> {
         val trimmed = jsonBody.trim()
         if (trimmed.isBlank()) return emptyList()
         return runCatching {
@@ -482,6 +611,7 @@ object NeliDeepLinkManager {
                         ?: obj.optJSONArray("data")
                         ?: obj.optJSONArray("catalog")
                         ?: obj.optJSONArray("results")
+                        ?: obj.optJSONArray("movies")
                 }
                 else -> null
             }
@@ -490,14 +620,86 @@ object NeliDeepLinkManager {
                 for (i in 0 until arr.length()) {
                     val entry = arr.optJSONObject(i) ?: continue
                     val parsed = parseCatalogItemPayload(entry.toString())
-                    if (parsed != null) add(parsed.media)
+                    if (parsed != null) add(parsed)
                 }
             }
         }.getOrDefault(emptyList())
     }
 
     /**
-     * Finds a matching [MediaContent] from the locally loaded catalog by id, watchId/providerId, tmdbId, or slug.
+     * Parses any Live TV channel entries from `GET /api/v1/android/catalog`.
+     */
+    fun parseAndroidCatalogChannelsPayload(jsonBody: String): List<LiveChannel> {
+        val trimmed = jsonBody.trim()
+        if (trimmed.isBlank()) return emptyList()
+        return runCatching {
+            val candidateArrays = mutableListOf<JSONArray>()
+            if (trimmed.startsWith("[")) {
+                candidateArrays.add(JSONArray(trimmed))
+            } else if (trimmed.startsWith("{")) {
+                val obj = JSONObject(trimmed)
+                listOf("channels", "liveChannels", "live", "items", "data", "catalog").forEach { key ->
+                    obj.optJSONArray(key)?.let { candidateArrays.add(it) }
+                }
+            }
+            buildList {
+                candidateArrays.forEach { arr ->
+                    for (i in 0 until arr.length()) {
+                        val chObj = arr.optJSONObject(i) ?: continue
+                        val rawType = optStringAny(chObj, "type", "contentType", "content_type", "category")
+                            .lowercase(Locale.US)
+                        val isChannelArrayEntry = chObj.has("streamUrl") || chObj.has("stream_url")
+                        val looksLikeLive = rawType == "live" || rawType == "channel" || rawType == "live_tv" ||
+                            chObj.optBoolean("isLive", false) || chObj.optBoolean("is_live", false)
+                        if (!looksLikeLive || !isChannelArrayEntry) continue
+
+                        val watchId = optStringAny(chObj, "watchId", "watch_id")
+                        val shareId = optStringAny(chObj, "shareId", "share_id", "s")
+                        val contentId = optStringAny(chObj, "contentId", "content_id")
+                        val sourceId = optStringAny(chObj, "sourceId", "source_id")
+                        val watchUrl = normalizeHttpsShareUrl(optStringAny(chObj, "watchUrl", "watch_url"))
+                        val shareUrl = normalizeHttpsShareUrl(optStringAny(chObj, "shareUrl", "share_url"))
+                        val id = optStringAny(chObj, "id", "channelId", "watchId", "watch_id", "contentId")
+                        val name = optStringAny(chObj, "name", "title")
+                        val streamUrl = optStringAny(chObj, "streamUrl", "stream_url", "playbackUrl", "playback_url")
+                        if (id.isBlank() || name.isBlank()) continue
+
+                        add(
+                            LiveChannel(
+                                id = id,
+                                name = name,
+                                description = optStringAny(chObj, "description", "overview").ifBlank { "Live TV" },
+                                streamUrl = streamUrl,
+                                streamFormat = optStringAny(chObj, "streamFormat", "stream_format")
+                                    .ifBlank { inferStreamFormat(streamUrl) },
+                                thumbnailUrl = optStringAny(chObj, "thumbnailUrl", "thumbnail_url", "posterUrl", "logoUrl"),
+                                categories = parseStringList(chObj.opt("categories") ?: chObj.opt("category"))
+                                    .ifEmpty { listOf("Live TV") },
+                                isLiveBroadcast = true,
+                                slug = optStringAny(chObj, "slug"),
+                                watchId = watchId,
+                                shareId = shareId,
+                                contentId = contentId,
+                                sourceId = sourceId,
+                                watchUrl = watchUrl,
+                                shareUrl = shareUrl
+                            )
+                        )
+                    }
+                }
+            }.distinctBy { it.id }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun cacheWebLiveChannels(channels: List<LiveChannel>) {
+        if (channels.isEmpty()) return
+        val merged = (channels + cachedWebLiveChannels).distinctBy { it.id.lowercase(Locale.US) }
+        cachedWebLiveChannels = merged
+    }
+
+    /**
+     * Matches a token case-insensitively against `watchId`, `shareId`, `id`,
+     * `contentId`, `sourceId`, `tmdbId`, `providerId`, and normalized title slug.
      */
     fun findLocalMediaByToken(
         token: String,
@@ -505,21 +707,27 @@ object NeliDeepLinkManager {
     ): MediaContent? {
         val clean = token.trim()
         if (clean.isBlank()) return null
+        val cleanNoVod = clean.removePrefix("vod_")
         val normalizedSlug = slugify(clean)
-        val numericToken = clean.toLongOrNull()
+        val numericToken = clean
+            .removePrefix("tmdb-")
+            .removePrefix("tmdb_")
+            .toLongOrNull()
 
-        return catalog.firstOrNull { it.id.equals(clean, ignoreCase = true) }
+        return catalog.firstOrNull { it.watchId.isNotBlank() && it.watchId.equals(clean, ignoreCase = true) }
+            ?: catalog.firstOrNull { it.shareId.isNotBlank() && it.shareId.equals(clean, ignoreCase = true) }
+            ?: catalog.firstOrNull { it.id.equals(clean, ignoreCase = true) }
             ?: catalog.firstOrNull {
-                it.id.removePrefix("vod_").equals(clean.removePrefix("vod_"), ignoreCase = true)
+                it.id.removePrefix("vod_").equals(cleanNoVod, ignoreCase = true)
             }
-            ?: catalog.firstOrNull {
-                it.providerId.isNotBlank() && it.providerId.equals(clean, ignoreCase = true)
-            }
+            ?: catalog.firstOrNull { it.contentId.isNotBlank() && it.contentId.equals(clean, ignoreCase = true) }
+            ?: catalog.firstOrNull { it.sourceId.isNotBlank() && it.sourceId.equals(clean, ignoreCase = true) }
             ?: if (numericToken != null && numericToken > 0L) {
                 catalog.firstOrNull { it.tmdbId == numericToken }
             } else {
                 null
             }
+            ?: catalog.firstOrNull { it.providerId.isNotBlank() && it.providerId.equals(clean, ignoreCase = true) }
             ?: catalog.firstOrNull { slugify(it.title) == normalizedSlug }
             ?: catalog.firstOrNull {
                 it.originalTitle.isNotBlank() && slugify(it.originalTitle) == normalizedSlug
@@ -527,29 +735,36 @@ object NeliDeepLinkManager {
     }
 
     /**
-     * Matches a `/live/:token` route against available Live TV channels.
+     * Matches a `/live/:token` route case-insensitively across `watchId`, `shareId`,
+     * `id`, `contentId`, `sourceId`, `slug`, and normalized channel name.
      */
     fun resolveLiveChannel(
         token: String,
-        channels: List<LiveChannel> = ChannelRepository.liveChannelsFlow.value.ifEmpty {
+        channels: List<LiveChannel> = (ChannelRepository.liveChannelsFlow.value.ifEmpty {
             ChannelRepository.getPrioritizedAllChannels()
-        }
+        } + cachedWebLiveChannels).distinctBy { it.id }
     ): LiveChannel? {
         val clean = token.trim()
         if (clean.isBlank()) return null
         val slug = slugify(clean)
         val spaced = clean.replace("-", " ").replace("_", " ").trim()
 
-        return channels.firstOrNull { it.id.equals(clean, ignoreCase = true) }
+        return channels.firstOrNull { it.watchId.isNotBlank() && it.watchId.equals(clean, ignoreCase = true) }
+            ?: channels.firstOrNull { it.shareId.isNotBlank() && it.shareId.equals(clean, ignoreCase = true) }
+            ?: channels.firstOrNull { it.id.equals(clean, ignoreCase = true) }
+            ?: channels.firstOrNull { it.contentId.isNotBlank() && it.contentId.equals(clean, ignoreCase = true) }
+            ?: channels.firstOrNull { it.sourceId.isNotBlank() && it.sourceId.equals(clean, ignoreCase = true) }
+            ?: channels.firstOrNull { it.slug.isNotBlank() && it.slug.equals(clean, ignoreCase = true) }
             ?: channels.firstOrNull { slugify(it.id) == slug || slugify(it.name) == slug }
             ?: channels.firstOrNull { it.name.equals(spaced, ignoreCase = true) }
             ?: channels.firstOrNull { it.name.contains(spaced, ignoreCase = true) }
     }
 
     /**
-     * Builds the canonical HTTPS web link for sharing a movie or series episode.
-     * Always uses `https://neliplay.ai.studio/watch/{watchId}?s={shareId}` (never raw `neliplay://`)
-     * so recipients without the app fall back seamlessly to the NeliPlay web player.
+     * Builds the canonical HTTPS web link for sharing a movie, series, anime, or short drama.
+     * Prefers API-returned `watchUrl` / `shareUrl` when present; otherwise uses
+     * `https://neliplay.ai.studio/watch/${item.watchId}?s=${item.shareId}`
+     * (falling back to `${item.id}` or `${item.contentId}` if `watchId` is missing).
      */
     fun buildWatchShareUrl(
         media: MediaContent,
@@ -557,11 +772,27 @@ object NeliDeepLinkManager {
         seasonNumber: Int? = null,
         resumeSeconds: Long? = null
     ): String {
-        val watchId = media.id.removePrefix("vod_").trim().ifBlank { slugify(media.title) }
-        val shareId = buildStableShareCode(watchId)
+        val apiUrl = normalizeHttpsShareUrl(media.watchUrl)
+            .ifBlank { normalizeHttpsShareUrl(media.shareUrl) }
+        if (apiUrl.isNotBlank()) {
+            return appendPlaybackQueryParamsIfNeeded(
+                baseUrl = apiUrl,
+                episodeNumber = episodeNumber,
+                seasonNumber = seasonNumber,
+                resumeSeconds = resumeSeconds
+            )
+        }
+
+        val watchId = media.watchId.trim()
+            .ifBlank { media.id.removePrefix("vod_").trim() }
+            .ifBlank { media.contentId.trim() }
+            .ifBlank { media.providerId.trim() }
+            .ifBlank { slugify(media.title) }
+        val shareId = media.shareId.trim()
+            .ifBlank { buildStableShareCode(watchId) }
         val encodedWatchId = encodePathComponent(watchId)
         val params = buildList {
-            add("s=$shareId")
+            add("s=${encodeQueryComponent(shareId)}")
             if (seasonNumber != null && seasonNumber > 0) add("season=$seasonNumber")
             if (episodeNumber != null && episodeNumber > 0) add("ep=$episodeNumber")
             if (resumeSeconds != null && resumeSeconds > 5L) add("t=$resumeSeconds")
@@ -571,15 +802,71 @@ object NeliDeepLinkManager {
 
     /**
      * Builds the canonical HTTPS web link for sharing a Live TV channel.
+     * Prefers API-returned `watchUrl` / `shareUrl`; otherwise builds
+     * `https://neliplay.ai.studio/live/${channel.watchId}?s=${channel.shareId}`
+     * (falling back cleanly to `${channel.id}` or `${channel.contentId}`).
      */
     fun buildLiveShareUrl(channel: LiveChannel): String {
-        val channelToken = channel.id.trim().ifBlank { slugify(channel.name) }
-        val shareId = buildStableShareCode(channelToken)
-        return "$WEB_BASE_URL/live/${encodePathComponent(channelToken)}?s=$shareId"
+        val apiUrl = normalizeHttpsShareUrl(channel.watchUrl)
+            .ifBlank { normalizeHttpsShareUrl(channel.shareUrl) }
+        if (apiUrl.isNotBlank()) return apiUrl
+
+        val channelToken = channel.watchId.trim()
+            .ifBlank { channel.id.trim() }
+            .ifBlank { channel.contentId.trim() }
+            .ifBlank { slugify(channel.name) }
+        val shareId = channel.shareId.trim()
+            .ifBlank { buildStableShareCode(channelToken) }
+        return "$WEB_BASE_URL/live/${encodePathComponent(channelToken)}?s=${encodeQueryComponent(shareId)}"
     }
 
     /**
-     * Opens Android's native Share Sheet with an HTTPS NeliPlay web link for a Movie or Series.
+     * Returns strictly the `https://` web URL for Android's share sheet text so WhatsApp, Telegram,
+     * and browsers open the link directly with rich OpenGraph previews (never raw `neliplay://`).
+     */
+    fun buildShareSheetTextForMedia(
+        media: MediaContent,
+        episodeNumber: Int? = null,
+        seasonNumber: Int? = null,
+        resumeSeconds: Long? = null
+    ): String {
+        return buildWatchShareUrl(
+            media = media,
+            episodeNumber = episodeNumber,
+            seasonNumber = seasonNumber,
+            resumeSeconds = resumeSeconds
+        )
+    }
+
+    /**
+     * Returns strictly the `https://` web URL for Android's share sheet text for Live TV or VOD channels.
+     */
+    fun buildShareSheetTextForLiveChannel(channel: LiveChannel): String {
+        if (!channel.isLiveBroadcast) {
+            val resolvedMedia = MediaContentRepository.resolveMediaForPlaybackChannel(channel)
+            if (resolvedMedia != null) {
+                return buildShareSheetTextForMedia(
+                    media = resolvedMedia,
+                    episodeNumber = channel.episodeNumber.takeIf { it > 0 },
+                    seasonNumber = channel.seasonNumber.takeIf { it > 0 }
+                )
+            }
+            val apiUrl = normalizeHttpsShareUrl(channel.watchUrl)
+                .ifBlank { normalizeHttpsShareUrl(channel.shareUrl) }
+            if (apiUrl.isNotBlank()) return apiUrl
+
+            val watchToken = channel.watchId.trim()
+                .ifBlank { channel.seriesId.trim() }
+                .ifBlank { channel.id.removePrefix("vod_").removePrefix("ep_").removePrefix("dl_").trim() }
+                .ifBlank { channel.contentId.trim() }
+            val shareCode = channel.shareId.trim().ifBlank { buildStableShareCode(watchToken) }
+            return "$WEB_BASE_URL/watch/${encodePathComponent(watchToken)}?s=${encodeQueryComponent(shareCode)}"
+        }
+        return buildLiveShareUrl(channel)
+    }
+
+    /**
+     * Opens Android's native Share Sheet with ONLY the HTTPS NeliPlay web URL for a Movie, Series, or Episode.
      */
     fun shareMediaContent(
         context: Context,
@@ -588,53 +875,29 @@ object NeliDeepLinkManager {
         seasonNumber: Int? = null,
         resumeSeconds: Long? = null
     ) {
-        val shareUrl = buildWatchShareUrl(
+        val shareUrl = buildShareSheetTextForMedia(
             media = media,
             episodeNumber = episodeNumber,
             seasonNumber = seasonNumber,
             resumeSeconds = resumeSeconds
         )
-        val epSuffix = if (episodeNumber != null && episodeNumber > 0) {
-            if (seasonNumber != null && seasonNumber > 0) " (S${seasonNumber}E${episodeNumber})" else " (Ep $episodeNumber)"
-        } else {
-            ""
-        }
-        val shareText = "Watch \"${media.title}$epSuffix\" on NeliPlay:\n$shareUrl"
-        launchShareSheet(context, subject = "${media.title} on NeliPlay", text = shareText)
+        launchShareSheet(context, subject = "${media.title} on NeliPlay", text = shareUrl)
     }
 
     /**
-     * Opens Android's native Share Sheet with an HTTPS NeliPlay web link for a Live TV channel or playing stream.
+     * Opens Android's native Share Sheet with ONLY the HTTPS NeliPlay web URL for a Live TV channel or playing stream.
      */
     fun shareLiveChannel(context: Context, channel: LiveChannel) {
-        if (!channel.isLiveBroadcast) {
-            val resolvedMedia = MediaContentRepository.resolveMediaForPlaybackChannel(channel)
-            if (resolvedMedia != null) {
-                shareMediaContent(
-                    context = context,
-                    media = resolvedMedia,
-                    episodeNumber = channel.episodeNumber.takeIf { it > 0 },
-                    seasonNumber = channel.seasonNumber.takeIf { it > 0 }
-                )
-                return
-            }
-            val syntheticId = channel.seriesId.ifBlank {
-                channel.id.removePrefix("vod_").removePrefix("ep_").removePrefix("dl_")
-            }
-            val shareUrl = "$WEB_BASE_URL/watch/${encodePathComponent(syntheticId)}?s=${buildStableShareCode(syntheticId)}"
-            launchShareSheet(
-                context = context,
-                subject = "${channel.name} on NeliPlay",
-                text = "Watch \"${channel.name}\" on NeliPlay:\n$shareUrl"
-            )
-            return
+        val shareUrl = buildShareSheetTextForLiveChannel(channel)
+        val subject = if (channel.isLiveBroadcast) {
+            "${channel.name} Live on NeliPlay"
+        } else {
+            "${channel.name} on NeliPlay"
         }
-
-        val shareUrl = buildLiveShareUrl(channel)
         launchShareSheet(
             context = context,
-            subject = "${channel.name} Live on NeliPlay",
-            text = "Watch ${channel.name} LIVE on NeliPlay:\n$shareUrl"
+            subject = subject,
+            text = shareUrl
         )
     }
 
@@ -647,7 +910,7 @@ object NeliDeepLinkManager {
             "movies" -> "Movies"
             "series" -> "Series"
             "anime" -> "Anime"
-            "short-dramas", "short_dramas", "shorts" -> "Short Drama"
+            "short-drama", "short-dramas", "short_dramas", "shorts" -> "Short Drama"
             else -> "Movies"
         }
     }
@@ -706,10 +969,7 @@ object NeliDeepLinkManager {
         return buildList {
             for (i in 0 until arr.length()) {
                 val epObj = arr.optJSONObject(i) ?: continue
-                val stream = epObj.optString("streamUrl")
-                    .ifBlank { epObj.optString("playbackUrl") }
-                    .ifBlank { epObj.optString("url") }
-                    .trim()
+                val stream = optStringAny(epObj, "streamUrl", "stream_url", "playbackUrl", "playback_url", "url")
                 if (stream.isBlank()) continue
                 val seasonNum = epObj.optInt("seasonNumber", epObj.optInt("season", 1)).coerceAtLeast(1)
                 val episodeNum = epObj.optInt("episodeNumber", epObj.optInt("episode", i + 1)).coerceAtLeast(1)
@@ -720,15 +980,15 @@ object NeliDeepLinkManager {
                         seriesId = seriesId,
                         seasonNumber = seasonNum,
                         episodeNumber = episodeNum,
-                        name = epObj.optString("title").ifBlank { epObj.optString("name") }
+                        name = optStringAny(epObj, "title", "name")
                             .ifBlank { "Episode $episodeNum" },
-                        overview = epObj.optString("overview").ifBlank { epObj.optString("description") },
-                        stillPath = epObj.optString("stillPath").ifBlank { epObj.optString("thumbnailUrl") }
+                        overview = optStringAny(epObj, "overview", "description"),
+                        stillPath = optStringAny(epObj, "stillPath", "still_path", "thumbnailUrl", "thumbnail_url")
                             .ifBlank { fallbackPoster },
                         streamUrl = stream,
                         playbackType = inferStreamFormat(stream),
                         runtime = epObj.optInt("runtime", 45).coerceAtLeast(1),
-                        subtitleUrl = epObj.optString("subtitleUrl")
+                        subtitleUrl = optStringAny(epObj, "subtitleUrl", "subtitle_url")
                     )
                 )
             }
@@ -761,6 +1021,57 @@ object NeliDeepLinkManager {
             }
         }
         return out
+    }
+
+    private fun optQuery(query: Map<String, String>, vararg keys: String): String? {
+        for (key in keys) {
+            val exact = query[key]?.trim()
+            if (!exact.isNullOrBlank()) return exact
+            val ci = query.entries.firstOrNull { it.key.equals(key, ignoreCase = true) }?.value?.trim()
+            if (!ci.isNullOrBlank()) return ci
+        }
+        return null
+    }
+
+    private fun optStringAny(obj: JSONObject, vararg keys: String): String {
+        for (key in keys) {
+            if (!obj.has(key) || obj.isNull(key)) continue
+            val value = obj.optString(key, "").trim()
+            if (value.isNotBlank() && !value.equals("null", ignoreCase = true)) {
+                return value
+            }
+        }
+        return ""
+    }
+
+    private fun normalizeHttpsShareUrl(rawUrl: String): String {
+        val clean = rawUrl.trim()
+        if (clean.isBlank()) return ""
+        if (clean.startsWith("$CUSTOM_SCHEME://", ignoreCase = true)) return ""
+        return when {
+            clean.startsWith("https://", ignoreCase = true) -> clean
+            clean.startsWith("http://", ignoreCase = true) -> "https://" + clean.removePrefix("http://")
+            clean.startsWith("/") -> "$WEB_BASE_URL$clean"
+            else -> ""
+        }
+    }
+
+    private fun appendPlaybackQueryParamsIfNeeded(
+        baseUrl: String,
+        episodeNumber: Int?,
+        seasonNumber: Int?,
+        resumeSeconds: Long?
+    ): String {
+        val extras = buildList {
+            if (seasonNumber != null && seasonNumber > 0 && !baseUrl.contains("season=")) add("season=$seasonNumber")
+            if (episodeNumber != null && episodeNumber > 0 && !baseUrl.contains("ep=") && !baseUrl.contains("episode=")) {
+                add("ep=$episodeNumber")
+            }
+            if (resumeSeconds != null && resumeSeconds > 5L && !baseUrl.contains("t=")) add("t=$resumeSeconds")
+        }
+        if (extras.isEmpty()) return baseUrl
+        val sep = if (baseUrl.contains("?")) "&" else "?"
+        return "$baseUrl$sep${extras.joinToString("&")}"
     }
 
     private fun parseResumeSeconds(raw: String): Long? {
@@ -798,6 +1109,10 @@ object NeliDeepLinkManager {
 
     private fun encodePathComponent(value: String): String {
         return URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+    }
+
+    private fun encodeQueryComponent(value: String): String {
+        return URLEncoder.encode(value, "UTF-8")
     }
 
     private fun decodeUrlComponent(value: String): String {
