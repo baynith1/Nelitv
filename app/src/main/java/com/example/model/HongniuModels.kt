@@ -12,8 +12,78 @@ data class PlaybackSourceOption(
     val isDirectPlayable: Boolean = true,
     val parserUrl: String = "",
     val backupParserUrl: String = "",
-    val isAuthorized: Boolean = true
+    val isAuthorized: Boolean = true,
+    val providerName: String = "",
+    val providerRecordId: String = "",
+    val audioLanguage: String = "Unknown Language",
+    val subtitleLanguage: String = "",
+    val versionLabel: String = "",
+    val availabilityStatus: String = "available",
+    val lastVerifiedAtMs: Long = 0L
+) {
+    val resolvedVersionDisplayLabel: String
+        get() = versionLabel.ifBlank {
+            val lang = audioLanguage.ifBlank { "Unknown Language" }
+            val sub = if (subtitleLanguage.isNotBlank()) " • ${subtitleLanguage} Sub" else ""
+            val srv = label.ifBlank { sourceName }.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+            "$lang$sub$srv"
+        }
+}
+
+enum class FreshnessCategory(val badgeLabel: String) {
+    NEW_RELEASE("New Release"),
+    NEWLY_AVAILABLE("Newly Available"),
+    NEWLY_ADDED("Added Today"),
+    CATALOG("")
+}
+
+data class ProviderSyncState(
+    val providerKey: String,
+    val providerLabel: String,
+    val supportsWebhooks: Boolean = false,
+    val syncMode: String = "scheduled_polling",
+    val pollingIntervalMs: Long = 90_000L,
+    val lastSyncAtMs: Long = 0L,
+    val lastSuccessAtMs: Long = 0L,
+    val lastCursorOrPage: Int = 0,
+    val consecutiveFailures: Int = 0,
+    val lastError: String = "",
+    val isHealthy: Boolean = true,
+    val totalSyncedRecords: Int = 0
 )
+
+fun inferVerifiedAudioLanguage(
+    explicitLanguage: String,
+    narrated: Boolean = false,
+    narrationLanguage: String = ""
+): String {
+    if (narrated && narrationLanguage.contains("swahili", ignoreCase = true)) {
+        return "Swahili Narrated"
+    }
+    if (narrated && narrationLanguage.isNotBlank()) {
+        return "${narrationLanguage.trim()} Narrated"
+    }
+    val raw = explicitLanguage.trim()
+    if (raw.isBlank()) return "Unknown Language"
+    val lower = raw.lowercase()
+    return when {
+        lower == "en" || lower == "eng" || lower.contains("english") -> "English"
+        lower == "zh" || lower == "zh-cn" || lower == "zh-tw" || lower.contains("chinese") ||
+            lower.contains("mandarin") || lower.contains("cantonese") ||
+            raw.contains("国语") || raw.contains("中文") || raw.contains("粤语") || raw.contains("华语") -> "Chinese"
+        lower == "ja" || lower == "jp" || lower.contains("japanese") || raw.contains("日语") || raw.contains("日韩") -> "Japanese"
+        lower == "ko" || lower == "kr" || lower.contains("korean") || raw.contains("韩语") -> "Korean"
+        lower == "hi" || lower.contains("hindi") || raw.contains("印地") -> "Hindi"
+        lower == "sw" || lower.contains("swahili") || lower.contains("kiswahili") -> "Swahili"
+        lower == "fr" || lower.contains("french") || raw.contains("法语") -> "French"
+        lower == "es" || lower.contains("spanish") || raw.contains("西班牙") -> "Spanish"
+        lower == "th" || lower.contains("thai") || raw.contains("泰语") -> "Thai"
+        lower == "ar" || lower.contains("arabic") || raw.contains("阿拉伯") -> "Arabic"
+        lower == "multi" || lower.contains("multi-audio") || lower.contains("dual") -> "Multi-Audio"
+        lower.contains("unknown") || lower == "und" -> "Unknown Language"
+        else -> raw.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+    }
+}
 
 /**
  * TMDB metadata matching confidence state.

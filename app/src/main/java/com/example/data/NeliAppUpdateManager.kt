@@ -34,14 +34,14 @@ import java.util.concurrent.TimeUnit
 
 data class AppUpdateReleaseInfo(
     val versionTag: String = NeliAppUpdateManager.CURRENT_APP_VERSION_TAG,
-    val releaseTitle: String = "Neli TV v1.0.0 Official Release",
+    val releaseTitle: String = "NeliPlay ${NeliAppUpdateManager.CURRENT_APP_VERSION_TAG} Official Release",
     val apkDownloadUrl: String = NeliAppUpdateManager.DEFAULT_APK_DOWNLOAD_URL,
     val releasePageUrl: String = NeliAppUpdateManager.DEFAULT_GITHUB_RELEASE_TAG_URL,
     val whatsNewNotes: String = NeliAppUpdateManager.DEFAULT_WHATS_NEW_NOTES,
     val publishedAt: String = "Latest Official Build",
     val isNewUpdateAvailable: Boolean = false,
     val lastCheckedTimestamp: Long = 0L,
-    val statusMessage: String = "Auto-Update Active • Connected to GitHub Releases (v1.0.0)"
+    val statusMessage: String = "Auto-Update Active • Connected to GitHub Releases (${NeliAppUpdateManager.CURRENT_APP_VERSION_TAG})"
 )
 
 object NeliAppUpdateManager {
@@ -151,6 +151,9 @@ object NeliAppUpdateManager {
 
     @Volatile
     private var installedReleaseFingerprint: String = ""
+
+    @Volatile
+    private var cachedAppContext: Context? = null
 
     fun getPackageLastUpdateTimeMs(context: Context): Long {
         return try {
@@ -298,14 +301,42 @@ object NeliAppUpdateManager {
     }
 
     fun openInAppUpdatePopupFromHeader() {
+        val currentTag = getEffectiveInstalledVersionTag(cachedAppContext)
+        val info = _releaseInfo.value
+        if (!info.isNewUpdateAvailable || !isRemoteVersionNewer(currentTag, info.versionTag)) {
+            _isMandatoryUpdateRequired.value = false
+            _showHomepageUpdatePopup.value = false
+            return
+        }
         dismissedPopupTagInSession = null
         _isMandatoryUpdateRequired.value = false
         _showHomepageUpdatePopup.value = true
     }
 
+    /**
+     * Called on every Activity cold start or foreground re-entry (`MainActivity.onStart`).
+     * Clears temporary "Update Later" dismissal so users are reminded again whenever they enter
+     * the app until a genuinely newer version is installed.
+     */
+    fun onAppEnteredForeground(context: Context) {
+        cachedAppContext = context.applicationContext ?: context
+        reconcileInstalledPackageState(context)
+        dismissedPopupTagInSession = null
+        val info = _releaseInfo.value
+        val activeTag = getEffectiveInstalledVersionTag(context)
+        if (info.isNewUpdateAvailable && isRemoteVersionNewer(activeTag, info.versionTag)) {
+            _isMandatoryUpdateRequired.value = false
+            _showHomepageUpdatePopup.value = true
+        } else {
+            _isMandatoryUpdateRequired.value = false
+            _showHomepageUpdatePopup.value = false
+        }
+    }
+
     internal fun resetSessionPopupStateForTest() {
         dismissedPopupTagInSession = null
         _showHomepageUpdatePopup.value = false
+        _isMandatoryUpdateRequired.value = false
     }
 
     fun applyCloudUpdateInfo(
@@ -314,30 +345,43 @@ object NeliAppUpdateManager {
         whatsNewNotes: String,
         isMandatory: Boolean = true
     ) {
-        val currentTag = effectiveInstalledVersionTag
-        val isNewer = isRemoteVersionNewer(currentTag, latestVersion)
+        val cleanLatest = latestVersion.trim()
+        val currentTag = getEffectiveInstalledVersionTag(cachedAppContext)
+        val isNewer = cleanLatest.isNotBlank() && isRemoteVersionNewer(currentTag, cleanLatest)
         if (isNewer) {
             val resolvedApk = apkUrl.ifBlank {
-                "https://github.com/baynith1/Nelitv/releases/download/$latestVersion/Nelitv.apk"
+                "https://github.com/baynith1/Nelitv/releases/download/$cleanLatest/Nelitv.apk"
             }
             _releaseInfo.value = _releaseInfo.value.copy(
-                versionTag = latestVersion,
-                releaseTitle = "NeliPlay $latestVersion Update",
+                versionTag = cleanLatest,
+                releaseTitle = "NeliPlay $cleanLatest Update",
                 apkDownloadUrl = resolvedApk,
                 whatsNewNotes = whatsNewNotes.ifBlank { DEFAULT_WHATS_NEW_NOTES },
                 isNewUpdateAvailable = true,
-                statusMessage = "New NeliPlay update ($latestVersion) is ready to install in-app."
+                statusMessage = "New NeliPlay update ($cleanLatest) is ready to install in-app."
             )
-            triggerHomepageUpdatePopupForNewRelease(latestVersion)
+            triggerHomepageUpdatePopupForNewRelease(cleanLatest)
+        } else {
+            dismissedPopupTagInSession = null
+            _isMandatoryUpdateRequired.value = false
+            _showHomepageUpdatePopup.value = false
+            if (_releaseInfo.value.isNewUpdateAvailable || !isRemoteVersionNewer(currentTag, _releaseInfo.value.versionTag)) {
+                _releaseInfo.value = _releaseInfo.value.copy(
+                    versionTag = currentTag,
+                    isNewUpdateAvailable = false,
+                    statusMessage = "You are on the latest version ($currentTag) • Auto-Update Active"
+                )
+            }
         }
     }
 
     /**
      * Reconciles Android PackageManager's `lastUpdateTime` and pending update state on app startup/resume.
-     * If the APK package was updated or a pending update was installed, immediately promotes that version
-     * to the installed state and clears `isNewUpdateAvailable`.
+     * If the APK package matches or exceeds the remote tag, immediately clears `isNewUpdateAvailable`
+     * and suppresses any update modal so installed users are never re-prompted for the same version.
      */
     fun reconcileInstalledPackageState(context: Context) {
+        cachedAppContext = context.applicationContext ?: context
         try {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             _autoUpdateEnabled.value = prefs.getBoolean(KEY_AUTO_UPDATE_ENABLED, true)
@@ -376,6 +420,8 @@ object NeliAppUpdateManager {
             val activeInstalledTag = getEffectiveInstalledVersionTag(context)
             val currentInfo = _releaseInfo.value
             if (!isRemoteVersionNewer(activeInstalledTag, currentInfo.versionTag)) {
+                _isMandatoryUpdateRequired.value = false
+                _showHomepageUpdatePopup.value = false
                 _releaseInfo.value = currentInfo.copy(
                     versionTag = activeInstalledTag,
                     isNewUpdateAvailable = false,
@@ -387,6 +433,7 @@ object NeliAppUpdateManager {
     }
 
     fun initialize(context: Context) {
+        cachedAppContext = context.applicationContext ?: context
         reconcileInstalledPackageState(context)
     }
 
@@ -497,29 +544,13 @@ object NeliAppUpdateManager {
             }
 
             val releaseFingerprint = buildReleaseFingerprint(tagName, publishedDate, resolvedApkUrl)
-            val releasePublishedEpochMs = maxOf(
-                parseIsoTimestampMs(publishedRaw),
-                parseIsoTimestampMs(assetUpdatedAtRaw)
-            )
 
-            // Determine whether this GitHub release is a new update:
-            // 1. A strictly higher semantic tag (e.g. v2.6 > v2.5) ALWAYS triggers the update popup unless its exact fingerprint was already installed.
-            // 2. A freshly published build for the same tag (published > 2 min after this APK was installed) also triggers the update popup.
+            // Strictly compare semantic versions: an already-installed version (e.g. v2.5 / v2.5.0)
+            // or an older version must NEVER re-prompt the user simply due to release timestamps.
             val isAlreadyInstalledByFingerprint = alreadyInstalledFingerprint.isNotBlank() &&
                 alreadyInstalledFingerprint.equals(releaseFingerprint, ignoreCase = true)
             val isStrictlyNewerTag = isRemoteVersionNewer(currentVersionTag, tagName)
-            val isNewerBuildForSameTag = !isStrictlyNewerTag &&
-                !isAlreadyInstalledByFingerprint &&
-                currentVersionTag.equals(tagName, ignoreCase = true) &&
-                installedPackageUpdateTimeMs > 0L &&
-                releasePublishedEpochMs > installedPackageUpdateTimeMs + 2 * 60_000L
-
-            val isNewer = when {
-                isAlreadyInstalledByFingerprint -> false
-                isStrictlyNewerTag -> true
-                isNewerBuildForSameTag -> true
-                else -> false
-            }
+            val isNewer = isStrictlyNewerTag && !isAlreadyInstalledByFingerprint
 
             val statusMsg = if (isNewer) {
                 "New Update Available ($tagName)! Tap Update or let Auto-Update install."
@@ -542,6 +573,7 @@ object NeliAppUpdateManager {
             if (isNewer) {
                 triggerHomepageUpdatePopupForNewRelease(tagName)
             } else {
+                _isMandatoryUpdateRequired.value = false
                 _showHomepageUpdatePopup.value = false
             }
             parsed
@@ -558,6 +590,7 @@ object NeliAppUpdateManager {
         context: Context,
         triggeredByUser: Boolean = false
     ): AppUpdateReleaseInfo = withContext(Dispatchers.IO) {
+        cachedAppContext = context.applicationContext ?: context
         reconcileInstalledPackageState(context)
         _isCheckingUpdate.value = true
         if (triggeredByUser) {
@@ -572,7 +605,7 @@ object NeliAppUpdateManager {
         val endpoints = listOf(
             GITHUB_LATEST_RELEASE_API_URL,
             GITHUB_ALL_RELEASES_API_URL,
-            GITHUB_TAG_V1_API_URL
+            "https://api.github.com/repos/baynith1/Nelitv/releases/tags/$CURRENT_APP_VERSION_TAG"
         )
 
         var updatedInfo: AppUpdateReleaseInfo? = null
@@ -581,7 +614,7 @@ object NeliAppUpdateManager {
                 val req = Request.Builder()
                     .url(url)
                     .header("Accept", "application/vnd.github+json")
-                    .header("User-Agent", "NeliTV-Android-App/1.0.0")
+                    .header("User-Agent", "NeliTV-Android-App/$CURRENT_APP_VERSION_NAME")
                     .get()
                     .build()
                 httpClient.newCall(req).execute().use { resp ->

@@ -68,8 +68,7 @@ class NeliUpdate17VerificationTest {
                 BottomNavTab.HOME,
                 BottomNavTab.LIVE_TV,
                 BottomNavTab.DISCOVERY,
-                BottomNavTab.LIBRARY,
-                BottomNavTab.ACCOUNT
+                BottomNavTab.LIBRARY
             ),
             TvNavItems.map { it.tab }
         )

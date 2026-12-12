@@ -1201,9 +1201,12 @@ object NeliNotificationScheduler {
                 nm.notify(notificationId, builder.build())
             }
 
-            val hasRemoteArtwork = primaryImageUrl.startsWith("http", ignoreCase = true) ||
-                backdropImageUrl.startsWith("http", ignoreCase = true) ||
-                !launchMediaId.isNullOrBlank()
+            val isOnlineNow = com.example.ads.NeliAdManager.isDeviceOnline(context)
+            val hasRemoteArtwork = isOnlineNow && (
+                primaryImageUrl.startsWith("http", ignoreCase = true) ||
+                    backdropImageUrl.startsWith("http", ignoreCase = true) ||
+                    !launchMediaId.isNullOrBlank()
+                )
 
             if (!hasRemoteArtwork) {
                 emitNotification(localLogoBitmap, localLogoBitmap)
@@ -1225,7 +1228,9 @@ object NeliNotificationScheduler {
                                         media.streamUrl
                                     )
                                 }
-                                if (!resolvedPrimaryUrl.startsWith("http", ignoreCase = true)) {
+                                if (!resolvedPrimaryUrl.startsWith("http", ignoreCase = true) &&
+                                    com.example.ads.NeliAdManager.isDeviceOnline(context)
+                                ) {
                                     val enriched = TmdbRepository.enrichMediaContent(media)
                                     resolvedPrimaryUrl = enriched.posterUrl.ifBlank { enriched.backdropUrl }
                                     resolvedBackdropUrl = enriched.backdropUrl.ifBlank { resolvedPrimaryUrl }

@@ -381,9 +381,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        lifecycleScope.launch(Dispatchers.IO) {
-            com.example.data.NeliAppUpdateManager.reconcileInstalledPackageState(this@MainActivity)
-        }
+        com.example.data.NeliAppUpdateManager.onAppEnteredForeground(this@MainActivity)
         if (wasInBackground) {
             wasInBackground = false
             // When returning to an active YouTube movie, keep the player uninterrupted (no overlay/App Open Ad on YouTube)
@@ -391,7 +389,6 @@ class MainActivity : ComponentActivity() {
                 if (com.example.ui.components.NeliRecommendedEntryManager.shouldTriggerAfterResume(this)) {
                     recommendedOverlayTriggerTick += 1
                 }
-                // Show Google AdMob App Open Ad when user returns to the app (strictly skipped on TV / VIP / Ad-Free)
                 if (!isTvEnvironment && !com.example.ui.tv.NeliTvDetector.isTelevision(this)) {
                     NeliAdManager.showAppOpenAdIfAvailable(this)
                 }
@@ -565,6 +562,7 @@ class MainActivity : ComponentActivity() {
                 val allowAutoPip = isActive && NeliThemeManager.isPipModeAllowed
                 val builder = PictureInPictureParams.Builder()
                     .setAspectRatio(Rational(16, 9))
+                    .setActions(emptyList()) // Clean YouTube-style PiP with zero play/pause action buttons
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     builder.setAutoEnterEnabled(allowAutoPip)
                     builder.setSeamlessResizeEnabled(true)
@@ -581,6 +579,7 @@ class MainActivity : ComponentActivity() {
             return try {
                 val builder = PictureInPictureParams.Builder()
                     .setAspectRatio(Rational(16, 9))
+                    .setActions(emptyList()) // Clean YouTube-style PiP with zero play/pause action buttons
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     builder.setAutoEnterEnabled(true)
                     builder.setSeamlessResizeEnabled(true)
@@ -1157,8 +1156,12 @@ fun NeliApp(
                                 onActivePlaybackChanged(false)
                                 activeChannel = null
                             } else {
-                                // Live TV or Short Drama: cleanly stop & release playback.
+                                // Live TV, Short Drama, or direct catalog exit: cleanly stop & release playback.
                                 closeAndReleasePlayback()
+                                val hostAct = com.example.data.AuthenticationRepository.findActivity(context)
+                                if (hostAct != null && !lastWatchedChannel.isShortDramaChannel) {
+                                    NeliAdManager.showExitToCatalogInterstitial(hostAct)
+                                }
                             }
                         }
                     },

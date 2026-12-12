@@ -312,7 +312,8 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
         com.example.data.AzamResolverRepository.init(appContext)
 
         viewModelScope.launch(Dispatchers.IO) {
-            _isOfflineMode.value = !OfflineDownloadManager.isDeviceOnline(appContext)
+            val startupOffline = !OfflineDownloadManager.isDeviceOnline(appContext)
+            updateOfflineState(startupOffline)
             registerConnectivityMonitor()
             MediaContentRepository.initializeAndPrewarmFromCache(appContext)
             viewModelScope.launch(Dispatchers.IO) {
@@ -481,6 +482,27 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
         _pendingGenreFilter.value = null
     }
 
+    private val _homeTopTab = MutableStateFlow("Trending")
+    val homeTopTab: StateFlow<String> = _homeTopTab.asStateFlow()
+
+    fun selectHomeTopTab(tab: String) {
+        _homeTopTab.value = tab
+    }
+
+    private val _selectedLanguageFilter = MutableStateFlow("All Languages")
+    val selectedLanguageFilter: StateFlow<String> = _selectedLanguageFilter.asStateFlow()
+
+    fun selectLanguageFilter(language: String) {
+        _selectedLanguageFilter.value = language
+    }
+
+    @Volatile
+    private var cameFromMediaDetailsForPlayback: Boolean = false
+
+    fun markPlaybackOriginatedFromDetails(fromDetails: Boolean) {
+        cameFromMediaDetailsForPlayback = fromDetails
+    }
+
     fun selectTab(tab: BottomNavTab) {
         _selectedMediaId.value = null
         _selectedTab.value = tab
@@ -495,16 +517,27 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onReturnFromWatchPage(watchedChannel: LiveChannel) {
-        if (!watchedChannel.isLiveBroadcast) {
-            val resolvedMedia = MediaContentRepository.resolveMediaForPlaybackChannel(watchedChannel)
-            if (resolvedMedia != null) {
-                _selectedMediaId.value = resolvedMedia.id
-                return
-            }
-        }
-        _selectedMediaId.value = null
+        val fromDetails = cameFromMediaDetailsForPlayback
+        cameFromMediaDetailsForPlayback = false
+
         if (watchedChannel.isLiveBroadcast) {
+            _selectedMediaId.value = null
             _selectedTab.value = BottomNavTab.LIVE_TV
+            return
+        }
+
+        val resolvedMedia = MediaContentRepository.resolveMediaForPlaybackChannel(watchedChannel)
+        val isShortDrama = watchedChannel.isShortDramaChannel || (resolvedMedia?.isVerticalShortDrama == true)
+        if (isShortDrama) {
+            // Short Dramas NEVER open MediaDetailScreen; keep originating tab (e.g., ShortTV / Search / Genre) intact
+            _selectedMediaId.value = null
+            return
+        }
+
+        if (fromDetails && resolvedMedia != null) {
+            _selectedMediaId.value = resolvedMedia.id
+        } else {
+            _selectedMediaId.value = null
         }
     }
 

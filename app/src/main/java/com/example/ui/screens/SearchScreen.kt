@@ -71,8 +71,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
-import com.example.ads.StartIoBannerAd
-import com.example.ads.StartIoMrecAd
 import com.example.ads.StartIoNativeCardAd
 import com.example.ads.NeliAdManager
 import com.example.model.LiveChannel
@@ -369,37 +367,12 @@ fun SearchScreen(
                         items(filteredChannels, key = { "ch_${it.id}" }) { channel ->
                             SearchChannelCard(
                                 channel = channel,
-                                onClick = {
-                                    (context as? Activity)?.let { act ->
-                                        NeliAdManager.showChannelOpeningAd(act, channel.name, channel.id) {
-                                            onChannelSelected(channel)
-                                        }
-                                    } ?: onChannelSelected(channel)
-                                }
+                                onClick = { onChannelSelected(channel) }
                             )
                         }
                     }
 
-                    // Start.io Production Banner & Native Ad Placements in Search Results
-                    item(span = { GridItemSpan(maxLineSpan) }) {
-                        StartIoBannerAd(
-                            adTag = "search_active_banner",
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 4.dp)
-                        )
-                    }
-
-                    item(span = { GridItemSpan(maxLineSpan) }) {
-                        StartIoNativeCardAd(
-                            adTag = "search_results",
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 4.dp)
-                        )
-                    }
-
-                    // Movies Section
+                    // Movies Section with Ad Placement B: Clean Native ad inserted naturally every ~7 items
                     if (filteredMedia.isNotEmpty()) {
                         item(span = { GridItemSpan(maxLineSpan) }) {
                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
@@ -409,11 +382,29 @@ fun SearchScreen(
                             }
                         }
 
-                        items(filteredMedia, key = { "media_${it.id}" }) { media ->
-                            SearchMediaCard(
-                                media = media,
-                                onClick = { onMediaSelected(media) }
-                            )
+                        val adInterval = NeliAdManager.placementConfig.value.searchNativeInterval.coerceAtLeast(5)
+                        val mediaChunks = filteredMedia.chunked(adInterval)
+                        mediaChunks.forEachIndexed { chunkIdx, chunk ->
+                            items(chunk, key = { "media_${it.id}" }) { media ->
+                                SearchMediaCard(
+                                    media = media,
+                                    onClick = { onMediaSelected(media) }
+                                )
+                            }
+                            if (chunkIdx < mediaChunks.lastIndex || filteredMedia.size >= adInterval) {
+                                item(
+                                    span = { GridItemSpan(maxLineSpan) },
+                                    key = "search_native_slot_$chunkIdx"
+                                ) {
+                                    StartIoNativeCardAd(
+                                        adTag = "search_results_$chunkIdx",
+                                        slotIndex = chunkIdx % 3,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 4.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -453,27 +444,11 @@ fun SearchScreen(
                                 SearchChannelCard(
                                     channel = channel,
                                     modifier = Modifier.width(140.dp),
-                                    onClick = {
-                                        (context as? Activity)?.let { act ->
-                                            NeliAdManager.showChannelOpeningAd(act, channel.name, channel.id) {
-                                                onChannelSelected(channel)
-                                            }
-                                        } ?: onChannelSelected(channel)
-                                    }
+                                    onClick = { onChannelSelected(channel) }
                                 )
                             }
                         }
                     }
-                }
-
-                // 2. Start.io Production MREC (300x250) Ad in Search
-                item {
-                    StartIoMrecAd(
-                        adTag = "search_results_mrec",
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 4.dp)
-                    )
                 }
 
                 // 3. Recommended Movies & Series

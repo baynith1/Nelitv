@@ -1848,6 +1848,21 @@ class LivePlayerController(
                     .setPrioritizeTimeOverSizeThresholds(true)
                     .build()
             }
+        } else if (channel.isShortDramaChannel) {
+            // Ultra-Fast Short Drama LoadControl: starts 9:16 vertical episodes near-instantly (~250ms buffer)
+            DefaultLoadControl.Builder()
+                .setBufferDurationsMs(
+                    /* minBufferMs = */ 2_500,
+                    /* maxBufferMs = */ 12_000,
+                    /* bufferForPlaybackMs = */ 250,
+                    /* bufferForPlaybackAfterRebufferMs = */ 600
+                )
+                .setBackBuffer(
+                    /* backBufferDurationMs = */ 1_500,
+                    /* retainBackBufferFromKeyframe = */ false
+                )
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .build()
         } else {
             // Fast-Start VOD LoadControl tailored for Android TV (1GB–2GB TV boxes start movies in <1.5s without OOM/GC stalls)
             DefaultLoadControl.Builder()

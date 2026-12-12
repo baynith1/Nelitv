@@ -95,6 +95,7 @@ import com.example.data.NeliAppUpdateManager
 import com.example.data.NeliWatchProgressManager
 import com.example.data.TmdbRepository
 import com.example.data.UserLocationManager
+import com.example.model.FreshnessCategory
 import com.example.model.MediaContent
 import com.example.ui.theme.NeliBackground
 import com.example.ui.theme.NeliGold
@@ -139,6 +140,10 @@ fun NeliplayMovieHomeTab(
     onOpenLiveTv: () -> Unit,
     onOpenLibrary: () -> Unit,
     onOpenGenre: (String) -> Unit = { onOpenSearchDiscovery() },
+    externalSelectedTopTab: String? = null,
+    onExternalSelectTopTab: ((String) -> Unit)? = null,
+    selectedLanguageFilter: String = "All Languages",
+    onLanguageFilterSelected: ((String) -> Unit)? = null,
     homeListState: androidx.compose.foundation.lazy.LazyListState = rememberLazyListState(),
     modifier: Modifier = Modifier
 ) {
@@ -208,9 +213,26 @@ fun NeliplayMovieHomeTab(
         }
     }
 
-    var selectedTopTab by rememberSaveable { mutableStateOf("Trending") }
+    var localSelectedTopTab by rememberSaveable { mutableStateOf("Trending") }
+    val selectedTopTab = externalSelectedTopTab ?: localSelectedTopTab
+    val setSelectedTopTab: (String) -> Unit = { tab ->
+        localSelectedTopTab = tab
+        onExternalSelectTopTab?.invoke(tab)
+    }
+
+    var localLanguageFilter by rememberSaveable { mutableStateOf("All Languages") }
+    val activeLanguageFilter = if (onLanguageFilterSelected != null) selectedLanguageFilter else localLanguageFilter
+    val setActiveLanguageFilter: (String) -> Unit = { lang ->
+        localLanguageFilter = lang
+        onLanguageFilterSelected?.invoke(lang)
+    }
+
     LaunchedEffect(topTabs) {
-        if (selectedTopTab !in topTabs) selectedTopTab = "Trending"
+        if (selectedTopTab !in topTabs) setSelectedTopTab("Trending")
+    }
+
+    val availableLanguages = remember(safeCatalog) {
+        MediaContentRepository.getAvailableLanguages(safeCatalog)
     }
 
     val monthlyEffectiveSeed = remember(rotationSeed) {
@@ -219,8 +241,8 @@ fun NeliplayMovieHomeTab(
         rotationSeed xor (monthBucket * 31_337L)
     }
 
-    val activeTabCatalog = remember(safeCatalog, matureCatalog, selectedTopTab) {
-        when (selectedTopTab) {
+    val activeTabCatalog = remember(safeCatalog, matureCatalog, selectedTopTab, activeLanguageFilter) {
+        val tabPool = when (selectedTopTab) {
             "Movie" -> safeCatalog.filter { it.isMovie && !it.isSeries }
             "TV" -> safeCatalog.filter { it.isSeries && !it.isVerticalShortDrama }
             "ShortTV" -> safeCatalog.filter {
@@ -236,6 +258,7 @@ fun NeliplayMovieHomeTab(
             "Swahili" -> safeCatalog.filter { isSwahiliNarratedItem(it) }
             else -> safeCatalog
         }
+        MediaContentRepository.filterCatalogByLanguage(activeLanguageFilter, tabPool)
     }
 
     // Hero Slider: strictly prioritizes 2026 & 2025 TMDB single movies on Trending/Movie,
@@ -534,12 +557,54 @@ fun NeliplayMovieHomeTab(
             isLightMode = isLightMode,
             onOpenLiveTv = onOpenLiveTv,
             onSelectTab = { tab ->
-                selectedTopTab = tab
+                setSelectedTopTab(tab)
                 categoryTabScope.launch {
                     homeListState.scrollToItem(0)
                 }
             }
         )
+
+        // Verified Audio Language Filter Pills (Sections D & F)
+        if (availableLanguages.size > 1 && selectedTopTab != "ShortTV") {
+            LazyRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 6.dp)
+                    .testTag("home_language_filter_bar"),
+                contentPadding = PaddingValues(horizontal = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(availableLanguages, key = { "home_lang_$it" }) { lang ->
+                    val isSelectedLang = activeLanguageFilter.equals(lang, ignoreCase = true)
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(
+                                if (isSelectedLang) NeliMagenta.copy(alpha = 0.22f)
+                                else if (isLightMode) Color(0xFFF1E8EC) else Color(0xFF191922)
+                            )
+                            .border(
+                                width = if (isSelectedLang) 1.dp else 0.6.dp,
+                                color = if (isSelectedLang) NeliMagenta else Color.White.copy(alpha = 0.08f),
+                                shape = RoundedCornerShape(16.dp)
+                            )
+                            .clickable {
+                                setActiveLanguageFilter(lang)
+                                categoryTabScope.launch { homeListState.scrollToItem(0) }
+                            }
+                            .padding(horizontal = 12.dp, vertical = 5.dp)
+                            .testTag("home_lang_chip_${lang.lowercase().replace(" ", "_")}")
+                    ) {
+                        Text(
+                            text = lang,
+                            color = if (isSelectedLang) Color.White else NeliTextSecondary,
+                            fontSize = 11.5.sp,
+                            fontWeight = if (isSelectedLang) FontWeight.Bold else FontWeight.Medium
+                        )
+                    }
+                }
+            }
+        }
 
         PullToRefreshBox(
             isRefreshing = isRefreshing,
@@ -583,6 +648,16 @@ fun NeliplayMovieHomeTab(
                             onOpenAllShorts = { onOpenGenre("Short Drama") },
                             onSelectShort = onMediaSelected
                         )
+                    }
+                    // Ad Placement G: Single clean Native card inside Short Dramas browse feed (zero video overlay)
+                    if (!isTvDevice) {
+                        item(key = "shorts_feed_native_ad", contentType = "ad_native") {
+                            StartIoNativeCardAd(
+                                adTag = "shorts_feed_native",
+                                slotIndex = 2,
+                                modifier = Modifier.padding(horizontal = 14.dp)
+                            )
+                        }
                     }
                     if (shortDramas.isNotEmpty()) {
                         item(key = "short_tv_new_arrivals", contentType = "rail") {
@@ -685,11 +760,12 @@ fun NeliplayMovieHomeTab(
                     }
                 }
 
-                // ── Start.io Production MREC (300x250 Rich/Video Ad) after Movie Rankings (Mobile/Tablet ONLY) ──
+                // ── Start.io Production Native Card Ad after Movie Rankings (Mobile/Tablet ONLY, Ad Rule A) ──
                 if (!isTvDevice && (selectedTopTab == "Trending" || selectedTopTab == "Movie")) {
-                    item(key = "startio_home_after_movies_mrec", contentType = "ad_mrec") {
-                        StartIoMrecAd(
-                            adTag = "home_after_movies_mrec",
+                    item(key = "startio_home_after_movies_native", contentType = "ad_native") {
+                        StartIoNativeCardAd(
+                            adTag = "home_after_movies_native",
+                            slotIndex = 0,
                             modifier = Modifier.padding(horizontal = 14.dp)
                         )
                     }
@@ -715,7 +791,7 @@ fun NeliplayMovieHomeTab(
                     item(key = "startio_home_after_series_native", contentType = "ad_native") {
                         StartIoNativeCardAd(
                             adTag = "home_after_series_native",
-                            slotIndex = 0,
+                            slotIndex = 1,
                             modifier = Modifier.padding(horizontal = 14.dp)
                         )
                     }
@@ -742,16 +818,6 @@ fun NeliplayMovieHomeTab(
                             actionLabel = "All >",
                             onActionClick = { onOpenGenre("Swahili") },
                             onMediaSelected = onMediaSelected
-                        )
-                    }
-                }
-
-                // ── Start.io Production Mid-Category Banner (Mobile/Tablet ONLY) ──
-                if (!isTvDevice && selectedTopTab == "Trending") {
-                    item(key = "startio_home_mid_category_banner", contentType = "ad_banner") {
-                        StartIoBannerAd(
-                            adTag = "home_mid_category_banner",
-                            modifier = Modifier.padding(horizontal = 14.dp)
                         )
                     }
                 }
@@ -831,23 +897,12 @@ fun NeliplayMovieHomeTab(
                                     Spacer(modifier = Modifier.weight(1f))
                                 }
                             }
-                            if (!isTvDevice && (rowIdx + 1) % 3 == 0) {
-                                val adType = ((rowIdx + 1) / 3) % 3
-                                when (adType) {
-                                    1 -> StartIoBannerAd(
-                                        adTag = "home_endless_banner_${selectedTopTab}_$rowIdx",
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                                    )
-                                    2 -> StartIoMrecAd(
-                                        adTag = "home_endless_mrec_${selectedTopTab}_$rowIdx",
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                                    )
-                                    else -> StartIoNativeCardAd(
-                                        adTag = "home_endless_native_${selectedTopTab}_$rowIdx",
-                                        slotIndex = (rowIdx / 3),
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                                    )
-                                }
+                            if (!isTvDevice && (rowIdx + 1) % 6 == 0) {
+                                StartIoNativeCardAd(
+                                    adTag = "home_endless_native_${selectedTopTab}_$rowIdx",
+                                    slotIndex = (rowIdx / 6) % 3,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                                )
                             }
                         }
                     }
@@ -918,7 +973,8 @@ fun NeliplayMovieHomeTab(
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(NeliLogoButtonBrush)
                                     .clickable {
-                                        selectedTopTab = "Trending"
+                                        setSelectedTopTab("Trending")
+                                        setActiveLanguageFilter("All Languages")
                                         onRefresh()
                                     }
                                     .padding(horizontal = 18.dp, vertical = 10.dp)
@@ -1009,6 +1065,7 @@ private fun MovieBoxHomeTopHeader(
                     .size(36.dp)
                     .clip(CircleShape)
                     .background(Color(0xFFE51937))
+                    .tvGeminiFocusable(shape = CircleShape, onClick = onTapUpdateArrow)
                     .clickable(onClick = onTapUpdateArrow)
                     .testTag("home_header_update_arrow"),
                 contentAlignment = Alignment.Center
@@ -1125,7 +1182,7 @@ private fun MovieBoxHeroCarouselSection(
     val context = LocalContext.current
     val screenProfile = rememberNeliScreenProfile()
     val heroBannerHeight = when {
-        isTvDevice -> 225.dp
+        isTvDevice -> 270.dp
         screenProfile.isTablet && screenProfile.widthDp >= screenProfile.heightDp -> 330.dp
         screenProfile.isTablet -> 350.dp
         screenProfile.isSmallPhone -> 255.dp
@@ -1357,6 +1414,7 @@ private fun MovieBoxHeroFloatingStripCard(
             .clip(RoundedCornerShape(12.dp))
             .background(Color(0xEB181820))
             .border(0.75.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(12.dp))
+            .tvGeminiFocusable(shape = RoundedCornerShape(12.dp), onClick = onClick)
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1415,6 +1473,7 @@ private fun MovieBoxHeroFloatingStripCard(
                 .size(34.dp)
                 .clip(CircleShape)
                 .background(NeliLogoButtonBrush)
+                .tvGeminiFocusable(shape = CircleShape, onClick = onQuickAction)
                 .clickable(onClick = onQuickAction),
             contentAlignment = Alignment.Center
         ) {
@@ -1463,6 +1522,7 @@ private fun MovieBoxShortTvHeroSection(
                         .clip(RoundedCornerShape(16.dp))
                         .background(NeliSurface)
                         .border(0.8.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(16.dp))
+                        .tvGeminiFocusable(shape = RoundedCornerShape(16.dp), onClick = { onSelectShort(item) })
                         .clickable { onSelectShort(item) }
                 ) {
                     AsyncImage(
@@ -1533,6 +1593,7 @@ private fun MovieBoxShortTvHeroSection(
                         if (selectedFilter == "Latest") NeliMagenta else Color.White.copy(alpha = 0.06f),
                         RoundedCornerShape(10.dp)
                     )
+                    .tvGeminiFocusable(shape = RoundedCornerShape(10.dp), onClick = { onSelectFilter("Latest") })
                     .clickable { onSelectFilter("Latest") }
                     .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1558,6 +1619,7 @@ private fun MovieBoxShortTvHeroSection(
                         if (selectedFilter == "Hottest") NeliMagenta else Color.White.copy(alpha = 0.06f),
                         RoundedCornerShape(10.dp)
                     )
+                    .tvGeminiFocusable(shape = RoundedCornerShape(10.dp), onClick = { onSelectFilter("Hottest") })
                     .clickable { onSelectFilter("Hottest") }
                     .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1579,6 +1641,7 @@ private fun MovieBoxShortTvHeroSection(
                     .clip(RoundedCornerShape(10.dp))
                     .background(Color(0xFF1A1A21))
                     .border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(10.dp))
+                    .tvGeminiFocusable(shape = RoundedCornerShape(10.dp), onClick = onOpenAllShorts)
                     .clickable(onClick = onOpenAllShorts),
                 contentAlignment = Alignment.Center
             ) {
@@ -1621,6 +1684,7 @@ private fun MovieBoxRankedCarouselSection(
                                 color = if (isSelected) NeliMagenta.copy(alpha = 0.65f) else Color.Transparent,
                                 shape = RoundedCornerShape(18.dp)
                             )
+                            .tvGeminiFocusable(shape = RoundedCornerShape(18.dp), onClick = { onSelectFilter(chip) })
                             .clickable { onSelectFilter(chip) }
                             .padding(horizontal = 14.dp, vertical = 6.dp)
                     ) {
@@ -1674,6 +1738,7 @@ private fun MovieBoxCategoriesQuickStrip(
                         .clip(RoundedCornerShape(10.dp))
                         .background(Color(0xFF1A1A22))
                         .border(0.6.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(10.dp))
+                        .tvGeminiFocusable(shape = RoundedCornerShape(10.dp), onClick = { onSelectCategory(label) })
                         .clickable { onSelectCategory(label) }
                 ) {
                     if (artUrl.isNotBlank()) {
@@ -1804,6 +1869,7 @@ private fun MovieSectionHeader(
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
+                    .tvGeminiFocusable(shape = RoundedCornerShape(8.dp), onClick = onActionClick)
                     .clickable(onClick = onActionClick)
                     .padding(horizontal = 6.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -2137,9 +2203,13 @@ private fun EndlessHomeFeedCard(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
+            val freshness = remember(media.id, media.releaseYear, media.newlyAvailableAtMs, media.lastSyncedAtMs) {
+                MediaContentRepository.classifyFreshness(media)
+            }
             val cornerTag = when {
                 isSwahiliNarratedItem(media) -> "SW"
-                media.releaseYear.startsWith("2026") -> "2026"
+                freshness == FreshnessCategory.NEW_RELEASE -> media.releaseYear.take(4).ifBlank { "NEW" }
+                freshness == FreshnessCategory.NEWLY_AVAILABLE -> "ADDED"
                 media.isSeries -> "TV"
                 else -> ""
             }
@@ -2150,15 +2220,40 @@ private fun EndlessHomeFeedCard(
                         .padding(5.dp)
                         .clip(RoundedCornerShape(5.dp))
                         .background(
-                            if (cornerTag == "2026") NeliMagenta else Color.Black.copy(alpha = 0.72f)
+                            when (cornerTag) {
+                                "ADDED" -> NeliNeonCyan.copy(alpha = 0.85f)
+                                "SW", "TV" -> Color.Black.copy(alpha = 0.72f)
+                                else -> NeliMagenta
+                            }
                         )
                         .padding(horizontal = 5.dp, vertical = 2.dp)
                 ) {
                     Text(
                         text = cornerTag,
-                        color = if (cornerTag == "SW") NeliGold else Color.White,
+                        color = when (cornerTag) {
+                            "SW" -> NeliGold
+                            "ADDED" -> Color.Black
+                            else -> Color.White
+                        },
                         fontSize = 9.sp,
                         fontWeight = FontWeight.Black
+                    )
+                }
+            }
+            if (media.availableVersionCount > 1) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(5.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(Color.Black.copy(alpha = 0.76f))
+                        .padding(horizontal = 5.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = "${media.availableVersionCount}v",
+                        color = NeliNeonCyan,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold
                     )
                 }
             }

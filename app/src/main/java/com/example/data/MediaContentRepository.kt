@@ -512,6 +512,7 @@ object MediaContentRepository {
 
     fun initializeAndPrewarmFromCache(context: Context) {
         TitleTranslationService.initPersistentCache(context)
+        loadPersistedProviderSyncStates(context)
         loadSwahiliMoviesFromAssetIfNeeded(context)
     }
 
@@ -530,9 +531,21 @@ object MediaContentRepository {
                 mergeProviderRecordsSafely(swahiliMovies, emptyMap())
                 hasLoadedSwahiliMoviesJson = true
                 _hasSyncedRealFirebaseMovies.value = true
+                recordProviderSyncResult(
+                    context = context,
+                    providerKey = "swahili_local",
+                    success = true,
+                    syncedRecordsCount = swahiliMovies.size
+                )
             }
             swahiliMovies.size
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            recordProviderSyncResult(
+                context = context,
+                providerKey = "swahili_local",
+                success = false,
+                errorMessage = e.message.orEmpty()
+            )
             0
         }
     }
@@ -545,43 +558,71 @@ object MediaContentRepository {
 
     /**
      * Loads the 78 Swahili Bunny Stream films from `movie.json` first, then synchronizes full
-     * multi-page `ac=videolist` (`pagesize=100`) pages from Hongniu + translates Chinese titles to English via TMDB.
+     * multi-page `ac=videolist` (`pagesize=100`) pages from Hongniu + NeliPlay Web catalog using scheduled polling.
      */
     suspend fun syncLocalJsonCatalogWithTmdb(
         context: Context,
         forceRefresh: Boolean = false
     ): Result<Int> = withContext(Dispatchers.IO) {
         catalogSyncMutex.withLock {
+            com.example.ads.NeliAdManager.setCatalogLoadingOrErrorState(isLoading = true, hasError = false)
             try {
-                // 1. Always initialize English title cache and load Swahili Bunny Stream films first
                 TitleTranslationService.initPersistentCache(context)
+                loadPersistedProviderSyncStates(context)
                 loadSwahiliMoviesFromAssetIfNeeded(context)
 
-                // 2. Fetch paginated NeliPlay Web catalog (/api/v1/android/catalog) + Hongniu catalog
+                // Fetch paginated NeliPlay Web catalog (/api/v1/android/catalog) + Hongniu catalog with isolated error tracking
                 val webCatalogJob = async {
-                    runCatching { NeliDeepLinkManager.syncWebAndroidCatalog(maxPages = 3, limit = 40) }
+                    val webRes = runCatching { NeliDeepLinkManager.syncWebAndroidCatalog(maxPages = 3, limit = 40) }
+                    recordProviderSyncResult(
+                        context = context,
+                        providerKey = "neliplay_web",
+                        success = webRes.isSuccess,
+                        cursorOrPage = 3,
+                        syncedRecordsCount = webRes.getOrDefault(0),
+                        errorMessage = webRes.exceptionOrNull()?.message.orEmpty()
+                    )
+                    webRes
                 }
+
                 if (forceRefresh || !hasSyncedInitialCatalog || _mediaCatalog.value.none { it.providerName == HongniuApiService.PROVIDER_NAME }) {
                     if (forceRefresh) {
                         rotateMovieCatalogOrder()
                     }
-                    syncHongniuInitialCatalogLocked(forceRefresh = forceRefresh)
-                    hasSyncedInitialCatalog = _mediaCatalog.value.any { it.providerName == HongniuApiService.PROVIDER_NAME }
+                    val count = syncHongniuInitialCatalogLocked(forceRefresh = forceRefresh)
+                    val hongniuOk = _mediaCatalog.value.any { it.providerName == HongniuApiService.PROVIDER_NAME }
+                    hasSyncedInitialCatalog = hongniuOk
+                    recordProviderSyncResult(
+                        context = context,
+                        providerKey = "hongniu",
+                        success = hongniuOk || count > 0,
+                        cursorOrPage = HongniuApiService.pipelineMetrics.value.lastPageFetched,
+                        syncedRecordsCount = _mediaCatalog.value.count { it.providerName == HongniuApiService.PROVIDER_NAME },
+                        errorMessage = HongniuApiService.syncStatus.value.lastError
+                    )
                 }
                 webCatalogJob.await()
 
-                // 3. Auto-translate all Chinese titles to English immediately, then auto-match & approve TMDB links
+                // Auto-translate all Chinese titles to English immediately, then auto-match & approve TMDB links
                 translateCatalogCjkTitlesToEnglish(context = context)
                 if (TmdbRepository.resolveTmdbApiKey().isNotBlank()) {
                     enrichAllCatalogItemsWithTmdb()
                 }
 
-                _hasSyncedRealFirebaseMovies.value = _mediaCatalog.value.isNotEmpty()
-                _firebaseSyncStatus.value =
-                    "Neliplay Catalog • ${_mediaCatalog.value.size} Titles Ready"
+                val totalReady = _mediaCatalog.value.size
+                _hasSyncedRealFirebaseMovies.value = totalReady > 0
+                _firebaseSyncStatus.value = "Neliplay Catalog • $totalReady Titles Ready"
+                com.example.ads.NeliAdManager.setCatalogLoadingOrErrorState(
+                    isLoading = false,
+                    hasError = totalReady == 0
+                )
                 startContinuousAutoPull(context)
-                Result.success(_mediaCatalog.value.size)
+                Result.success(totalReady)
             } catch (e: Exception) {
+                com.example.ads.NeliAdManager.setCatalogLoadingOrErrorState(
+                    isLoading = false,
+                    hasError = _mediaCatalog.value.isEmpty()
+                )
                 Result.failure(e)
             }
         }
@@ -592,21 +633,221 @@ object MediaContentRepository {
         kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
     )
 
+    private const val SYNC_PREFS_NAME = "neli_provider_sync_state"
+    private val _providerSyncStates = MutableStateFlow(defaultProviderSyncStates())
+    val providerSyncStates: StateFlow<Map<String, com.example.model.ProviderSyncState>> =
+        _providerSyncStates.asStateFlow()
+
+    private fun defaultProviderSyncStates(): Map<String, com.example.model.ProviderSyncState> = linkedMapOf(
+        "swahili_local" to com.example.model.ProviderSyncState(
+            providerKey = "swahili_local",
+            providerLabel = "Swahili Bunny Cinema",
+            supportsWebhooks = false,
+            syncMode = "local_asset_index",
+            pollingIntervalMs = 0L
+        ),
+        "hongniu" to com.example.model.ProviderSyncState(
+            providerKey = "hongniu",
+            providerLabel = "Hongniu VOD API",
+            supportsWebhooks = false,
+            syncMode = "scheduled_polling",
+            pollingIntervalMs = 90_000L
+        ),
+        "neliplay_web" to com.example.model.ProviderSyncState(
+            providerKey = "neliplay_web",
+            providerLabel = "NeliPlay Web Catalog API",
+            supportsWebhooks = false,
+            syncMode = "scheduled_polling",
+            pollingIntervalMs = 180_000L
+        ),
+        "firebase_streamzone" to com.example.model.ProviderSyncState(
+            providerKey = "firebase_streamzone",
+            providerLabel = "StreamZone / Firebase",
+            supportsWebhooks = false,
+            syncMode = "scheduled_polling",
+            pollingIntervalMs = 300_000L
+        )
+    )
+
+    fun loadPersistedProviderSyncStates(context: Context) {
+        try {
+            val prefs = context.applicationContext.getSharedPreferences(SYNC_PREFS_NAME, Context.MODE_PRIVATE)
+            val updated = _providerSyncStates.value.toMutableMap()
+            updated.keys.forEach { key ->
+                val existing = updated[key] ?: return@forEach
+                updated[key] = existing.copy(
+                    lastSyncAtMs = prefs.getLong("${key}_last_sync_ms", existing.lastSyncAtMs),
+                    lastSuccessAtMs = prefs.getLong("${key}_last_ok_ms", existing.lastSuccessAtMs),
+                    lastCursorOrPage = prefs.getInt("${key}_cursor", existing.lastCursorOrPage),
+                    consecutiveFailures = prefs.getInt("${key}_failures", existing.consecutiveFailures),
+                    lastError = prefs.getString("${key}_err", existing.lastError).orEmpty(),
+                    isHealthy = prefs.getBoolean("${key}_healthy", existing.isHealthy),
+                    totalSyncedRecords = prefs.getInt("${key}_count", existing.totalSyncedRecords)
+                )
+            }
+            _providerSyncStates.value = updated
+        } catch (_: Exception) {
+        }
+    }
+
+    internal fun recordProviderSyncResult(
+        context: Context?,
+        providerKey: String,
+        success: Boolean,
+        cursorOrPage: Int = 0,
+        syncedRecordsCount: Int = 0,
+        errorMessage: String = ""
+    ) {
+        val nowMs = System.currentTimeMillis()
+        val map = _providerSyncStates.value.toMutableMap()
+        val prev = map[providerKey] ?: com.example.model.ProviderSyncState(
+            providerKey = providerKey,
+            providerLabel = providerKey
+        )
+        val next = if (success) {
+            prev.copy(
+                lastSyncAtMs = nowMs,
+                lastSuccessAtMs = nowMs,
+                lastCursorOrPage = if (cursorOrPage > 0) cursorOrPage else prev.lastCursorOrPage,
+                consecutiveFailures = 0,
+                lastError = "",
+                isHealthy = true,
+                totalSyncedRecords = syncedRecordsCount.coerceAtLeast(prev.totalSyncedRecords)
+            )
+        } else {
+            prev.copy(
+                lastSyncAtMs = nowMs,
+                consecutiveFailures = prev.consecutiveFailures + 1,
+                lastError = errorMessage.ifBlank { "Sync error" },
+                isHealthy = false
+            )
+        }
+        map[providerKey] = next
+        _providerSyncStates.value = map
+
+        if (context != null) {
+            try {
+                context.applicationContext.getSharedPreferences(SYNC_PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putLong("${providerKey}_last_sync_ms", next.lastSyncAtMs)
+                    .putLong("${providerKey}_last_ok_ms", next.lastSuccessAtMs)
+                    .putInt("${providerKey}_cursor", next.lastCursorOrPage)
+                    .putInt("${providerKey}_failures", next.consecutiveFailures)
+                    .putString("${providerKey}_err", next.lastError)
+                    .putBoolean("${providerKey}_healthy", next.isHealthy)
+                    .putInt("${providerKey}_count", next.totalSyncedRecords)
+                    .apply()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     /**
-     * Continuously polls upstream Hongniu recent updates (every 90 seconds while active)
-     * in the background so newly added movies, series, and short dramas automatically appear
-     * without manual refresh and without blocking the UI thread.
+     * Runs automatic multi-provider synchronization using scheduled incremental polling across all
+     * configured movie sources. Transient failures are retried once; persistent source failures are
+     * logged on that provider's state without stopping healthy providers.
+     */
+    suspend fun syncAllConfiguredProviders(
+        context: Context,
+        forceRefresh: Boolean = false
+    ): Map<String, com.example.model.ProviderSyncState> = withContext(Dispatchers.IO) {
+        loadPersistedProviderSyncStates(context)
+
+        // 1. Local Swahili Bunny Catalog
+        runCatching {
+            val count = loadSwahiliMoviesFromAssetIfNeeded(context)
+            recordProviderSyncResult(context, "swahili_local", success = true, syncedRecordsCount = count)
+        }.onFailure { err ->
+            recordProviderSyncResult(context, "swahili_local", success = false, errorMessage = err.message.orEmpty())
+        }
+
+        // 2. Hongniu API (scheduled polling + retry once on transient failure, isolated from NeliPlay Web)
+        if (forceRefresh || hasSyncedInitialCatalog) {
+            var hongniuErr = ""
+            var hongniuOk = false
+            var hongniuCount = 0
+            for (attempt in 1..2) {
+                val res = syncHongniuRecentUpdates(hours = 24)
+                if (res.isSuccess) {
+                    hongniuOk = true
+                    hongniuCount = _mediaCatalog.value.count { it.providerName == HongniuApiService.PROVIDER_NAME }
+                    break
+                } else {
+                    hongniuErr = res.exceptionOrNull()?.message ?: HongniuApiService.syncStatus.value.lastError
+                    if (attempt < 2) kotlinx.coroutines.delay(900L)
+                }
+            }
+            recordProviderSyncResult(
+                context = context,
+                providerKey = "hongniu",
+                success = hongniuOk,
+                cursorOrPage = HongniuApiService.pipelineMetrics.value.lastPageFetched,
+                syncedRecordsCount = hongniuCount,
+                errorMessage = hongniuErr
+            )
+        }
+
+        // 3. NeliPlay Web Catalog API (/api/v1/android/catalog, isolated error handling)
+        var webOk = false
+        var webErr = ""
+        var webCount = 0
+        for (attempt in 1..2) {
+            val webRes = runCatching { NeliDeepLinkManager.syncWebAndroidCatalog(maxPages = 3, limit = 40) }
+            if (webRes.isSuccess) {
+                webOk = true
+                webCount = webRes.getOrDefault(0)
+                break
+            } else {
+                webErr = webRes.exceptionOrNull()?.message ?: "Web catalog error"
+                if (attempt < 2) kotlinx.coroutines.delay(900L)
+            }
+        }
+        recordProviderSyncResult(
+            context = context,
+            providerKey = "neliplay_web",
+            success = webOk,
+            cursorOrPage = 3,
+            syncedRecordsCount = webCount,
+            errorMessage = webErr
+        )
+
+        _providerSyncStates.value
+    }
+
+    /**
+     * Continuously polls upstream provider APIs via scheduled polling (never pretending real-time)
+     * in the background so newly added movies, series, and playback versions appear automatically
+     * without manual admin import.
      */
     fun startContinuousAutoPull(context: Context? = null) {
         if (!autoPullStarted.compareAndSet(false, true)) return
         val appCtx = context?.applicationContext
+        if (appCtx != null) loadPersistedProviderSyncStates(appCtx)
         autoPullScope.launch {
             while (true) {
                 kotlinx.coroutines.delay(90_000L)
                 try {
                     val res = syncHongniuRecentUpdates(hours = 2)
+                    recordProviderSyncResult(
+                        context = appCtx,
+                        providerKey = "hongniu",
+                        success = res.isSuccess,
+                        cursorOrPage = HongniuApiService.pipelineMetrics.value.lastPageFetched,
+                        syncedRecordsCount = _mediaCatalog.value.count { it.providerName == HongniuApiService.PROVIDER_NAME },
+                        errorMessage = res.exceptionOrNull()?.message.orEmpty()
+                    )
                     if (res.isSuccess && (res.getOrNull() ?: 0) > 0) {
                         translateCatalogCjkTitlesToEnglish(context = appCtx)
+                    }
+                    if (appCtx != null) {
+                        val webRes = runCatching { NeliDeepLinkManager.syncWebAndroidCatalog(maxPages = 2, limit = 40) }
+                        recordProviderSyncResult(
+                            context = appCtx,
+                            providerKey = "neliplay_web",
+                            success = webRes.isSuccess,
+                            syncedRecordsCount = webRes.getOrDefault(0),
+                            errorMessage = webRes.exceptionOrNull()?.message.orEmpty()
+                        )
                     }
                 } catch (_: Exception) {
                 }
@@ -926,14 +1167,17 @@ object MediaContentRepository {
                 episodesBySeriesId = combinedEpisodes
             )
             recordPageMetricsLocked(mergedResult, counts, syncMode = "search")
-            // Resolve canonical items from _mediaCatalog so every returned ID is guaranteed clickable
+            // Resolve canonical items from _mediaCatalog so every returned ID is guaranteed clickable and deduplicated
             val currentCatalog = _mediaCatalog.value
             val byProv = currentCatalog.filter { it.providerId.isNotBlank() }
                 .associateBy { "${it.providerName}:${it.providerId}" }
             val byId = currentCatalog.associateBy { it.id }
+            val byTmdb = currentCatalog.filter { it.tmdbId > 0L }
+                .associateBy { "${it.tmdbId}_${it.isSeries}" }
             val canonicalItems = translatedItems.map { item ->
                 val provKey = if (item.providerId.isNotBlank()) "${item.providerName}:${item.providerId}" else ""
-                byProv[provKey] ?: byId[item.id] ?: ensureMediaInCatalog(item)
+                val tmdbKey = if (item.tmdbId > 0L) "${item.tmdbId}_${item.isSeries}" else ""
+                byProv[provKey] ?: byTmdb[tmdbKey] ?: byId[item.id] ?: ensureMediaInCatalog(item)
             }.distinctBy { it.id }
             val finalPage = mergedResult.copy(items = canonicalItems)
             if (remoteSearchCache.size > 40) remoteSearchCache.clear()
@@ -945,14 +1189,23 @@ object MediaContentRepository {
 
     /**
      * Ensures a media item (e.g., from remote search or recommendation) exists inside `_mediaCatalog`
-     * and returns the canonical catalog entry so opening Details/Player can never silently fail.
+     * or merges its playback versions into the existing canonical catalog entry if one already exists.
      */
     fun ensureMediaInCatalog(media: MediaContent): MediaContent {
         val current = _mediaCatalog.value
+        val normOrig = normalizeDedupTitleKey(media.originalTitle.ifBlank { media.title })
+        val normDisp = normalizeDedupTitleKey(media.title)
         val existingIdx = current.indexOfFirst { it.id == media.id }.takeIf { it >= 0 }
             ?: if (media.providerId.isNotBlank()) {
                 current.indexOfFirst {
                     it.providerName == media.providerName && it.providerId == media.providerId
+                }.takeIf { it >= 0 }
+            } else {
+                null
+            }
+            ?: if (media.tmdbId > 0L) {
+                current.indexOfFirst {
+                    it.tmdbId == media.tmdbId && it.isSeries == media.isSeries && it.isAdult == media.isAdult
                 }.takeIf { it >= 0 }
             } else {
                 null
@@ -964,18 +1217,55 @@ object MediaContentRepository {
             } else {
                 null
             }
+            ?: if (normOrig.length >= 4 || normDisp.length >= 4) {
+                current.indexOfFirst { existing ->
+                    if (existing.isSeries != media.isSeries || existing.isAdult != media.isAdult) return@indexOfFirst false
+                    if (!areReleaseYearsCompatible(existing.releaseYear, media.releaseYear)) return@indexOfFirst false
+                    val eOrig = normalizeDedupTitleKey(existing.originalTitle.ifBlank { existing.title })
+                    val eDisp = normalizeDedupTitleKey(existing.title)
+                    (normOrig.length >= 4 && (eOrig == normOrig || eDisp == normOrig)) ||
+                        (normDisp.length >= 4 && (eOrig == normDisp || eDisp == normDisp))
+                }.takeIf { it >= 0 }
+            } else {
+                null
+            }
 
         if (existingIdx != null && existingIdx in current.indices) {
             val old = current[existingIdx]
+            val incomingSources = if (media.playbackSources.isEmpty() && media.streamUrl.isNotBlank()) {
+                listOf(
+                    com.example.model.PlaybackSourceOption(
+                        sourceName = media.providerName.ifBlank { "incoming" },
+                        label = if (media.isSwahiliNarratedMovie) "Swahili Narrated" else "Provider Stream",
+                        streamUrl = media.streamUrl,
+                        format = media.streamFormat,
+                        isDirectPlayable = true,
+                        isAuthorized = true,
+                        providerName = media.providerName,
+                        providerRecordId = media.providerId,
+                        audioLanguage = com.example.model.inferVerifiedAudioLanguage(
+                            media.originalLanguage,
+                            media.narrated,
+                            media.narrationLanguage
+                        )
+                    )
+                )
+            } else media.playbackSources
+            val (mergedSources, _) = mergePlaybackSourcesSafely(old.playbackSources, incomingSources)
             val enriched = old.copy(
-                watchId = media.watchId.ifBlank { old.watchId },
-                shareId = media.shareId.ifBlank { old.shareId },
-                contentId = media.contentId.ifBlank { old.contentId },
-                sourceId = media.sourceId.ifBlank { old.sourceId },
-                watchUrl = media.watchUrl.ifBlank { old.watchUrl },
-                shareUrl = media.shareUrl.ifBlank { old.shareUrl },
+                title = choosePreferredUnifiedTitle(old.title, media.title, old.tmdbMatchStatus, mergedSources),
+                watchId = old.watchId.ifBlank { media.watchId },
+                shareId = old.shareId.ifBlank { media.shareId },
+                contentId = old.contentId.ifBlank { media.contentId },
+                sourceId = old.sourceId.ifBlank { media.sourceId },
+                watchUrl = old.watchUrl.ifBlank { media.watchUrl },
+                shareUrl = old.shareUrl.ifBlank { media.shareUrl },
                 streamUrl = old.streamUrl.ifBlank { media.streamUrl },
                 playbackUrl = old.playbackUrl.ifBlank { media.playbackUrl },
+                playbackSources = mergedSources,
+                audioTracks = (old.audioTracks + media.audioTracks).distinctBy { it.streamUrl },
+                narrated = old.narrated || media.narrated,
+                narrationLanguage = old.narrationLanguage.ifBlank { media.narrationLanguage },
                 tmdbId = if (old.tmdbId > 0L) old.tmdbId else media.tmdbId
             )
             if (enriched != old) {
@@ -1110,41 +1400,139 @@ object MediaContentRepository {
         return out
     }
 
-    private data class MergeCounts(
+    internal data class MergeCounts(
         val savedNew: Int = 0,
         val updated: Int = 0,
         val duplicates: Int = 0
     )
 
+    internal fun resetCatalogForTest(
+        catalog: List<MediaContent> = emptyList(),
+        episodes: List<EpisodeItem> = emptyList()
+    ) {
+        _mediaCatalog.value = catalog
+        _episodesCatalog.value = episodes
+        hasLoadedSwahiliMoviesJson = false
+        hasSyncedInitialCatalog = false
+        _providerSyncStates.value = defaultProviderSyncStates()
+    }
+
+    internal fun normalizeDedupTitleKey(title: String): String {
+        return title.lowercase(Locale.US)
+            .replace(Regex("\\([^)]*\\)|\\[[^\\]]*\\]"), " ")
+            .replace(Regex("[^a-z0-9\\u4e00-\\u9fff]+"), " ")
+            .trim()
+    }
+
+    internal fun mergePlaybackSourcesSafely(
+        existingSources: List<com.example.model.PlaybackSourceOption>,
+        incomingSources: List<com.example.model.PlaybackSourceOption>
+    ): Pair<List<com.example.model.PlaybackSourceOption>, Boolean> {
+        if (incomingSources.isEmpty()) return existingSources to false
+        if (existingSources.isEmpty()) return incomingSources to incomingSources.any { it.isAuthorized && it.streamUrl.isNotBlank() }
+
+        val merged = existingSources.toMutableList()
+        var addedNewAuthorizedVersion = false
+        incomingSources.forEach { inc ->
+            if (inc.streamUrl.isBlank()) return@forEach
+            val existingIdx = merged.indexOfFirst { old ->
+                old.streamUrl.equals(inc.streamUrl, ignoreCase = true) ||
+                    (inc.providerName.isNotBlank() &&
+                        old.providerName.equals(inc.providerName, ignoreCase = true) &&
+                        inc.providerRecordId.isNotBlank() &&
+                        old.providerRecordId == inc.providerRecordId &&
+                        old.sourceName.equals(inc.sourceName, ignoreCase = true) &&
+                        old.audioLanguage.equals(inc.audioLanguage, ignoreCase = true))
+            }
+            if (existingIdx >= 0) {
+                val old = merged[existingIdx]
+                merged[existingIdx] = old.copy(
+                    isAuthorized = inc.isAuthorized,
+                    availabilityStatus = inc.availabilityStatus.ifBlank { old.availabilityStatus },
+                    lastVerifiedAtMs = maxOf(old.lastVerifiedAtMs, inc.lastVerifiedAtMs),
+                    audioLanguage = if (old.audioLanguage.isBlank() || old.audioLanguage == "Unknown Language") {
+                        inc.audioLanguage.ifBlank { "Unknown Language" }
+                    } else old.audioLanguage,
+                    versionLabel = inc.versionLabel.ifBlank { old.versionLabel }
+                )
+            } else {
+                merged.add(inc)
+                if (inc.isAuthorized && !inc.availabilityStatus.equals("unavailable", ignoreCase = true)) {
+                    addedNewAuthorizedVersion = true
+                }
+            }
+        }
+        return merged to addedNewAuthorizedVersion
+    }
+
     /**
-     * Deduplicates incoming provider records safely:
-     * 1. Match by `providerId` first (preserving existing stable `neliplay_id` across domain switches).
-     * 2. Match by `id` second; never accidentally collapse distinct Hongniu records that share empty year/title.
-     * 3. Never deletes existing Swahili or Hongniu records on partial/failed syncs.
+     * Merges and deduplicates provider records into the central NeliPlay catalog safely:
+     * 1. Primary identity match by `tmdbId + isSeries` (or `providerName:providerId`), keeping movies & series separate.
+     * 2. Secondary strict match by normalized `originalTitle + releaseYear + isSeries` when year is valid.
+     * 3. Retains ALL genuinely different language/playback versions (`PlaybackSourceOption`) under ONE central entry.
+     * 4. Preserves all existing Swahili Bunny films & never deletes records on partial/failed syncs.
      */
-    private fun mergeProviderRecordsSafely(
+    internal fun mergeProviderRecordsSafely(
         incomingMedia: List<MediaContent>,
         incomingEpisodes: Map<String, List<EpisodeItem>>
     ): MergeCounts {
         if (incomingMedia.isEmpty()) return MergeCounts()
         val current = _mediaCatalog.value.toMutableList()
-        val byProviderId = current.withIndex()
-            .filter { it.value.providerId.isNotBlank() }
-            .associate { "${it.value.providerName}:${it.value.providerId}" to it.index }
-            .toMutableMap()
-        val byId = current.withIndex().associate { it.value.id to it.index }.toMutableMap()
+        val byProviderId = mutableMapOf<String, Int>()
+        val byTmdbTypeKey = mutableMapOf<String, Int>()
+        val byTitleYearTypeKey = mutableMapOf<String, Int>()
+        val byId = mutableMapOf<String, Int>()
+
+        fun indexRecord(record: MediaContent, index: Int) {
+            byId[record.id] = index
+            if (record.providerId.isNotBlank()) {
+                byProviderId["${record.providerName}:${record.providerId}"] = index
+            }
+            if (record.tmdbId > 0L) {
+                byTmdbTypeKey["${record.tmdbId}_${record.isSeries}"] = index
+            }
+            val yearDigits = record.releaseYear.filter { it.isDigit() }.take(4)
+            if (yearDigits.length == 4) {
+                val baseTitle = record.originalTitle.ifBlank { record.title }
+                val normTitle = normalizeDedupTitleKey(baseTitle)
+                if (normTitle.isNotBlank()) {
+                    byTitleYearTypeKey["${normTitle}_${yearDigits}_${record.isSeries}"] = index
+                }
+                val normDisp = normalizeDedupTitleKey(record.title)
+                if (normDisp.isNotBlank()) {
+                    byTitleYearTypeKey["${normDisp}_${yearDigits}_${record.isSeries}"] = index
+                }
+            }
+        }
+
+        current.forEachIndexed { idx, media -> indexRecord(media, idx) }
 
         var savedNew = 0
         var updated = 0
         var duplicates = 0
+        val nowMs = System.currentTimeMillis()
+        val episodeSeriesRemap = mutableMapOf<String, String>()
 
         incomingMedia.forEach { rawItem ->
             if (rawItem.isAdult) return@forEach
             val item = applyCachedEnglishFields(rawItem)
             val provKey = if (item.providerId.isNotBlank()) "${item.providerName}:${item.providerId}" else ""
+            val tmdbKey = if (item.tmdbId > 0L) "${item.tmdbId}_${item.isSeries}" else ""
+            val yearDigits = item.releaseYear.filter { it.isDigit() }.take(4)
+            val titleYearKey = if (yearDigits.length == 4) {
+                val norm = normalizeDedupTitleKey(item.originalTitle.ifBlank { item.title })
+                if (norm.isNotBlank()) "${norm}_${yearDigits}_${item.isSeries}" else ""
+            } else ""
+            val dispYearKey = if (yearDigits.length == 4) {
+                val norm = normalizeDedupTitleKey(item.title)
+                if (norm.isNotBlank()) "${norm}_${yearDigits}_${item.isSeries}" else ""
+            } else ""
 
             val existingIdx = when {
                 provKey.isNotBlank() && byProviderId.containsKey(provKey) -> byProviderId[provKey]
+                tmdbKey.isNotBlank() && byTmdbTypeKey.containsKey(tmdbKey) -> byTmdbTypeKey[tmdbKey]
+                titleYearKey.isNotBlank() && byTitleYearTypeKey.containsKey(titleYearKey) -> byTitleYearTypeKey[titleYearKey]
+                dispYearKey.isNotBlank() && byTitleYearTypeKey.containsKey(dispYearKey) -> byTitleYearTypeKey[dispYearKey]
                 byId.containsKey(item.id) -> byId[item.id]
                 else -> null
             }
@@ -1153,7 +1541,52 @@ object MediaContentRepository {
                 val old = current[existingIdx]
                 duplicates++
                 updated++
-                // Preserve stable NeliPlay ID, TMDB/auto-translated English titles & synopses, approved TMDB link, and playback sources
+                if (item.id != old.id) {
+                    episodeSeriesRemap[item.id] = old.id
+                }
+                val oldFallbackSources = if (old.playbackSources.isEmpty() && old.streamUrl.isNotBlank()) {
+                    listOf(
+                        com.example.model.PlaybackSourceOption(
+                            sourceName = old.providerName.ifBlank { "primary" },
+                            label = if (old.isSwahiliNarratedMovie) "Swahili Narrated" else "Primary Server",
+                            streamUrl = old.streamUrl,
+                            format = old.streamFormat,
+                            isDirectPlayable = true,
+                            isAuthorized = true,
+                            providerName = old.providerName,
+                            providerRecordId = old.providerId,
+                            audioLanguage = com.example.model.inferVerifiedAudioLanguage(
+                                old.originalLanguage,
+                                old.narrated,
+                                old.narrationLanguage
+                            )
+                        )
+                    )
+                } else old.playbackSources
+                val incFallbackSources = if (item.playbackSources.isEmpty() && item.streamUrl.isNotBlank()) {
+                    listOf(
+                        com.example.model.PlaybackSourceOption(
+                            sourceName = item.providerName.ifBlank { "incoming" },
+                            label = if (item.isSwahiliNarratedMovie) "Swahili Narrated" else "Provider Stream",
+                            streamUrl = item.streamUrl,
+                            format = item.streamFormat,
+                            isDirectPlayable = true,
+                            isAuthorized = true,
+                            providerName = item.providerName,
+                            providerRecordId = item.providerId,
+                            audioLanguage = com.example.model.inferVerifiedAudioLanguage(
+                                item.originalLanguage,
+                                item.narrated,
+                                item.narrationLanguage
+                            )
+                        )
+                    )
+                } else item.playbackSources
+
+                val (mergedSources, addedNewAuthSource) = mergePlaybackSourcesSafely(
+                    oldFallbackSources,
+                    incFallbackSources
+                )
                 val keepOldEnglishTitle = old.title.isNotBlank() && (
                     old.tmdbMatchStatus == com.example.model.TmdbMatchStatus.MATCHED ||
                         (!TitleTranslationService.containsCjk(old.title) && TitleTranslationService.containsCjk(item.title))
@@ -1161,36 +1594,43 @@ object MediaContentRepository {
                 val keepOldEnglishSynopsis = old.synopsis.isNotBlank() &&
                     !TitleTranslationService.containsCjk(old.synopsis) &&
                     (item.synopsis.isBlank() || TitleTranslationService.containsCjk(item.synopsis) || old.tmdbMatchStatus == com.example.model.TmdbMatchStatus.MATCHED)
-                current[existingIdx] = item.copy(
-                    id = old.id,
-                    title = if (keepOldEnglishTitle) old.title else item.title,
+
+                val mergedItem = old.copy(
+                    title = if (keepOldEnglishTitle) old.title else item.title.ifBlank { old.title },
                     originalTitle = old.originalTitle.ifBlank { item.originalTitle.ifBlank { item.title } },
-                    synopsis = if (keepOldEnglishSynopsis) old.synopsis else item.synopsis,
+                    synopsis = if (keepOldEnglishSynopsis) old.synopsis else item.synopsis.ifBlank { old.synopsis },
                     tmdbId = if (old.tmdbId > 0L) old.tmdbId else item.tmdbId,
                     tmdbUrl = old.tmdbUrl.ifBlank { item.tmdbUrl },
                     tmdbMatchStatus = if (old.tmdbMatchStatus == com.example.model.TmdbMatchStatus.MATCHED) {
                         old.tmdbMatchStatus
                     } else item.tmdbMatchStatus,
-                    posterUrl = if (old.tmdbId > 0L && old.posterUrl.contains("tmdb.org")) old.posterUrl else item.posterUrl.ifBlank { old.posterUrl },
-                    backdropUrl = if (old.tmdbId > 0L && old.backdropUrl.contains("tmdb.org")) old.backdropUrl else item.backdropUrl.ifBlank { old.backdropUrl },
+                    posterUrl = if (old.tmdbId > 0L && old.posterUrl.contains("tmdb.org")) old.posterUrl else old.posterUrl.ifBlank { item.posterUrl },
+                    backdropUrl = if (old.tmdbId > 0L && old.backdropUrl.contains("tmdb.org")) old.backdropUrl else old.backdropUrl.ifBlank { item.backdropUrl },
                     cast = preferRicherCast(old.cast, item.cast),
                     productionCountries = old.productionCountries.ifEmpty { item.productionCountries },
                     production = if (old.productionCountries.isNotEmpty()) old.production.ifBlank { item.production } else item.production.ifBlank { old.production },
                     director = old.director.ifBlank { item.director },
-                    streamUrl = item.streamUrl.ifBlank { old.streamUrl },
-                    playbackSources = item.playbackSources.ifEmpty { old.playbackSources },
-                    watchId = item.watchId.ifBlank { old.watchId },
-                    shareId = item.shareId.ifBlank { old.shareId },
-                    contentId = item.contentId.ifBlank { old.contentId },
-                    sourceId = item.sourceId.ifBlank { old.sourceId },
-                    watchUrl = item.watchUrl.ifBlank { old.watchUrl },
-                    shareUrl = item.shareUrl.ifBlank { old.shareUrl }
+                    streamUrl = old.streamUrl.ifBlank { item.streamUrl },
+                    playbackSources = mergedSources,
+                    audioTracks = (old.audioTracks + item.audioTracks).distinctBy { it.streamUrl },
+                    narrated = old.narrated || item.narrated,
+                    narrationLanguage = old.narrationLanguage.ifBlank { item.narrationLanguage },
+                    newlyAvailableAtMs = if (addedNewAuthSource) nowMs else maxOf(old.newlyAvailableAtMs, item.newlyAvailableAtMs),
+                    lastSyncedAtMs = nowMs,
+                    updatedAtMs = maxOf(old.updatedAtMs, item.updatedAtMs),
+                    watchId = old.watchId.ifBlank { item.watchId },
+                    shareId = old.shareId.ifBlank { item.shareId },
+                    contentId = old.contentId.ifBlank { item.contentId },
+                    sourceId = old.sourceId.ifBlank { item.sourceId },
+                    watchUrl = old.watchUrl.ifBlank { item.watchUrl },
+                    shareUrl = old.shareUrl.ifBlank { item.shareUrl }
                 )
+                current[existingIdx] = mergedItem
+                indexRecord(mergedItem, existingIdx)
             } else {
                 val newIdx = current.size
                 current.add(item)
-                byId[item.id] = newIdx
-                if (provKey.isNotBlank()) byProviderId[provKey] = newIdx
+                indexRecord(item, newIdx)
                 savedNew++
             }
         }
@@ -1198,15 +1638,94 @@ object MediaContentRepository {
 
         if (incomingEpisodes.isNotEmpty()) {
             val epsMutable = _episodesCatalog.value.toMutableList()
-            incomingEpisodes.forEach { (seriesId, epList) ->
+            incomingEpisodes.forEach { (rawSeriesId, epList) ->
+                val targetSeriesId = episodeSeriesRemap[rawSeriesId] ?: rawSeriesId
                 if (epList.isNotEmpty()) {
-                    epsMutable.removeAll { it.seriesId == seriesId }
-                    epsMutable.addAll(epList)
+                    val remapped = epList.map { ep ->
+                        if (ep.seriesId == targetSeriesId) ep else ep.copy(seriesId = targetSeriesId)
+                    }
+                    // Merge episodes safely by season + episode number without wiping existing episodes from other providers
+                    remapped.forEach { newEp ->
+                        val matchIdx = epsMutable.indexOfFirst {
+                            it.seriesId == targetSeriesId &&
+                                it.seasonNumber == newEp.seasonNumber &&
+                                it.episodeNumber == newEp.episodeNumber
+                        }
+                        if (matchIdx >= 0) {
+                            val existingEp = epsMutable[matchIdx]
+                            val (mergedEpSources, _) = mergePlaybackSourcesSafely(
+                                existingEp.playbackSources,
+                                newEp.playbackSources
+                            )
+                            epsMutable[matchIdx] = existingEp.copy(
+                                streamUrl = existingEp.streamUrl.ifBlank { newEp.streamUrl },
+                                playbackSources = mergedEpSources
+                            )
+                        } else {
+                            epsMutable.add(newEp)
+                        }
+                    }
                 }
             }
             _episodesCatalog.value = epsMutable
         }
         return MergeCounts(savedNew = savedNew, updated = updated, duplicates = duplicates)
+    }
+
+    /**
+     * Classifies catalog freshness strictly separating genuine release dates from import/authorization timestamps.
+     * Classic/older films (e.g. 1998, 2012) imported today are classified as NEWLY_AVAILABLE or NEWLY_ADDED —
+     * NEVER falsely badged as "New Release".
+     */
+    fun classifyFreshness(
+        media: MediaContent,
+        currentYear: Int = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR),
+        nowMs: Long = System.currentTimeMillis()
+    ): com.example.model.FreshnessCategory {
+        val parsedYear = media.releaseYear.filter { it.isDigit() }.take(4).toIntOrNull()
+            ?: media.firstAirDate.take(4).toIntOrNull()
+            ?: 0
+        val isRecentReleaseYear = parsedYear in (currentYear - 1)..(currentYear + 1)
+        if (isRecentReleaseYear) {
+            return com.example.model.FreshnessCategory.NEW_RELEASE
+        }
+        val windowMs = 7L * 24L * 3600L * 1000L
+        if (media.newlyAvailableAtMs > 0L && (nowMs - media.newlyAvailableAtMs) <= windowMs) {
+            return com.example.model.FreshnessCategory.NEWLY_AVAILABLE
+        }
+        if (media.lastSyncedAtMs > 0L && (nowMs - media.lastSyncedAtMs) <= windowMs) {
+            return com.example.model.FreshnessCategory.NEWLY_ADDED
+        }
+        return com.example.model.FreshnessCategory.CATALOG
+    }
+
+    fun getAvailableLanguages(catalog: List<MediaContent> = _mediaCatalog.value): List<String> {
+        val counts = linkedMapOf<String, Int>()
+        catalog.filter { it.published && !it.isAdultContent }.forEach { item ->
+            item.availableLanguages.forEach { lang ->
+                if (lang.isNotBlank() && !lang.equals("Unknown Language", ignoreCase = true)) {
+                    counts[lang] = (counts[lang] ?: 0) + 1
+                }
+            }
+        }
+        return listOf("All Languages") + counts.entries
+            .sortedByDescending { it.value }
+            .map { it.key }
+    }
+
+    fun filterCatalogByLanguage(
+        language: String,
+        catalog: List<MediaContent> = _mediaCatalog.value
+    ): List<MediaContent> {
+        val clean = language.trim()
+        if (clean.isBlank() || clean.equals("All", ignoreCase = true) || clean.equals("All Languages", ignoreCase = true)) {
+            return catalog
+        }
+        return catalog.filter { item ->
+            item.availableLanguages.any { it.contains(clean, ignoreCase = true) } ||
+                item.originalLanguage.contains(clean, ignoreCase = true) ||
+                (clean.contains("Swahili", ignoreCase = true) && item.narrated)
+        }
     }
 
     /**
@@ -1317,8 +1836,8 @@ object MediaContentRepository {
                 (channel.streamUrl.isNotBlank() && media.streamUrl.equals(channel.streamUrl, ignoreCase = true))
         }?.let { return it }
 
-        // 5. Fallback to first published movie/series in catalog so non-live playback always resolves a detail page
-        return _mediaCatalog.value.firstOrNull { !it.isAdultContent } ?: _mediaCatalog.value.firstOrNull()
+        // 5. Do not fabricate an unrelated first movie on miss — return null so back navigation returns cleanly
+        return null
     }
 
     fun updateSingleEnrichedMedia(enriched: MediaContent) {
@@ -1327,7 +1846,20 @@ object MediaContentRepository {
         if (idx >= 0) {
             val mutable = current.toMutableList()
             mutable[idx] = enriched
+            val hasConflict = mutable.any { other ->
+                other.id != enriched.id &&
+                    other.isSeries == enriched.isSeries &&
+                    other.isAdult == enriched.isAdult &&
+                    ((enriched.tmdbId > 0L && other.tmdbId == enriched.tmdbId) ||
+                        (normalizeDedupTitleKey(other.title).let { t ->
+                            t.length >= 4 && t == normalizeDedupTitleKey(enriched.title) &&
+                                areReleaseYearsCompatible(other.releaseYear, enriched.releaseYear)
+                        }))
+            }
             _mediaCatalog.value = mutable
+            if (hasConflict) {
+                deduplicateCatalogSafely()
+            }
         }
     }
 
@@ -1822,7 +2354,7 @@ object MediaContentRepository {
     fun getRelatedMedia(currentId: String, currentGenre: String = ""): List<MediaContent> {
         val currentItem = _mediaCatalog.value.find { it.id == currentId }
         val targetGenre = currentGenre.ifBlank { currentItem?.genre.orEmpty() }
-        val candidates = _mediaCatalog.value.filter { it.published && it.id != currentId }
+        val candidates = _mediaCatalog.value.filter { it.published && it.id != currentId && !it.isAdultContent }
         return candidates.sortedWith(
             compareByDescending<MediaContent> { item ->
                 targetGenre.isNotBlank() &&
@@ -1833,7 +2365,15 @@ object MediaContentRepository {
             }.thenByDescending { item ->
                 item.featured || item.isTrending
             }
-        ).take(10)
+        ).distinctBy { item ->
+            when {
+                item.tmdbId > 0L -> "tmdb_${item.tmdbId}_${item.isSeries}"
+                else -> {
+                    val norm = normalizeDedupTitleKey(item.title)
+                    if (norm.isNotBlank()) "${norm}_${item.releaseYear}_${item.isSeries}" else item.id
+                }
+            }
+        }.take(10)
     }
 
     // Production mode: no fake downloads pre-seeded
@@ -1956,6 +2496,7 @@ object MediaContentRepository {
                     }
                 }
             }
+            deduplicateCatalogSafely()
         } catch (_: Exception) {
         }
     }
@@ -1982,6 +2523,7 @@ object MediaContentRepository {
                 }
                 jobs.forEach { it.await() }
             }
+            deduplicateCatalogSafely()
         } catch (_: Exception) {
         }
     }
@@ -2307,7 +2849,11 @@ object MediaContentRepository {
                     } else media
                 } else media
             }
-            _mediaCatalog.value = enrichedMedia.distinctBy { it.id }
+            mergeProviderRecordsSafely(
+                incomingMedia = enrichedMedia,
+                incomingEpisodes = parsedEpisodes.groupBy { it.seriesId },
+                includeAdult = true
+            )
         }
 
         if (parsedChannels.isNotEmpty()) {
@@ -3065,16 +3611,12 @@ object MediaContentRepository {
             }
         }
 
-        if (parsedEpisodes.isNotEmpty()) {
-            _episodesCatalog.value = parsedEpisodes + _episodesCatalog.value.filter { def ->
-                parsedEpisodes.none { it.id == def.id }
-            }
-        }
-
-        if (parsedMedia.isNotEmpty()) {
-            _mediaCatalog.value = parsedMedia + _mediaCatalog.value.filter { def ->
-                parsedMedia.none { it.id == def.id }
-            }
+        if (parsedMedia.isNotEmpty() || parsedEpisodes.isNotEmpty()) {
+            mergeProviderRecordsSafely(
+                incomingMedia = parsedMedia,
+                incomingEpisodes = parsedEpisodes.groupBy { it.seriesId },
+                includeAdult = true
+            )
         }
 
         if (parsedChannels.isNotEmpty()) {

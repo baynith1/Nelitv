@@ -290,11 +290,11 @@ class NeliPlayMultiDeviceAndCoreFlowsTest {
         NeliAppUpdateManager.triggerHomepageUpdatePopupForNewRelease("v2.7")
         assertTrue("A newer v2.7 release arriving mid-session must re-open the update popup immediately", NeliAppUpdateManager.showHomepageUpdatePopup.value)
 
-        // 3. Freshly re-published build under the same tag (published > 2 min after install) also triggers update
+        // 3. Same semantic version tag (v2.5 vs installed v2.5) NEVER re-prompts even if GitHub timestamps are newer
         val sameTagFresherJson = """
             {
               "tag_name": "v2.5",
-              "name": "NeliPlay v2.5 Hotfix",
+              "name": "NeliPlay v2.5 Official Release",
               "published_at": "2026-12-10T12:00:00Z",
               "assets": [
                 {
@@ -312,7 +312,7 @@ class NeliPlayMultiDeviceAndCoreFlowsTest {
             alreadyInstalledFingerprint = ""
         )
         assertNotNull(parsedSameTag)
-        assertTrue("Fresher APK build for same tag must trigger update", parsedSameTag!!.isNewUpdateAvailable)
+        assertFalse("Same semantic version v2.5 must never re-prompt installed v2.5 users", parsedSameTag!!.isNewUpdateAvailable)
 
         // 4. Welcome/Update dialog shows once per installed app version and re-appears automatically after every update
         assertTrue(shouldShowWelcomePopupForVersion(lastSeenVersionStamp = null, currentVersionStamp = "25_2.5"))

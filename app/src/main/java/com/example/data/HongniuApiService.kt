@@ -928,7 +928,10 @@ object HongniuApiService {
     fun parsePlaybackSourcesAndEpisodes(
         playFromRaw: String,
         playUrlRaw: String,
-        playNoteRaw: String = "$$$"
+        playNoteRaw: String = "$$$",
+        verifiedAudioLanguage: String = "Unknown Language",
+        providerRecordId: String = "",
+        verifiedAtMs: Long = System.currentTimeMillis()
     ): Pair<List<PlaybackSourceOption>, List<ParsedProviderEpisode>> {
         if (playUrlRaw.isBlank()) return emptyList<PlaybackSourceOption>() to emptyList()
 
@@ -963,7 +966,13 @@ object HongniuApiService {
                 val safeUrl = sanitizeHttpUrl(rawUrl)
                 if (safeUrl.isBlank()) return@forEachIndexed
 
-                val option = buildPlaybackSourceOption(srcName, safeUrl)
+                val option = buildPlaybackSourceOption(
+                    sourceName = srcName,
+                    url = safeUrl,
+                    verifiedAudioLanguage = verifiedAudioLanguage,
+                    providerRecordId = providerRecordId,
+                    verifiedAtMs = verifiedAtMs
+                )
                 val existing = episodesByIdx[epIdx]
                 if (existing == null) {
                     episodesByIdx[epIdx] = rawLabel to mutableListOf(option)
@@ -990,7 +999,13 @@ object HongniuApiService {
         return sortedTopSources to parsedEpisodes
     }
 
-    private fun buildPlaybackSourceOption(sourceName: String, url: String): PlaybackSourceOption {
+    private fun buildPlaybackSourceOption(
+        sourceName: String,
+        url: String,
+        verifiedAudioLanguage: String = "Unknown Language",
+        providerRecordId: String = "",
+        verifiedAtMs: Long = System.currentTimeMillis()
+    ): PlaybackSourceOption {
         val lowerName = sourceName.lowercase(Locale.US)
         val lowerUrl = url.substringBefore("?").lowercase(Locale.US)
         val isM3u8 = lowerUrl.endsWith(".m3u8") || lowerName.contains("m3u8")
@@ -1020,6 +1035,12 @@ object HongniuApiService {
         } else {
             ""
         }
+        val safeAudioLang = verifiedAudioLanguage.ifBlank { "Unknown Language" }
+        val versionLbl = buildString {
+            append(if (safeAudioLang == "Unknown Language") "Unknown Language" else "$safeAudioLang Audio")
+            append(" • ")
+            append(friendlyLabel)
+        }
         return PlaybackSourceOption(
             sourceName = sourceName,
             label = friendlyLabel,
@@ -1028,7 +1049,13 @@ object HongniuApiService {
             isDirectPlayable = directPlayable,
             parserUrl = primaryAccelParser,
             backupParserUrl = backupAccelParser,
-            isAuthorized = true
+            isAuthorized = true,
+            providerName = PROVIDER_NAME,
+            providerRecordId = providerRecordId,
+            audioLanguage = safeAudioLang,
+            versionLabel = versionLbl,
+            availabilityStatus = "available",
+            lastVerifiedAtMs = verifiedAtMs
         )
     }
 
@@ -1062,7 +1089,16 @@ object HongniuApiService {
         playUrlRaw: String
     ): Pair<MediaContent, List<EpisodeItem>>? {
         val stableId = "hn_$vodId"
-        val (topSources, parsedEpisodes) = parsePlaybackSourcesAndEpisodes(playFromRaw, playUrlRaw, playNoteRaw)
+        val nowMs = System.currentTimeMillis()
+        val verifiedAudioLang = com.example.model.inferVerifiedAudioLanguage(language)
+        val (topSources, parsedEpisodes) = parsePlaybackSourcesAndEpisodes(
+            playFromRaw = playFromRaw,
+            playUrlRaw = playUrlRaw,
+            playNoteRaw = playNoteRaw,
+            verifiedAudioLanguage = verifiedAudioLang,
+            providerRecordId = vodId,
+            verifiedAtMs = nowMs
+        )
 
         // Never treat a multi-episode series/anime/short drama as a single movie
         val isMultiEpisode = parsedEpisodes.size > 1 ||
@@ -1078,7 +1114,6 @@ object HongniuApiService {
         val numericScore = scoreRaw.toDoubleOrNull()?.takeIf { it > 0.0 }
         val ratingLabel = numericScore?.let { String.format(Locale.US, "%.1f", it) } ?: ""
         val parsedUpdatedMs = parseProviderTimestamp(updatedTimeRaw)
-        val nowMs = System.currentTimeMillis()
 
         val episodes = if (isMultiEpisode && parsedEpisodes.isNotEmpty()) {
             parsedEpisodes.map { ep ->
@@ -1152,7 +1187,7 @@ object HongniuApiService {
             director = director.ifBlank { "International Cinema" },
             production = area.ifBlank { "International" },
             productionCountries = if (area.isNotBlank()) listOf(area) else emptyList(),
-            originalLanguage = language.ifBlank { "zh" },
+            originalLanguage = verifiedAudioLang,
             synopsis = description.ifBlank {
                 "Watch $displayTitle (${year.ifBlank { "Latest" }}) in ${category.normalizedName}."
             },
@@ -1169,6 +1204,7 @@ object HongniuApiService {
             downloadUrl = primarySource?.streamUrl.orEmpty(),
             createdAtEpochMs = if (parsedUpdatedMs > 0L) parsedUpdatedMs else nowMs,
             updatedAtMs = parsedUpdatedMs,
+            newlyAvailableAtMs = if (topSources.any { it.isAuthorized && it.streamUrl.isNotBlank() }) nowMs else 0L,
             lastSyncedAtMs = nowMs,
             providerId = vodId,
             providerName = PROVIDER_NAME,
@@ -1362,16 +1398,17 @@ object HongniuApiService {
     private fun normalizeLanguageLabel(raw: String): String {
         val clean = raw.trim()
         return when {
-            clean.isBlank() -> "International"
-            clean.contains("国语") || clean.contains("普通话") || clean.contains("汉语") -> "Mandarin"
-            clean.contains("粤语") -> "Cantonese"
+            clean.isBlank() -> "Unknown Language"
+            clean.contains("国语") || clean.contains("普通话") || clean.contains("汉语") -> "Chinese"
+            clean.contains("粤语") -> "Chinese"
             clean.contains("英语") -> "English"
             clean.contains("韩语") -> "Korean"
             clean.contains("日语") -> "Japanese"
             clean.contains("泰语") -> "Thai"
             clean.contains("法语") -> "French"
             clean.contains("西班牙") -> "Spanish"
-            else -> clean
+            clean.contains("印地") -> "Hindi"
+            else -> com.example.model.inferVerifiedAudioLanguage(clean)
         }
     }
 

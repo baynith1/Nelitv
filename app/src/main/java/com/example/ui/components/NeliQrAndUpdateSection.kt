@@ -83,6 +83,7 @@ import com.example.ui.theme.NeliTextPrimary
 import com.example.ui.theme.NeliTextSecondary
 import com.example.ui.tv.NeliTvDetector
 import com.example.ui.tv.tvButtonGrow
+import com.example.ui.tv.tvGeminiFocusable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -1614,6 +1615,10 @@ fun NeliHomepageAutoUpdatePopupDialog() {
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
+                            .tvGeminiFocusable(
+                                shape = RoundedCornerShape(8.dp),
+                                onClick = { NeliAppUpdateManager.deferUpdateUntilNextLaunch() }
+                            )
                             .clickable { NeliAppUpdateManager.deferUpdateUntilNextLaunch() }
                             .padding(horizontal = 16.dp, vertical = 6.dp)
                             .testTag("update_later_button")

@@ -477,6 +477,13 @@ fun NeliplayInstagramDiscoveryScreen(
                                     Row(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(8.dp))
+                                            .tvGeminiFocusable(
+                                                shape = RoundedCornerShape(8.dp),
+                                                onClick = {
+                                                    clearRecentSearches(context)
+                                                    recentSearches = emptyList()
+                                                }
+                                            )
                                             .clickable {
                                                 clearRecentSearches(context)
                                                 recentSearches = emptyList()
@@ -508,6 +515,10 @@ fun NeliplayInstagramDiscoveryScreen(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(7.dp))
                                                 .background(Color(0xFF1E1E25))
+                                                .tvGeminiFocusable(
+                                                    shape = RoundedCornerShape(7.dp),
+                                                    onClick = { commitSearch(term) }
+                                                )
                                                 .clickable { commitSearch(term) }
                                                 .padding(horizontal = 12.dp, vertical = 7.dp)
                                         ) {
@@ -555,6 +566,10 @@ fun NeliplayInstagramDiscoveryScreen(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(7.dp))
                                                 .background(Color(0xFF1E1E25))
+                                                .tvGeminiFocusable(
+                                                    shape = RoundedCornerShape(7.dp),
+                                                    onClick = { commitSearch(term) }
+                                                )
                                                 .clickable { commitSearch(term) }
                                                 .padding(horizontal = 12.dp, vertical = 7.dp)
                                         ) {
@@ -594,8 +609,13 @@ fun NeliplayInstagramDiscoveryScreen(
                                     val selected = idleRankTab == tab
                                     Column(
                                         modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .tvGeminiFocusable(
+                                                shape = RoundedCornerShape(8.dp),
+                                                onClick = { idleRankTab = tab }
+                                            )
                                             .clickable { idleRankTab = tab }
-                                            .padding(vertical = 4.dp),
+                                            .padding(horizontal = 6.dp, vertical = 4.dp),
                                         horizontalAlignment = Alignment.CenterHorizontally
                                     ) {
                                         Text(
@@ -658,7 +678,14 @@ fun NeliplayInstagramDiscoveryScreen(
                         listOf("All", "Movie", "Series", "Live TV").forEach { tab ->
                             val selected = resultFilterTab == tab
                             Column(
-                                modifier = Modifier.clickable { resultFilterTab = tab },
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .tvGeminiFocusable(
+                                        shape = RoundedCornerShape(8.dp),
+                                        onClick = { resultFilterTab = tab }
+                                    )
+                                    .clickable { resultFilterTab = tab }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
                                 Text(
@@ -704,6 +731,10 @@ fun NeliplayInstagramDiscoveryScreen(
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(10.dp))
                                         .background(Color(0xFF15151C))
+                                        .tvGeminiFocusable(
+                                            shape = RoundedCornerShape(10.dp),
+                                            onClick = { onChannelSelected(ch) }
+                                        )
                                         .clickable { onChannelSelected(ch) }
                                         .padding(10.dp),
                                     verticalAlignment = Alignment.CenterVertically,

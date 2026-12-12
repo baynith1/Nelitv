@@ -112,6 +112,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.R
 import com.example.ads.StartIoBannerAd
+import com.example.ads.StartIoMrecAd
 import com.example.ads.StartIoNativeCardAd
 import com.example.data.MediaContentRepository
 import com.example.data.NeliDeepLinkManager
@@ -121,6 +122,7 @@ import com.example.model.AudioTrackOption
 import com.example.model.CastMember
 import com.example.model.DownloadQualityOption
 import com.example.model.EpisodeItem
+import com.example.model.FreshnessCategory
 import com.example.model.LiveChannel
 import com.example.model.MediaContent
 import com.example.model.PlaybackSourceOption
@@ -277,8 +279,24 @@ fun MediaDetailScreen(
     }
     var selectedPlaybackSource by remember(media.id, currentVodEpisode?.id, activePlaybackSources) {
         mutableStateOf<PlaybackSourceOption?>(
-            activePlaybackSources.firstOrNull { it.isDirectPlayable } ?: activePlaybackSources.firstOrNull()
+            activePlaybackSources.firstOrNull {
+                it.isDirectPlayable && !it.availabilityStatus.equals("unavailable", ignoreCase = true)
+            } ?: activePlaybackSources.firstOrNull {
+                !it.availabilityStatus.equals("unavailable", ignoreCase = true)
+            } ?: activePlaybackSources.firstOrNull()
         )
+    }
+    var failedSourceUrls by remember(media.id, currentVodEpisode?.id) {
+        mutableStateOf<Set<String>>(emptySet())
+    }
+    var versionFallbackNotice by remember(media.id, currentVodEpisode?.id) {
+        mutableStateOf<String?>(null)
+    }
+    LaunchedEffect(versionFallbackNotice) {
+        if (versionFallbackNotice != null) {
+            delay(3_500L)
+            versionFallbackNotice = null
+        }
     }
 
     val rawActivePlayableChannel = remember(
@@ -378,6 +396,28 @@ fun MediaDetailScreen(
             (cur.streamUrl.isNotBlank() && cur.streamUrl == activePlayableChannel.streamUrl)
         if (!alreadyLoadedSame) {
             ctrl.switchChannel(activePlayableChannel)
+        }
+    }
+
+    // Automatic playback fallback across available language/server versions if the current source errors out
+    val inlinePlayerUiState = inlinePlayerController?.uiState?.collectAsState()?.value
+    LaunchedEffect(inlinePlayerUiState, activePlaybackSources, selectedPlaybackSource?.streamUrl) {
+        if (inlinePlayerUiState is PlayerUiState.Error) {
+            val failingUrl = selectedPlaybackSource?.streamUrl?.takeIf { it.isNotBlank() }
+                ?: activePlayableChannel.streamUrl
+            val updatedFailed = if (failingUrl.isNotBlank()) failedSourceUrls + failingUrl else failedSourceUrls
+            if (updatedFailed != failedSourceUrls) {
+                failedSourceUrls = updatedFailed
+            }
+            val nextWorking = activePlaybackSources.firstOrNull { candidate ->
+                candidate.streamUrl.isNotBlank() &&
+                    candidate.streamUrl !in updatedFailed &&
+                    !candidate.availabilityStatus.equals("unavailable", ignoreCase = true)
+            }
+            if (nextWorking != null && nextWorking.streamUrl != selectedPlaybackSource?.streamUrl) {
+                selectedPlaybackSource = nextWorking
+                versionFallbackNotice = "Switched to ${nextWorking.resolvedVersionDisplayLabel}"
+            }
         }
     }
 
@@ -495,7 +535,7 @@ fun MediaDetailScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(if (isTvDevice) 260.dp else 230.dp)
+                        .height(if (isTvDevice) 275.dp else 230.dp)
                         .background(Color.Black)
                 ) {
                     AsyncImage(
@@ -519,10 +559,11 @@ fun MediaDetailScreen(
                         onClick = onBack,
                         modifier = Modifier
                             .align(Alignment.TopStart)
-                            .padding(top = safeTop, start = 10.dp)
-                            .size(42.dp)
+                            .padding(top = safeTop, start = if (isTvDevice) 20.dp else 10.dp)
+                            .size(44.dp)
                             .clip(CircleShape)
                             .background(Color.Black.copy(alpha = 0.52f))
+                            .tvGeminiFocusable(shape = CircleShape, onClick = onBack)
                             .testTag("detail_back_button")
                     ) {
                         Icon(
@@ -561,6 +602,16 @@ fun MediaDetailScreen(
                 contentPadding = PaddingValues(top = 14.dp, bottom = 92.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                // Ad Placement E: Single subtle banner below portrait inline player on mobile (never in landscape or TV)
+                if (!isTvDevice && useInlinePortraitPlayer) {
+                    item(key = "player_portrait_banner", contentType = "ad_banner") {
+                        StartIoBannerAd(
+                            adTag = "player_portrait_banner",
+                            modifier = Modifier.padding(horizontal = 14.dp)
+                        )
+                    }
+                }
+
                 // Download Banner Notice (if active)
                 if (!downloadBannerMessage.isNullOrBlank()) {
                     item(key = "detail_download_banner") {
@@ -621,8 +672,9 @@ fun MediaDetailScreen(
                             Row(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(6.dp))
+                                    .tvGeminiFocusable(shape = RoundedCornerShape(6.dp), onClick = { showInfoDialog = true })
                                     .clickable { showInfoDialog = true }
-                                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                                    .padding(horizontal = 6.dp, vertical = 4.dp)
                                     .testTag("detail_info_button"),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -686,6 +738,55 @@ fun MediaDetailScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                            }
+                        }
+
+                        // Accurate Release vs Availability Freshness + Verified Language Summary
+                        val freshness = remember(media.id, media.releaseYear, media.newlyAvailableAtMs, media.lastSyncedAtMs) {
+                            MediaContentRepository.classifyFreshness(media)
+                        }
+                        val verifiedLanguages = remember(media.id, media.playbackSources, media.originalLanguage, media.narrated) {
+                            media.availableLanguages
+                        }
+                        if (freshness != FreshnessCategory.CATALOG || verifiedLanguages.isNotEmpty()) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (freshness != FreshnessCategory.CATALOG && freshness.badgeLabel.isNotBlank()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(
+                                                if (freshness == FreshnessCategory.NEW_RELEASE) NeliMagenta.copy(alpha = 0.2f)
+                                                else NeliNeonCyan.copy(alpha = 0.16f)
+                                            )
+                                            .border(
+                                                0.6.dp,
+                                                if (freshness == FreshnessCategory.NEW_RELEASE) NeliMagenta.copy(alpha = 0.5f)
+                                                else NeliNeonCyan.copy(alpha = 0.45f),
+                                                RoundedCornerShape(6.dp)
+                                            )
+                                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = freshness.badgeLabel,
+                                            color = if (freshness == FreshnessCategory.NEW_RELEASE) Color.White else NeliNeonCyan,
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                                if (verifiedLanguages.isNotEmpty()) {
+                                    Text(
+                                        text = verifiedLanguages.joinToString(" • "),
+                                        color = NeliGold,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                     }
@@ -754,6 +855,113 @@ fun MediaDetailScreen(
                                 tag = "detail_view_downloads_pill"
                             )
                         }
+                    }
+                }
+
+                // ── AVAILABLE VERSIONS & LANGUAGES SELECTOR (Section C) ──
+                if (activePlaybackSources.isNotEmpty() || versionFallbackNotice != null) {
+                    item(key = "detail_available_versions") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp)
+                                .testTag("available_versions_section"),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Available Versions (${activePlaybackSources.size})",
+                                    color = NeliTextPrimary,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                                val notice = versionFallbackNotice
+                                if (!notice.isNullOrBlank()) {
+                                    Text(
+                                        text = notice,
+                                        color = NeliNeonCyan,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                itemsIndexed(
+                                    items = activePlaybackSources,
+                                    key = { idx, src -> "ver_${idx}_${src.streamUrl}_${src.audioLanguage}" }
+                                ) { idx, src ->
+                                    val isUnavailable = src.availabilityStatus.equals("unavailable", ignoreCase = true) ||
+                                        src.streamUrl in failedSourceUrls
+                                    val isSelectedVer = src.streamUrl == selectedPlaybackSource?.streamUrl
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(
+                                                when {
+                                                    isSelectedVer -> NeliMagenta.copy(alpha = 0.22f)
+                                                    isUnavailable -> Color(0xFF14141A)
+                                                    else -> Color(0xFF1C1C24)
+                                                }
+                                            )
+                                            .border(
+                                                width = if (isSelectedVer) 1.2.dp else 0.7.dp,
+                                                color = when {
+                                                    isSelectedVer -> NeliMagenta
+                                                    isUnavailable -> Color.White.copy(alpha = 0.05f)
+                                                    else -> Color.White.copy(alpha = 0.12f)
+                                                },
+                                                shape = RoundedCornerShape(10.dp)
+                                            )
+                                            .clickable(enabled = !isUnavailable) {
+                                                selectedPlaybackSource = src
+                                            }
+                                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                                            .testTag("version_option_$idx"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = src.resolvedVersionDisplayLabel,
+                                            color = when {
+                                                isUnavailable -> NeliTextSecondary.copy(alpha = 0.5f)
+                                                isSelectedVer -> Color.White
+                                                else -> NeliTextPrimary
+                                            },
+                                            fontSize = 12.5.sp,
+                                            fontWeight = if (isSelectedVer) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1
+                                        )
+                                        if (isUnavailable) {
+                                            Text(
+                                                text = "Unavailable",
+                                                color = Color(0xFFFF6B6B),
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Ad Placement D (Series Details): ONE clean Native ad below title/metadata/actions and above episodes
+                if (!isTvDevice && media.isSeries) {
+                    item(key = "series_detail_native_ad", contentType = "ad_native") {
+                        StartIoNativeCardAd(
+                            adTag = "series_detail_native",
+                            slotIndex = 1,
+                            modifier = Modifier.padding(horizontal = 14.dp)
+                        )
                     }
                 }
 
@@ -890,6 +1098,10 @@ fun MediaDetailScreen(
                                             .clip(RoundedCornerShape(8.dp))
                                             .background(Color(0xFF1C1C23))
                                             .border(0.7.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(8.dp))
+                                            .tvGeminiFocusable(
+                                                shape = RoundedCornerShape(8.dp),
+                                                onClick = { showSeriesDownloadSelectionDialog = true }
+                                            )
                                             .clickable { showSeriesDownloadSelectionDialog = true },
                                         contentAlignment = Alignment.Center
                                     ) {
@@ -999,6 +1211,10 @@ fun MediaDetailScreen(
                                             .clip(RoundedCornerShape(10.dp))
                                             .background(Color(0xFF1A1A22))
                                             .border(0.6.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(10.dp))
+                                            .tvGeminiFocusable(
+                                                shape = RoundedCornerShape(10.dp),
+                                                onClick = { onDownloadMediaWithQuality(media, qualityOpt) }
+                                            )
                                             .clickable { onDownloadMediaWithQuality(media, qualityOpt) }
                                             .padding(horizontal = 14.dp, vertical = 12.dp),
                                         verticalAlignment = Alignment.CenterVertically,
@@ -1038,18 +1254,11 @@ fun MediaDetailScreen(
                     }
                 }
 
-                // ── Start.io Production Ads on Movie Details (Mobile/Tablet ONLY — zero ads on TV) ──
-                if (!isTvDevice) {
-                    item(key = "detail_startio_banner", contentType = "ad_banner") {
-                        StartIoBannerAd(
-                            adTag = "detail_mid_banner",
-                            modifier = Modifier.padding(horizontal = 14.dp)
-                        )
-                    }
-                    item(key = "detail_startio_native", contentType = "ad_native") {
-                        StartIoNativeCardAd(
-                            adTag = "detail_mid_native",
-                            slotIndex = 1,
+                // ── Ad Placement C (Movie Details): Single MREC 300x250 below metadata/resources and before Related Movies ──
+                if (!isTvDevice && !media.isSeries) {
+                    item(key = "movie_detail_mrec_ad", contentType = "ad_mrec") {
+                        StartIoMrecAd(
+                            adTag = "movie_detail_mrec",
                             modifier = Modifier.padding(horizontal = 14.dp)
                         )
                     }
@@ -1103,6 +1312,10 @@ fun MediaDetailScreen(
                                 Column(
                                     modifier = Modifier
                                         .weight(1f)
+                                        .tvGeminiFocusable(
+                                            shape = RoundedCornerShape(9.dp),
+                                            onClick = { onSelectRecommendedMedia(rec) }
+                                        )
                                         .clickable { onSelectRecommendedMedia(rec) },
                                     verticalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
@@ -1552,6 +1765,7 @@ private fun MovieBoxActionPill(
                 color = if (isActive) NeliMagenta else Color.White.copy(alpha = 0.08f),
                 shape = RoundedCornerShape(19.dp)
             )
+            .tvGeminiFocusable(shape = RoundedCornerShape(19.dp), onClick = onClick)
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp)
             .testTag(tag),
@@ -1584,6 +1798,7 @@ private fun MovieBoxDropdownChip(
             .clip(RoundedCornerShape(8.dp))
             .background(Color(0xFF1A1A22))
             .border(0.7.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(8.dp))
+            .tvGeminiFocusable(shape = RoundedCornerShape(8.dp), onClick = onClick)
             .clickable(onClick = onClick)
             .padding(horizontal = 11.dp),
         verticalAlignment = Alignment.CenterVertically,

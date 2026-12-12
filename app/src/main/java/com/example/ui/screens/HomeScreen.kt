@@ -208,6 +208,8 @@ fun HomeScreen(
 
     var searchQuery by rememberSaveable { mutableStateOf("") }
     val selectedLiveCategory by neliViewModel.selectedLiveCategory.collectAsState()
+    val homeTopTab by neliViewModel.homeTopTab.collectAsState()
+    val selectedLanguageFilter by neliViewModel.selectedLanguageFilter.collectAsState()
     var selectedDiscoveryFilter by rememberSaveable { mutableStateOf("All") }
     var selectedSearchCategory by rememberSaveable { mutableStateOf("All") }
     var isSearchOpen by rememberSaveable { mutableStateOf(false) }
@@ -323,14 +325,8 @@ fun HomeScreen(
                     )
                     // Stream and audio play on the Smart TV; phone acts as remote control and remains free for user
                 } else {
-                    val activity = com.example.data.AuthenticationRepository.findActivity(context)
-                    if (activity != null && !isLocalOfflineFile && !NeliTvDetector.isTelevision(context)) {
-                        NeliAdManager.showChannelOpeningAd(activity, ch.name, ch.id) {
-                            onChannelSelected(ch)
-                        }
-                    } else {
-                        onChannelSelected(ch)
-                    }
+                    neliViewModel.markPlaybackOriginatedFromDetails(selectedMediaId != null)
+                    onChannelSelected(ch)
                 }
             }
         }
@@ -340,34 +336,73 @@ fun HomeScreen(
     val openMediaSafely: (MediaContent) -> Unit = { media ->
         MediaContentRepository.ensureMediaInCatalog(media)
         if (isTvDevice) {
-            // Android TV opens directly into fullscreen landscape player without portrait details
-            tvDirectPlayScope.launch {
-                val (hydrated, hydratedEpisodes) = MediaContentRepository.hydrateHongniuDetailIfNeeded(media)
-                val seriesEps = hydratedEpisodes.ifEmpty {
-                    if (hydrated.isSeries) {
-                        MediaContentRepository.getEpisodesForSeries(hydrated.id)
-                    } else {
-                        emptyList()
+            val distinctLanguages = MediaContentRepository.findAllLanguageVersionsInCatalog(media)
+                .map { it.audioLanguage }
+                .filter { it.isNotBlank() && !it.equals("Unknown Language", ignoreCase = true) }
+                .distinct()
+            if (distinctLanguages.size > 1 && !media.isShortDrama) {
+                neliViewModel.openMediaDetails(media.id)
+            } else {
+                // Single-language Android TV content opens directly into fullscreen landscape player
+                tvDirectPlayScope.launch {
+                    val (hydrated, hydratedEpisodes) = MediaContentRepository.hydrateHongniuDetailIfNeeded(media)
+                    val seriesEps = hydratedEpisodes.ifEmpty {
+                        if (hydrated.isSeries) {
+                            MediaContentRepository.getEpisodesForSeries(hydrated.id)
+                        } else {
+                            emptyList()
+                        }
                     }
+                    val rawPlayable = seriesEps.firstOrNull()?.toPlayableChannel(hydrated.title)
+                        ?: hydrated.toPlayableChannel()
+                    val resolved = OfflineDownloadManager.resolveOfflineAwareChannel(
+                        context = context,
+                        channel = rawPlayable,
+                        downloads = downloads
+                    )
+                    handleChannelSelection(resolved)
                 }
-                val rawPlayable = seriesEps.firstOrNull()?.toPlayableChannel(hydrated.title)
-                    ?: hydrated.toPlayableChannel()
+            }
+        } else if (media.isVerticalShortDrama || media.isShortDrama) {
+            // Pre-Update #6: Short Dramas ALWAYS bypass MediaDetailScreen and start direct vertical playback immediately
+            val existingEpisodes = MediaContentRepository.getEpisodesForSeries(media.id)
+            val immediateChannel = existingEpisodes.firstOrNull()?.toPlayableChannel(media.title)
+                ?: media.toPlayableChannel()
+            if (immediateChannel.streamUrl.isNotBlank()) {
                 val resolved = OfflineDownloadManager.resolveOfflineAwareChannel(
                     context = context,
-                    channel = rawPlayable,
+                    channel = immediateChannel,
                     downloads = downloads
                 )
-                handleChannelSelection(resolved)
+                neliViewModel.markPlaybackOriginatedFromDetails(false)
+                onChannelSelected(resolved)
+            } else {
+                tvDirectPlayScope.launch {
+                    val (hydrated, hydratedEpisodes) = MediaContentRepository.hydrateHongniuDetailIfNeeded(media)
+                    val ep = hydratedEpisodes.firstOrNull()?.toPlayableChannel(hydrated.title)
+                        ?: hydrated.toPlayableChannel()
+                    val resolved = OfflineDownloadManager.resolveOfflineAwareChannel(
+                        context = context,
+                        channel = ep,
+                        downloads = downloads
+                    )
+                    neliViewModel.markPlaybackOriginatedFromDetails(false)
+                    onChannelSelected(resolved)
+                }
             }
         } else {
-            val activity = com.example.data.AuthenticationRepository.findActivity(context)
-            if (activity != null) {
-                NeliAdManager.showChannelOpeningAd(activity, media.title, media.id) {
-                    neliViewModel.openMediaDetails(media.id)
-                }
-            } else {
-                neliViewModel.openMediaDetails(media.id)
-            }
+            // Pre-Update #4: Movies & Series on mobile always open MediaDetailScreen first
+            neliViewModel.openMediaDetails(media.id)
+        }
+    }
+
+    LaunchedEffect(isOfflineMode) {
+        if (isOfflineMode) {
+            isSearchOpen = false
+            activeGenrePage = null
+            neliViewModel.navigateBackFromMediaDetails()
+            activeLibrarySection = LibrarySectionTab.DOWNLOADS
+            neliViewModel.selectTab(BottomNavTab.LIBRARY)
         }
     }
 
@@ -609,7 +644,7 @@ fun HomeScreen(
                     episodesList = episodesCatalog,
                     liveChannels = liveChannels,
                     onMediaSelected = { media ->
-                        isSearchOpen = false
+                        // Keep Search open in the backstack so pressing Back returns cleanly to Search results
                         openMediaSafely(media)
                     },
                     onChannelSelected = { ch ->
@@ -658,6 +693,10 @@ fun HomeScreen(
                             isTvDevice = isTvDevice,
                             adminSmsMessage = adminSmsMessage,
                             homeListState = neliViewModel.homeMoviesListState,
+                            externalSelectedTopTab = homeTopTab,
+                            onExternalSelectTopTab = { neliViewModel.selectHomeTopTab(it) },
+                            selectedLanguageFilter = selectedLanguageFilter,
+                            onLanguageFilterSelected = { neliViewModel.selectLanguageFilter(it) },
                             onRefresh = { neliViewModel.refreshDiscoveryCatalog(forceNetworkSync = true) },
                             onMediaSelected = { media ->
                                 openMediaSafely(media)
@@ -838,14 +877,8 @@ fun HomeScreen(
                                 onSelectQuality = { quickDownloadSelectedQuality = it },
                                 onConfirmDownload = { chosenQuality ->
                                     pendingQuickDownloadMedia = null
-                                    val act = com.example.data.AuthenticationRepository.findActivity(context)
-                                    if (act != null && !isOfflineMode && !isTvDevice) {
-                                        NeliAdManager.showDownloadRewardedAd(act) {
-                                            neliViewModel.addDownload(quickMedia, chosenQuality)
-                                        }
-                                    } else {
-                                        neliViewModel.addDownload(quickMedia, chosenQuality)
-                                    }
+                                    // Rule F: Never gate standard downloads behind rewarded ads
+                                    neliViewModel.addDownload(quickMedia, chosenQuality)
                                 },
                                 onDismiss = { pendingQuickDownloadMedia = null }
                             )

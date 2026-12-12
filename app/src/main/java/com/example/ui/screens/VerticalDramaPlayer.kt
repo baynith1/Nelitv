@@ -98,6 +98,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.example.ads.StartIoBannerAd
 import com.example.model.EpisodeItem
 import com.example.model.LiveChannel
 import com.example.model.MediaContent
@@ -111,9 +112,21 @@ import com.example.ui.theme.NeliMagenta
 import com.example.ui.theme.NeliSurface
 import com.example.ui.theme.NeliTextSecondary
 import com.example.ui.tv.tvGeminiFocusable
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import java.util.Locale
+import java.util.concurrent.TimeUnit
+
+private val shortDramaPrefetchHttpClient: OkHttpClient by lazy {
+    OkHttpClient.Builder()
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(4, TimeUnit.SECONDS)
+        .build()
+}
 
 sealed interface VerticalDramaSlot {
     data class EpisodeSlot(
@@ -305,13 +318,27 @@ fun VerticalDramaPlayerOverlay(
         }
     }
 
-    // Sync active episode when user swipes vertically or navigates with TV D-Pad
+    // Sync active episode when user swipes vertically or navigates with TV D-Pad + Pre-Warm next 2 episodes (Pre-Update #7)
     LaunchedEffect(pagerState.currentPage, slots) {
         when (val slot = slots.getOrNull(pagerState.currentPage)) {
             is VerticalDramaSlot.EpisodeSlot -> {
                 val targetId = slot.episode.id
                 if (activeChannel.episodeId != targetId && activeChannel.id != "ep_$targetId" && activeChannel.id != targetId) {
                     playerController.switchChannel(slot.episode.toPlayableChannel(seriesTitle))
+                }
+                // Warm DNS/TLS & initial manifest for next 1-2 Short Drama episodes on IO thread
+                val upcomingUrls = listOf(1, 2)
+                    .mapNotNull { offset -> (slots.getOrNull(pagerState.currentPage + offset) as? VerticalDramaSlot.EpisodeSlot)?.episode?.streamUrl }
+                    .filter { it.startsWith("http", ignoreCase = true) }
+                if (upcomingUrls.isNotEmpty()) {
+                    launch(Dispatchers.IO) {
+                        upcomingUrls.forEach { url ->
+                            runCatching {
+                                val req = Request.Builder().url(url).head().build()
+                                shortDramaPrefetchHttpClient.newCall(req).execute().close()
+                            }
+                        }
+                    }
                 }
             }
             is VerticalDramaSlot.NextSeasonTransitionSlot,
@@ -693,16 +720,22 @@ fun VerticalDramaPlayerOverlay(
                 }
             }
         } else {
-            // MOBILE FULLSCREEN OR PORTRAIT TABLET CENTERED 9:16 STAGE
+            // MOBILE FULLSCREEN OR PORTRAIT TABLET CENTERED 9:16 STAGE (+ Docked Bottom Banner per Ad Rule G, zero video overlap)
             val isPortraitTabletStage = layoutMode == VerticalPlayerLayoutMode.TABLET_PORTRAIT_STAGE
             val topCutout = WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color(0xFF05060A))
-                    .testTag(if (isPortraitTabletStage) "vertical_player_tablet_portrait_stage" else "vertical_player_mobile_stage"),
-                contentAlignment = Alignment.Center
+                    .background(Color(0xFF05060A)),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .testTag(if (isPortraitTabletStage) "vertical_player_tablet_portrait_stage" else "vertical_player_mobile_stage"),
+                    contentAlignment = Alignment.Center
+                ) {
                 if (isPortraitTabletStage) {
                     val backdropUrl = seriesMedia?.backdropUrl?.ifBlank { seriesMedia.posterUrl }
                         ?: activeChannel.thumbnailUrl
@@ -950,6 +983,15 @@ fun VerticalDramaPlayerOverlay(
                         )
                     }
                 }
+                }
+                }
+                if (!isTvDevice) {
+                    StartIoBannerAd(
+                        adTag = "shorts_player_banner",
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                    )
                 }
             }
         }

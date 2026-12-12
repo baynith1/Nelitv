@@ -136,12 +136,16 @@ import androidx.compose.ui.zIndex
 import kotlin.math.absoluteValue
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.example.ads.NeliAdManager
+import com.example.data.AuthenticationRepository
 import com.example.data.ChannelRepository
 import com.example.data.MediaContentRepository
 import com.example.data.NeliAdminManager
+import com.example.data.NeliFreeForeverAccountsManager
 import com.example.data.NeliSubscriptionManager
 import com.example.data.OfflineDownloadManager
 import com.example.ui.theme.rememberNeliScreenProfile
+import com.example.ui.tv.NeliTvDetector
 import com.example.data.local.DownloadedItemEntity
 import com.example.data.local.FirebaseConfigEntity
 import com.example.data.local.UserAccountEntity
@@ -2669,6 +2673,16 @@ fun DownloadTabContent(
         openedSeriesFolderKey = null
     }
 
+    val recommendedGridItems = remember(mediaCatalog, downloadedIds, isOfflineMode) {
+        val pool = mediaCatalog.filter {
+            it.published && !it.isAdult && !it.isSportsCategory &&
+                (it.posterUrl.isNotBlank() || it.backdropUrl.isNotBlank())
+        }
+        val downloadedFirst = pool.filter { it.id in downloadedIds }.shuffled()
+        val remaining = pool.filter { it.id !in downloadedIds }.shuffled()
+        (downloadedFirst + remaining).distinctBy { it.id }.take(9)
+    }
+
     Box(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
@@ -3099,6 +3113,185 @@ fun DownloadTabContent(
                             onDeleteDownload = onDeleteDownload,
                             onOpenOptions = { selectedOptionsDownloadItem = it }
                         )
+                    }
+                }
+
+                // Pre-Update #2 & #3: Clean 3-Column Randomly Recommended Movies Grid (Offline-aware & online download)
+                if (recommendedGridItems.isNotEmpty()) {
+                    val recRows = recommendedGridItems.chunked(3)
+                    item(key = "downloads_recommended_header") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Recommended For You",
+                                color = NeliTextPrimary,
+                                fontSize = 15.5.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Text(
+                                text = if (isOfflineMode) "Tap saved to play" else "Tap to download or play",
+                                color = NeliTextSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+
+                    itemsIndexed(
+                        items = recRows,
+                        key = { idx, row -> "dl_rec_row_${idx}_${row.firstOrNull()?.id.orEmpty()}" }
+                    ) { _, rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            rowItems.forEach { rec ->
+                                val isRecDownloaded = rec.id in downloadedIds
+                                val recPct = downloadProgress[rec.id]
+                                val posterUrl = MediaContentRepository.resolveGuaranteedMediaImageUrl(
+                                    rec.posterUrl,
+                                    rec.backdropUrl,
+                                    rec.streamUrl
+                                )
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable {
+                                            if (isRecDownloaded || isOfflineMode) {
+                                                onPlayQuickMediaOffline(rec)
+                                            } else {
+                                                onStartQuickDownload(rec)
+                                            }
+                                        }
+                                        .testTag("downloads_recommended_card_${rec.id}"),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .aspectRatio(2f / 3f)
+                                            .clip(RoundedCornerShape(9.dp))
+                                            .background(NeliSurfaceVariant)
+                                    ) {
+                                        AsyncImage(
+                                            model = ImageRequest.Builder(context)
+                                                .data(posterUrl)
+                                                .size(220, 330)
+                                                .crossfade(false)
+                                                .build(),
+                                            contentDescription = rec.title,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.BottomEnd)
+                                                .padding(4.dp)
+                                                .size(24.dp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    if (isRecDownloaded) NeliGenreCyan else Color.Black.copy(alpha = 0.72f)
+                                                ),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            when {
+                                                recPct != null && recPct in 0..99 -> Text(
+                                                    text = "$recPct%",
+                                                    color = Color.White,
+                                                    fontSize = 8.sp,
+                                                    fontWeight = FontWeight.Black
+                                                )
+                                                isRecDownloaded -> Icon(
+                                                    imageVector = Icons.Default.PlayArrow,
+                                                    contentDescription = "Play Offline",
+                                                    tint = Color.Black,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                                else -> Icon(
+                                                    imageVector = Icons.Default.Download,
+                                                    contentDescription = "Download ${rec.title}",
+                                                    tint = NeliMagenta,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        text = rec.title,
+                                        color = NeliTextPrimary,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            repeat(3 - rowItems.size) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+
+                // Ad Rule F: Optional Rewarded Ad Card ONLY when online, mobile, and non-VIP (never gates downloads)
+                item(key = "downloads_optional_rewarded_slot") {
+                    val subState by NeliSubscriptionManager.subscriptionState.collectAsState()
+                    val isAdmin by NeliAdminManager.isAdminSessionActive.collectAsState()
+                    val isTvNow = NeliTvDetector.isTelevision(context)
+                    val isVipFree = subState.isActiveNow ||
+                        NeliFreeForeverAccountsManager.isAdFreeVipEmail(subState.linkedUserEmail) ||
+                        isAdmin
+                    val placementCfg by NeliAdManager.placementConfig.collectAsState()
+                    var rewardedThanksMsg by remember { mutableStateOf<String?>(null) }
+
+                    if (!isOfflineMode &&
+                        !isTvNow &&
+                        !isVipFree &&
+                        placementCfg.optionalRewardedEnabled &&
+                        NeliAdManager.isAdsAllowed(context)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(NeliSurface)
+                                .border(0.8.dp, NeliMagenta.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                                .clickable {
+                                    NeliAdManager.offerOptionalRewardedAd(
+                                        activity = AuthenticationRepository.findActivity(context),
+                                        onRewardEarned = { rewardedThanksMsg = "Thank you for supporting free streaming!" },
+                                        onSkippedOrUnavailable = { rewardedThanksMsg = "No sponsor video available right now." }
+                                    )
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                .testTag("downloads_optional_rewarded_btn"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Support Free Streaming (Optional Ad)",
+                                    color = NeliTextPrimary,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = rewardedThanksMsg ?: "Completely optional • Downloads are always free",
+                                    color = NeliTextSecondary,
+                                    fontSize = 11.sp
+                                )
+                            }
+                            Text(
+                                text = "Watch",
+                                color = NeliMagenta,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
                     }
                 }
             }

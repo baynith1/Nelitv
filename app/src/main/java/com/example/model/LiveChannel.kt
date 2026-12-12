@@ -120,6 +120,19 @@ data class LiveChannel(
             !streamUrl.contains("/embed-neli/", ignoreCase = true) &&
             !com.example.player.NeliEmbedPlayerHelper.isYoutubeOrEmbedNeliUrl(streamUrl)
 
+    val isShortDramaChannel: Boolean
+        get() = !isLiveBroadcast && (
+            categories.any {
+                it.contains("short drama", ignoreCase = true) ||
+                    it.contains("short_drama", ignoreCase = true) ||
+                    it.contains("ai drama", ignoreCase = true) ||
+                    it.contains("短剧")
+            } ||
+                name.contains("9:16", ignoreCase = true) ||
+                description.contains("Short Drama", ignoreCase = true) ||
+                description.contains("AI Drama", ignoreCase = true)
+            )
+
     val category: String
         get() = categories.firstOrNull()?.replaceFirstChar { it.uppercase() } ?: "Live TV"
 

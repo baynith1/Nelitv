@@ -317,6 +317,7 @@ data class MediaContent(
     val tmdbMatchStatus: TmdbMatchStatus = TmdbMatchStatus.UNMATCHED,
     val lastSyncedAtMs: Long = 0L,
     val updatedAtMs: Long = 0L,
+    val newlyAvailableAtMs: Long = 0L,
     val remarks: String = "",
     val watchId: String = "",
     val shareId: String = "",
@@ -325,6 +326,28 @@ data class MediaContent(
     val watchUrl: String = "",
     val shareUrl: String = ""
 ) {
+    val availableLanguages: List<String>
+        get() = buildList {
+            if (isSwahiliNarratedMovie || narrated) {
+                add(inferVerifiedAudioLanguage(originalLanguage, narrated, narrationLanguage))
+            }
+            playbackSources.filter { it.isAuthorized && !it.availabilityStatus.equals("unavailable", ignoreCase = true) }
+                .forEach { src ->
+                    val lang = src.audioLanguage.ifBlank { "Unknown Language" }
+                    if (!contains(lang)) add(lang)
+                }
+            if (isEmpty() && originalLanguage.isNotBlank()) {
+                add(inferVerifiedAudioLanguage(originalLanguage, narrated, narrationLanguage))
+            }
+        }.distinct()
+
+    val availableVersionCount: Int
+        get() = playbackSources.count {
+            it.isAuthorized &&
+                it.streamUrl.isNotBlank() &&
+                !it.availabilityStatus.equals("unavailable", ignoreCase = true)
+        }.coerceAtLeast(if (streamUrl.isNotBlank()) 1 else 0)
+
     val isYoutubeSource: Boolean
         get() = com.example.player.NeliEmbedPlayerHelper.isYoutubeOrEmbedNeliSource(
             streamUrl = streamUrl.ifBlank { playbackUrl },

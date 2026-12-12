@@ -219,7 +219,8 @@ fun NeliplayGenreScreen(
                 onClick = onBack,
                 modifier = Modifier
                     .align(Alignment.CenterStart)
-                    .size(42.dp)
+                    .size(44.dp)
+                    .tvGeminiFocusable(shape = RoundedCornerShape(22.dp), onClick = onBack)
                     .testTag("genre_back_button")
             ) {
                 Icon(
@@ -247,10 +248,10 @@ fun NeliplayGenreScreen(
 
         // ── MovieBox Split Sidebar + Ranked List ──
         Row(modifier = Modifier.fillMaxSize()) {
-            // Left Vertical Sidebar
+            // Left Vertical Sidebar (wider and crisper on Android TV)
             LazyColumn(
                 modifier = Modifier
-                    .width(96.dp)
+                    .width(if (isTvDevice) 164.dp else 96.dp)
                     .fillMaxHeight()
                     .background(Color(0xFF101016)),
                 contentPadding = PaddingValues(vertical = 8.dp)
@@ -261,8 +262,12 @@ fun NeliplayGenreScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(if (isSelected) NeliBackground else Color.Transparent)
+                            .tvGeminiFocusable(
+                                shape = RoundedCornerShape(8.dp),
+                                onClick = { selectedCategory = cat }
+                            )
                             .clickable { selectedCategory = cat }
-                            .padding(vertical = 14.dp, horizontal = 8.dp),
+                            .padding(vertical = 14.dp, horizontal = if (isTvDevice) 12.dp else 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(
@@ -276,7 +281,7 @@ fun NeliplayGenreScreen(
                         Text(
                             text = cat,
                             color = if (isSelected) NeliMagenta else NeliTextSecondary,
-                            fontSize = 13.sp,
+                            fontSize = if (isTvDevice) 14.sp else 13.sp,
                             fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis

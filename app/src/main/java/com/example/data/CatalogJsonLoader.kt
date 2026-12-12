@@ -216,12 +216,57 @@ object CatalogJsonLoader {
                         if (hasSwahili) add("Swahili")
                     }.distinct()
 
+                    val bunnySources = buildList {
+                        val primaryAudioLang = if (hasSwahili) "Swahili Narrated" else com.example.model.inferVerifiedAudioLanguage(lang)
+                        if (primaryStream.isNotBlank()) {
+                            add(
+                                com.example.model.PlaybackSourceOption(
+                                    sourceName = "neliplay_bunny",
+                                    label = "Bunny CDN (HD)",
+                                    streamUrl = primaryStream,
+                                    format = detectStreamFormat(primaryStream),
+                                    isDirectPlayable = true,
+                                    isAuthorized = true,
+                                    providerName = "neliplay_bunny",
+                                    providerRecordId = id,
+                                    audioLanguage = primaryAudioLang,
+                                    versionLabel = if (hasSwahili) "Swahili Narrated • Bunny HD" else "$primaryAudioLang • Bunny HD",
+                                    availabilityStatus = "available"
+                                )
+                            )
+                        }
+                        tracks.forEach { t ->
+                            if (t.streamUrl.isNotBlank() && none { it.streamUrl == t.streamUrl }) {
+                                val tAudioLang = if (t.lang.equals("sw", true)) {
+                                    "Swahili Narrated"
+                                } else {
+                                    com.example.model.inferVerifiedAudioLanguage(t.lang)
+                                }
+                                add(
+                                    com.example.model.PlaybackSourceOption(
+                                        sourceName = "bunny_track_${t.lang}",
+                                        label = t.label.ifBlank { tAudioLang },
+                                        streamUrl = t.streamUrl,
+                                        format = detectStreamFormat(t.streamUrl),
+                                        isDirectPlayable = true,
+                                        isAuthorized = true,
+                                        providerName = "neliplay_bunny",
+                                        providerRecordId = id,
+                                        audioLanguage = tAudioLang,
+                                        versionLabel = "${t.label.ifBlank { tAudioLang }} • Bunny CDN",
+                                        availabilityStatus = "available"
+                                    )
+                                )
+                            }
+                        }
+                    }
+
                     add(
                         MediaContent(
                             id = id,
                             title = title,
                             originalTitle = title,
-                            originalLanguage = lang.ifBlank { if (hasSwahili) "sw" else "en" },
+                            originalLanguage = lang.ifBlank { if (hasSwahili) "sw" else "Unknown Language" },
                             type = "movie",
                             posterUrl = posterUrl,
                             backdropUrl = backdropUrl,
@@ -246,6 +291,9 @@ object CatalogJsonLoader {
                             tmdbId = tmdbId,
                             productionCountries = listOf(country),
                             audioTracks = tracks,
+                            playbackSources = bunnySources,
+                            providerId = id,
+                            providerName = "neliplay_bunny",
                             tmdbUrl = tmdbUrl
                         )
                     )
