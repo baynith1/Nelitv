@@ -8,6 +8,9 @@ import com.example.data.ChannelRepository
 import com.example.data.HongniuApiService
 import com.example.data.MediaContentRepository
 import com.example.data.NeliAdminManager
+import com.example.data.NeliAppUpdateManager
+import com.example.data.NeliDeepLinkManager
+import com.example.model.EpisodeItem
 import com.example.model.FreshnessCategory
 import com.example.model.MediaContent
 import com.example.model.PlaybackSourceOption
@@ -25,7 +28,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [34])
 class NeliSyncMultiVersionAndAdsTest {
 
     private lateinit var context: Context
@@ -584,5 +587,268 @@ class NeliSyncMultiVersionAndAdsTest {
 
         NeliThemeManager.setTvModeSetting(context, true)
         assertFalse("Smart TV mode must never show ads", NeliAdManager.isAdsAllowed(context))
+    }
+
+    @Test
+    fun `10_web_catalog_parses_swahili_and_english_versions_and_detail_discovers_all_languages`() {
+        val apiJson = """
+            {
+              "items": [
+                {
+                  "id": "mov_72h_sw",
+                  "title": "72 Hours (Swahili)",
+                  "type": "movie",
+                  "language": "sw",
+                  "narrated": true,
+                  "narrationLanguage": "Swahili",
+                  "releaseYear": "2024",
+                  "streamUrl": "https://cdn.example.com/72hours-sw.m3u8"
+                },
+                {
+                  "id": "mov_72h_en",
+                  "title": "72 Hours - English Version",
+                  "type": "movie",
+                  "language": "en",
+                  "releaseYear": "2024",
+                  "streamUrl": "https://cdn.example.com/72hours-en.m3u8"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val parsed = NeliDeepLinkManager.parseAndroidCatalogPagePayload(apiJson)
+        assertEquals(2, parsed.size)
+
+        MediaContentRepository.mergeProviderRecordsSafely(parsed, emptyMap())
+        val mergedCatalog = MediaContentRepository.mediaCatalog.value
+        assertEquals("Swahili & English entries of 72 Hours merge into ONE central movie", 1, mergedCatalog.size)
+
+        val movie72 = mergedCatalog.first()
+        val detailVersions = MediaContentRepository.findAllLanguageVersionsInCatalog(movie72, mergedCatalog)
+        assertEquals(2, detailVersions.size)
+        assertTrue(detailVersions.any { it.audioLanguage.contains("Swahili", ignoreCase = true) && it.streamUrl.contains("72hours-sw") })
+        assertTrue(detailVersions.any { it.audioLanguage.equals("English", ignoreCase = true) && it.streamUrl.contains("72hours-en") })
+
+        // Cross-catalog fallback even if two separate year entries existed in catalog
+        val siblingEn = movie72.copy(
+            id = "mov_72h_en_sep",
+            releaseYear = "2025",
+            narrated = false,
+            narrationLanguage = "",
+            originalLanguage = "en",
+            streamUrl = "https://cdn.example.com/72hours-en-2025.m3u8",
+            playbackSources = emptyList()
+        )
+        val crossVersions = MediaContentRepository.findAllLanguageVersionsInCatalog(movie72, listOf(movie72, siblingEn))
+        assertEquals(3, crossVersions.size)
+    }
+
+    @Test
+    fun `11_automatic_sync_pulls_and_merges_new_episodes_for_series_tv_and_short_drama`() {
+        val initialSeries = MediaContent(
+            id = "hn_ser_700",
+            title = "CEO Hidden Heir",
+            type = "series",
+            contentTypeTag = "short_drama",
+            posterUrl = "",
+            backdropUrl = "",
+            streamUrl = "https://cdn.example.com/ceo/ep1.m3u8",
+            genre = "Short Drama",
+            duration = "2 Eps",
+            rating = "8.4",
+            synopsis = "Short drama",
+            releaseYear = "2026",
+            numberOfEpisodes = 2,
+            providerId = "700",
+            providerName = HongniuApiService.PROVIDER_NAME
+        )
+        val ep1 = EpisodeItem(
+            id = "hn_ser_700_s1e1",
+            seriesId = "hn_ser_700",
+            seasonNumber = 1,
+            episodeNumber = 1,
+            name = "Episode 1",
+            overview = "",
+            stillPath = "",
+            streamUrl = "https://cdn.example.com/ceo/ep1.m3u8"
+        )
+        val ep2 = EpisodeItem(
+            id = "hn_ser_700_s1e2",
+            seriesId = "hn_ser_700",
+            seasonNumber = 1,
+            episodeNumber = 2,
+            name = "Episode 2",
+            overview = "",
+            stillPath = "",
+            streamUrl = "https://cdn.example.com/ceo/ep2.m3u8"
+        )
+        MediaContentRepository.mergeProviderRecordsSafely(listOf(initialSeries), mapOf("hn_ser_700" to listOf(ep1, ep2)))
+        assertEquals(2, MediaContentRepository.getEpisodesForSeries("hn_ser_700").size)
+
+        // Subsequent automatic poll finds Episode 3 & Episode 4 released upstream
+        val ep3 = EpisodeItem(
+            id = "hn_ser_700_s1e3",
+            seriesId = "hn_ser_700",
+            seasonNumber = 1,
+            episodeNumber = 3,
+            name = "Episode 3",
+            overview = "",
+            stillPath = "",
+            streamUrl = "https://cdn.example.com/ceo/ep3.m3u8"
+        )
+        val ep4 = EpisodeItem(
+            id = "hn_ser_700_s1e4",
+            seriesId = "hn_ser_700",
+            seasonNumber = 1,
+            episodeNumber = 4,
+            name = "Episode 4",
+            overview = "",
+            stillPath = "",
+            streamUrl = "https://cdn.example.com/ceo/ep4.m3u8"
+        )
+        val updatedSeries = initialSeries.copy(numberOfEpisodes = 4, remarks = "4 Eps")
+        val mergeRes = MediaContentRepository.mergeProviderRecordsSafely(
+            listOf(updatedSeries),
+            mapOf("hn_ser_700" to listOf(ep1, ep2, ep3, ep4))
+        )
+
+        assertEquals(2, mergeRes.addedEpisodes)
+        val latestEpisodes = MediaContentRepository.getEpisodesForSeries("hn_ser_700")
+        assertEquals(4, latestEpisodes.size)
+        val latestSeries = MediaContentRepository.getMediaById("hn_ser_700")!!
+        assertEquals(4, latestSeries.numberOfEpisodes)
+        assertTrue(latestSeries.newlyAvailableAtMs > 0L)
+    }
+
+    @Test
+    fun `12_same_version_update_never_reprompts_installed_v2_5_users`() {
+        NeliAppUpdateManager.resetSessionPopupStateForTest()
+        NeliAppUpdateManager.initialize(context)
+
+        val sameVersionReleaseJson = """
+            {
+              "tag_name": "v2.5",
+              "name": "NeliPlay v2.5 Official Release",
+              "published_at": "2026-12-30T12:00:00Z",
+              "assets": [
+                {
+                  "name": "Nelitv.apk",
+                  "browser_download_url": "https://github.com/baynith1/Nelitv/releases/download/v2.5/Nelitv.apk",
+                  "updated_at": "2026-12-30T12:05:00Z"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val parsed = NeliAppUpdateManager.parseGitHubReleaseJson(
+            rawJson = sameVersionReleaseJson,
+            currentVersionTag = NeliAppUpdateManager.getEffectiveInstalledVersionTag(context),
+            installedPackageUpdateTimeMs = 1_700_000_000_000L,
+            alreadyInstalledFingerprint = ""
+        )
+        assertNotNull(parsed)
+        assertFalse("Installed v2.5 users must never be prompted to update to v2.5", parsed!!.isNewUpdateAvailable)
+        assertFalse(NeliAppUpdateManager.showHomepageUpdatePopup.value)
+
+        // Cloud config pushing "2.5" or "v2.5" must also suppress any re-prompt
+        NeliAppUpdateManager.applyCloudUpdateInfo(
+            latestVersion = "v2.5",
+            apkUrl = "https://github.com/baynith1/Nelitv/releases/download/v2.5/Nelitv.apk",
+            whatsNewNotes = "Latest production build",
+            isMandatory = true
+        )
+        assertFalse(NeliAppUpdateManager.releaseInfo.value.isNewUpdateAvailable)
+        assertFalse(NeliAppUpdateManager.showHomepageUpdatePopup.value)
+
+        // Foreground re-entry keeps popup suppressed when on same version
+        NeliAppUpdateManager.onAppEnteredForeground(context)
+        assertFalse(NeliAppUpdateManager.showHomepageUpdatePopup.value)
+
+        // Genuinely newer tag (v2.6) DOES notify properly
+        NeliAppUpdateManager.applyCloudUpdateInfo(
+            latestVersion = "v2.6",
+            apkUrl = "https://github.com/baynith1/Nelitv/releases/download/v2.6/Nelitv.apk",
+            whatsNewNotes = "Newer v2.6 update",
+            isMandatory = false
+        )
+        assertTrue(NeliAppUpdateManager.releaseInfo.value.isNewUpdateAvailable)
+        assertTrue(NeliAppUpdateManager.showHomepageUpdatePopup.value)
+
+        // Clean up back to installed v2.5 baseline
+        NeliAppUpdateManager.applyCloudUpdateInfo(
+            latestVersion = "v2.5",
+            apkUrl = "",
+            whatsNewNotes = ""
+        )
+        NeliAppUpdateManager.reconcileInstalledPackageState(context)
+        assertFalse(NeliAppUpdateManager.releaseInfo.value.isNewUpdateAvailable)
+        assertFalse(NeliAppUpdateManager.showHomepageUpdatePopup.value)
+    }
+
+    @Test
+    fun `13_duplicate_same_movie_across_languages_and_post_translation_merges_cleanly`() {
+        val swEntry = MediaContent(
+            id = "mov_72h_sw_noyear",
+            title = "72 Hours (Swahili)",
+            type = "movie",
+            posterUrl = "",
+            backdropUrl = "",
+            streamUrl = "https://cdn.example.com/72hours-sw.m3u8",
+            genre = "Action",
+            duration = "1h 45m",
+            rating = "8.1",
+            synopsis = "Action thriller narrated in Swahili",
+            releaseYear = "",
+            narrated = true,
+            narrationLanguage = "Swahili",
+            originalLanguage = "sw"
+        )
+        val enEntry = MediaContent(
+            id = "mov_72h_en_colon",
+            title = "72 Hours: English Version",
+            type = "movie",
+            posterUrl = "",
+            backdropUrl = "",
+            streamUrl = "https://cdn.example.com/72hours-en.m3u8",
+            genre = "Action",
+            duration = "1h 45m",
+            rating = "8.1",
+            synopsis = "Action thriller in English",
+            releaseYear = "2024",
+            narrated = false,
+            originalLanguage = "en"
+        )
+
+        MediaContentRepository.mergeProviderRecordsSafely(listOf(swEntry, enEntry), emptyMap())
+        val afterFirstMerge = MediaContentRepository.mediaCatalog.value
+        assertEquals("Blank-year Swahili and English versions of 72 Hours must merge into 1 card", 1, afterFirstMerge.size)
+        val unified = afterFirstMerge.first()
+        assertEquals("Unified title must drop trailing language tag", "72 Hours", unified.title)
+
+        val versions = MediaContentRepository.findAllLanguageVersionsInCatalog(unified, afterFirstMerge)
+        assertEquals(2, versions.size)
+        assertTrue(versions.any { it.audioLanguage.contains("Swahili", ignoreCase = true) })
+        assertTrue(versions.any { it.audioLanguage.equals("English", ignoreCase = true) })
+
+        // Post-translation convergence: simulate two records whose CJK title just translated to match an English card
+        MediaContentRepository.resetCatalogForTest(
+            catalog = listOf(
+                enEntry.copy(id = "mov_dragon_en", title = "Hidden Shadow", tmdbId = 55110L),
+                enEntry.copy(
+                    id = "mov_dragon_zh_translated",
+                    title = "Hidden Shadow",
+                    originalLanguage = "zh",
+                    streamUrl = "https://cdn.example.com/hidden-shadow-zh.m3u8",
+                    tmdbId = 55110L
+                )
+            )
+        )
+        MediaContentRepository.deduplicateCatalogSafely()
+        val deduped = MediaContentRepository.mediaCatalog.value
+        assertEquals(1, deduped.size)
+        val postDedupVersions = MediaContentRepository.findAllLanguageVersionsInCatalog(deduped.first(), deduped)
+        assertEquals(2, postDedupVersions.size)
+        assertTrue(postDedupVersions.any { it.audioLanguage.equals("English", ignoreCase = true) })
+        assertTrue(postDedupVersions.any { it.audioLanguage.contains("Chinese", ignoreCase = true) })
     }
 }

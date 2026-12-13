@@ -1403,7 +1403,8 @@ object MediaContentRepository {
     internal data class MergeCounts(
         val savedNew: Int = 0,
         val updated: Int = 0,
-        val duplicates: Int = 0
+        val duplicates: Int = 0,
+        val addedEpisodes: Int = 0
     )
 
     internal fun resetCatalogForTest(
@@ -1417,8 +1418,74 @@ object MediaContentRepository {
         _providerSyncStates.value = defaultProviderSyncStates()
     }
 
+    internal fun cleanUnifiedDisplayTitle(title: String): String {
+        var cleaned = title.trim()
+        if (cleaned.isEmpty()) return ""
+        cleaned = cleaned.replace(
+            Regex(
+                "(?i)^(?:swahili|kiswahili|english|chinese|hindi|korean|japanese|french|bongo|dj\\s*afro)\\s*[:\\-–—/|]+\\s*"
+            ),
+            ""
+        )
+        cleaned = cleaned.replace(
+            Regex(
+                "(?i)\\s*[(\\[\\{]\\s*(?:swahili|kiswahili|english|chinese|hindi|korean|japanese|french|bongo|dj\\s*afro|dub|dubbed|sub|subbed|narrated|multi[-\\s]?audio|version|original|1080p|720p|480p|4k|hd|cam|ts)\\b[^)\\]\\}]*[)\\]\\}]"
+            ),
+            ""
+        )
+        cleaned = cleaned.replace(
+            Regex(
+                "(?i)\\s*[-–—/|:]\\s*(?:swahili|kiswahili|english|chinese|hindi|korean|japanese|french|bongo|dj\\s*afro)\\b(?:\\s+(?:version|dub|dubbed|sub|subbed|audio|narrated|mov|movie))?.*$"
+            ),
+            ""
+        )
+        cleaned = cleaned.replace(
+            Regex(
+                "(?i)\\s+(?:swahili|kiswahili|english|chinese|hindi|korean|japanese|french)\\s+(?:version|dubbed|dub|narrated|audio)\\s*$"
+            ),
+            ""
+        )
+        cleaned = cleaned.replace(
+            Regex("(?i)\\s+(?:swahili\\s*narrated|kiswahili|bongo\\s*movie|dj\\s*afro)\\s*$"),
+            ""
+        )
+        cleaned = cleaned.replace(Regex("\\s{2,}"), " ").trim(' ', '-', ':', '|', '/')
+        return cleaned.ifBlank { title.trim() }
+    }
+
+    internal fun choosePreferredUnifiedTitle(
+        oldTitle: String,
+        incomingTitle: String,
+        tmdbMatchStatus: com.example.model.TmdbMatchStatus,
+        mergedSources: List<com.example.model.PlaybackSourceOption>
+    ): String {
+        val cleanOld = cleanUnifiedDisplayTitle(oldTitle)
+        val cleanIncoming = cleanUnifiedDisplayTitle(incomingTitle)
+        val preferClean = mergedSources.size > 1 ||
+            !oldTitle.equals(cleanOld, ignoreCase = true) ||
+            !incomingTitle.equals(cleanIncoming, ignoreCase = true)
+        val candidateOld = if (preferClean && cleanOld.isNotBlank()) cleanOld else oldTitle.trim()
+        val candidateInc = if (preferClean && cleanIncoming.isNotBlank()) cleanIncoming else incomingTitle.trim()
+        val oldHasCjk = TitleTranslationService.containsCjk(candidateOld)
+        val incHasCjk = TitleTranslationService.containsCjk(candidateInc)
+        return when {
+            tmdbMatchStatus == com.example.model.TmdbMatchStatus.MATCHED && candidateOld.isNotBlank() && !oldHasCjk -> candidateOld
+            oldHasCjk && !incHasCjk && candidateInc.isNotBlank() -> candidateInc
+            candidateOld.isNotBlank() -> candidateOld
+            else -> candidateInc.ifBlank { oldTitle.ifBlank { incomingTitle } }
+        }
+    }
+
+    internal fun areReleaseYearsCompatible(yearA: String, yearB: String): Boolean {
+        val yA = yearA.filter { it.isDigit() }.take(4).toIntOrNull()
+        val yB = yearB.filter { it.isDigit() }.take(4).toIntOrNull()
+        if (yA == null || yB == null) return true
+        return kotlin.math.abs(yA - yB) <= 1
+    }
+
     internal fun normalizeDedupTitleKey(title: String): String {
-        return title.lowercase(Locale.US)
+        val stripped = cleanUnifiedDisplayTitle(title)
+        return stripped.lowercase(Locale.US)
             .replace(Regex("\\([^)]*\\)|\\[[^\\]]*\\]"), " ")
             .replace(Regex("[^a-z0-9\\u4e00-\\u9fff]+"), " ")
             .trim()
@@ -1474,13 +1541,15 @@ object MediaContentRepository {
      */
     internal fun mergeProviderRecordsSafely(
         incomingMedia: List<MediaContent>,
-        incomingEpisodes: Map<String, List<EpisodeItem>>
+        incomingEpisodes: Map<String, List<EpisodeItem>>,
+        includeAdult: Boolean = false
     ): MergeCounts {
-        if (incomingMedia.isEmpty()) return MergeCounts()
+        if (incomingMedia.isEmpty() && incomingEpisodes.isEmpty()) return MergeCounts()
         val current = _mediaCatalog.value.toMutableList()
         val byProviderId = mutableMapOf<String, Int>()
         val byTmdbTypeKey = mutableMapOf<String, Int>()
         val byTitleYearTypeKey = mutableMapOf<String, Int>()
+        val byTitleTypeIndices = mutableMapOf<String, MutableList<Int>>()
         val byId = mutableMapOf<String, Int>()
 
         fun indexRecord(record: MediaContent, index: Int) {
@@ -1489,19 +1558,24 @@ object MediaContentRepository {
                 byProviderId["${record.providerName}:${record.providerId}"] = index
             }
             if (record.tmdbId > 0L) {
-                byTmdbTypeKey["${record.tmdbId}_${record.isSeries}"] = index
+                byTmdbTypeKey["${record.tmdbId}_${record.isSeries}_${record.isAdult}"] = index
             }
+            val normOrig = normalizeDedupTitleKey(record.originalTitle.ifBlank { record.title })
+            val normDisp = normalizeDedupTitleKey(record.title)
             val yearDigits = record.releaseYear.filter { it.isDigit() }.take(4)
-            if (yearDigits.length == 4) {
-                val baseTitle = record.originalTitle.ifBlank { record.title }
-                val normTitle = normalizeDedupTitleKey(baseTitle)
-                if (normTitle.isNotBlank()) {
-                    byTitleYearTypeKey["${normTitle}_${yearDigits}_${record.isSeries}"] = index
+            if (normOrig.isNotBlank()) {
+                if (yearDigits.length == 4) {
+                    byTitleYearTypeKey["${normOrig}_${yearDigits}_${record.isSeries}_${record.isAdult}"] = index
                 }
-                val normDisp = normalizeDedupTitleKey(record.title)
-                if (normDisp.isNotBlank()) {
-                    byTitleYearTypeKey["${normDisp}_${yearDigits}_${record.isSeries}"] = index
+                byTitleTypeIndices.getOrPut("${normOrig}_${record.isSeries}_${record.isAdult}") { mutableListOf() }
+                    .apply { if (!contains(index)) add(index) }
+            }
+            if (normDisp.isNotBlank()) {
+                if (yearDigits.length == 4) {
+                    byTitleYearTypeKey["${normDisp}_${yearDigits}_${record.isSeries}_${record.isAdult}"] = index
                 }
+                byTitleTypeIndices.getOrPut("${normDisp}_${record.isSeries}_${record.isAdult}") { mutableListOf() }
+                    .apply { if (!contains(index)) add(index) }
             }
         }
 
@@ -1514,25 +1588,43 @@ object MediaContentRepository {
         val episodeSeriesRemap = mutableMapOf<String, String>()
 
         incomingMedia.forEach { rawItem ->
-            if (rawItem.isAdult) return@forEach
+            if (!includeAdult && rawItem.isAdult) return@forEach
             val item = applyCachedEnglishFields(rawItem)
             val provKey = if (item.providerId.isNotBlank()) "${item.providerName}:${item.providerId}" else ""
-            val tmdbKey = if (item.tmdbId > 0L) "${item.tmdbId}_${item.isSeries}" else ""
+            val tmdbKey = if (item.tmdbId > 0L) "${item.tmdbId}_${item.isSeries}_${item.isAdult}" else ""
+            val normOrig = normalizeDedupTitleKey(item.originalTitle.ifBlank { item.title })
+            val normDisp = normalizeDedupTitleKey(item.title)
             val yearDigits = item.releaseYear.filter { it.isDigit() }.take(4)
-            val titleYearKey = if (yearDigits.length == 4) {
-                val norm = normalizeDedupTitleKey(item.originalTitle.ifBlank { item.title })
-                if (norm.isNotBlank()) "${norm}_${yearDigits}_${item.isSeries}" else ""
+            val titleYearKey = if (yearDigits.length == 4 && normOrig.isNotBlank()) {
+                "${normOrig}_${yearDigits}_${item.isSeries}_${item.isAdult}"
             } else ""
-            val dispYearKey = if (yearDigits.length == 4) {
-                val norm = normalizeDedupTitleKey(item.title)
-                if (norm.isNotBlank()) "${norm}_${yearDigits}_${item.isSeries}" else ""
+            val dispYearKey = if (yearDigits.length == 4 && normDisp.isNotBlank()) {
+                "${normDisp}_${yearDigits}_${item.isSeries}_${item.isAdult}"
             } else ""
+
+            val compatibleTitleMatchIdx = run {
+                val candKeys = buildList {
+                    if (normOrig.length >= 4 || TitleTranslationService.containsCjk(normOrig)) {
+                        add("${normOrig}_${item.isSeries}_${item.isAdult}")
+                    }
+                    if ((normDisp.length >= 4 || TitleTranslationService.containsCjk(normDisp)) && normDisp != normOrig) {
+                        add("${normDisp}_${item.isSeries}_${item.isAdult}")
+                    }
+                }
+                candKeys.firstNotNullOfOrNull { bucketKey ->
+                    byTitleTypeIndices[bucketKey]?.firstOrNull { candIdx ->
+                        candIdx in current.indices &&
+                            areReleaseYearsCompatible(current[candIdx].releaseYear, item.releaseYear)
+                    }
+                }
+            }
 
             val existingIdx = when {
                 provKey.isNotBlank() && byProviderId.containsKey(provKey) -> byProviderId[provKey]
                 tmdbKey.isNotBlank() && byTmdbTypeKey.containsKey(tmdbKey) -> byTmdbTypeKey[tmdbKey]
                 titleYearKey.isNotBlank() && byTitleYearTypeKey.containsKey(titleYearKey) -> byTitleYearTypeKey[titleYearKey]
                 dispYearKey.isNotBlank() && byTitleYearTypeKey.containsKey(dispYearKey) -> byTitleYearTypeKey[dispYearKey]
+                compatibleTitleMatchIdx != null -> compatibleTitleMatchIdx
                 byId.containsKey(item.id) -> byId[item.id]
                 else -> null
             }
@@ -1587,18 +1679,15 @@ object MediaContentRepository {
                     oldFallbackSources,
                     incFallbackSources
                 )
-                val keepOldEnglishTitle = old.title.isNotBlank() && (
-                    old.tmdbMatchStatus == com.example.model.TmdbMatchStatus.MATCHED ||
-                        (!TitleTranslationService.containsCjk(old.title) && TitleTranslationService.containsCjk(item.title))
-                    )
                 val keepOldEnglishSynopsis = old.synopsis.isNotBlank() &&
                     !TitleTranslationService.containsCjk(old.synopsis) &&
                     (item.synopsis.isBlank() || TitleTranslationService.containsCjk(item.synopsis) || old.tmdbMatchStatus == com.example.model.TmdbMatchStatus.MATCHED)
 
                 val mergedItem = old.copy(
-                    title = if (keepOldEnglishTitle) old.title else item.title.ifBlank { old.title },
+                    title = choosePreferredUnifiedTitle(old.title, item.title, old.tmdbMatchStatus, mergedSources),
                     originalTitle = old.originalTitle.ifBlank { item.originalTitle.ifBlank { item.title } },
                     synopsis = if (keepOldEnglishSynopsis) old.synopsis else item.synopsis.ifBlank { old.synopsis },
+                    subGenres = (old.subGenres + item.subGenres).distinct(),
                     tmdbId = if (old.tmdbId > 0L) old.tmdbId else item.tmdbId,
                     tmdbUrl = old.tmdbUrl.ifBlank { item.tmdbUrl },
                     tmdbMatchStatus = if (old.tmdbMatchStatus == com.example.model.TmdbMatchStatus.MATCHED) {
@@ -1606,6 +1695,14 @@ object MediaContentRepository {
                     } else item.tmdbMatchStatus,
                     posterUrl = if (old.tmdbId > 0L && old.posterUrl.contains("tmdb.org")) old.posterUrl else old.posterUrl.ifBlank { item.posterUrl },
                     backdropUrl = if (old.tmdbId > 0L && old.backdropUrl.contains("tmdb.org")) old.backdropUrl else old.backdropUrl.ifBlank { item.backdropUrl },
+                    releaseYear = old.releaseYear.ifBlank { item.releaseYear },
+                    numberOfSeasons = maxOf(old.numberOfSeasons, item.numberOfSeasons),
+                    numberOfEpisodes = maxOf(old.numberOfEpisodes, item.numberOfEpisodes),
+                    remarks = if (item.numberOfEpisodes > old.numberOfEpisodes && item.remarks.isNotBlank()) {
+                        item.remarks
+                    } else {
+                        old.remarks.ifBlank { item.remarks }
+                    },
                     cast = preferRicherCast(old.cast, item.cast),
                     productionCountries = old.productionCountries.ifEmpty { item.productionCountries },
                     production = if (old.productionCountries.isNotEmpty()) old.production.ifBlank { item.production } else item.production.ifBlank { old.production },
@@ -1636,15 +1733,22 @@ object MediaContentRepository {
         }
         _mediaCatalog.value = current
 
-        if (incomingEpisodes.isNotEmpty()) {
-            val epsMutable = _episodesCatalog.value.toMutableList()
+        var addedEpisodesCount = 0
+        if (incomingEpisodes.isNotEmpty() || episodeSeriesRemap.isNotEmpty()) {
+            val epsMutable = _episodesCatalog.value.map { ep ->
+                val remappedSeries = episodeSeriesRemap[ep.seriesId]
+                if (remappedSeries != null && remappedSeries != ep.seriesId) {
+                    ep.copy(seriesId = remappedSeries)
+                } else ep
+            }.toMutableList()
+
+            val seriesWithNewEpisodes = mutableSetOf<String>()
             incomingEpisodes.forEach { (rawSeriesId, epList) ->
                 val targetSeriesId = episodeSeriesRemap[rawSeriesId] ?: rawSeriesId
                 if (epList.isNotEmpty()) {
                     val remapped = epList.map { ep ->
                         if (ep.seriesId == targetSeriesId) ep else ep.copy(seriesId = targetSeriesId)
                     }
-                    // Merge episodes safely by season + episode number without wiping existing episodes from other providers
                     remapped.forEach { newEp ->
                         val matchIdx = epsMutable.indexOfFirst {
                             it.seriesId == targetSeriesId &&
@@ -1653,23 +1757,168 @@ object MediaContentRepository {
                         }
                         if (matchIdx >= 0) {
                             val existingEp = epsMutable[matchIdx]
-                            val (mergedEpSources, _) = mergePlaybackSourcesSafely(
+                            val (mergedEpSources, addedEpSrc) = mergePlaybackSourcesSafely(
                                 existingEp.playbackSources,
                                 newEp.playbackSources
                             )
+                            if (addedEpSrc) seriesWithNewEpisodes.add(targetSeriesId)
                             epsMutable[matchIdx] = existingEp.copy(
                                 streamUrl = existingEp.streamUrl.ifBlank { newEp.streamUrl },
                                 playbackSources = mergedEpSources
                             )
                         } else {
                             epsMutable.add(newEp)
+                            addedEpisodesCount++
+                            seriesWithNewEpisodes.add(targetSeriesId)
                         }
                     }
                 }
             }
             _episodesCatalog.value = epsMutable
+
+            if (addedEpisodesCount > 0 || seriesWithNewEpisodes.isNotEmpty()) {
+                val episodeCountsBySeries = epsMutable.groupBy { it.seriesId }
+                    .mapValues { (_, list) -> list.distinctBy { "${it.seasonNumber}_${it.episodeNumber}" }.size }
+                val updatedCatalog = _mediaCatalog.value.map { s ->
+                    val epCount = episodeCountsBySeries[s.id] ?: 0
+                    if (s.id in seriesWithNewEpisodes || (s.isSeries && epCount > s.numberOfEpisodes)) {
+                        s.copy(
+                            numberOfEpisodes = maxOf(s.numberOfEpisodes, epCount),
+                            remarks = if (epCount > 0) "$epCount Eps" else s.remarks,
+                            newlyAvailableAtMs = nowMs,
+                            lastSyncedAtMs = nowMs,
+                            updatedAtMs = nowMs
+                        )
+                    } else s
+                }
+                _mediaCatalog.value = updatedCatalog
+            }
         }
-        return MergeCounts(savedNew = savedNew, updated = updated, duplicates = duplicates)
+        return MergeCounts(
+            savedNew = savedNew,
+            updated = updated,
+            duplicates = duplicates,
+            addedEpisodes = addedEpisodesCount
+        )
+    }
+
+    internal fun deduplicateCatalogSafely(): Int {
+        val snapshot = _mediaCatalog.value
+        if (snapshot.size <= 1) return 0
+        _mediaCatalog.value = emptyList()
+        val counts = mergeProviderRecordsSafely(
+            incomingMedia = snapshot,
+            incomingEpisodes = emptyMap(),
+            includeAdult = true
+        )
+        return counts.duplicates
+    }
+
+    fun findAllLanguageVersionsInCatalog(
+        media: MediaContent,
+        catalog: List<MediaContent> = _mediaCatalog.value
+    ): List<com.example.model.PlaybackSourceOption> {
+        val targetOrig = normalizeDedupTitleKey(media.originalTitle.ifBlank { media.title })
+        val targetDisp = normalizeDedupTitleKey(media.title)
+        val matchingRecords = buildList {
+            add(media)
+            catalog.forEach { cand ->
+                if (cand.id == media.id) return@forEach
+                if (cand.isSeries != media.isSeries || cand.isAdult != media.isAdult) return@forEach
+                val sameTmdb = media.tmdbId > 0L && cand.tmdbId == media.tmdbId
+                val candOrig = normalizeDedupTitleKey(cand.originalTitle.ifBlank { cand.title })
+                val candDisp = normalizeDedupTitleKey(cand.title)
+                val titleMatch = (
+                    (targetOrig.length >= 4 || TitleTranslationService.containsCjk(targetOrig)) &&
+                        (candOrig == targetOrig || candDisp == targetOrig)
+                    ) || (
+                    (targetDisp.length >= 4 || TitleTranslationService.containsCjk(targetDisp)) &&
+                        (candOrig == targetDisp || candDisp == targetDisp)
+                    )
+                val yearMatch = areReleaseYearsCompatible(media.releaseYear, cand.releaseYear)
+                if (sameTmdb || (titleMatch && yearMatch)) {
+                    add(cand)
+                }
+            }
+        }
+
+        val collected = mutableListOf<com.example.model.PlaybackSourceOption>()
+        val seenUrls = hashSetOf<String>()
+
+        fun addOption(opt: com.example.model.PlaybackSourceOption) {
+            val urlKey = opt.streamUrl.trim().lowercase(Locale.US)
+            if (urlKey.isBlank() || urlKey in seenUrls) return
+            if (!opt.isAuthorized) return
+            seenUrls.add(urlKey)
+            collected.add(opt)
+        }
+
+        matchingRecords.forEach { cand ->
+            val inferredLang = com.example.model.inferVerifiedAudioLanguage(
+                cand.originalLanguage,
+                cand.narrated,
+                cand.narrationLanguage
+            )
+            if (cand.playbackSources.isNotEmpty()) {
+                cand.playbackSources.forEach { src ->
+                    val fixedLang = if (src.audioLanguage.isBlank() || src.audioLanguage == "Unknown Language") {
+                        inferredLang
+                    } else src.audioLanguage
+                    addOption(
+                        src.copy(
+                            audioLanguage = fixedLang,
+                            providerName = src.providerName.ifBlank { cand.providerName },
+                            providerRecordId = src.providerRecordId.ifBlank { cand.providerId }
+                        )
+                    )
+                }
+            } else if (cand.streamUrl.isNotBlank()) {
+                addOption(
+                    com.example.model.PlaybackSourceOption(
+                        sourceName = cand.providerName.ifBlank { "primary" },
+                        label = if (cand.isSwahiliNarratedMovie || cand.narrated) {
+                            "Swahili Narrated"
+                        } else {
+                            cand.providerName.ifBlank { "Primary Stream" }
+                        },
+                        streamUrl = cand.streamUrl,
+                        format = cand.streamFormat,
+                        isDirectPlayable = true,
+                        isAuthorized = true,
+                        providerName = cand.providerName,
+                        providerRecordId = cand.providerId,
+                        audioLanguage = inferredLang
+                    )
+                )
+            }
+            cand.audioTracks.forEach { track ->
+                if (track.streamUrl.isNotBlank()) {
+                    addOption(
+                        com.example.model.PlaybackSourceOption(
+                            sourceName = "audio_track",
+                            label = track.label.ifBlank { track.lang },
+                            streamUrl = track.streamUrl,
+                            format = cand.streamFormat,
+                            isDirectPlayable = true,
+                            isAuthorized = true,
+                            providerName = cand.providerName,
+                            providerRecordId = cand.providerId,
+                            audioLanguage = com.example.model.inferVerifiedAudioLanguage(track.lang, false, "")
+                        )
+                    )
+                }
+            }
+        }
+
+        return collected.sortedWith(
+            compareByDescending<com.example.model.PlaybackSourceOption> {
+                !it.availabilityStatus.equals("unavailable", ignoreCase = true)
+            }.thenByDescending {
+                it.isDirectPlayable
+            }.thenByDescending {
+                it.audioLanguage.isNotBlank() && !it.audioLanguage.equals("Unknown Language", ignoreCase = true)
+            }
+        )
     }
 
     /**

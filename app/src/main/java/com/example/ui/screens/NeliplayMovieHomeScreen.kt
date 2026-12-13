@@ -564,48 +564,6 @@ fun NeliplayMovieHomeTab(
             }
         )
 
-        // Verified Audio Language Filter Pills (Sections D & F)
-        if (availableLanguages.size > 1 && selectedTopTab != "ShortTV") {
-            LazyRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 6.dp)
-                    .testTag("home_language_filter_bar"),
-                contentPadding = PaddingValues(horizontal = 14.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(availableLanguages, key = { "home_lang_$it" }) { lang ->
-                    val isSelectedLang = activeLanguageFilter.equals(lang, ignoreCase = true)
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(
-                                if (isSelectedLang) NeliMagenta.copy(alpha = 0.22f)
-                                else if (isLightMode) Color(0xFFF1E8EC) else Color(0xFF191922)
-                            )
-                            .border(
-                                width = if (isSelectedLang) 1.dp else 0.6.dp,
-                                color = if (isSelectedLang) NeliMagenta else Color.White.copy(alpha = 0.08f),
-                                shape = RoundedCornerShape(16.dp)
-                            )
-                            .clickable {
-                                setActiveLanguageFilter(lang)
-                                categoryTabScope.launch { homeListState.scrollToItem(0) }
-                            }
-                            .padding(horizontal = 12.dp, vertical = 5.dp)
-                            .testTag("home_lang_chip_${lang.lowercase().replace(" ", "_")}")
-                    ) {
-                        Text(
-                            text = lang,
-                            color = if (isSelectedLang) Color.White else NeliTextSecondary,
-                            fontSize = 11.5.sp,
-                            fontWeight = if (isSelectedLang) FontWeight.Bold else FontWeight.Medium
-                        )
-                    }
-                }
-            }
-        }
-
         PullToRefreshBox(
             isRefreshing = isRefreshing,
             onRefresh = onRefresh,

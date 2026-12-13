@@ -273,9 +273,23 @@ fun MediaDetailScreen(
         activeEpisodeIndex.coerceIn(0, (filteredEpisodes.size - 1).coerceAtLeast(0))
     )
 
-    val activePlaybackSources = remember(media.id, media.playbackSources, currentVodEpisode?.id, currentVodEpisode?.playbackSources) {
+    val fullMediaCatalog by MediaContentRepository.mediaCatalog.collectAsState()
+    val activePlaybackSources = remember(
+        media.id,
+        media.playbackSources,
+        media.streamUrl,
+        fullMediaCatalog,
+        currentVodEpisode?.id,
+        currentVodEpisode?.playbackSources
+    ) {
         val epSources = if (media.isSeries) currentVodEpisode?.playbackSources.orEmpty() else emptyList()
-        epSources.ifEmpty { media.playbackSources }.filter { it.isAuthorized }
+        if (epSources.isNotEmpty()) {
+            epSources.filter { it.isAuthorized }
+        } else {
+            MediaContentRepository.findAllLanguageVersionsInCatalog(media, fullMediaCatalog)
+                .ifEmpty { media.playbackSources }
+                .filter { it.isAuthorized }
+        }
     }
     var selectedPlaybackSource by remember(media.id, currentVodEpisode?.id, activePlaybackSources) {
         mutableStateOf<PlaybackSourceOption?>(
@@ -919,6 +933,10 @@ fun MediaDetailScreen(
                                                     else -> Color.White.copy(alpha = 0.12f)
                                                 },
                                                 shape = RoundedCornerShape(10.dp)
+                                            )
+                                            .tvGeminiFocusable(
+                                                shape = RoundedCornerShape(10.dp),
+                                                onClick = { if (!isUnavailable) selectedPlaybackSource = src }
                                             )
                                             .clickable(enabled = !isUnavailable) {
                                                 selectedPlaybackSource = src

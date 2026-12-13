@@ -25,7 +25,8 @@ data class PlaybackSourceOption(
         get() = versionLabel.ifBlank {
             val lang = audioLanguage.ifBlank { "Unknown Language" }
             val sub = if (subtitleLanguage.isNotBlank()) " • ${subtitleLanguage} Sub" else ""
-            val srv = label.ifBlank { sourceName }.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+            val rawSrv = label.ifBlank { sourceName }
+            val srv = if (rawSrv.isNotBlank() && !rawSrv.equals(lang, ignoreCase = true)) " ($rawSrv)" else ""
             "$lang$sub$srv"
         }
 }

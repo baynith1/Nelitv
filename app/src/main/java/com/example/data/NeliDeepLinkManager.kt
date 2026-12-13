@@ -549,6 +549,24 @@ object NeliDeepLinkManager {
                 parsedEpisodes.firstOrNull()?.streamUrl.orEmpty()
             }
 
+            val rawLang = optStringAny(
+                itemObj,
+                "originalLanguage",
+                "original_language",
+                "language",
+                "audioLanguage",
+                "audio_language",
+                "lang"
+            )
+            val isNarratedFlag = itemObj.optBoolean("narrated", false) ||
+                itemObj.optBoolean("isNarrated", false) ||
+                itemObj.optBoolean("is_narrated", false)
+            val narrationLang = optStringAny(itemObj, "narrationLanguage", "narration_language")
+                .ifBlank { if (isNarratedFlag) "Swahili" else "" }
+            val resolvedOriginalLanguage = rawLang.ifBlank {
+                if (isNarratedFlag || narrationLang.contains("swahili", ignoreCase = true)) "sw" else "en"
+            }
+
             val media = MediaContent(
                 id = id,
                 title = title,
@@ -563,6 +581,9 @@ object NeliDeepLinkManager {
                 rating = rating,
                 synopsis = synopsis,
                 releaseYear = releaseYear,
+                originalLanguage = resolvedOriginalLanguage,
+                narrated = isNarratedFlag,
+                narrationLanguage = narrationLang,
                 tmdbId = tmdbId,
                 productionCountries = countries,
                 numberOfEpisodes = parsedEpisodes.size,
