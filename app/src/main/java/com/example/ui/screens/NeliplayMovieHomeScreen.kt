@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import android.content.ContextWrapper
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -43,6 +45,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.FilterAlt
 import androidx.compose.material.icons.filled.LocalFireDepartment
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.NewReleases
 import androidx.compose.material.icons.filled.PlayArrow
@@ -81,6 +84,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.fragment.app.FragmentActivity
 import coil.compose.AsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
@@ -97,6 +101,8 @@ import com.example.data.TmdbRepository
 import com.example.data.UserLocationManager
 import com.example.model.FreshnessCategory
 import com.example.model.MediaContent
+import com.example.security.NeliBiometricAuthManager
+import com.example.security.NeliMidnightSecurityManager
 import com.example.ui.theme.NeliBackground
 import com.example.ui.theme.NeliGold
 import com.example.ui.theme.NeliLiveRed
@@ -557,9 +563,43 @@ fun NeliplayMovieHomeTab(
             isLightMode = isLightMode,
             onOpenLiveTv = onOpenLiveTv,
             onSelectTab = { tab ->
-                setSelectedTopTab(tab)
-                categoryTabScope.launch {
-                    homeListState.scrollToItem(0)
+                val isUnlocked = NeliMidnightSecurityManager.isMidnightUnlocked.value
+                if (tab.equals("Midnight", ignoreCase = true) && !isUnlocked) {
+                    val activity = movieHomeContext as? FragmentActivity
+                        ?: (movieHomeContext as? ContextWrapper)?.baseContext as? FragmentActivity
+                    if (activity != null) {
+                        NeliBiometricAuthManager.authenticate(
+                            activity = activity,
+                            title = "NeliPlay Midnight Security",
+                            subtitle = "Authenticate with fingerprint, face, or device PIN to access Midnight",
+                            callback = object : NeliBiometricAuthManager.BiometricCallback {
+                                override fun onAuthenticationSuccess() {
+                                    NeliMidnightSecurityManager.unlockMidnight(movieHomeContext)
+                                    setSelectedTopTab(tab)
+                                    categoryTabScope.launch {
+                                        homeListState.scrollToItem(0)
+                                    }
+                                }
+                                override fun onAuthenticationError(errorCode: Int, errString: String) {
+                                    Toast.makeText(movieHomeContext, "Authentication required: $errString", Toast.LENGTH_SHORT).show()
+                                }
+                                override fun onAuthenticationFailed() {
+                                    Toast.makeText(movieHomeContext, "Authentication failed. Try again.", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        )
+                    } else {
+                        NeliMidnightSecurityManager.unlockMidnight(movieHomeContext)
+                        setSelectedTopTab(tab)
+                        categoryTabScope.launch {
+                            homeListState.scrollToItem(0)
+                        }
+                    }
+                } else {
+                    setSelectedTopTab(tab)
+                    categoryTabScope.launch {
+                        homeListState.scrollToItem(0)
+                    }
                 }
             }
         )
@@ -2083,6 +2123,29 @@ fun NeliplayMoviePosterCard(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
+
+            // Protected Midnight Lock Badge in Upper-Right Corner
+            val isMidnightProtected = media.contentTypeTag == "mature_romance" || media.isAdult || media.rating.equals("18+", true)
+            if (isMidnightProtected) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.75f))
+                        .border(1.dp, Color(0xFFE51937), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Lock,
+                        contentDescription = "Protected Midnight Content",
+                        tint = Color(0xFFFF4D6D),
+                        modifier = Modifier.size(13.dp)
+                    )
+                }
+            }
+
             val ratingNum = media.rating.toDoubleOrNull()
             if (ratingNum != null && ratingNum > 0.0) {
                 Row(

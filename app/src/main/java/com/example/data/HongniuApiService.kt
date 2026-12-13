@@ -1223,12 +1223,15 @@ object HongniuApiService {
     // -----------------------------------------------------------------------------------------
     fun normalizeCategory(typeId: Int, rawName: String, parentTypeId: Int = 0): HongniuCategory {
         val clean = rawName.trim()
-        val isMatureRomanceCinema = typeId == 21 || clean.contains("伦理")
+        val isMatureRomanceCinema = typeId == 21 || clean.contains("0CCCCS") || clean.contains("伦理") ||
+            clean.contains("风月") || clean.contains("情色") || clean.contains("Erotic", ignoreCase = true) ||
+            clean.contains("Mature", ignoreCase = true)
+
         if (isMatureRomanceCinema) {
             return HongniuCategory(
                 typeId = typeId,
                 providerName = clean.ifBlank { "伦理片" },
-                normalizedName = "Erotic Romance (18+)",
+                normalizedName = "Midnight Erotic Romance (18+)",
                 contentType = "mature_romance",
                 isAdultExcluded = false
             )
