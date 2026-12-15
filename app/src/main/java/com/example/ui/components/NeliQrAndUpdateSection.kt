@@ -379,6 +379,130 @@ fun NeliQrCodeCanvas(
  *    with What's New from `https://github.com/baynith1/Nelitv/releases/tag/v1.0.0`
  */
 @Composable
+fun NeliFullscreenApkQrDialog(
+    apkDownloadUrl: String,
+    versionTag: String,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(24.dp))
+                .background(Color(0xFF10131E))
+                .border(1.5.dp, NeliGenreCyan, RoundedCornerShape(24.dp))
+                .padding(20.dp)
+                .testTag("fullscreen_apk_qr_dialog"),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.QrCodeScanner,
+                        contentDescription = null,
+                        tint = NeliGenreCyan
+                    )
+                    Text(
+                        text = "Scan to Download NeliPlay APK",
+                        color = Color.White,
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(NeliSurfaceVariant)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Close QR Scanner",
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            NeliQrCodeCanvas(
+                url = apkDownloadUrl,
+                qrSize = 240.dp,
+                modifier = Modifier.testTag("fullscreen_qr_code_canvas")
+            )
+
+            Text(
+                text = "Point any phone camera or QR scanner at this code to download NeliPlay ($versionTag) immediately.",
+                color = NeliTextPrimary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center
+            )
+
+            Text(
+                text = apkDownloadUrl,
+                color = NeliGenreCyan,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Medium,
+                textAlign = TextAlign.Center
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = { NeliAppUpdateManager.shareApkByLink(context) },
+                    colors = ButtonDefaults.buttonColors(containerColor = NeliMagenta),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Share,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Share Link",
+                        color = Color.White,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onDismiss,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                ) {
+                    Text(
+                        text = "Done",
+                        color = Color.White,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun NeliShareApkAndAutoUpdateSection(
     modifier: Modifier = Modifier
 ) {
@@ -397,117 +521,11 @@ fun NeliShareApkAndAutoUpdateSection(
     var showFullscreenQrDialog by rememberSaveable { mutableStateOf(false) }
 
     if (showFullscreenQrDialog) {
-        Dialog(onDismissRequest = { showFullscreenQrDialog = false }) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(Color(0xFF10131E))
-                    .border(1.5.dp, NeliGenreCyan, RoundedCornerShape(24.dp))
-                    .padding(20.dp)
-                    .testTag("fullscreen_apk_qr_dialog"),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.QrCodeScanner,
-                            contentDescription = null,
-                            tint = NeliGenreCyan
-                        )
-                        Text(
-                            text = "Scan to Download Neli TV APK",
-                            color = Color.White,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                    }
-                    IconButton(
-                        onClick = { showFullscreenQrDialog = false },
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(NeliSurfaceVariant)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Close QR Scanner",
-                            tint = Color.White,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-
-                NeliQrCodeCanvas(
-                    url = releaseInfo.apkDownloadUrl,
-                    qrSize = 250.dp,
-                    modifier = Modifier.testTag("fullscreen_qr_code_canvas")
-                )
-
-                Text(
-                    text = "Point any phone camera or QR scanner at this code to immediately download Nelitv.apk (${releaseInfo.versionTag})",
-                    color = NeliTextPrimary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    textAlign = TextAlign.Center
-                )
-
-                Text(
-                    text = releaseInfo.apkDownloadUrl,
-                    color = NeliGenreCyan,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Medium,
-                    textAlign = TextAlign.Center
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Button(
-                        onClick = { NeliAppUpdateManager.shareApkByLink(context) },
-                        colors = ButtonDefaults.buttonColors(containerColor = NeliMagenta),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Share,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Share Link",
-                            color = Color.White,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-
-                    OutlinedButton(
-                        onClick = { showFullscreenQrDialog = false },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(
-                            text = "Done",
-                            color = Color.White,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-            }
-        }
+        NeliFullscreenApkQrDialog(
+            apkDownloadUrl = releaseInfo.apkDownloadUrl,
+            versionTag = releaseInfo.versionTag,
+            onDismiss = { showFullscreenQrDialog = false }
+        )
     }
 
     Column(
@@ -516,17 +534,17 @@ fun NeliShareApkAndAutoUpdateSection(
             .testTag("share_apk_and_update_section"),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // 1. Share APK by Scan to Download QR & Share by Link Card (Positioned ABOVE Home Screen Widget)
+        // 1. Share APK by Scan to Download QR & Share by Link Card
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(22.dp))
+                .clip(RoundedCornerShape(20.dp))
                 .background(
                     Brush.linearGradient(
-                        colors = listOf(Color(0xFF1A1033), Color(0xFF101524))
+                        colors = listOf(Color(0xFF1A1033), Color(0xFF121520))
                     )
                 )
-                .border(1.dp, NeliMagenta.copy(alpha = 0.55f), RoundedCornerShape(22.dp))
+                .border(1.dp, NeliMagenta.copy(alpha = 0.55f), RoundedCornerShape(20.dp))
                 .padding(16.dp)
                 .testTag("share_apk_qr_card"),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -539,28 +557,30 @@ fun NeliShareApkAndAutoUpdateSection(
                     modifier = Modifier
                         .size(44.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(NeliMagenta),
+                        .background(
+                            Brush.linearGradient(listOf(NeliMagenta, Color(0xFF9333EA)))
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Default.QrCode2,
                         contentDescription = null,
                         tint = Color.White,
-                        modifier = Modifier.size(26.dp)
+                        modifier = Modifier.size(25.dp)
                     )
                 }
 
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Share APK • Scan to Download & Link",
+                        text = "Share APK • Scan & Link",
                         color = Color.White,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.ExtraBold
                     )
                     Text(
-                        text = "Scan QR Code with any phone camera or share direct Nelitv.apk download link",
+                        text = "Scan QR with any camera or send direct APK download link",
                         color = NeliTextSecondary,
-                        fontSize = 11.sp
+                        fontSize = 11.5.sp
                     )
                 }
             }
@@ -570,14 +590,15 @@ fun NeliShareApkAndAutoUpdateSection(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
-                    .background(NeliSurfaceVariant.copy(alpha = 0.7f))
+                    .background(Color(0xFF1A1A24))
+                    .border(0.7.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
                     .padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 NeliQrCodeCanvas(
                     url = releaseInfo.apkDownloadUrl,
-                    qrSize = 128.dp,
+                    qrSize = 124.dp,
                     modifier = Modifier
                         .clickable { showFullscreenQrDialog = true }
                         .testTag("apk_qr_code_preview")
@@ -590,13 +611,13 @@ fun NeliShareApkAndAutoUpdateSection(
                     Text(
                         text = "SCAN TO DOWNLOAD APK",
                         color = NeliGenreCyan,
-                        fontSize = 11.sp,
+                        fontSize = 10.5.sp,
                         fontWeight = FontWeight.ExtraBold
                     )
                     Text(
-                        text = "Official Neli TV (${releaseInfo.versionTag}) Android Package",
+                        text = "NeliPlay (${releaseInfo.versionTag}) Android APK",
                         color = Color.White,
-                        fontSize = 13.sp,
+                        fontSize = 13.5.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
@@ -609,29 +630,30 @@ fun NeliShareApkAndAutoUpdateSection(
 
                     OutlinedButton(
                         onClick = { showFullscreenQrDialog = true },
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .height(48.dp)
                             .testTag("expand_qr_code_button")
                     ) {
                         Icon(
                             imageVector = Icons.Default.QrCodeScanner,
                             contentDescription = null,
                             tint = NeliGenreCyan,
-                            modifier = Modifier.size(15.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "Enlarge QR to Scan",
+                            text = "Enlarge QR",
                             color = Color.White,
-                            fontSize = 11.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
                 }
             }
 
-            // Share by Link, Copy APK Link & Direct APK Download Buttons
+            // Share by Link & Copy APK Link Buttons
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -639,9 +661,10 @@ fun NeliShareApkAndAutoUpdateSection(
                 Button(
                     onClick = { NeliAppUpdateManager.shareApkByLink(context) },
                     colors = ButtonDefaults.buttonColors(containerColor = NeliMagenta),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .weight(1f)
+                        .height(48.dp)
                         .testTag("share_apk_link_button")
                 ) {
                     Icon(
@@ -654,16 +677,17 @@ fun NeliShareApkAndAutoUpdateSection(
                     Text(
                         text = "Share by Link",
                         color = Color.White,
-                        fontSize = 12.sp,
+                        fontSize = 12.5.sp,
                         fontWeight = FontWeight.ExtraBold
                     )
                 }
 
                 OutlinedButton(
                     onClick = { NeliAppUpdateManager.copyApkDownloadLink(context) },
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .weight(1f)
+                        .height(48.dp)
                         .testTag("copy_apk_link_button")
                 ) {
                     Icon(
@@ -676,7 +700,7 @@ fun NeliShareApkAndAutoUpdateSection(
                     Text(
                         text = "Copy APK Link",
                         color = Color.White,
-                        fontSize = 12.sp,
+                        fontSize = 12.5.sp,
                         fontWeight = FontWeight.Bold
                     )
                 }

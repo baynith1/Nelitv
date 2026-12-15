@@ -66,6 +66,12 @@ object NeliNotificationScheduler {
     const val HALF_HOUR_INTERVAL_MS = 30L * 60L * 1000L
     private const val KEY_HALF_HOUR_CYCLE_INDEX = "half_hour_dual_cycle_index"
 
+    const val ONGOING_SPOTLIGHT_CHANNEL_ID = "neliplay_ongoing_spotlight_v1"
+    const val ONGOING_SPOTLIGHT_CHANNEL_NAME = "NeliPlay Movie Spotlight Bar"
+    const val NOTIFICATION_ID_ONGOING_SPOTLIGHT = 409
+    const val ACTION_NEXT_ONGOING_MOVIE = "com.example.notifications.ACTION_NEXT_ONGOING_MOVIE"
+    private const val KEY_ONGOING_MOVIE_INDEX = "ongoing_spotlight_movie_index"
+
     const val SLOT_MORNING_NEWS = 101                   // 07:00 -> Morning New Movies
     const val SLOT_AI_DRAMA_MORNING = 111               // 09:00 -> 9:16 AI Drama & Short Series
     const val SLOT_MORNING_MOVIE = 102                  // 10:30 -> Country-Matched Blockbuster #1
@@ -307,6 +313,146 @@ object NeliNotificationScheduler {
                 setSound(defaultSoundUri, audioAttrs)
             }
             nm.createNotificationChannel(channel)
+            ensureOngoingSpotlightChannel(context)
+        }
+    }
+
+    fun ensureOngoingSpotlightChannel(context: Context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            val existing = nm.getNotificationChannel(ONGOING_SPOTLIGHT_CHANNEL_ID)
+            if (existing == null) {
+                val ongoingChannel = NotificationChannel(
+                    ONGOING_SPOTLIGHT_CHANNEL_ID,
+                    ONGOING_SPOTLIGHT_CHANNEL_NAME,
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = "Pinned non-dismissible NeliPlay movie bar that rotates automatically even offline"
+                    setSound(null, null)
+                    enableVibration(false)
+                    setShowBadge(false)
+                }
+                nm.createNotificationChannel(ongoingChannel)
+            }
+        }
+    }
+
+    /**
+     * Unclosed / Persistent Movie Spotlight Notification Bar (`setOngoing(true)`, `setAutoCancel(false)`).
+     * Automatically changes movies on each cycle or "Next Movie" tap even when offline using prewarmed catalog.
+     * Strictly excludes Midnight / Adult (18+) and Sports titles.
+     */
+    fun showOrRotateOngoingSpotlightBar(
+        context: Context,
+        advanceIndex: Boolean = false
+    ) {
+        try {
+            val appContext = context.applicationContext
+            ensureOngoingSpotlightChannel(appContext)
+            NeliWatchProgressManager.initialize(appContext)
+            if (!NeliWatchProgressManager.preferences.value.dailyMovieNotificationsEnabled) return
+            if (MediaContentRepository.mediaCatalog.value.isEmpty()) {
+                MediaContentRepository.initializeAndPrewarmFromCache(appContext)
+            }
+            com.example.data.UserLocationManager.initialize(appContext)
+            val regionInfo = com.example.data.UserLocationManager.regionInfo.value
+
+            val allSafe = MediaContentRepository.mediaCatalog.value.filter { item ->
+                item.published &&
+                    !item.isAdult &&
+                    !item.isAdultContent &&
+                    item.contentTypeTag != "mature_romance" &&
+                    !item.rating.equals("18+", true) &&
+                    !item.isSportsCategory
+            }
+            val regionalSafe = if (regionInfo.isSwahiliRegion) {
+                allSafe
+            } else {
+                allSafe.filter { !it.narrated && !it.isSwahiliNarratedMovie }.ifEmpty { allSafe }
+            }
+            val pool = com.example.data.UserLocationManager.prioritizeByCountry(
+                regionalSafe.filter { it.isMovie }.ifEmpty { regionalSafe },
+                regionInfo.countryCode
+            ).distinctBy { it.id }
+
+            if (pool.isEmpty()) return
+
+            val prefs = appContext.getSharedPreferences(PREFS_NEW_RELEASE_NOTIFS, Context.MODE_PRIVATE)
+            val currentIdx = prefs.getInt(KEY_ONGOING_MOVIE_INDEX, 0).coerceAtLeast(0)
+            val nextIdx = if (advanceIndex) (currentIdx + 1) % pool.size else currentIdx % pool.size
+            if (advanceIndex) {
+                prefs.edit().putInt(KEY_ONGOING_MOVIE_INDEX, nextIdx).apply()
+            }
+            val pick = pool[nextIdx]
+
+            val watchIntent = Intent(appContext, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(MainActivity.EXTRA_LAUNCH_MEDIA_ID, pick.id)
+            }
+            val watchPendingIntent = PendingIntent.getActivity(
+                appContext,
+                NOTIFICATION_ID_ONGOING_SPOTLIGHT,
+                watchIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val nextIntent = Intent(appContext, DailyNotificationReceiver::class.java).apply {
+                action = ACTION_NEXT_ONGOING_MOVIE
+            }
+            val nextPendingIntent = PendingIntent.getBroadcast(
+                appContext,
+                NOTIFICATION_ID_ONGOING_SPOTLIGHT + 1,
+                nextIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            val posterBitmap = loadAppLogoBitmap(appContext)
+
+            fun postOngoing(artBmp: Bitmap?) {
+                val safeBmp = artBmp ?: posterBitmap
+                val builder = NotificationCompat.Builder(appContext, ONGOING_SPOTLIGHT_CHANNEL_ID)
+                    .setSmallIcon(android.R.drawable.ic_media_play)
+                    .setContentTitle("NeliPlay Spotlight: ${pick.title}")
+                    .setContentText(
+                        buildString {
+                            append(pick.primaryGenre.ifBlank { "Movie" })
+                            if (pick.releaseYear.isNotBlank()) append(" • ${pick.releaseYear.take(4)}")
+                            if (pick.rating.isNotBlank()) append(" • ★ ${pick.rating}")
+                            append(" • Tap to Watch")
+                        }
+                    )
+                    .setSubText("Pinned Spotlight")
+                    .setLargeIcon(safeBmp)
+                    .setOngoing(true)
+                    .setAutoCancel(false)
+                    .setOnlyAlertOnce(true)
+                    .setSilent(true)
+                    .setPriority(NotificationCompat.PRIORITY_LOW)
+                    .setCategory(NotificationCompat.CATEGORY_STATUS)
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .setContentIntent(watchPendingIntent)
+                    .addAction(android.R.drawable.ic_media_play, "Watch", watchPendingIntent)
+                    .addAction(android.R.drawable.ic_media_next, "Next Movie", nextPendingIntent)
+
+                nm.notify(NOTIFICATION_ID_ONGOING_SPOTLIGHT, builder.build())
+            }
+
+            val imageUrl = MediaContentRepository.resolveGuaranteedMediaImageUrl(
+                pick.posterUrl,
+                pick.backdropUrl,
+                pick.streamUrl
+            )
+            if (com.example.ads.NeliAdManager.isDeviceOnline(appContext) && imageUrl.startsWith("http", ignoreCase = true)) {
+                notificationScope.launch {
+                    val fetched = runCatching { downloadBitmap(imageUrl) }.getOrNull()
+                    postOngoing(fetched)
+                }
+            } else {
+                // Offline fast path — updates immediately without requiring internet
+                postOngoing(posterBitmap)
+            }
+        } catch (_: Throwable) {
         }
     }
 
@@ -917,6 +1063,9 @@ object NeliNotificationScheduler {
                 scheduleHalfHourDualAlerts(appContext)
             }
         }
+
+        // Keep ongoing movie bar rotating cleanly even when offline
+        showOrRotateOngoingSpotlightBar(appContext, advanceIndex = true)
 
         // Reschedule the next day's alarm for this slot
         if (slotId != SLOT_HALF_HOUR_DUAL_CYCLE) {

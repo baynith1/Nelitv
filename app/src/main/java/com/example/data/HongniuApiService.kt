@@ -2,6 +2,7 @@ package com.example.data
 
 import com.example.BuildConfig
 import com.example.model.CastMember
+import com.example.model.ContentClassification
 import com.example.model.EpisodeItem
 import com.example.model.HongniuCatalogPage
 import com.example.model.HongniuCategory
@@ -461,6 +462,67 @@ object HongniuApiService {
         )
     }
 
+    /**
+     * Crawls all pages (`1..pageCount`, capped safely) for Hongniu's mature romance / 0CCCCS category (`t=21`).
+     * Automatically discovers category typeId from dynamic provider categories if custom-numbered on backup hosts.
+     */
+    suspend fun fetchAllMatureMidnightPages(
+        maxPagesSafetyCap: Int = 50,
+        forceRefresh: Boolean = false
+    ): HongniuCatalogPage = withContext(Dispatchers.IO) {
+        val cats = runCatching { fetchCategories(forceRefresh = forceRefresh) }.getOrDefault(emptyList())
+        val targetTypeIds = buildList {
+            add(21)
+            cats.filter {
+                (it.contentType == "mature_romance" || it.contentType == "review_required") &&
+                    !it.isAdultExcluded &&
+                    it.typeId > 0
+            }
+                .map { it.typeId }
+                .forEach { if (!contains(it)) add(it) }
+        }
+        val allItems = mutableListOf<MediaContent>()
+        val allEpisodes = linkedMapOf<String, List<EpisodeItem>>()
+        var lastError = ""
+        var pagesFetched = 0
+
+        for (tid in targetTypeIds) {
+            var currentPage = 1
+            var totalPages = 1
+            while (currentPage <= totalPages && currentPage <= maxPagesSafetyCap) {
+                val res = fetchCatalogPage(
+                    typeId = tid,
+                    page = currentPage,
+                    pageSize = 100,
+                    forceRefresh = forceRefresh
+                )
+                if (res.errorMessage.isNotBlank()) {
+                    lastError = res.errorMessage
+                    break
+                }
+                pagesFetched++
+                totalPages = res.pageCount.coerceAtLeast(1)
+                if (res.items.isNotEmpty()) {
+                    allItems.addAll(res.items)
+                    allEpisodes.putAll(res.episodesBySeriesId)
+                } else {
+                    break
+                }
+                currentPage++
+            }
+        }
+
+        HongniuCatalogPage(
+            items = allItems.distinctBy { it.id },
+            episodesBySeriesId = allEpisodes,
+            page = 1,
+            pageCount = pagesFetched.coerceAtLeast(1),
+            totalRecords = allItems.size,
+            sourceEndpoint = _failoverState.value.activeLabel,
+            errorMessage = if (allItems.isEmpty()) lastError else ""
+        )
+    }
+
     private suspend fun fetchWithFailover(
         queryParams: Map<String, String>,
         cacheKey: String,
@@ -712,7 +774,12 @@ object HongniuApiService {
         val parentTypeId = obj.optInt("type_id_1", 0)
         val rawTypeName = obj.optString("type_name", "").trim()
         val cat = normalizeCategory(typeId, rawTypeName, parentTypeId)
-        if (cat.isAdultExcluded) return null to "adult_policy_excluded"
+        val vodClass = obj.optString("vod_class", "").trim()
+        val vodRemarks = obj.optString("vod_remarks", "").trim()
+        val classification = classifyProviderRecord(cat, vodName, vodClass)
+        if (classification == ContentClassification.EXCLUDED || cat.isAdultExcluded) {
+            return null to "adult_policy_excluded"
+        }
         if (cat.contentType == "sports_vod") return null to "sports_category_removed"
 
         val vodSub = obj.optString("vod_sub", "").trim()
@@ -723,9 +790,7 @@ object HongniuApiService {
         val vodActor = obj.optString("vod_actor", "").trim()
         val vodDirector = obj.optString("vod_director", "").trim()
         val vodContent = stripHtmlTags(obj.optString("vod_content", "").ifBlank { obj.optString("vod_blurb", "") })
-        val vodRemarks = obj.optString("vod_remarks", "").trim()
         val vodDuration = obj.optString("vod_duration", "").trim()
-        val vodClass = obj.optString("vod_class", "").trim()
         val vodScore = obj.optString("vod_score", "").trim()
             .ifBlank { obj.optString("vod_douban_score", "").trim() }
         val vodTime = obj.optString("vod_time", "").trim()
@@ -738,6 +803,7 @@ object HongniuApiService {
             vodName = vodName,
             vodSub = vodSub,
             category = cat,
+            classification = classification,
             posterUrl = vodPic,
             year = vodYear,
             area = vodArea,
@@ -862,7 +928,10 @@ object HongniuApiService {
                         if (name == "video" && inVideo) {
                             inVideo = false
                             val cat = normalizeCategory(tid, typeName)
-                            if (vodId.isNotBlank() && vodName.isNotBlank() && !cat.isAdultExcluded && cat.contentType != "sports_vod") {
+                            val classification = classifyProviderRecord(cat, vodName, "")
+                            if (vodId.isNotBlank() && vodName.isNotBlank() && !cat.isAdultExcluded &&
+                                classification != ContentClassification.EXCLUDED && cat.contentType != "sports_vod"
+                            ) {
                                 val playFromJoined = ddSources.keys.joinToString("$$$")
                                 val playUrlJoined = ddSources.values.joinToString("$$$")
                                 buildNormalizedMediaAndEpisodes(
@@ -870,6 +939,7 @@ object HongniuApiService {
                                     vodName = vodName,
                                     vodSub = "",
                                     category = cat,
+                                    classification = classification,
                                     posterUrl = pic,
                                     year = year,
                                     area = area,
@@ -1072,6 +1142,7 @@ object HongniuApiService {
         vodName: String,
         vodSub: String,
         category: HongniuCategory,
+        classification: ContentClassification = ContentClassification.GENERAL,
         posterUrl: String,
         year: String,
         area: String,
@@ -1106,6 +1177,7 @@ object HongniuApiService {
             (category.contentType == "anime" && category.typeId != 20) ||
             remarks.contains("集") || remarks.contains("期")
 
+        val isMidnight = category.contentType == "mature_romance" || classification == ContentClassification.MIDNIGHT
         val primarySource = topSources.firstOrNull { it.isDirectPlayable } ?: topSources.firstOrNull()
         val displayTitle = extractPreferredDisplayTitle(vodName, vodSub)
         val castList = parseActorsToCast(actorsRaw, stableId)
@@ -1169,12 +1241,20 @@ object HongniuApiService {
             else -> "HD"
         }
 
+        val resolvedType = when {
+            isMidnight -> "adult"
+            isMultiEpisode -> "series"
+            else -> "movie"
+        }
+        val resolvedCategoryId = if (isMidnight && isMultiEpisode) "series" else resolvedType
+
         val media = MediaContent(
             id = stableId,
             title = displayTitle,
             originalTitle = vodName,
             alternativeTitle = vodSub,
-            type = if (isMultiEpisode) "series" else "movie",
+            type = resolvedType,
+            categoryId = resolvedCategoryId,
             contentTypeTag = category.contentType,
             posterUrl = posterUrl,
             backdropUrl = posterUrl,
@@ -1183,7 +1263,7 @@ object HongniuApiService {
             genre = primaryGenre,
             subGenres = normalizedGenres,
             duration = durationFormatted,
-            rating = if (category.contentType == "mature_romance") "18+" else ratingLabel.ifBlank { "7.4" },
+            rating = if (isMidnight) "18+" else ratingLabel.ifBlank { "7.4" },
             director = director.ifBlank { "International Cinema" },
             production = area.ifBlank { "International" },
             productionCountries = if (area.isNotBlank()) listOf(area) else emptyList(),
@@ -1196,8 +1276,8 @@ object HongniuApiService {
             numberOfSeasons = seasons.size,
             numberOfEpisodes = episodes.size,
             seasons = seasons,
-            isTrending = category.contentType != "mature_romance" && parsedUpdatedMs > 0L && (nowMs - parsedUpdatedMs) < 72L * 3600L * 1000L,
-            featured = category.contentType != "mature_romance" && posterUrl.isNotBlank() && primarySource?.isDirectPlayable == true,
+            isTrending = !isMidnight && parsedUpdatedMs > 0L && (nowMs - parsedUpdatedMs) < 72L * 3600L * 1000L,
+            featured = !isMidnight && posterUrl.isNotBlank() && primarySource?.isDirectPlayable == true,
             published = true,
             downloadEnabled = primarySource?.streamUrl?.isNotBlank() != false,
             allowDownload = primarySource?.streamUrl?.isNotBlank() != false,
@@ -1212,7 +1292,8 @@ object HongniuApiService {
             providerCategoryName = category.providerName,
             playbackSources = topSources,
             tmdbMatchStatus = TmdbMatchStatus.UNMATCHED,
-            remarks = remarks
+            remarks = remarks,
+            classification = classification
         )
 
         return media to episodes
@@ -1221,27 +1302,49 @@ object HongniuApiService {
     // -----------------------------------------------------------------------------------------
     // DYNAMIC CATEGORY MAPPING (verified against live Hongniu 44 categories)
     // -----------------------------------------------------------------------------------------
+    internal fun classifyProviderRecord(
+        category: HongniuCategory,
+        title: String,
+        vodClass: String
+    ): ContentClassification {
+        val combined = "$title ${category.providerName} $vodClass".lowercase(Locale.US)
+        val explicitHardcoreTokens = listOf("av女优", "无码", "色情片", "强奸", "乱伦", "hentai")
+        if (category.isAdultExcluded || explicitHardcoreTokens.any { combined.contains(it) }) {
+            return ContentClassification.EXCLUDED
+        }
+        val matureDramaTokens = listOf("擦边", "福利", "成人", "情欲", "午夜", "限制级", "erotic", "mature")
+        if (category.contentType == "mature_romance" || matureDramaTokens.any { combined.contains(it) }) {
+            return ContentClassification.MIDNIGHT
+        }
+        return when (category.contentType) {
+            "adult" -> ContentClassification.EXCLUDED
+            else -> ContentClassification.GENERAL
+        }
+    }
+
     fun normalizeCategory(typeId: Int, rawName: String, parentTypeId: Int = 0): HongniuCategory {
         val clean = rawName.trim()
-        val isMatureRomanceCinema = typeId == 21 || clean.contains("0CCCCS") || clean.contains("伦理") ||
-            clean.contains("风月") || clean.contains("情色") || clean.contains("Erotic", ignoreCase = true) ||
-            clean.contains("Mature", ignoreCase = true)
+        val isExplicitAdult = typeId == 50 ||
+            clean.contains("色情") || clean.contains("av女优", ignoreCase = true) || clean.contains("无码")
+        if (isExplicitAdult) {
+            return HongniuCategory(typeId, clean, "Restricted", "adult", isAdultExcluded = true)
+        }
+
+        val isMatureRomanceCinema = typeId == 21 || clean.contains("0CCCCS", ignoreCase = true) || clean.contains("伦理") ||
+            clean.contains("风月") || clean.contains("情色") || clean.contains("情欲") ||
+            clean.contains("午夜") || clean.contains("擦边") || clean.contains("福利") ||
+            clean.contains("成人") || clean.contains("限制级") ||
+            clean.contains("Erotic", ignoreCase = true) || clean.contains("Mature", ignoreCase = true) ||
+            clean.contains("Adult", ignoreCase = true)
 
         if (isMatureRomanceCinema) {
             return HongniuCategory(
                 typeId = typeId,
                 providerName = clean.ifBlank { "伦理片" },
-                normalizedName = "Midnight Erotic Romance (18+)",
+                normalizedName = "Mature Drama",
                 contentType = "mature_romance",
                 isAdultExcluded = false
             )
-        }
-
-        val isAdult = typeId == 50 ||
-            clean.contains("擦边") || clean.contains("福利") || clean.contains("成人")
-
-        if (isAdult) {
-            return HongniuCategory(typeId, clean, "Restricted", "adult", isAdultExcluded = true)
         }
 
         return when (typeId) {
@@ -1305,6 +1408,7 @@ object HongniuApiService {
             "short_drama" -> set.add("Short Drama")
             "series" -> set.add("Drama")
             "mature_romance" -> {
+                set.add("Mature Drama")
                 set.add("Erotic Romance")
                 set.add("Romance")
                 set.add("18+")
@@ -1435,9 +1539,40 @@ object HongniuApiService {
         }
     }
 
-    private fun sanitizeHttpUrl(url: String): String {
+    internal fun sanitizeHttpUrl(
+        url: String,
+        fallbackBaseUrl: String = _failoverState.value.activeUrl
+    ): String {
         val clean = url.trim().replace("\\/", "/")
-        return if (isSafeHttpUrl(clean)) clean else ""
+        if (clean.isEmpty() || clean.equals("null", ignoreCase = true)) return ""
+        val upgraded = when {
+            clean.startsWith("//") -> "https:$clean"
+            clean.startsWith("http://image.tmdb.org", ignoreCase = true) ->
+                "https://" + clean.substring("http://".length)
+            clean.startsWith("/") -> {
+                val origin = extractOrigin(fallbackBaseUrl)
+                if (origin.isNotBlank()) "$origin$clean" else ""
+            }
+            clean.startsWith("upload/", ignoreCase = true) ||
+                clean.startsWith("mac/", ignoreCase = true) -> {
+                val origin = extractOrigin(fallbackBaseUrl)
+                if (origin.isNotBlank()) "$origin/$clean" else ""
+            }
+            else -> clean
+        }
+        return if (isSafeHttpUrl(upgraded)) upgraded else ""
+    }
+
+    private fun extractOrigin(baseUrl: String): String {
+        return try {
+            val uri = java.net.URI(baseUrl.trim())
+            val scheme = uri.scheme?.takeIf { it.isNotBlank() } ?: "https"
+            val host = uri.host?.takeIf { it.isNotBlank() } ?: return ""
+            val port = if (uri.port > 0) ":${uri.port}" else ""
+            "$scheme://$host$port"
+        } catch (_: Exception) {
+            ""
+        }
     }
 
     private fun isSafeHttpUrl(url: String): Boolean {

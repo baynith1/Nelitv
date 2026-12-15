@@ -90,17 +90,24 @@ class NeliApplication : Application(), ImageLoaderFactory {
             .followRedirects(true)
             .followSslRedirects(true)
             .addInterceptor { chain ->
-                val req = chain.request().newBuilder()
+                val original = chain.request()
+                val reqBuilder = original.newBuilder()
                     .header(
                         "User-Agent",
                         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
                     )
                     .header(
                         "Accept",
-                        "image/png,image/jpeg,image/webp,image/*;q=0.8"
+                        "image/avif,image/webp,image/apng,image/png,image/jpeg,image/*;q=0.8,*/*;q=0.5"
                     )
-                    .build()
-                chain.proceed(req)
+                if (original.header("Referer").isNullOrBlank()) {
+                    val host = original.url.host
+                    val scheme = original.url.scheme
+                    if (host.isNotBlank() && !host.contains("tmdb.org", ignoreCase = true)) {
+                        reqBuilder.header("Referer", "$scheme://$host/")
+                    }
+                }
+                chain.proceed(reqBuilder.build())
             }
             .build()
 

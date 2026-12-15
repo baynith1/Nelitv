@@ -3724,12 +3724,16 @@ fun EmbeddedChannelWebViewPlayer(
                 webViewRef = null
                 activity?.window?.decorView?.post {
                     try {
-                        if (originalOrientation != null && activity.requestedOrientation != originalOrientation) {
-                            activity.requestedOrientation = originalOrientation
+                        if (!activity.isFinishing && !activity.isDestroyed) {
+                            if (originalOrientation != null && activity.requestedOrientation != originalOrientation) {
+                                activity.requestedOrientation = originalOrientation
+                            }
+                            val win = activity.window
+                            if (win.decorView.isAttachedToWindow) {
+                                val insetsController = androidx.core.view.WindowCompat.getInsetsController(win, win.decorView)
+                                insetsController.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+                            }
                         }
-                        val win = activity.window
-                        val insetsController = androidx.core.view.WindowCompat.getInsetsController(win, win.decorView)
-                        insetsController.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
                     } catch (_: Throwable) {
                     }
                 }

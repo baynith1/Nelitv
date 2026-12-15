@@ -2,6 +2,7 @@ package com.example.data
 
 import android.content.Context
 import android.content.Intent
+import com.example.model.ContentClassification
 import com.example.model.EpisodeItem
 import com.example.model.LiveChannel
 import com.example.model.MediaContent
@@ -404,19 +405,18 @@ object NeliDeepLinkManager {
      * and merges items, episodes, and Live TV channels into the local repositories.
      */
     suspend fun syncWebAndroidCatalog(
-        maxPages: Int = 3,
-        limit: Int = 40,
+        maxPages: Int = 10,
+        limit: Int = 50,
         webBaseUrl: String = WEB_BASE_URL
     ): Int = withContext(Dispatchers.IO) {
         var totalImported = 0
         val base = webBaseUrl.trimEnd('/')
-        for (page in 1..maxPages.coerceIn(1, 10)) {
-            val url = if (page == 1) {
-                "$base/api/v1/android/catalog?page=1&limit=${limit.coerceIn(1, 100)}"
-            } else {
-                "$base/api/v1/android/catalog?page=$page&limit=${limit.coerceIn(1, 100)}"
-            }
-            val body = executeGetJson(url)
+        val safeLimit = limit.coerceIn(1, 100)
+        for (page in 1..maxPages.coerceIn(1, 15)) {
+            val urlWithAdult = "$base/api/v1/android/catalog?page=$page&limit=$safeLimit&includeAdult=true"
+            val urlStandard = "$base/api/v1/android/catalog?page=$page&limit=$safeLimit"
+            val body = executeGetJson(urlWithAdult)
+                ?: executeGetJson(urlStandard)
                 ?: (if (page == 1) executeGetJson("$base/api/v1/android/catalog") else null)
                 ?: break
 
@@ -488,19 +488,37 @@ object NeliDeepLinkManager {
                 return@runCatching null
             }
 
+            val rawClassification = optStringAny(itemObj, "classification", "tier", "section", "audience").lowercase(Locale.US)
+            val rawGenres = parseStringList(itemObj.opt("genres") ?: itemObj.opt("genre") ?: itemObj.opt("tags"))
+            val rawRating = optStringAny(itemObj, "rating", "voteAverage", "vote_average")
+            val isAdultContentFlag = itemObj.optBoolean("adult", false) ||
+                itemObj.optBoolean("isAdult", false) ||
+                itemObj.optBoolean("is_adult", false) ||
+                itemObj.optBoolean("isMature", false) ||
+                itemObj.optBoolean("is_mature", false) ||
+                rawClassification == "midnight" ||
+                rawClassification == "adult" ||
+                rawRating.equals("18+", ignoreCase = true) ||
+                MediaContentRepository.isAdultKeywordOrQuery(rawType) ||
+                MediaContentRepository.isAdultKeywordOrQuery(rawClassification) ||
+                rawGenres.any { MediaContentRepository.isAdultKeywordOrQuery(it) || it.contains("mature", true) || it.contains("midnight", true) }
+
             val parsedEpisodes = parseEpisodesArray(itemObj.optJSONArray("episodes"), id, posterUrl)
-            val isVertical = videoAspectRatio.contains("9:16") ||
-                videoAspectRatio.equals("vertical", true) ||
-                videoAspectRatio.equals("portrait", true) ||
-                rawType.contains("short")
+            val isVertical = !isAdultContentFlag && (
+                videoAspectRatio.contains("9:16") ||
+                    videoAspectRatio.equals("vertical", true) ||
+                    videoAspectRatio.equals("portrait", true) ||
+                    rawType.contains("short")
+                )
             val isSeries = parsedEpisodes.isNotEmpty() ||
                 rawType == "series" ||
                 rawType == "tv" ||
                 rawType == "tv_show" ||
-                rawType.contains("drama") ||
+                (rawType.contains("drama") && !isAdultContentFlag) ||
                 isVertical
 
             val contentTypeTag = when {
+                isAdultContentFlag -> "mature_romance"
                 isVertical -> "short_drama"
                 rawType.contains("anime") -> "anime"
                 rawType.contains("doc") -> "documentary"
@@ -508,11 +526,20 @@ object NeliDeepLinkManager {
                 else -> "movie"
             }
 
-            val genres = parseStringList(itemObj.opt("genres") ?: itemObj.opt("genre"))
+            val genres = rawGenres.ifEmpty {
+                listOf(
+                    when {
+                        isAdultContentFlag -> "Mature Drama"
+                        isVertical -> "Short Drama"
+                        isSeries -> "Drama"
+                        else -> "Action"
+                    }
+                )
+            }
             val primaryGenre = genres.firstOrNull().orEmpty()
                 .ifBlank {
                     optStringAny(itemObj, "genre")
-                        .ifBlank { if (isVertical) "Short Drama" else if (isSeries) "Drama" else "Action" }
+                        .ifBlank { if (isAdultContentFlag) "Mature Drama" else if (isVertical) "Short Drama" else if (isSeries) "Drama" else "Action" }
                 }
             val countries = parseStringList(
                 itemObj.opt("productionCountries") ?: itemObj.opt("countries") ?: itemObj.opt("country")
@@ -541,8 +568,7 @@ object NeliDeepLinkManager {
                     val mins = itemObj.optInt("runtimeMinutes", itemObj.optInt("runtime_minutes", 0))
                     if (mins > 0) "${mins}m" else "HD"
                 }
-            val rating = optStringAny(itemObj, "rating", "voteAverage", "vote_average")
-                .ifBlank { "8.0" }
+            val rating = if (isAdultContentFlag) "18+" else rawRating.ifBlank { "8.0" }
             val synopsis = optStringAny(itemObj, "synopsis", "overview", "description")
 
             val effectiveStream = streamUrl.ifBlank {
@@ -567,16 +593,29 @@ object NeliDeepLinkManager {
                 if (isNarratedFlag || narrationLang.contains("swahili", ignoreCase = true)) "sw" else "en"
             }
 
+            val finalSubGenres = buildList {
+                addAll(genres)
+                if (isAdultContentFlag) {
+                    add("Mature Drama")
+                    add("Erotic Romance")
+                    add("18+")
+                }
+            }.distinct()
+
             val media = MediaContent(
                 id = id,
                 title = title,
-                type = if (isSeries) "series" else "movie",
+                type = when {
+                    isAdultContentFlag -> "adult"
+                    isSeries -> "series"
+                    else -> "movie"
+                },
                 posterUrl = posterUrl,
                 backdropUrl = backdropUrl,
                 streamUrl = effectiveStream,
                 streamFormat = inferStreamFormat(effectiveStream),
                 genre = primaryGenre,
-                subGenres = if (genres.isNotEmpty()) genres else listOf(primaryGenre),
+                subGenres = finalSubGenres,
                 duration = duration,
                 rating = rating,
                 synopsis = synopsis,
@@ -590,6 +629,7 @@ object NeliDeepLinkManager {
                 subtitleUrl = subtitleUrl,
                 categoryId = contentTypeTag,
                 contentTypeTag = contentTypeTag,
+                classification = if (isAdultContentFlag) ContentClassification.MIDNIGHT else ContentClassification.GENERAL,
                 providerName = "neliplay_web",
                 providerId = watchId.ifBlank { contentId }.ifBlank { id },
                 watchId = watchId,

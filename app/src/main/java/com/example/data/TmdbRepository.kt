@@ -27,6 +27,7 @@ data class TmdbEnrichmentResult(
     val overview: String = "",
     val rating: String = "",
     val releaseYear: String = "",
+    val releaseDate: String = "",
     val durationLabel: String = "",
     val runtimeMinutes: Int = 0,
     val primaryGenre: String = "",
@@ -35,6 +36,27 @@ data class TmdbEnrichmentResult(
     val director: String = "",
     val seasons: List<SeriesSeason> = emptyList(),
     val matchStatus: TmdbMatchStatus = TmdbMatchStatus.MATCHED
+)
+
+data class CastFilmographyCredit(
+    val tmdbId: Long,
+    val title: String,
+    val mediaType: String, // "movie" or "tv"
+    val releaseYear: String,
+    val posterUrl: String,
+    val backdropUrl: String,
+    val character: String,
+    val voteAverage: Double,
+    val popularity: Double
+)
+
+data class CastFilmographyResult(
+    val personId: Int,
+    val name: String,
+    val profileUrl: String,
+    val biography: String = "",
+    val knownForDepartment: String = "Acting",
+    val credits: List<CastFilmographyCredit> = emptyList()
 )
 
 data class TmdbSeasonEpisodeMeta(
@@ -61,6 +83,8 @@ object TmdbRepository {
 
     private val enrichmentCache = ConcurrentHashMap<String, TmdbEnrichmentResult>()
     private val seasonEpisodesCache = ConcurrentHashMap<String, Map<Int, TmdbSeasonEpisodeMeta>>()
+    private val personFilmographyCache = ConcurrentHashMap<String, CastFilmographyResult>()
+    private val personAvatarCache = ConcurrentHashMap<String, String>()
 
     private val httpClient: OkHttpClient by lazy {
         val dispatcher = Dispatcher().apply {
@@ -152,7 +176,8 @@ object TmdbRepository {
         translatedEnglishHint: String = ""
     ): TmdbEnrichmentResult? = withContext(Dispatchers.IO) {
         enrichmentCache[media.id]?.let { cached ->
-            if (cached.tmdbId > 0 || translatedEnglishHint.isBlank()) return@withContext cached
+            if (cached.tmdbId > 0) return@withContext cached
+            if (translatedEnglishHint.isBlank() && TitleTranslationService.containsCjk(media.title)) return@withContext cached
         }
         if (explicitApiKey.isBlank()) return@withContext null
 
@@ -319,6 +344,7 @@ object TmdbRepository {
                 overview = overview,
                 rating = ratingStr,
                 releaseYear = releaseYear,
+                releaseDate = rawDate,
                 durationLabel = durationLabel,
                 runtimeMinutes = runtimeMinutes,
                 primaryGenre = genres.firstOrNull().orEmpty(),
@@ -358,6 +384,7 @@ object TmdbRepository {
         apiKey: String,
         translatedEnglishHint: String = ""
     ): Pair<Int, TmdbMatchStatus> {
+        val qualitySuffixRegex = Regex("\\b(HD|CAM|TS|TC|4K|1080P|720P|480P|HDTV|WEBRIP|WEB-DL|BLURAY|BDRIP|DVDRIP|SUB|DUB)\\b", RegexOption.IGNORE_CASE)
         val candidateTitles = listOf(
             translatedEnglishHint,
             media.title,
@@ -366,8 +393,10 @@ object TmdbRepository {
         )
             .map {
                 it.replace(Regex("\\(.*?\\)"), "")
-                    .replace(Regex("《|》|【|】"), "")
+                    .replace(Regex("《|》|【|】|\\[.*?]"), "")
+                    .replace(qualitySuffixRegex, "")
                     .substringBefore(" - ")
+                    .replace(Regex("\\s+"), " ")
                     .trim()
             }
             .filter { it.length >= 2 }
@@ -415,24 +444,26 @@ object TmdbRepository {
                             val normOrig = normalizeForCompare(rOrig)
                             val normOrigMedia = normalizeForCompare(media.originalTitle)
 
+                            val isExactTitleMatch = normQuery == normTitle || normQuery == normOrig ||
+                                (normOrigMedia.length >= 2 && (normOrigMedia == normTitle || normOrigMedia == normOrig))
                             when {
-                                normQuery == normTitle || normQuery == normOrig ||
-                                    (normOrigMedia.length >= 2 && (normOrigMedia == normTitle || normOrigMedia == normOrig)) -> score += 62
+                                isExactTitleMatch -> score += 68
                                 normTitle.contains(normQuery) || normOrig.contains(normQuery) ||
-                                    (normQuery.contains(normTitle) && normTitle.length >= 3) -> score += 40
+                                    (normQuery.contains(normTitle) && normTitle.length >= 3) -> score += 42
                             }
 
                             if (targetYear != null && rDate != null) {
                                 val diff = kotlin.math.abs(targetYear - rDate)
                                 score += when {
                                     diff == 0 -> 30
-                                    diff == 1 -> 18
-                                    diff <= 2 -> 6
-                                    else -> -20
+                                    diff == 1 -> 20
+                                    diff == 2 -> 10
+                                    isExactTitleMatch && rDate >= 2024 && targetYear >= 2024 -> 6
+                                    else -> -12
                                 }
-                            } else if (targetYear == null && score >= 62) {
-                                // Exact title match when provider omitted release year
-                                score += 10
+                            } else if (isExactTitleMatch) {
+                                // Exact title match when provider/TMDB release date is not finalized yet (e.g. upcoming 2026/2027 titles)
+                                score += 14
                             }
 
                             if (media.originalLanguage.isNotBlank() &&
@@ -456,7 +487,7 @@ object TmdbRepository {
         }
 
         return when {
-            bestId > 0 && bestScore >= 68 -> bestId to TmdbMatchStatus.MATCHED
+            bestId > 0 && bestScore >= 64 -> bestId to TmdbMatchStatus.MATCHED
             bestId > 0 && bestScore >= 40 -> 0 to TmdbMatchStatus.MANUAL_REVIEW
             else -> 0 to TmdbMatchStatus.UNMATCHED
         }
@@ -594,6 +625,7 @@ object TmdbRepository {
             "https://www.themoviedb.org/$approvedMediaType/${res.tmdbId}"
         }
 
+        val keepPlayableFromProvider = media.hasPlayableStream
         return media.copy(
             title = resolvedTitle,
             originalTitle = originalSourceTitle,
@@ -606,6 +638,7 @@ object TmdbRepository {
             synopsis = resolvedSynopsis,
             rating = res.rating.ifBlank { media.rating },
             releaseYear = res.releaseYear.ifBlank { media.releaseYear },
+            releaseDate = res.releaseDate.ifBlank { media.releaseDate },
             duration = if (!media.isSeries && res.durationLabel.isNotBlank()) res.durationLabel else media.duration,
             runtimeMinutes = if (res.runtimeMinutes > 0) res.runtimeMinutes else media.runtimeMinutes,
             genre = if (media.genre.isBlank() && res.primaryGenre.isNotBlank()) res.primaryGenre else media.genre,
@@ -613,7 +646,10 @@ object TmdbRepository {
             productionCountries = res.productionCountries.ifEmpty { media.productionCountries },
             production = res.productionCountries.joinToString(" • ").ifBlank { media.production },
             director = res.director.ifBlank { media.director },
-            seasons = mergedSeasons
+            seasons = mergedSeasons,
+            isComingSoon = if (keepPlayableFromProvider) false else media.isComingSoon,
+            isTmdbDiscoveryOnly = if (keepPlayableFromProvider) false else media.isTmdbDiscoveryOnly,
+            allowStreaming = if (keepPlayableFromProvider) true else media.allowStreaming
         )
     }
 
@@ -757,5 +793,332 @@ object TmdbRepository {
         if (rating >= 7.8) score += 45
         else if (rating >= 6.8) score += 25
         return score
+    }
+
+    @Volatile
+    private var cachedDiscoveryItems: List<MediaContent> = emptyList()
+    @Volatile
+    private var cachedDiscoveryAtMs: Long = 0L
+
+    private val TMDB_MOVIE_GENRE_NAMES = mapOf(
+        28 to "Action", 12 to "Adventure", 16 to "Animation", 35 to "Comedy",
+        80 to "Crime", 99 to "Documentary", 18 to "Drama", 10751 to "Family",
+        14 to "Fantasy", 36 to "History", 27 to "Horror", 10402 to "Music",
+        9648 to "Mystery", 10749 to "Romance", 878 to "Sci-Fi", 53 to "Thriller",
+        10752 to "War", 37 to "Western"
+    )
+
+    private val TMDB_TV_GENRE_NAMES = mapOf(
+        10759 to "Action & Adventure", 16 to "Animation", 35 to "Comedy",
+        80 to "Crime", 99 to "Documentary", 18 to "Drama", 10751 to "Family",
+        10762 to "Kids", 9648 to "Mystery", 10765 to "Sci-Fi & Fantasy",
+        10768 to "War & Politics", 37 to "Western"
+    )
+
+    /**
+     * Fetches TMDB discovery metadata (trending, popular, now playing, upcoming, top rated,
+     * series, and safe anime with `include_adult=false`) into metadata-only [MediaContent] entries.
+     * Never invents or sets fake `mp4`/`m3u8` stream URLs (`streamUrl = ""`).
+     */
+    suspend fun fetchTmdbDiscoveryCatalog(
+        includeAnime: Boolean = true,
+        forceRefresh: Boolean = false
+    ): List<MediaContent> = withContext(Dispatchers.IO) {
+        val nowMs = System.currentTimeMillis()
+        if (!forceRefresh && cachedDiscoveryItems.isNotEmpty() && (nowMs - cachedDiscoveryAtMs) < 6 * 60 * 60 * 1000L) {
+            return@withContext cachedDiscoveryItems
+        }
+        val apiKey = resolveTmdbApiKey()
+        if (apiKey.isBlank()) return@withContext emptyList()
+
+        data class DiscoveryFeed(
+            val url: String,
+            val isTv: Boolean,
+            val isUpcomingFeed: Boolean = false,
+            val isAnimeFeed: Boolean = false
+        )
+
+        val feeds = buildList {
+            add(DiscoveryFeed("https://api.themoviedb.org/3/trending/movie/week?api_key=$apiKey&language=en-US&include_adult=false", isTv = false))
+            add(DiscoveryFeed("https://api.themoviedb.org/3/movie/now_playing?api_key=$apiKey&language=en-US&page=1&include_adult=false", isTv = false))
+            add(DiscoveryFeed("https://api.themoviedb.org/3/movie/upcoming?api_key=$apiKey&language=en-US&page=1&include_adult=false", isTv = false, isUpcomingFeed = true))
+            add(DiscoveryFeed("https://api.themoviedb.org/3/movie/popular?api_key=$apiKey&language=en-US&page=1&include_adult=false", isTv = false))
+            add(DiscoveryFeed("https://api.themoviedb.org/3/movie/top_rated?api_key=$apiKey&language=en-US&page=1&include_adult=false", isTv = false))
+            add(DiscoveryFeed("https://api.themoviedb.org/3/trending/tv/week?api_key=$apiKey&language=en-US&include_adult=false", isTv = true))
+            add(DiscoveryFeed("https://api.themoviedb.org/3/tv/popular?api_key=$apiKey&language=en-US&page=1&include_adult=false", isTv = true))
+            if (includeAnime) {
+                add(DiscoveryFeed("https://api.themoviedb.org/3/discover/tv?api_key=$apiKey&language=en-US&with_genres=16&with_original_language=ja&sort_by=popularity.desc&include_adult=false", isTv = true, isAnimeFeed = true))
+                add(DiscoveryFeed("https://api.themoviedb.org/3/discover/movie?api_key=$apiKey&language=en-US&with_genres=16&with_original_language=ja&sort_by=popularity.desc&include_adult=false", isTv = false, isAnimeFeed = true))
+            }
+        }
+
+        val collected = linkedMapOf<String, MediaContent>()
+        val dateFormat = java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { isLenient = false }
+
+        for (feed in feeds) {
+            try {
+                val req = Request.Builder().url(feed.url).get().build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use
+                    val body = resp.body?.string().orEmpty()
+                    if (body.isBlank()) return@use
+                    val results = JSONObject(body).optJSONArray("results") ?: return@use
+                    for (i in 0 until results.length()) {
+                        val obj = results.optJSONObject(i) ?: continue
+                        if (obj.optBoolean("adult", false)) continue
+                        val tmdbId = obj.optLong("id", 0L)
+                        if (tmdbId <= 0L) continue
+                        val rawTitle = obj.optString("title", "").ifBlank { obj.optString("name", "") }.trim()
+                        if (rawTitle.isBlank()) continue
+                        val origTitle = obj.optString("original_title", "").ifBlank { obj.optString("original_name", "") }.trim()
+                        val posterPath = obj.optString("poster_path", "").trim()
+                        val backdropPath = obj.optString("backdrop_path", "").trim()
+                        if (posterPath.isBlank() && backdropPath.isBlank()) continue
+
+                        val releaseDateRaw = obj.optString("release_date", "").ifBlank { obj.optString("first_air_date", "") }.trim()
+                        val releaseYear = releaseDateRaw.take(4).takeIf { it.length == 4 && it.all(Char::isDigit) }.orEmpty()
+                        val parsedReleaseMs = if (releaseDateRaw.length >= 10) {
+                            runCatching { dateFormat.parse(releaseDateRaw.take(10))?.time }.getOrNull()
+                        } else null
+                        val isFutureDate = (parsedReleaseMs != null && parsedReleaseMs > nowMs) || feed.isUpcomingFeed
+
+                        val genreMap = if (feed.isTv) TMDB_TV_GENRE_NAMES else TMDB_MOVIE_GENRE_NAMES
+                        val genreIdsArr = obj.optJSONArray("genre_ids")
+                        val genres = buildList {
+                            if (feed.isAnimeFeed) add("Anime")
+                            if (genreIdsArr != null) {
+                                for (g in 0 until genreIdsArr.length()) {
+                                    genreMap[genreIdsArr.optInt(g)]?.let { add(it) }
+                                }
+                            }
+                        }.distinct().ifEmpty { listOf(if (feed.isTv) "Drama" else "Action") }
+
+                        val voteAvg = obj.optDouble("vote_average", 0.0)
+                        val ratingStr = if (voteAvg > 0.0) String.format(Locale.US, "%.1f", voteAvg) else "7.5"
+                        val key = "${if (feed.isTv) "tv" else "mov"}_$tmdbId"
+                        if (collected.containsKey(key)) continue
+
+                        val resolvedPoster = if (posterPath.isNotBlank()) {
+                            "https://image.tmdb.org/t/p/w500$posterPath"
+                        } else {
+                            "https://image.tmdb.org/t/p/w780$backdropPath"
+                        }
+                        val resolvedBackdrop = if (backdropPath.isNotBlank()) {
+                            "https://image.tmdb.org/t/p/w780$backdropPath"
+                        } else resolvedPoster
+
+                        collected[key] = MediaContent(
+                            id = "tmdb_$key",
+                            title = rawTitle,
+                            originalTitle = origTitle.ifBlank { rawTitle },
+                            type = if (feed.isTv) "series" else "movie",
+                            contentTypeTag = when {
+                                feed.isAnimeFeed -> "anime"
+                                feed.isTv -> "series"
+                                else -> "movie"
+                            },
+                            posterUrl = resolvedPoster,
+                            backdropUrl = resolvedBackdrop,
+                            streamUrl = "", // Honest metadata-only discovery record: NEVER invent fake streams
+                            playbackUrl = "",
+                            downloadUrl = "",
+                            genre = genres.first(),
+                            subGenres = (genres + if (feed.isTv) "Series" else "Movies").distinct(),
+                            duration = if (isFutureDate) "Upcoming" else if (feed.isTv) "Series" else "HD",
+                            rating = ratingStr,
+                            synopsis = obj.optString("overview", "").ifBlank { "$rawTitle — TMDB Discovery." },
+                            isTrending = !isFutureDate,
+                            isComingSoon = isFutureDate,
+                            releaseYear = releaseYear.ifBlank { "2026" },
+                            releaseDate = releaseDateRaw,
+                            firstAirDate = if (feed.isTv) releaseDateRaw else "",
+                            originalLanguage = obj.optString("original_language", "en").ifBlank { "en" },
+                            downloadEnabled = false,
+                            allowDownload = false,
+                            featured = !isFutureDate,
+                            published = true,
+                            tmdbId = tmdbId,
+                            voteCount = obj.optLong("vote_count", 0L),
+                            tmdbUrl = "https://www.themoviedb.org/${if (feed.isTv) "tv" else "movie"}/$tmdbId",
+                            tmdbMatchStatus = TmdbMatchStatus.MATCHED,
+                            providerName = "tmdb_discovery",
+                            playbackSources = emptyList(),
+                            isTmdbDiscoveryOnly = true,
+                            lastSyncedAtMs = nowMs
+                        )
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        val result = collected.values.toList()
+        if (result.isNotEmpty()) {
+            cachedDiscoveryItems = result
+            cachedDiscoveryAtMs = nowMs
+        }
+        result
+    }
+
+    /**
+     * Fetches TMDB profile details & full combined filmography (movies + TV credits) for an actor/director.
+     * Supports both TMDB person IDs (e.g. from `tmdb_cast_12345`) and free-text names from Hongniuzy.
+     */
+    suspend fun fetchPersonFilmography(
+        personName: String,
+        tmdbPersonIdHint: Int = 0,
+        explicitApiKey: String = resolveTmdbApiKey()
+    ): CastFilmographyResult? = withContext(Dispatchers.IO) {
+        val cleanName = personName.trim()
+        if (cleanName.isBlank() && tmdbPersonIdHint <= 0) return@withContext null
+        val cacheKey = if (tmdbPersonIdHint > 0) "id_$tmdbPersonIdHint" else cleanName.lowercase(Locale.US)
+        personFilmographyCache[cacheKey]?.let { return@withContext it }
+        if (explicitApiKey.isBlank()) return@withContext null
+
+        try {
+            var resolvedPersonId = tmdbPersonIdHint
+            var fallbackName = cleanName
+            var fallbackProfile = ""
+
+            if (resolvedPersonId <= 0 && cleanName.isNotBlank()) {
+                val encoded = URLEncoder.encode(cleanName, "UTF-8")
+                val searchUrl = "https://api.themoviedb.org/3/search/person?api_key=$explicitApiKey&language=en-US&query=$encoded&include_adult=false"
+                httpClient.newCall(Request.Builder().url(searchUrl).get().build()).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val body = resp.body?.string().orEmpty()
+                        val arr = JSONObject(body).optJSONArray("results")
+                        if (arr != null && arr.length() > 0) {
+                            val exact = (0 until minOf(arr.length(), 6))
+                                .mapNotNull { arr.optJSONObject(it) }
+                                .maxByOrNull { obj ->
+                                    val rName = obj.optString("name", "")
+                                    val pop = obj.optDouble("popularity", 0.0)
+                                    val exactBonus = if (rName.equals(cleanName, ignoreCase = true)) 1000.0 else 0.0
+                                    exactBonus + pop
+                                }
+                            if (exact != null) {
+                                resolvedPersonId = exact.optInt("id", 0)
+                                fallbackName = exact.optString("name", cleanName).ifBlank { cleanName }
+                                val pPath = exact.optString("profile_path", "").trim()
+                                if (pPath.startsWith("/")) fallbackProfile = "$TMDB_IMAGE_W185$pPath"
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (resolvedPersonId <= 0) return@withContext null
+
+            val detailUrl = "https://api.themoviedb.org/3/person/$resolvedPersonId?api_key=$explicitApiKey&language=en-US&append_to_response=combined_credits"
+            httpClient.newCall(Request.Builder().url(detailUrl).get().build()).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val body = resp.body?.string().orEmpty()
+                if (body.isBlank()) return@use null
+                val json = JSONObject(body)
+                val name = json.optString("name", fallbackName).ifBlank { fallbackName }
+                val profilePath = json.optString("profile_path", "").trim()
+                val profileUrl = if (profilePath.startsWith("/")) "$TMDB_IMAGE_W185$profilePath" else fallbackProfile
+                val biography = json.optString("biography", "").trim()
+                val dept = json.optString("known_for_department", "Acting").ifBlank { "Acting" }
+
+                val creditsList = mutableListOf<CastFilmographyCredit>()
+                val combined = json.optJSONObject("combined_credits")
+                val castArr = combined?.optJSONArray("cast")
+                val crewArr = combined?.optJSONArray("crew")
+
+                fun appendCreditArr(arr: org.json.JSONArray?, roleFallback: String) {
+                    if (arr == null) return
+                    for (i in 0 until arr.length()) {
+                        val c = arr.optJSONObject(i) ?: continue
+                        if (c.optBoolean("adult", false)) continue
+                        val tmdbId = c.optLong("id", 0L)
+                        if (tmdbId <= 0L) continue
+                        val mediaType = c.optString("media_type", "movie").ifBlank { "movie" }
+                        val title = c.optString("title", c.optString("name", "")).trim()
+                        if (title.isBlank()) continue
+                        val dateStr = c.optString("release_date", c.optString("first_air_date", "")).trim()
+                        val year = dateStr.take(4).takeIf { it.length == 4 && it.all(Char::isDigit) }.orEmpty()
+                        val poster = c.optString("poster_path", "").trim().let {
+                            if (it.startsWith("/")) "$TMDB_IMAGE_W500$it" else ""
+                        }
+                        val backdrop = c.optString("backdrop_path", "").trim().let {
+                            if (it.startsWith("/")) "$TMDB_IMAGE_W780$it" else ""
+                        }
+                        val character = c.optString("character", c.optString("job", roleFallback)).trim()
+                        creditsList.add(
+                            CastFilmographyCredit(
+                                tmdbId = tmdbId,
+                                title = title,
+                                mediaType = mediaType,
+                                releaseYear = year,
+                                posterUrl = poster,
+                                backdropUrl = backdrop,
+                                character = character,
+                                voteAverage = c.optDouble("vote_average", 0.0),
+                                popularity = c.optDouble("popularity", 0.0)
+                            )
+                        )
+                    }
+                }
+
+                appendCreditArr(castArr, "Cast")
+                if (creditsList.size < 8) {
+                    appendCreditArr(crewArr, dept)
+                }
+
+                val deduped = creditsList
+                    .distinctBy { "${it.mediaType}_${it.tmdbId}" }
+                    .sortedByDescending { it.popularity + (it.releaseYear.toIntOrNull() ?: 0) * 0.02 }
+                    .take(48)
+
+                val result = CastFilmographyResult(
+                    personId = resolvedPersonId,
+                    name = name,
+                    profileUrl = profileUrl,
+                    biography = biography,
+                    knownForDepartment = dept,
+                    credits = deduped
+                )
+                personFilmographyCache[cacheKey] = result
+                personFilmographyCache[name.lowercase(Locale.US)] = result
+                if (profileUrl.isNotBlank()) {
+                    personAvatarCache[name.lowercase(Locale.US)] = profileUrl
+                }
+                result
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    suspend fun resolvePersonProfileAvatarUrl(
+        personName: String,
+        explicitApiKey: String = resolveTmdbApiKey()
+    ): String = withContext(Dispatchers.IO) {
+        val clean = personName.trim()
+        if (clean.isBlank()) return@withContext ""
+        val key = clean.lowercase(Locale.US)
+        personAvatarCache[key]?.let { return@withContext it }
+        if (explicitApiKey.isBlank()) return@withContext ""
+        try {
+            val encoded = URLEncoder.encode(clean, "UTF-8")
+            val url = "https://api.themoviedb.org/3/search/person?api_key=$explicitApiKey&language=en-US&query=$encoded&include_adult=false"
+            httpClient.newCall(Request.Builder().url(url).get().build()).execute().use { resp ->
+                if (!resp.isSuccessful) return@use ""
+                val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("results") ?: return@use ""
+                for (i in 0 until minOf(arr.length(), 4)) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val p = obj.optString("profile_path", "").trim()
+                    if (p.startsWith("/")) {
+                        val full = "$TMDB_IMAGE_W185$p"
+                        personAvatarCache[key] = full
+                        return@use full
+                    }
+                }
+                ""
+            }
+        } catch (_: Exception) {
+            ""
+        }
     }
 }

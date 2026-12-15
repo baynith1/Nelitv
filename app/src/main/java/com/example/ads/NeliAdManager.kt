@@ -110,6 +110,23 @@ data class AdPlacementConfig(
     val optionalRewardedEnabled: Boolean = true
 )
 
+data class StartIoDiagnosticsState(
+    val sdkInitialized: Boolean = false,
+    val isSdkReady: Boolean = false,
+    val isTestModeEnabled: Boolean = false,
+    val appId: String = NeliAdManager.START_IO_APP_ID,
+    val publisherId: String = NeliAdManager.START_IO_PUBLISHER_ID,
+    val lastBannerStatus: String = "Idle",
+    val lastMrecStatus: String = "Idle",
+    val lastNativeStatus: String = "Idle",
+    val lastInterstitialStatus: String = "Idle",
+    val lastRewardedStatus: String = "Idle",
+    val lastErrorReason: String = "",
+    val isMidnightSuppressed: Boolean = false,
+    val isInventoryPaused: Boolean = false,
+    val cooldownRemainingMs: Long = 0L
+)
+
 object NeliAdManager {
 
     private const val TAG = "NeliStartIoAds"
@@ -158,12 +175,67 @@ object NeliAdManager {
     private val _isInventoryPaused = MutableStateFlow(false)
     val isInventoryPaused: StateFlow<Boolean> = _isInventoryPaused.asStateFlow()
 
+    private val _isMidnightContentActive = MutableStateFlow(false)
+    val isMidnightContentActive: StateFlow<Boolean> = _isMidnightContentActive.asStateFlow()
+
+    private val _diagnosticsState = MutableStateFlow(
+        StartIoDiagnosticsState(
+            sdkInitialized = false,
+            isSdkReady = false,
+            isTestModeEnabled = IS_TEST_MODE_ENABLED,
+            appId = START_IO_APP_ID,
+            publisherId = START_IO_PUBLISHER_ID
+        )
+    )
+    val diagnosticsState: StateFlow<StartIoDiagnosticsState> = _diagnosticsState.asStateFlow()
+
     fun setPlacementConfig(config: AdPlacementConfig) {
         _placementConfig.value = config
     }
 
     fun setCatalogLoadingOrErrorState(isLoading: Boolean, hasError: Boolean) {
         _isCatalogLoadingOrError.value = isLoading || hasError
+    }
+
+    fun setMidnightContentActive(active: Boolean) {
+        _isMidnightContentActive.value = active
+        _diagnosticsState.value = _diagnosticsState.value.copy(isMidnightSuppressed = active)
+    }
+
+    fun refreshDiagnosticsSnapshot(nowMs: Long = System.currentTimeMillis()): StartIoDiagnosticsState {
+        val cooldownLeft = (globalNoFillPausedUntilMs - nowMs).coerceAtLeast(0L)
+        val updated = _diagnosticsState.value.copy(
+            sdkInitialized = sdkInitialized.get(),
+            isSdkReady = _isSdkReady.value,
+            isTestModeEnabled = IS_TEST_MODE_ENABLED,
+            appId = START_IO_APP_ID,
+            publisherId = START_IO_PUBLISHER_ID,
+            isMidnightSuppressed = _isMidnightContentActive.value,
+            isInventoryPaused = isInGlobalNoFillPause(nowMs),
+            cooldownRemainingMs = cooldownLeft
+        )
+        _diagnosticsState.value = updated
+        return updated
+    }
+
+    private fun updateDiagnosticFormatStatus(format: String, status: String, errorReason: String? = null) {
+        val cur = _diagnosticsState.value
+        val cooldownLeft = (globalNoFillPausedUntilMs - System.currentTimeMillis()).coerceAtLeast(0L)
+        _diagnosticsState.value = when (format) {
+            "banner" -> cur.copy(lastBannerStatus = status)
+            "mrec" -> cur.copy(lastMrecStatus = status)
+            "native" -> cur.copy(lastNativeStatus = status)
+            "interstitial", "video" -> cur.copy(lastInterstitialStatus = status)
+            "rewarded" -> cur.copy(lastRewardedStatus = status)
+            else -> cur
+        }.copy(
+            sdkInitialized = sdkInitialized.get(),
+            isSdkReady = _isSdkReady.value,
+            isMidnightSuppressed = _isMidnightContentActive.value,
+            isInventoryPaused = _isInventoryPaused.value,
+            cooldownRemainingMs = cooldownLeft,
+            lastErrorReason = errorReason ?: cur.lastErrorReason
+        )
     }
 
     @Volatile
@@ -215,7 +287,13 @@ object NeliAdManager {
     private var consecutiveNoFillCount: Int = 0
 
     @Volatile
+    private var noFillBackoffLevel: Int = 0
+
+    @Volatile
     private var globalNoFillPausedUntilMs: Long = 0L
+
+    @Volatile
+    private var lastAnyFormatNoFillAtMs: Long = 0L
 
     @Volatile
     private var isKidsContentActive: Boolean = false
@@ -245,8 +323,9 @@ object NeliAdManager {
         val pausedUntil = globalNoFillPausedUntilMs
         if (pausedUntil <= 0L) return false
         if (nowMs >= pausedUntil) {
+            // Lift the pause window WITHOUT erasing consecutiveNoFillCount / noFillBackoffLevel
+            // so a subsequent NO FILL escalates backoff instead of looping every 90 seconds.
             globalNoFillPausedUntilMs = 0L
-            consecutiveNoFillCount = 0
             _isInventoryPaused.value = false
             return false
         }
@@ -255,8 +334,19 @@ object NeliAdManager {
 
     internal fun recordAdFillSuccess() {
         consecutiveNoFillCount = 0
+        noFillBackoffLevel = 0
         globalNoFillPausedUntilMs = 0L
+        lastAnyFormatNoFillAtMs = 0L
         _isInventoryPaused.value = false
+        refreshDiagnosticsSnapshot()
+    }
+
+    private fun currentFormatCooldownMs(): Long {
+        return when {
+            noFillBackoffLevel >= 2 -> 1_800_000L // 30 minutes after repeated failed waves
+            noFillBackoffLevel == 1 -> 600_000L   // 10 minutes after 2nd failed wave
+            else -> NO_FILL_COOLDOWN_MS           // 90 seconds initial format cooldown
+        }
     }
 
     internal fun recordFormatNoFill(format: String, nowMs: Long = System.currentTimeMillis()) {
@@ -268,12 +358,20 @@ object NeliAdManager {
             "video" -> lastVideoFailedAtMs = nowMs
             "rewarded" -> lastRewardedFailedAtMs = nowMs
         }
+        lastAnyFormatNoFillAtMs = nowMs
         val count = consecutiveNoFillCount + 1
         consecutiveNoFillCount = count
         if (count >= 2) {
-            globalNoFillPausedUntilMs = nowMs + NO_FILL_COOLDOWN_MS
+            val pauseDurationMs = when (noFillBackoffLevel) {
+                0 -> 180_000L     // 3 minutes on first global NO_FILL threshold
+                1 -> 600_000L     // 10 minutes on 2nd consecutive NO_FILL wave
+                else -> 1_800_000L // 30 minutes on persistent NO_FILL waves
+            }
+            noFillBackoffLevel = (noFillBackoffLevel + 1).coerceAtMost(4)
+            globalNoFillPausedUntilMs = nowMs + pauseDurationMs
             _isInventoryPaused.value = true
         }
+        updateDiagnosticFormatStatus(format, "No Fill / Cooldown", "NO_FILL ($format)")
     }
 
     internal fun resetNoFillState() {
@@ -283,7 +381,9 @@ object NeliAdManager {
         lastNativeFailedAtMs = 0L
         lastBannerFailedAtMs = 0L
         lastMrecFailedAtMs = 0L
+        lastAnyFormatNoFillAtMs = 0L
         consecutiveNoFillCount = 0
+        noFillBackoffLevel = 0
         globalNoFillPausedUntilMs = 0L
         _isInventoryPaused.value = false
         interstitialTransientRetryUsed = false
@@ -291,18 +391,20 @@ object NeliAdManager {
         rewardedTransientRetryUsed = false
         nativeTransientRetryUsed = false
         inlineAdFailedAtByTag.clear()
+        refreshDiagnosticsSnapshot()
     }
 
     internal fun canRequestInlineAd(adTag: String, nowMs: Long = System.currentTimeMillis()): Boolean {
         if (isInGlobalNoFillPause(nowMs)) return false
-        if (adTag.startsWith("banner_") && lastBannerFailedAtMs > 0L && (nowMs - lastBannerFailedAtMs) < NO_FILL_COOLDOWN_MS) {
+        val formatCooldown = currentFormatCooldownMs()
+        if (adTag.startsWith("banner_") && lastBannerFailedAtMs > 0L && (nowMs - lastBannerFailedAtMs) < formatCooldown) {
             return false
         }
-        if (adTag.startsWith("mrec_") && lastMrecFailedAtMs > 0L && (nowMs - lastMrecFailedAtMs) < NO_FILL_COOLDOWN_MS) {
+        if (adTag.startsWith("mrec_") && lastMrecFailedAtMs > 0L && (nowMs - lastMrecFailedAtMs) < formatCooldown) {
             return false
         }
         val failedAt = inlineAdFailedAtByTag[adTag] ?: return true
-        return (nowMs - failedAt) >= NO_FILL_COOLDOWN_MS
+        return (nowMs - failedAt) >= formatCooldown
     }
 
     internal fun recordInlineAdFailure(adTag: String, nowMs: Long = System.currentTimeMillis()) {
@@ -317,9 +419,19 @@ object NeliAdManager {
 
     internal fun clearInlineAdFailure(adTag: String) {
         inlineAdFailedAtByTag.remove(adTag)
-        if (adTag.startsWith("banner_")) lastBannerFailedAtMs = 0L
-        if (adTag.startsWith("mrec_")) lastMrecFailedAtMs = 0L
+        val fmt = when {
+            adTag.startsWith("mrec_") -> {
+                lastMrecFailedAtMs = 0L
+                "mrec"
+            }
+            adTag.startsWith("banner_") -> {
+                lastBannerFailedAtMs = 0L
+                "banner"
+            }
+            else -> "banner"
+        }
         recordAdFillSuccess()
+        updateDiagnosticFormatStatus(fmt, "Ready ($adTag)", "")
     }
 
     internal fun reserveInlineRequestDelayMs(nowMs: Long = System.currentTimeMillis()): Long {
@@ -356,9 +468,10 @@ object NeliAdManager {
     private fun onSdkInitCompleted(appContext: Context) {
         if (!sdkCallbackCompleted.compareAndSet(false, true)) return
         _isSdkReady.value = true
+        refreshDiagnosticsSnapshot()
         if (isAdsAllowed(appContext) && isDeviceOnline(appContext) && !_isCatalogLoadingOrError.value) {
-            mainHandler.postDelayed({ preloadNativeAds(appContext) }, 900L)
-            mainHandler.postDelayed({ preloadInterstitialAd(appContext) }, 2_600L)
+            mainHandler.postDelayed({ preloadNativeAds(appContext) }, 2_400L)
+            mainHandler.postDelayed({ preloadInterstitialAd(appContext) }, 4_500L)
         }
     }
 
@@ -371,9 +484,26 @@ object NeliAdManager {
             sdkInitialized.set(true)
             sdkCallbackCompleted.set(true)
             _isSdkReady.value = true
+            refreshDiagnosticsSnapshot()
+            return
+        }
+        // Production Start.io ads only fill legitimately on real physical Android devices;
+        // skipping SDK network requests on emulators eliminates NO FILL / Empty Response errors.
+        if (isRunningOnEmulator()) {
+            _diagnosticsState.value = _diagnosticsState.value.copy(
+                sdkInitialized = false,
+                isSdkReady = false,
+                lastBannerStatus = "Paused (Emulator)",
+                lastMrecStatus = "Paused (Emulator)",
+                lastNativeStatus = "Paused (Emulator)",
+                lastInterstitialStatus = "Paused (Emulator)",
+                lastRewardedStatus = "Paused (Emulator)",
+                lastErrorReason = ""
+            )
             return
         }
         if (sdkInitialized.compareAndSet(false, true)) {
+            refreshDiagnosticsSnapshot()
             mainHandler.post {
                 try {
                     // Strictly Production Mode — NEVER enable Start.io test ads
@@ -402,6 +532,10 @@ object NeliAdManager {
                 } catch (e: Throwable) {
                     Log.w(TAG, "Start.io production init error: ${e.message}")
                     sdkInitialized.set(false)
+                    _diagnosticsState.value = _diagnosticsState.value.copy(
+                        sdkInitialized = false,
+                        lastErrorReason = e.message.orEmpty()
+                    )
                 }
             }
         }
@@ -411,12 +545,18 @@ object NeliAdManager {
         val appContext = context.applicationContext
         if (isRunningInRobolectricTest()) return
         if (!isAdsAllowed(appContext) || !isDeviceOnline(appContext)) return
+        val now = System.currentTimeMillis()
+        // Prevent brief connectivity flickers from wiping active NO_FILL backoff & triggering ad storms
+        if (lastAnyFormatNoFillAtMs > 0L && (now - lastAnyFormatNoFillAtMs) < NO_FILL_COOLDOWN_MS) {
+            return
+        }
+        if (isInGlobalNoFillPause(now)) return
         resetNoFillState()
         if (!sdkInitialized.get()) {
             initialize(appContext)
         } else if (_isSdkReady.value) {
-            mainHandler.postDelayed({ preloadInterstitialAd(appContext) }, 800L)
-            mainHandler.postDelayed({ preloadNativeAds(appContext, forceReload = true) }, 2_800L)
+            mainHandler.postDelayed({ preloadInterstitialAd(appContext) }, 1_200L)
+            mainHandler.postDelayed({ preloadNativeAds(appContext, forceReload = true) }, 3_600L)
         }
     }
 
@@ -425,6 +565,8 @@ object NeliAdManager {
     }
 
     fun isAdsAllowed(context: Context): Boolean {
+        if (isRunningOnEmulator()) return false
+        if (_isMidnightContentActive.value) return false
         val subState = NeliSubscriptionManager.subscriptionState.value
         val activeEmail = subState.linkedUserEmail
         if (subState.isActiveNow) return false
@@ -457,7 +599,7 @@ object NeliAdManager {
         if (isInterstitialReady && cachedInterstitialAd != null) return
         val now = System.currentTimeMillis()
         if (isInGlobalNoFillPause(now)) return
-        if (lastInterstitialFailedAtMs > 0L && (now - lastInterstitialFailedAtMs < NO_FILL_COOLDOWN_MS)) return
+        if (lastInterstitialFailedAtMs > 0L && (now - lastInterstitialFailedAtMs < currentFormatCooldownMs())) return
         if (!isInterstitialLoading.compareAndSet(false, true)) return
 
         mainHandler.post {
@@ -471,6 +613,7 @@ object NeliAdManager {
                         interstitialTransientRetryUsed = false
                         lastInterstitialFailedAtMs = 0L
                         recordAdFillSuccess()
+                        updateDiagnosticFormatStatus("interstitial", "Ready", "")
                         isInterstitialLoading.set(false)
                     }
 
@@ -513,7 +656,7 @@ object NeliAdManager {
         if (isVideoInterstitialReady && cachedVideoInterstitialAd != null) return
         val now = System.currentTimeMillis()
         if (isInGlobalNoFillPause(now)) return
-        if (lastVideoFailedAtMs > 0L && (now - lastVideoFailedAtMs < NO_FILL_COOLDOWN_MS)) return
+        if (lastVideoFailedAtMs > 0L && (now - lastVideoFailedAtMs < currentFormatCooldownMs())) return
         if (!isVideoInterstitialLoading.compareAndSet(false, true)) return
 
         mainHandler.post {
@@ -569,7 +712,7 @@ object NeliAdManager {
         if (isRewardedVideoReady && cachedRewardedVideoAd != null) return
         val now = System.currentTimeMillis()
         if (isInGlobalNoFillPause(now)) return
-        if (lastRewardedFailedAtMs > 0L && (now - lastRewardedFailedAtMs < NO_FILL_COOLDOWN_MS)) return
+        if (lastRewardedFailedAtMs > 0L && (now - lastRewardedFailedAtMs < currentFormatCooldownMs())) return
         if (!isRewardedVideoLoading.compareAndSet(false, true)) return
 
         mainHandler.post {
@@ -583,6 +726,7 @@ object NeliAdManager {
                         rewardedTransientRetryUsed = false
                         lastRewardedFailedAtMs = 0L
                         recordAdFillSuccess()
+                        updateDiagnosticFormatStatus("rewarded", "Ready", "")
                         isRewardedVideoLoading.set(false)
                     }
 
@@ -744,6 +888,7 @@ object NeliAdManager {
         onSkippedOrUnavailable: () -> Unit = {}
     ) {
         if (!_placementConfig.value.optionalRewardedEnabled ||
+            _isMidnightContentActive.value ||
             activity == null ||
             isRunningInRobolectricTest() ||
             activity.isFinishing ||
@@ -773,7 +918,8 @@ object NeliAdManager {
             isRewarded = true,
             placementTag = "optional_rewarded",
             onReloadNext = { preloadRewardedVideoAd(activity.applicationContext) },
-            onComplete = onRewardEarned
+            onComplete = onRewardEarned,
+            onSkippedBeforeReward = onSkippedOrUnavailable
         )
     }
 
@@ -836,14 +982,22 @@ object NeliAdManager {
         isRewarded: Boolean,
         placementTag: String,
         onReloadNext: () -> Unit,
-        onComplete: () -> Unit
+        onComplete: () -> Unit,
+        onSkippedBeforeReward: (() -> Unit)? = null
     ) {
         val finished = AtomicBoolean(false)
+        val rewardEarned = AtomicBoolean(!isRewarded)
         val safeFinish = {
             if (finished.compareAndSet(false, true)) {
                 _isAdCurrentlyDisplaying.value = false
                 onReloadNext()
-                mainHandler.post { onComplete() }
+                mainHandler.post {
+                    if (isRewarded && !rewardEarned.get() && onSkippedBeforeReward != null) {
+                        onSkippedBeforeReward()
+                    } else {
+                        onComplete()
+                    }
+                }
             }
         }
 
@@ -865,7 +1019,8 @@ object NeliAdManager {
             try {
                 if (isRewarded) {
                     ad.setVideoListener {
-                        // Video reward completed; onComplete fires cleanly once ad dismisses in adHidden
+                        rewardEarned.set(true)
+                        updateDiagnosticFormatStatus("rewarded", "Reward Earned", "")
                     }
                 }
                 val shown = ad.showAd(object : AdDisplayListener {
@@ -887,6 +1042,11 @@ object NeliAdManager {
                     override fun adNotDisplayed(notDisplayedAd: Ad) {
                         mainHandler.removeCallbacks(watchdog)
                         Log.w(TAG, "Start.io ($placementTag) not displayed: ${notDisplayedAd.errorMessage}")
+                        updateDiagnosticFormatStatus(
+                            if (isRewarded) "rewarded" else "interstitial",
+                            "Not Displayed",
+                            notDisplayedAd.errorMessage.orEmpty()
+                        )
                         safeFinish()
                     }
                 })
@@ -915,7 +1075,11 @@ object NeliAdManager {
         if (!forceReload && _nativeAdsList.value.isNotEmpty() && (now - lastNativeLoadedAtMs < NATIVE_RELOAD_INTERVAL_MS)) {
             return
         }
-        if (lastNativeFailedAtMs > 0L && (now - lastNativeFailedAtMs < NO_FILL_COOLDOWN_MS)) {
+        if (lastNativeFailedAtMs > 0L && (now - lastNativeFailedAtMs < currentFormatCooldownMs())) {
+            return
+        }
+        // Space out native preload if another format just hit NO_FILL seconds ago
+        if (lastAnyFormatNoFillAtMs > 0L && (now - lastAnyFormatNoFillAtMs) < 12_000L) {
             return
         }
         if (!isNativeLoading.compareAndSet(false, true)) return
@@ -924,9 +1088,9 @@ object NeliAdManager {
             try {
                 val nativeAd = StartAppNativeAd(appContext)
                 val prefs = NativeAdPreferences()
-                    .setAdsNumber(3)
+                    .setAdsNumber(1)
                     .setAutoBitmapDownload(false)
-                    .setPrimaryImageSize(4)
+                    .setPrimaryImageSize(3)
                 prefs.setAdTag("feed_native")
                 nativeAd.loadAd(prefs, object : AdEventListener {
                     override fun onReceiveAd(ad: Ad) {
@@ -937,6 +1101,7 @@ object NeliAdManager {
                             lastNativeFailedAtMs = 0L
                             nativeTransientRetryUsed = false
                             recordAdFillSuccess()
+                            updateDiagnosticFormatStatus("native", "Ready (${list.size})", "")
                         }
                         isNativeLoading.set(false)
                     }
@@ -972,6 +1137,34 @@ object NeliAdManager {
             Build.HARDWARE.equals("robolectric", ignoreCase = true) ||
             System.getProperty("robolectric.logging") != null
     }
+
+    fun isRunningOnEmulator(): Boolean {
+        if (isRunningInRobolectricTest()) return false
+        val fingerprint = Build.FINGERPRINT.orEmpty()
+        val model = Build.MODEL.orEmpty()
+        val manufacturer = Build.MANUFACTURER.orEmpty()
+        val brand = Build.BRAND.orEmpty()
+        val device = Build.DEVICE.orEmpty()
+        val product = Build.PRODUCT.orEmpty()
+        val hardware = Build.HARDWARE.orEmpty()
+        return fingerprint.startsWith("generic", ignoreCase = true) ||
+            fingerprint.startsWith("unknown", ignoreCase = true) ||
+            fingerprint.contains("emulator", ignoreCase = true) ||
+            model.contains("google_sdk", ignoreCase = true) ||
+            model.contains("Emulator", ignoreCase = true) ||
+            model.contains("Android SDK built for", ignoreCase = true) ||
+            manufacturer.contains("Genymotion", ignoreCase = true) ||
+            (brand.startsWith("generic", ignoreCase = true) && device.startsWith("generic", ignoreCase = true)) ||
+            hardware.equals("goldfish", ignoreCase = true) ||
+            hardware.equals("ranchu", ignoreCase = true) ||
+            hardware.contains("vbox", ignoreCase = true) ||
+            product.equals("google_sdk", ignoreCase = true) ||
+            product.equals("sdk", ignoreCase = true) ||
+            product.equals("sdk_x86", ignoreCase = true) ||
+            product.contains("sdk_gphone", ignoreCase = true) ||
+            product.contains("emulator", ignoreCase = true) ||
+            product.equals("vbox86p", ignoreCase = true)
+    }
 }
 
 /**
@@ -990,6 +1183,7 @@ fun StartIoBannerAd(
     val isSdkReady by NeliAdManager.isSdkReady.collectAsState()
     val isInventoryPaused by NeliAdManager.isInventoryPaused.collectAsState()
     val isCatalogBlocked by NeliAdManager.isCatalogLoadingOrError.collectAsState()
+    val isMidnightActive by NeliAdManager.isMidnightContentActive.collectAsState()
     val placementCfg by NeliAdManager.placementConfig.collectAsState()
 
     val isEnabledByConfig = when {
@@ -1004,6 +1198,7 @@ fun StartIoBannerAd(
         isAdminSession
 
     if (!isEnabledByConfig ||
+        isMidnightActive ||
         isVipAdFree ||
         isCatalogBlocked ||
         !NeliAdManager.isAdsAllowed(context) ||
@@ -1019,12 +1214,21 @@ fun StartIoBannerAd(
     }
     var slotTurnGranted by remember(adTag) { mutableStateOf(false) }
 
-    LaunchedEffect(adTag, isSdkReady, isCatalogBlocked) {
+    LaunchedEffect(adTag, isSdkReady, isCatalogBlocked, isInventoryPaused) {
         NeliAdManager.initialize(context.applicationContext)
-        if (isSdkReady && !isCatalogBlocked && !slotTurnGranted) {
+        if (isSdkReady &&
+            !isCatalogBlocked &&
+            !isInventoryPaused &&
+            NeliAdManager.canRequestInlineAd("banner_$adTag") &&
+            !slotTurnGranted
+        ) {
             val waitMs = NeliAdManager.reserveInlineRequestDelayMs()
             if (waitMs > 0L) kotlinx.coroutines.delay(waitMs)
-            slotTurnGranted = true
+            if (NeliAdManager.canRequestInlineAd("banner_$adTag")) {
+                slotTurnGranted = true
+            } else {
+                isFailed = true
+            }
         }
     }
 
@@ -1046,13 +1250,8 @@ fun StartIoBannerAd(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .then(
-                if (isAdReceived && !isFailed) {
-                    Modifier.padding(vertical = 4.dp)
-                } else {
-                    Modifier.height(1.dp).alpha(0f)
-                }
-            )
+            .padding(vertical = 4.dp)
+            .heightIn(min = 50.dp)
             .testTag("startio_banner_$adTag"),
         contentAlignment = Alignment.Center
     ) {
@@ -1073,19 +1272,23 @@ fun StartIoBannerAd(
                     var bannerRef: Banner? = null
                     val banner = Banner(hostContext, prefs, object : BannerListener {
                         override fun onReceiveAd(bannerView: View?) {
-                            NeliAdManager.clearInlineAdFailure("banner_$adTag")
-                            isFailed = false
-                            isAdReceived = true
-                            runCatching { bannerRef?.showBanner() }
+                            container.post {
+                                NeliAdManager.clearInlineAdFailure("banner_$adTag")
+                                isFailed = false
+                                isAdReceived = true
+                                runCatching { bannerRef?.showBanner() }
+                            }
                         }
 
                         override fun onFailedToReceiveAd(bannerView: View?) {
                             NeliAdManager.recordInlineAdFailure("banner_$adTag")
-                            isAdReceived = false
-                            isFailed = true
-                            runCatching {
-                                bannerRef?.hideBanner()
-                                container.removeAllViews()
+                            container.post {
+                                isAdReceived = false
+                                isFailed = true
+                                runCatching {
+                                    bannerRef?.hideBanner()
+                                    container.removeAllViews()
+                                }
                             }
                         }
 
@@ -1129,6 +1332,7 @@ fun StartIoMrecAd(
     val isSdkReady by NeliAdManager.isSdkReady.collectAsState()
     val isInventoryPaused by NeliAdManager.isInventoryPaused.collectAsState()
     val isCatalogBlocked by NeliAdManager.isCatalogLoadingOrError.collectAsState()
+    val isMidnightActive by NeliAdManager.isMidnightContentActive.collectAsState()
     val placementCfg by NeliAdManager.placementConfig.collectAsState()
 
     val isEnabledByConfig = when {
@@ -1141,6 +1345,7 @@ fun StartIoMrecAd(
         isAdminSession
 
     if (!isEnabledByConfig ||
+        isMidnightActive ||
         isVipAdFree ||
         isCatalogBlocked ||
         !NeliAdManager.isAdsAllowed(context) ||
@@ -1156,12 +1361,21 @@ fun StartIoMrecAd(
     }
     var staggerReady by remember(adTag) { mutableStateOf(false) }
 
-    LaunchedEffect(adTag, isSdkReady, isCatalogBlocked) {
+    LaunchedEffect(adTag, isSdkReady, isCatalogBlocked, isInventoryPaused) {
         NeliAdManager.initialize(context.applicationContext)
-        if (isSdkReady && !isCatalogBlocked && !staggerReady) {
+        if (isSdkReady &&
+            !isCatalogBlocked &&
+            !isInventoryPaused &&
+            NeliAdManager.canRequestInlineAd("mrec_$adTag") &&
+            !staggerReady
+        ) {
             val waitMs = NeliAdManager.reserveInlineRequestDelayMs().coerceAtLeast(1_200L)
             kotlinx.coroutines.delay(waitMs)
-            staggerReady = true
+            if (NeliAdManager.canRequestInlineAd("mrec_$adTag")) {
+                staggerReady = true
+            } else {
+                isFailed = true
+            }
         }
     }
 
@@ -1183,13 +1397,8 @@ fun StartIoMrecAd(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .then(
-                if (isAdReceived && !isFailed) {
-                    Modifier.padding(vertical = 6.dp)
-                } else {
-                    Modifier.height(1.dp).alpha(0f)
-                }
-            )
+            .padding(vertical = 6.dp)
+            .heightIn(min = 250.dp)
             .testTag("startio_mrec_$adTag"),
         contentAlignment = Alignment.Center
     ) {
@@ -1210,19 +1419,23 @@ fun StartIoMrecAd(
                     var mrecRef: Mrec? = null
                     val mrec = Mrec(hostContext, prefs, object : BannerListener {
                         override fun onReceiveAd(bannerView: View?) {
-                            NeliAdManager.clearInlineAdFailure("mrec_$adTag")
-                            isFailed = false
-                            isAdReceived = true
-                            runCatching { mrecRef?.showBanner() }
+                            container.post {
+                                NeliAdManager.clearInlineAdFailure("mrec_$adTag")
+                                isFailed = false
+                                isAdReceived = true
+                                runCatching { mrecRef?.showBanner() }
+                            }
                         }
 
                         override fun onFailedToReceiveAd(bannerView: View?) {
                             NeliAdManager.recordInlineAdFailure("mrec_$adTag")
-                            isAdReceived = false
-                            isFailed = true
-                            runCatching {
-                                mrecRef?.hideBanner()
-                                container.removeAllViews()
+                            container.post {
+                                isAdReceived = false
+                                isFailed = true
+                                runCatching {
+                                    mrecRef?.hideBanner()
+                                    container.removeAllViews()
+                                }
                             }
                         }
 
@@ -1267,6 +1480,7 @@ fun StartIoNativeCardAd(
     val isAdminSession by NeliAdminManager.isAdminSessionActive.collectAsState()
     val nativeAds by NeliAdManager.nativeAdsList.collectAsState()
     val isCatalogBlocked by NeliAdManager.isCatalogLoadingOrError.collectAsState()
+    val isMidnightActive by NeliAdManager.isMidnightContentActive.collectAsState()
     val placementCfg by NeliAdManager.placementConfig.collectAsState()
     val isLightMode = NeliThemeManager.isLightMode
 
@@ -1283,6 +1497,7 @@ fun StartIoNativeCardAd(
         isAdminSession
 
     if (!isEnabledByConfig ||
+        isMidnightActive ||
         isVipAdFree ||
         isCatalogBlocked ||
         !NeliAdManager.isAdsAllowed(context) ||

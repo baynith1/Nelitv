@@ -48,6 +48,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -59,6 +60,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
+import com.example.R
 import com.example.data.HongniuApiService
 import com.example.data.MediaContentRepository
 import com.example.data.UserLocationManager
@@ -239,12 +241,9 @@ fun NeliplayGenreScreen(
         }
         HorizontalDivider(color = Color.White.copy(alpha = 0.06f))
 
-        if (!isTvDevice) {
-            com.example.ads.StartIoBannerAd(
-                adTag = "genre_ranking_top_banner",
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
+        val isAdultView = selectedCategory.contains("Midnight", true) ||
+            selectedCategory.contains("Adult", true) ||
+            selectedCategory.contains("18+", true)
 
         // ── MovieBox Split Sidebar + Ranked List ──
         Row(modifier = Modifier.fillMaxSize()) {
@@ -327,6 +326,8 @@ fun NeliplayGenreScreen(
                         media.backdropUrl,
                         media.streamUrl
                     )
+                    val fallbackCinemaUrl = MediaContentRepository.resolveFallbackCinemaArtUrl(media.id)
+                    var activeRankUrl by remember(media.id, posterUrl) { mutableStateOf(posterUrl) }
                     val badgeColor = when (rank) {
                         1 -> NeliMagenta
                         2 -> NeliWarmOrange
@@ -349,15 +350,27 @@ fun NeliplayGenreScreen(
                                 .width(78.dp)
                                 .aspectRatio(2f / 3f)
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(Color(0xFF181820))
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(Color(0xFF231838), Color(0xFF141827))
+                                    )
+                                )
                         ) {
                             AsyncImage(
-                                model = ImageRequest.Builder(context)
-                                    .data(posterUrl)
-                                    .crossfade(true)
-                                    .diskCachePolicy(CachePolicy.ENABLED)
-                                    .memoryCachePolicy(CachePolicy.ENABLED)
-                                    .build(),
+                                model = remember(activeRankUrl) {
+                                    ImageRequest.Builder(context)
+                                        .data(activeRankUrl)
+                                        .size(260, 390)
+                                        .crossfade(false)
+                                        .diskCachePolicy(CachePolicy.ENABLED)
+                                        .memoryCachePolicy(CachePolicy.ENABLED)
+                                        .build()
+                                },
+                                onError = {
+                                    if (activeRankUrl != fallbackCinemaUrl) {
+                                        activeRankUrl = fallbackCinemaUrl
+                                    }
+                                },
                                 contentDescription = media.title,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()
@@ -465,6 +478,14 @@ fun NeliplayGenreScreen(
                                 }
                             }
                         }
+                    }
+                    if (!isTvDevice && !isAdultView && (rank == 5 || rank == 12)) {
+                        com.example.ads.StartIoBannerAd(
+                            adTag = "genre_ranking_inline_$rank",
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp)
+                        )
                     }
                 }
 

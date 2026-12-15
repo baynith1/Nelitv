@@ -38,6 +38,8 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockReset
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
@@ -68,6 +70,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -82,6 +86,8 @@ import com.example.data.NeliWatchProgressManager
 import com.example.data.local.FirebaseConfigEntity
 import com.example.data.local.UserAccountEntity
 import com.example.data.local.WatchlistItemEntity
+import com.example.security.NeliBiometricAuthManager
+import com.example.security.NeliMidnightSecurityManager
 import com.example.ui.theme.NeliBackground
 import com.example.ui.theme.NeliLogoButtonBrush
 import com.example.ui.theme.NeliLogoGradientBrush
@@ -228,8 +234,15 @@ fun NeliplayMovieAccountScreen(
 
     // 3. Edit Display Name Dialog
     if (showEditNameDialog && currentUser != null) {
+        val dialogFocus = LocalFocusManager.current
+        val dialogKb = LocalSoftwareKeyboardController.current
+        val closeEditName = {
+            dialogFocus.clearFocus(force = true)
+            dialogKb?.hide()
+            showEditNameDialog = false
+        }
         AlertDialog(
-            onDismissRequest = { showEditNameDialog = false },
+            onDismissRequest = closeEditName,
             containerColor = NeliSurface,
             titleContentColor = NeliTextPrimary,
             textContentColor = NeliTextSecondary,
@@ -248,13 +261,13 @@ fun NeliplayMovieAccountScreen(
                     onClick = {
                         val trimmed = editNameDraft.trim()
                         if (trimmed.isNotBlank()) onUpdateUsername(trimmed)
-                        showEditNameDialog = false
+                        closeEditName()
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = NeliMagenta)
                 ) { Text("Save", fontWeight = FontWeight.Bold) }
             },
             dismissButton = {
-                TextButton(onClick = { showEditNameDialog = false }) { Text("Cancel") }
+                TextButton(onClick = closeEditName) { Text("Cancel") }
             }
         )
     }
@@ -609,6 +622,13 @@ fun NeliplayMovieAccountScreen(
                     },
                     testTag = "me_row_website"
                 )
+            }
+        }
+
+        // ── Midnight 18+ Security & Birthday Password Reset Card (Bottom of Me Page) ──
+        if (!NeliThemeManager.isFamilyModeEnabled) {
+            item(key = "me_midnight_password_reset_card") {
+                MidnightSecurityMeCard(cardBg = cardBg, dividerColor = dividerColor)
             }
         }
     }
@@ -981,3 +1001,366 @@ private fun MovieBoxSettingsSwitchRow(
         )
     }
 }
+
+@Composable
+private fun MidnightSecurityMeCard(
+    cardBg: Color,
+    dividerColor: Color
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    var isDeviceSecure by remember { mutableStateOf(NeliBiometricAuthManager.isDeviceSecure(context)) }
+    var hasCustomPin by remember { mutableStateOf(NeliMidnightSecurityManager.hasCustomPinConfigured(context)) }
+    var isAgeVerified by remember { mutableStateOf(NeliMidnightSecurityManager.isAgeVerified(context)) }
+    var selectedTimeoutMs by remember { mutableStateOf(NeliMidnightSecurityManager.getSessionTimeoutMs(context)) }
+    var statusBanner by remember { mutableStateOf<String?>(null) }
+
+    var showChangePinDialog by rememberSaveable { mutableStateOf(false) }
+    var showBirthdayResetDialog by rememberSaveable { mutableStateOf(false) }
+    var showReRegisterConfirm by rememberSaveable { mutableStateOf(false) }
+
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                isDeviceSecure = NeliBiometricAuthManager.isDeviceSecure(context)
+                hasCustomPin = NeliMidnightSecurityManager.hasCustomPinConfigured(context)
+                isAgeVerified = NeliMidnightSecurityManager.isAgeVerified(context)
+                selectedTimeoutMs = NeliMidnightSecurityManager.getSessionTimeoutMs(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    if (showChangePinDialog) {
+        val dialogFocus = LocalFocusManager.current
+        val dialogKb = LocalSoftwareKeyboardController.current
+        val closeChangePin = {
+            dialogFocus.clearFocus(force = true)
+            dialogKb?.hide()
+            showChangePinDialog = false
+        }
+        var currentPin by remember { mutableStateOf("") }
+        var newPin by remember { mutableStateOf("") }
+        var confirmPin by remember { mutableStateOf("") }
+        var errorMsg by remember { mutableStateOf<String?>(null) }
+
+        AlertDialog(
+            onDismissRequest = closeChangePin,
+            containerColor = NeliSurface,
+            titleContentColor = NeliTextPrimary,
+            textContentColor = NeliTextSecondary,
+            title = { Text("Change Midnight PIN", fontWeight = FontWeight.ExtraBold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = currentPin,
+                        onValueChange = { currentPin = it; errorMsg = null },
+                        label = { Text("Current PIN / Password") },
+                        singleLine = true,
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth().testTag("me_change_pin_current")
+                    )
+                    OutlinedTextField(
+                        value = newPin,
+                        onValueChange = { newPin = it; errorMsg = null },
+                        label = { Text("New PIN (min 4 characters)") },
+                        singleLine = true,
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth().testTag("me_change_pin_new")
+                    )
+                    OutlinedTextField(
+                        value = confirmPin,
+                        onValueChange = { confirmPin = it; errorMsg = null },
+                        label = { Text("Confirm New PIN") },
+                        singleLine = true,
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth().testTag("me_change_pin_confirm")
+                    )
+                    if (!errorMsg.isNullOrBlank()) {
+                        Text(errorMsg!!, color = Color(0xFFFF6B8B), fontSize = 12.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (newPin.trim() != confirmPin.trim()) {
+                            errorMsg = "New PIN confirmation does not match."
+                            return@Button
+                        }
+                        val res = NeliMidnightSecurityManager.changeCustomPin(context, currentPin, newPin)
+                        if (res.success) {
+                            hasCustomPin = true
+                            statusBanner = res.message
+                            closeChangePin()
+                        } else {
+                            errorMsg = res.message
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = NeliMagenta)
+                ) { Text("Update PIN", fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = closeChangePin) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showBirthdayResetDialog) {
+        val dialogFocus = LocalFocusManager.current
+        val dialogKb = LocalSoftwareKeyboardController.current
+        val closeBirthdayReset = {
+            dialogFocus.clearFocus(force = true)
+            dialogKb?.hide()
+            showBirthdayResetDialog = false
+        }
+        var dobInput by remember { mutableStateOf("") }
+        var newPin by remember { mutableStateOf("") }
+        var confirmPin by remember { mutableStateOf("") }
+        var errorMsg by remember { mutableStateOf<String?>(null) }
+
+        AlertDialog(
+            onDismissRequest = closeBirthdayReset,
+            containerColor = NeliSurface,
+            titleContentColor = NeliTextPrimary,
+            textContentColor = NeliTextSecondary,
+            title = { Text("Reset Midnight Password", fontWeight = FontWeight.ExtraBold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Enter your registered Birthday Date (YYYY-MM-DD, 18+) to reset your Midnight PIN/password.",
+                        fontSize = 12.5.sp,
+                        color = NeliTextSecondary
+                    )
+                    OutlinedTextField(
+                        value = dobInput,
+                        onValueChange = { dobInput = it; errorMsg = null },
+                        label = { Text("Birthday Date (YYYY-MM-DD)") },
+                        placeholder = { Text("e.g. 1998-06-15") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("me_reset_pin_dob")
+                    )
+                    OutlinedTextField(
+                        value = newPin,
+                        onValueChange = { newPin = it; errorMsg = null },
+                        label = { Text("New Midnight PIN (min 4 chars)") },
+                        singleLine = true,
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth().testTag("me_reset_pin_new")
+                    )
+                    OutlinedTextField(
+                        value = confirmPin,
+                        onValueChange = { confirmPin = it; errorMsg = null },
+                        label = { Text("Confirm New PIN") },
+                        singleLine = true,
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth().testTag("me_reset_pin_confirm")
+                    )
+                    if (!errorMsg.isNullOrBlank()) {
+                        Text(errorMsg!!, color = Color(0xFFFF6B8B), fontSize = 12.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (newPin.trim() != confirmPin.trim()) {
+                            errorMsg = "New PIN confirmation does not match."
+                            return@Button
+                        }
+                        val res = NeliMidnightSecurityManager.resetCustomPinWithBirthday(
+                            context = context,
+                            dobIso = dobInput,
+                            newPin = newPin
+                        )
+                        if (res.success) {
+                            hasCustomPin = true
+                            isAgeVerified = true
+                            statusBanner = res.message
+                            closeBirthdayReset()
+                        } else {
+                            errorMsg = res.message
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = NeliMagenta),
+                    modifier = Modifier.testTag("me_reset_pin_submit")
+                ) { Text("Reset Password", fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = closeBirthdayReset) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showReRegisterConfirm) {
+        AlertDialog(
+            onDismissRequest = { showReRegisterConfirm = false },
+            containerColor = NeliSurface,
+            titleContentColor = NeliTextPrimary,
+            textContentColor = NeliTextSecondary,
+            title = { Text("Re-register Midnight Access?", fontWeight = FontWeight.ExtraBold) },
+            text = {
+                Text(
+                    "This clears your local Midnight age & PIN setup so you can verify your birthday and create a new password the next time you open Midnight."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        NeliMidnightSecurityManager.resetCustomMidnightPinByReRegistration(context)
+                        hasCustomPin = false
+                        isAgeVerified = false
+                        statusBanner = "Midnight local PIN cleared. Re-verify age when opening Midnight."
+                        showReRegisterConfirm = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = NeliMagenta)
+                ) { Text("Clear & Re-register") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showReRegisterConfirm = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(cardBg)
+            .border(0.6.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(14.dp))
+            .testTag("me_midnight_security_card")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Lock,
+                    contentDescription = "Midnight Security",
+                    tint = NeliMagenta,
+                    modifier = Modifier.size(20.dp)
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Midnight 18+ Security",
+                        color = NeliTextPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = if (isDeviceSecure) {
+                            "Protected by Android Screen Lock (Biometric / PIN / Pattern)"
+                        } else {
+                            "Device lock off • Age (${if (isAgeVerified) "18+ verified" else "not set"}) & Custom PIN"
+                        },
+                        color = NeliTextSecondary,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+        }
+
+        if (!statusBanner.isNullOrBlank()) {
+            Text(
+                text = statusBanner!!,
+                color = NeliNeonCyan,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+            )
+        }
+
+        HorizontalDivider(color = dividerColor, modifier = Modifier.padding(horizontal = 14.dp))
+
+        // Auto-lock inactivity timeout options
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "Midnight Auto-Lock Timeout",
+                color = NeliTextPrimary,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            val timeoutOptions = listOf(
+                NeliMidnightSecurityManager.TIMEOUT_ON_BACKGROUND to "Immediate",
+                NeliMidnightSecurityManager.TIMEOUT_2_MINUTES to "2 min",
+                NeliMidnightSecurityManager.TIMEOUT_5_MINUTES to "5 min",
+                NeliMidnightSecurityManager.TIMEOUT_15_MINUTES to "15 min"
+            )
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(timeoutOptions) { (ms, label) ->
+                    val selected = selectedTimeoutMs == ms
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(
+                                if (selected) NeliMagenta.copy(alpha = 0.22f)
+                                else Color.White.copy(alpha = 0.06f)
+                            )
+                            .border(
+                                1.dp,
+                                if (selected) NeliMagenta else Color.White.copy(alpha = 0.14f),
+                                RoundedCornerShape(999.dp)
+                            )
+                            .clickable {
+                                selectedTimeoutMs = ms
+                                NeliMidnightSecurityManager.setSessionTimeoutMs(context, ms)
+                            }
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                    ) {
+                        Text(
+                            text = label,
+                            color = if (selected) NeliMagenta else NeliTextSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+        }
+
+        if (!isDeviceSecure) {
+            if (hasCustomPin) {
+                HorizontalDivider(color = dividerColor, modifier = Modifier.padding(horizontal = 14.dp))
+                MovieBoxMeListRow(
+                    icon = Icons.Default.Lock,
+                    title = "Change Midnight PIN",
+                    trailingText = "Configured",
+                    onClick = { showChangePinDialog = true },
+                    testTag = "me_row_change_midnight_pin"
+                )
+            }
+            HorizontalDivider(color = dividerColor, modifier = Modifier.padding(horizontal = 14.dp))
+            MovieBoxMeListRow(
+                icon = Icons.Default.LockReset,
+                title = "Reset Midnight Password (Birthday)",
+                trailingText = if (hasCustomPin) "Verify DOB" else "Set up",
+                trailingHighlight = true,
+                onClick = { showBirthdayResetDialog = true },
+                testTag = "me_row_reset_midnight_birthday"
+            )
+            if (hasCustomPin || isAgeVerified) {
+                HorizontalDivider(color = dividerColor, modifier = Modifier.padding(horizontal = 14.dp))
+                MovieBoxMeListRow(
+                    icon = Icons.Default.DeleteOutline,
+                    title = "Clear Local Midnight Registration",
+                    onClick = { showReRegisterConfirm = true },
+                    testTag = "me_row_clear_midnight_pin"
+                )
+            }
+        }
+    }
+}
+

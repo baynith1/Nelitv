@@ -324,7 +324,10 @@ data class MediaContent(
     val contentId: String = "",
     val sourceId: String = "",
     val watchUrl: String = "",
-    val shareUrl: String = ""
+    val shareUrl: String = "",
+    val releaseDate: String = "",
+    val isTmdbDiscoveryOnly: Boolean = false,
+    val classification: ContentClassification = ContentClassification.GENERAL
 ) {
     val availableLanguages: List<String>
         get() = buildList {
@@ -356,8 +359,39 @@ data class MediaContent(
             playbackType = streamFormat
         )
 
+    val hasPlayableStream: Boolean
+        get() = streamUrl.isNotBlank() ||
+            playbackUrl.isNotBlank() ||
+            downloadUrl.isNotBlank() ||
+            playbackSources.any {
+                it.isAuthorized &&
+                    it.streamUrl.isNotBlank() &&
+                    !it.availabilityStatus.equals("unavailable", ignoreCase = true)
+            } ||
+            audioTracks.any { it.streamUrl.isNotBlank() }
+
+    fun resolvedAvailabilityStatus(nowMs: Long = System.currentTimeMillis()): AvailabilityStatus {
+        if (hasPlayableStream) return AvailabilityStatus.AVAILABLE
+        val cleanDate = releaseDate.ifBlank { firstAirDate }.trim()
+        if (cleanDate.length >= 10) {
+            val parsedMs = runCatching {
+                java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).apply {
+                    isLenient = false
+                }.parse(cleanDate.take(10))?.time
+            }.getOrNull()
+            if (parsedMs != null && parsedMs > nowMs) {
+                return AvailabilityStatus.UPCOMING
+            }
+        }
+        if (isComingSoon) return AvailabilityStatus.UPCOMING
+        val yr = releaseYear.filter { it.isDigit() }.take(4).toIntOrNull()
+        val calYear = java.util.Calendar.getInstance().apply { timeInMillis = nowMs }.get(java.util.Calendar.YEAR)
+        if (yr != null && yr > calYear) return AvailabilityStatus.UPCOMING
+        return AvailabilityStatus.RELEASED_UNAVAILABLE
+    }
+
     val isDownloadPermitted: Boolean
-        get() = downloadEnabled && allowDownload
+        get() = downloadEnabled && allowDownload && hasPlayableStream
 
     val isSeries: Boolean =
         type.equals("series", ignoreCase = true) ||
@@ -408,6 +442,9 @@ data class MediaContent(
 
     val isAdult: Boolean by lazy(LazyThreadSafetyMode.PUBLICATION) {
         type.equals("adult", ignoreCase = true) ||
+            contentTypeTag.equals("mature_romance", ignoreCase = true) ||
+            providerCategoryId == 21 ||
+            classification == ContentClassification.MIDNIGHT ||
             com.example.data.MediaContentRepository.isAdultKeywordOrQuery(type) ||
             com.example.data.MediaContentRepository.isAdultKeywordOrQuery(categoryId) ||
             com.example.data.MediaContentRepository.isAdultKeywordOrQuery(genre) ||

@@ -38,6 +38,30 @@ enum class FreshnessCategory(val badgeLabel: String) {
     CATALOG("")
 }
 
+enum class AvailabilityStatus(val key: String, val badgeLabel: String) {
+    AVAILABLE("available", "Available Now"),
+    UPCOMING("upcoming", "Upcoming"),
+    RELEASED_UNAVAILABLE("released_unavailable", "No Stream Yet")
+}
+
+enum class ContentClassification(val key: String) {
+    GENERAL("general"),
+    MATURE("mature"),
+    MIDNIGHT("midnight"),
+    REVIEW_REQUIRED("review_required"),
+    EXCLUDED("excluded")
+}
+
+data class CatalogSyncStatus(
+    val isSyncing: Boolean = false,
+    val activeProvider: String = "hongniu",
+    val totalItems: Int = 0,
+    val midnightItemsCount: Int = 0,
+    val tmdbDiscoveryCount: Int = 0,
+    val lastSyncedAtMs: Long = 0L,
+    val activeError: String = ""
+)
+
 data class ProviderSyncState(
     val providerKey: String,
     val providerLabel: String,

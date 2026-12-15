@@ -60,9 +60,11 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Tv
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -72,11 +74,13 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -100,17 +104,20 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
+import androidx.fragment.app.FragmentActivity
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.R
+import com.example.ads.NeliAdManager
 import com.example.ads.StartIoBannerAd
 import com.example.ads.StartIoMrecAd
 import com.example.ads.StartIoNativeCardAd
@@ -119,6 +126,7 @@ import com.example.data.NeliDeepLinkManager
 import com.example.data.NeliWatchProgressManager
 import com.example.data.TmdbRepository
 import com.example.model.AudioTrackOption
+import com.example.model.AvailabilityStatus
 import com.example.model.CastMember
 import com.example.model.DownloadQualityOption
 import com.example.model.EpisodeItem
@@ -128,6 +136,8 @@ import com.example.model.MediaContent
 import com.example.model.PlaybackSourceOption
 import com.example.player.LivePlayerController
 import com.example.player.PlayerUiState
+import com.example.security.NeliBiometricAuthManager
+import com.example.security.NeliMidnightSecurityManager
 import com.example.ui.theme.NeliBackground
 import com.example.ui.theme.NeliGold
 import com.example.ui.theme.NeliLogoButtonBrush
@@ -335,7 +345,24 @@ fun MediaDetailScreen(
         )
     }
 
-    val hasPlayableStream = activePlayableChannel.streamUrl.isNotBlank()
+    val isMidnightProtected = media.isAdult
+    var selectedCastTarget by remember(media.id) { mutableStateOf<com.example.ui.components.SelectedCastTarget?>(null) }
+
+    LaunchedEffect(media.id, isMidnightProtected) {
+        NeliAdManager.setMidnightContentActive(isMidnightProtected)
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            NeliAdManager.setMidnightContentActive(false)
+        }
+    }
+
+    val availabilityStatus = remember(media.id, media.streamUrl, media.playbackSources, media.releaseDate, media.releaseYear, media.isComingSoon, media.isTmdbDiscoveryOnly, episodes) {
+        media.resolvedAvailabilityStatus()
+    }
+    val hasPlayableStream = activePlayableChannel.streamUrl.isNotBlank() ||
+        (media.isSeries && episodes.any { it.streamUrl.isNotBlank() })
+    val canDownloadNow = hasPlayableStream && media.isDownloadPermitted
     val useInlinePortraitPlayer = !isTvDevice && !media.isVerticalShortDrama && hasPlayableStream
 
     val mediaDownloadingPct = if (media.isSeries && currentVodEpisode != null) {
@@ -586,24 +613,55 @@ fun MediaDetailScreen(
                             tint = Color.White
                         )
                     }
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .focusRequester(tvPrimaryPlayFocusRequester)
-                            .tvGeminiFocusable(shape = CircleShape, onClick = launchFullscreenPlayer)
-                            .size(62.dp)
-                            .clip(CircleShape)
-                            .background(NeliLogoButtonBrush)
-                            .clickable(onClick = launchFullscreenPlayer)
-                            .testTag("detail_play_now_button"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.PlayArrow,
-                            contentDescription = "Play",
-                            tint = Color.White,
-                            modifier = Modifier.size(34.dp)
-                        )
+                    if (hasPlayableStream) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .focusRequester(tvPrimaryPlayFocusRequester)
+                                .tvGeminiFocusable(shape = CircleShape, onClick = launchFullscreenPlayer)
+                                .size(62.dp)
+                                .clip(CircleShape)
+                                .background(NeliLogoButtonBrush)
+                                .clickable(onClick = launchFullscreenPlayer)
+                                .testTag("detail_play_now_button"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PlayArrow,
+                                contentDescription = "Play",
+                                tint = Color.White,
+                                modifier = Modifier.size(34.dp)
+                            )
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .clip(RoundedCornerShape(24.dp))
+                                .background(Color(0xD8151520))
+                                .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(24.dp))
+                                .padding(horizontal = 16.dp, vertical = 10.dp)
+                                .testTag("detail_unavailable_badge"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Schedule,
+                                contentDescription = "Upcoming",
+                                tint = NeliGold,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = if (availabilityStatus == AvailabilityStatus.UPCOMING) {
+                                    "Upcoming • Coming Soon"
+                                } else {
+                                    "Stream Unavailable Yet"
+                                },
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
             }
@@ -616,8 +674,8 @@ fun MediaDetailScreen(
                 contentPadding = PaddingValues(top = 14.dp, bottom = 92.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // Ad Placement E: Single subtle banner below portrait inline player on mobile (never in landscape or TV)
-                if (!isTvDevice && useInlinePortraitPlayer) {
+                // Ad Placement E: Single subtle banner below portrait inline player on mobile (never in landscape, TV, or Midnight)
+                if (!isTvDevice && useInlinePortraitPlayer && !isMidnightProtected) {
                     item(key = "player_portrait_banner", contentType = "ad_banner") {
                         StartIoBannerAd(
                             adTag = "player_portrait_banner",
@@ -755,52 +813,67 @@ fun MediaDetailScreen(
                             }
                         }
 
-                        // Accurate Release vs Availability Freshness + Verified Language Summary
+                        // Accurate Availability Status + Freshness + Verified Language Summary
                         val freshness = remember(media.id, media.releaseYear, media.newlyAvailableAtMs, media.lastSyncedAtMs) {
                             MediaContentRepository.classifyFreshness(media)
                         }
                         val verifiedLanguages = remember(media.id, media.playbackSources, media.originalLanguage, media.narrated) {
                             media.availableLanguages
                         }
-                        if (freshness != FreshnessCategory.CATALOG || verifiedLanguages.isNotEmpty()) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            val (statusText, statusBg, statusTextColor) = when {
+                                hasPlayableStream -> Triple("Available Now", NeliNeonCyan.copy(alpha = 0.16f), NeliNeonCyan)
+                                availabilityStatus == AvailabilityStatus.UPCOMING -> Triple(
+                                    if (media.releaseYear.isNotBlank()) "Upcoming • ${media.releaseYear}" else "Upcoming",
+                                    NeliGold.copy(alpha = 0.18f),
+                                    NeliGold
+                                )
+                                else -> Triple("Unavailable Yet", Color.White.copy(alpha = 0.08f), NeliTextSecondary)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(statusBg)
+                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                                    .testTag("detail_availability_status_badge")
                             ) {
-                                if (freshness != FreshnessCategory.CATALOG && freshness.badgeLabel.isNotBlank()) {
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(
-                                                if (freshness == FreshnessCategory.NEW_RELEASE) NeliMagenta.copy(alpha = 0.2f)
-                                                else NeliNeonCyan.copy(alpha = 0.16f)
-                                            )
-                                            .border(
-                                                0.6.dp,
-                                                if (freshness == FreshnessCategory.NEW_RELEASE) NeliMagenta.copy(alpha = 0.5f)
-                                                else NeliNeonCyan.copy(alpha = 0.45f),
-                                                RoundedCornerShape(6.dp)
-                                            )
-                                            .padding(horizontal = 7.dp, vertical = 2.dp)
-                                    ) {
-                                        Text(
-                                            text = freshness.badgeLabel,
-                                            color = if (freshness == FreshnessCategory.NEW_RELEASE) Color.White else NeliNeonCyan,
-                                            fontSize = 10.5.sp,
-                                            fontWeight = FontWeight.Bold
+                                Text(
+                                    text = statusText,
+                                    color = statusTextColor,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            if (freshness != FreshnessCategory.CATALOG && freshness.badgeLabel.isNotBlank()) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(
+                                            if (freshness == FreshnessCategory.NEW_RELEASE) NeliMagenta.copy(alpha = 0.2f)
+                                            else NeliNeonCyan.copy(alpha = 0.16f)
                                         )
-                                    }
-                                }
-                                if (verifiedLanguages.isNotEmpty()) {
+                                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                                ) {
                                     Text(
-                                        text = verifiedLanguages.joinToString(" • "),
-                                        color = NeliGold,
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        text = freshness.badgeLabel,
+                                        color = if (freshness == FreshnessCategory.NEW_RELEASE) Color.White else NeliNeonCyan,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold
                                     )
                                 }
+                            }
+                            if (verifiedLanguages.isNotEmpty()) {
+                                Text(
+                                    text = verifiedLanguages.joinToString(" • "),
+                                    color = NeliGold,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                     }
@@ -837,7 +910,7 @@ fun MediaDetailScreen(
                                 )
                             }
                         }
-                        if (media.downloadEnabled) {
+                        if (canDownloadNow) {
                             item(key = "pill_download") {
                                 MovieBoxActionPill(
                                     icon = if (isMediaAlreadyDownloaded) Icons.Default.DownloadDone else Icons.Default.Download,
@@ -868,6 +941,55 @@ fun MediaDetailScreen(
                                 onClick = onOpenDownloadsTab,
                                 tag = "detail_view_downloads_pill"
                             )
+                        }
+                    }
+                }
+
+                // ── INLINE CLICKABLE CAST STRIP ──
+                if (media.cast.isNotEmpty()) {
+                    item(key = "detail_inline_cast_strip") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("detail_cast_section"),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Cast",
+                                    color = NeliTextPrimary,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                                Text(
+                                    text = "Tap star for filmography",
+                                    color = NeliTextSecondary,
+                                    fontSize = 11.sp
+                                )
+                            }
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 14.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                items(media.cast.take(12), key = { "inline_cast_${it.name}_${it.role}" }) { member ->
+                                    CinemaCastAvatarItem(
+                                        member = member,
+                                        context = detailContext,
+                                        onClick = {
+                                            selectedCastTarget = com.example.ui.components.SelectedCastTarget(
+                                                name = member.name,
+                                                avatarUrl = member.avatarUrl
+                                            )
+                                        }
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -1211,7 +1333,7 @@ fun MediaDetailScreen(
                                     }
                                 }
                             }
-                        } else if (!media.isSeries && media.downloadEnabled) {
+                        } else if (!media.isSeries && canDownloadNow) {
                             // MovieBox Clean Quality Resource Cards for Single Movies (360P / 480P / 720P / 1080P)
                             val movieQualities: List<Pair<DownloadQualityOption, String>> = remember {
                                 listOf(
@@ -1272,8 +1394,8 @@ fun MediaDetailScreen(
                     }
                 }
 
-                // ── Ad Placement C (Movie Details): Single MREC 300x250 below metadata/resources and before Related Movies ──
-                if (!isTvDevice && !media.isSeries) {
+                // ── Ad Placement C (Movie Details): Single MREC 300x250 below metadata/resources and before Related Movies (never on Midnight/Adult) ──
+                if (!isTvDevice && !media.isSeries && !isMidnightProtected) {
                     item(key = "movie_detail_mrec_ad", contentType = "ad_mrec") {
                         StartIoMrecAd(
                             adTag = "movie_detail_mrec",
@@ -1374,7 +1496,7 @@ fun MediaDetailScreen(
         }
 
         // ── FLOATING MOVIEBOX PILL DOWNLOAD CTA AT BOTTOM CENTER (In NeliPlay Signature Brand Gradient) ──
-        if (media.downloadEnabled && !isTvDevice) {
+        if (canDownloadNow && !isTvDevice) {
             val isActivelyDownloading = mediaDownloadingPct != null && mediaDownloadingPct in 0..99
             Row(
                 modifier = Modifier
@@ -1428,7 +1550,28 @@ fun MediaDetailScreen(
                 showInfoDialog = false
                 onOpenGenre(genre)
             },
+            onSelectCast = { member ->
+                showInfoDialog = false
+                selectedCastTarget = com.example.ui.components.SelectedCastTarget(
+                    name = member.name,
+                    avatarUrl = member.avatarUrl
+                )
+            },
             onDismiss = { showInfoDialog = false }
+        )
+    }
+
+    val activeCastTarget = selectedCastTarget
+    if (activeCastTarget != null) {
+        val fullCatalog by MediaContentRepository.mediaCatalog.collectAsState()
+        com.example.ui.components.NeliCastFilmographyDialog(
+            target = activeCastTarget,
+            catalog = fullCatalog,
+            onPlayOrOpenMedia = { targetMedia ->
+                selectedCastTarget = null
+                onSelectRecommendedMedia(targetMedia)
+            },
+            onDismiss = { selectedCastTarget = null }
         )
     }
 
@@ -1841,6 +1984,7 @@ private fun MovieBoxDropdownChip(
 private fun MovieBoxInfoModalDialog(
     media: MediaContent,
     onOpenGenre: (String) -> Unit,
+    onSelectCast: (CastMember) -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -1924,7 +2068,11 @@ private fun MovieBoxInfoModalDialog(
                 )
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(media.cast.take(10), key = { "${it.name}_${it.role}" }) { member ->
-                        CinemaCastAvatarItem(member = member, context = context)
+                        CinemaCastAvatarItem(
+                            member = member,
+                            context = context,
+                            onClick = { onSelectCast(member) }
+                        )
                     }
                 }
             }
@@ -1933,9 +2081,18 @@ private fun MovieBoxInfoModalDialog(
 }
 
 @Composable
-private fun CinemaCastAvatarItem(member: CastMember, context: android.content.Context) {
+private fun CinemaCastAvatarItem(
+    member: CastMember,
+    context: android.content.Context,
+    onClick: () -> Unit
+) {
     Column(
-        modifier = Modifier.width(68.dp),
+        modifier = Modifier
+            .width(68.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .tvGeminiFocusable(shape = RoundedCornerShape(10.dp), onClick = onClick)
+            .clickable(onClick = onClick)
+            .padding(vertical = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {

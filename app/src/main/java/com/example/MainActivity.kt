@@ -10,7 +10,7 @@ import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.util.Rational
-import androidx.activity.ComponentActivity
+import androidx.fragment.app.FragmentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -76,12 +76,13 @@ import com.example.ui.theme.NeliTVTheme
 import com.example.ui.theme.NeliThemeManager
 import com.example.widget.NeliHomeWidgetProvider
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
 
     companion object {
         const val EXTRA_LAUNCH_CHANNEL_ID = "extra_launch_channel_id"
         const val EXTRA_LAUNCH_MEDIA_ID = "extra_launch_media_id"
         const val EXTRA_LAUNCH_TAB = "extra_launch_tab"
+        const val ACTION_PIP_TOGGLE_PLAY_PAUSE = "com.nelitv.app.ACTION_PIP_TOGGLE_PLAY_PAUSE"
     }
 
     init {
@@ -90,6 +91,7 @@ class MainActivity : ComponentActivity() {
 
     private var isSystemInPipMode by mutableStateOf(false)
     private var hasActivePlaybackForPip by mutableStateOf(false)
+    private var isPlaybackPlayingForPip by mutableStateOf(true)
     private var wasInBackground by mutableStateOf(false)
     private var pendingLaunchChannelId by mutableStateOf<String?>(null)
     private var pendingLaunchMovieId by mutableStateOf<String?>(null)
@@ -103,6 +105,17 @@ class MainActivity : ComponentActivity() {
     // Increments on cold launch (value=1) and whenever returning to app after >= 4 hours even without closing
     private var recommendedOverlayTriggerTick by mutableStateOf(1)
 
+    @Volatile
+    private var activePipPlayPauseCallback: (() -> Unit)? = null
+    private var isPipReceiverRegistered: Boolean = false
+    private val pipActionReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context?, intent: Intent?) {
+            if (intent?.action == ACTION_PIP_TOGGLE_PLAY_PAUSE) {
+                activePipPlayPauseCallback?.invoke()
+            }
+        }
+    }
+
     private var isTabletDevice: Boolean = false
     private var isFullScreenPlayerActive: Boolean = false
     private var isYoutubeEmbedActive: Boolean = false
@@ -110,7 +123,9 @@ class MainActivity : ComponentActivity() {
 
     private fun configureBrowseWindowSystemBars(forceShowSystemBars: Boolean = false) {
         try {
+            if (isFinishing || isDestroyed) return
             val decor = window.decorView
+            if (!decor.isAttachedToWindow) return
             WindowCompat.getInsetsController(window, decor).apply {
                 if (forceShowSystemBars) {
                     systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
@@ -137,7 +152,7 @@ class MainActivity : ComponentActivity() {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
             window.decorView.post {
-                if (!isFinishing && !isDestroyed) {
+                if (!isFinishing && !isDestroyed && window.decorView.isAttachedToWindow) {
                     configureBrowseWindowSystemBars(forceShowSystemBars = false)
                 }
             }
@@ -153,10 +168,11 @@ class MainActivity : ComponentActivity() {
         }
         com.example.data.NeliAppUpdateManager.resumeInstallAfterPermissionGranted(this)
         com.example.data.AzamResolverRepository.syncResolverAsync()
+        com.example.security.NeliMidnightSecurityManager.checkAndRefreshSession(this)
         // Expanding PiP back to full screen reaches onResume(); clear any pending PiP-exit timestamp
         lastExitedPipAtRealtimeMs = 0L
         window.decorView.post {
-            if (!isFinishing && !isDestroyed) {
+            if (!isFinishing && !isDestroyed && window.decorView.isAttachedToWindow) {
                 configureBrowseWindowSystemBars(forceShowSystemBars = false)
             }
         }
@@ -172,6 +188,18 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         NativeLogSuppressor.suppressNonFatalNativeLogs()
         super.onCreate(savedInstanceState)
+        if (!isPipReceiverRegistered) {
+            try {
+                ContextCompat.registerReceiver(
+                    this,
+                    pipActionReceiver,
+                    android.content.IntentFilter(ACTION_PIP_TOGGLE_PLAY_PAUSE),
+                    ContextCompat.RECEIVER_NOT_EXPORTED
+                )
+                isPipReceiverRegistered = true
+            } catch (_: Throwable) {
+            }
+        }
         // Start NeliTv's built-in local server & preload bootstrap cache strictly off the main thread
         // so MainActivity's initial SurfaceSyncGroup transactions commit well within the 1000ms budget.
         lifecycleScope.launch(Dispatchers.IO) {
@@ -233,20 +261,6 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                setShowWhenLocked(true)
-                setTurnScreenOn(true)
-            } else {
-                @Suppress("DEPRECATION")
-                window.addFlags(
-                    WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
-                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
-                )
-            }
-        } catch (_: Exception) {
-        }
-
         extractDeepLinkFromIntent(intent)
 
         // Offload SharedPreferences JSON parsing, AdMob SDK init, notifications, Firebase sync, and update check
@@ -267,6 +281,7 @@ class MainActivity : ComponentActivity() {
             com.example.data.NeliWebBackendClient.initializeAndSync(this@MainActivity)
             com.example.data.NeliFirebaseSyncManager.initialize(this@MainActivity)
             NeliNotificationScheduler.scheduleAllDailyNotifications(this@MainActivity)
+            NeliNotificationScheduler.showOrRotateOngoingSpotlightBar(this@MainActivity, advanceIndex = false)
             NeliHomeWidgetProvider.ensureWidgetAutomaticallyPinnedAndUpdated(this@MainActivity)
             com.example.data.NeliAppUpdateManager.checkForUpdates(this@MainActivity)
             kotlinx.coroutines.delay(4_500L)
@@ -283,8 +298,27 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val isLightMode = NeliThemeManager.isLightMode
+            val isMidnightSensitiveActive by com.example.security.NeliMidnightSecurityManager
+                .isMidnightSensitiveUiActive.collectAsState()
             val tvConfig = remember(isHardwareTv) {
                 com.example.ui.tv.NeliTvDetector.resolveConfiguration(this@MainActivity)
+            }
+
+            LaunchedEffect(isMidnightSensitiveActive) {
+                try {
+                    if (isMidnightSensitiveActive) {
+                        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            setRecentsScreenshotEnabled(false)
+                        }
+                    } else {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            setRecentsScreenshotEnabled(true)
+                        }
+                    }
+                } catch (_: Throwable) {
+                }
             }
 
             var showSplash by remember { mutableStateOf(true) }
@@ -341,7 +375,16 @@ class MainActivity : ComponentActivity() {
                             },
                             onActivePlaybackChanged = { isActive ->
                                 hasActivePlaybackForPip = isActive
-                                updateSystemPipParams(isActive)
+                                updateSystemPipParams(isActive, isPlaybackPlayingForPip)
+                            },
+                            onPlaybackPlayingStateChanged = { isPlayingNow ->
+                                isPlaybackPlayingForPip = isPlayingNow
+                                if (hasActivePlaybackForPip && !isYoutubeEmbedActive) {
+                                    updateSystemPipParams(true, isPlayingNow)
+                                }
+                            },
+                            onRegisterPipPlayPauseToggle = { callback ->
+                                activePipPlayPauseCallback = callback
                             },
                             onFullScreenPlayerStateChanged = { inPlayer ->
                                 val wasInPlayer = isFullScreenPlayerActive
@@ -361,7 +404,7 @@ class MainActivity : ComponentActivity() {
                                 isYoutubeEmbedActive = isYtActive
                                 if (isYtActive) {
                                     hasActivePlaybackForPip = false
-                                    updateSystemPipParams(false)
+                                    updateSystemPipParams(false, false)
                                 }
                             },
                             onRequestSystemPipOutsideApp = {
@@ -450,6 +493,14 @@ class MainActivity : ComponentActivity() {
         wasInPipMode = false
         hasActivePlaybackForPip = false
         lastExitedPipAtRealtimeMs = 0L
+        activePipPlayPauseCallback = null
+        if (isPipReceiverRegistered) {
+            try {
+                unregisterReceiver(pipActionReceiver)
+            } catch (_: Throwable) {
+            }
+            isPipReceiverRegistered = false
+        }
         NeliPlaybackReleaseHook.onReleaseActivePlayback?.invoke()
         super.onDestroy()
     }
@@ -556,13 +607,34 @@ class MainActivity : ComponentActivity() {
         return super.onKeyDown(keyCode, event)
     }
 
-    private fun updateSystemPipParams(isActive: Boolean) {
+    private fun buildPipActions(isPlaying: Boolean): List<android.app.RemoteAction> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return emptyList()
+        val toggleIntent = Intent(ACTION_PIP_TOGGLE_PLAY_PAUSE).setPackage(packageName)
+        val pendingIntent = android.app.PendingIntent.getBroadcast(
+            this,
+            1001,
+            toggleIntent,
+            android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+        )
+        val iconRes = if (isPlaying) {
+            android.R.drawable.ic_media_pause
+        } else {
+            android.R.drawable.ic_media_play
+        }
+        val label = if (isPlaying) "Pause" else "Play"
+        val description = if (isPlaying) "Pause playback" else "Resume playback"
+        val icon = android.graphics.drawable.Icon.createWithResource(this, iconRes)
+        return listOf(android.app.RemoteAction(icon, label, description, pendingIntent))
+    }
+
+    private fun updateSystemPipParams(isActive: Boolean, isPlaying: Boolean = isPlaybackPlayingForPip) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             try {
                 val allowAutoPip = isActive && NeliThemeManager.isPipModeAllowed
+                val actions = if (isActive && !isYoutubeEmbedActive) buildPipActions(isPlaying) else emptyList()
                 val builder = PictureInPictureParams.Builder()
                     .setAspectRatio(Rational(16, 9))
-                    .setActions(emptyList()) // Clean YouTube-style PiP with zero play/pause action buttons
+                    .setActions(actions)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     builder.setAutoEnterEnabled(allowAutoPip)
                     builder.setSeamlessResizeEnabled(true)
@@ -577,9 +649,10 @@ class MainActivity : ComponentActivity() {
         if (!NeliThemeManager.isPipModeAllowed) return false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             return try {
+                val actions = if (!isYoutubeEmbedActive) buildPipActions(isPlaybackPlayingForPip) else emptyList()
                 val builder = PictureInPictureParams.Builder()
                     .setAspectRatio(Rational(16, 9))
-                    .setActions(emptyList()) // Clean YouTube-style PiP with zero play/pause action buttons
+                    .setActions(actions)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     builder.setAutoEnterEnabled(true)
                     builder.setSeamlessResizeEnabled(true)
@@ -659,6 +732,8 @@ fun NeliApp(
     recommendedOverlayTriggerTick: Int = 1,
     onConsumeDeepLink: () -> Unit = {},
     onActivePlaybackChanged: (Boolean) -> Unit = {},
+    onPlaybackPlayingStateChanged: (Boolean) -> Unit = {},
+    onRegisterPipPlayPauseToggle: ((() -> Unit)?) -> Unit = {},
     onFullScreenPlayerStateChanged: (Boolean) -> Unit = {},
     onYoutubeEmbedStateChanged: (Boolean) -> Unit = {},
     onRequestSystemPipOutsideApp: () -> Unit = {},
@@ -730,6 +805,7 @@ fun NeliApp(
 
     val isPipAllowed = NeliThemeManager.isPipModeAllowed
     val sharedControllerChan = sharedPlayerController?.currentChannel?.collectAsState()?.value
+    val sharedPlaybackInfo = sharedPlayerController?.playbackInfo?.collectAsState()?.value
     LaunchedEffect(activeChannel, sharedPlayerController, sharedControllerChan, isPipAllowed) {
         val current = activeChannel ?: sharedControllerChan
         val isYtEmbedNow = current != null && (current.isYoutubeEmbedded || !current.isPipAllowedForChannel)
@@ -738,6 +814,24 @@ fun NeliApp(
             current.isPipAllowedForChannel &&
             (sharedPlayerController != null || current.isEmbedded)
         onActivePlaybackChanged(hasActiveStream && isPipAllowed && !isYtEmbedNow)
+    }
+
+    LaunchedEffect(sharedPlaybackInfo?.isPlaying) {
+        onPlaybackPlayingStateChanged(sharedPlaybackInfo?.isPlaying == true)
+    }
+
+    DisposableEffect(sharedPlayerController) {
+        val ctrl = sharedPlayerController
+        if (ctrl != null) {
+            onRegisterPipPlayPauseToggle {
+                ctrl.togglePlayPause()
+            }
+        } else {
+            onRegisterPipPlayPauseToggle(null)
+        }
+        onDispose {
+            onRegisterPipPlayPauseToggle(null)
+        }
     }
 
     LaunchedEffect(isSystemInPipMode, sharedPlayerController) {
@@ -906,8 +1000,12 @@ fun NeliApp(
         } else if (!pendingMovieId.isNullOrBlank()) {
             val matchedMovie = MediaContentRepository.getMediaById(pendingMovieId)
                 ?: MediaContentRepository.getLatest2026NonAdultMovies(3).firstOrNull()
-            if (matchedMovie != null && matchedMovie.streamUrl.isNotBlank()) {
+            if (matchedMovie != null && matchedMovie.hasPlayableStream) {
                 startOrSwitchChannel(matchedMovie.toPlayableChannel())
+                onConsumeDeepLink()
+            } else if (matchedMovie != null) {
+                neliViewModel.openGenreFilter(null)
+                neliViewModel.openMediaDetails(matchedMovie.id)
                 onConsumeDeepLink()
             }
         }
@@ -1070,15 +1168,19 @@ fun NeliApp(
                 val act = context as? Activity
                 act?.window?.decorView?.post {
                     try {
-                        act.window?.decorView?.let { decor ->
-                            decor.scrollTo(0, 0)
-                            decor.translationY = 0f
-                            WindowCompat.getInsetsController(act.window, decor).apply {
-                                systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                                hide(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars())
-                                val isLight = NeliThemeManager.isLightMode
-                                isAppearanceLightStatusBars = isLight
-                                isAppearanceLightNavigationBars = isLight
+                        if (!act.isFinishing && !act.isDestroyed) {
+                            act.window?.decorView?.let { decor ->
+                                if (decor.isAttachedToWindow) {
+                                    decor.scrollTo(0, 0)
+                                    decor.translationY = 0f
+                                    WindowCompat.getInsetsController(act.window, decor).apply {
+                                        systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                                        hide(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars())
+                                        val isLight = NeliThemeManager.isLightMode
+                                        isAppearanceLightStatusBars = isLight
+                                        isAppearanceLightNavigationBars = isLight
+                                    }
+                                }
                             }
                         }
                     } catch (_: Exception) {

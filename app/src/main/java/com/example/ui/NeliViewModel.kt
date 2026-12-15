@@ -54,6 +54,7 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
     val mediaCatalog: StateFlow<List<MediaContent>> = MediaContentRepository.mediaCatalog
     val episodesCatalog: StateFlow<List<EpisodeItem>> = MediaContentRepository.episodesCatalog
     val catalogRotationSeed: StateFlow<Long> = MediaContentRepository.catalogRotationSeed
+    val userInterests: StateFlow<Set<String>> = MediaContentRepository.userInterests
     val liveChannels: StateFlow<List<LiveChannel>> = ChannelRepository.liveChannelsFlow
     val firebaseSyncStatus: StateFlow<String> = MediaContentRepository.firebaseSyncStatus
     val downloadProgress: StateFlow<Map<String, Int>> = OfflineDownloadManager.downloadProgress
@@ -316,6 +317,7 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
             updateOfflineState(startupOffline)
             registerConnectivityMonitor()
             MediaContentRepository.initializeAndPrewarmFromCache(appContext)
+            MediaContentRepository.loadUserInterests(appContext)
             viewModelScope.launch(Dispatchers.IO) {
                 MediaContentRepository.syncLocalJsonCatalogWithTmdb(appContext, forceRefresh = false)
             }
@@ -458,8 +460,9 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateOfflineState(isOffline: Boolean) {
         _isOfflineMode.value = isOffline
-        if (isOffline) {
+        if (isOffline && MediaContentRepository.mediaCatalog.value.isEmpty()) {
             _selectedMediaId.value = null
+            _activeGenrePage.value = null
             _selectedTab.value = BottomNavTab.LIBRARY
         }
     }
@@ -471,11 +474,28 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private val _activeGenrePage = MutableStateFlow<String?>(null)
+    val activeGenrePage: StateFlow<String?> = _activeGenrePage.asStateFlow()
+
+    fun openGenrePage(genreTitle: String?) {
+        _activeGenrePage.value = genreTitle?.takeIf { it.isNotBlank() }
+    }
+
+    fun closeGenrePage() {
+        _activeGenrePage.value = null
+    }
+
+    fun toggleUserInterest(interest: String) {
+        MediaContentRepository.toggleUserInterest(appContext, interest)
+    }
+
     private val _pendingGenreFilter = MutableStateFlow<String?>(null)
     val pendingGenreFilter: StateFlow<String?> = _pendingGenreFilter.asStateFlow()
 
     fun openGenreFilter(genreTitle: String?) {
-        _pendingGenreFilter.value = genreTitle?.takeIf { it.isNotBlank() }
+        val clean = genreTitle?.takeIf { it.isNotBlank() }
+        _pendingGenreFilter.value = clean
+        _activeGenrePage.value = clean
     }
 
     fun consumeGenreFilter() {
@@ -1107,7 +1127,6 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshCatalog() {
-        MediaContentRepository.rotateMovieCatalogOrder()
         viewModelScope.launch {
             val apiKey = AuthRepository.resolveApiKey(appContext)
             MediaContentRepository.syncFromFirebaseEndpoint(
@@ -1121,19 +1140,16 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Immediately shuffles/rotates all movie shelves and spotlight picks on the Discovery page.
+     * Explicit user-triggered shuffle/rotation on Explore shelves.
      */
     fun rotateDiscoveryMovies() {
         MediaContentRepository.rotateMovieCatalogOrder()
     }
 
     /**
-     * Pull-to-refresh / live Studio Admin sync handler for the Discovery (Movies & Series) tab.
-     * Immediately rotates the movie shelves so the UI feels alive and responsive, then fetches
-     * any newly added Studio Admin movies from Cloud Firestore & Realtime Database.
+     * Pull-to-refresh / live sync handler that merges new content stably without reshuffling/hiding existing items.
      */
     fun refreshDiscoveryCatalog(forceNetworkSync: Boolean = true) {
-        MediaContentRepository.rotateMovieCatalogOrder()
         if (!forceNetworkSync) {
             viewModelScope.launch(Dispatchers.IO) {
                 try {
@@ -1148,7 +1164,6 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 MediaContentRepository.syncLocalJsonCatalogWithTmdb(appContext, forceRefresh = true)
-                MediaContentRepository.rotateMovieCatalogOrder()
                 com.example.widget.NeliHomeWidgetProvider.updateAllWidgets(appContext)
                 delay(250)
             } catch (_: Exception) {

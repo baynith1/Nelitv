@@ -52,17 +52,15 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -71,6 +69,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -82,9 +81,14 @@ import coil.compose.AsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
 import com.example.data.MediaContentRepository
+import com.example.data.TmdbRepository
 import com.example.model.LiveChannel
 import com.example.model.MediaContent
+import com.example.ui.components.NeliCastFilmographyDialog
+import com.example.ui.components.NeliCategoryCastShowcaseSection
+import com.example.ui.components.SelectedCastTarget
 import com.example.ui.theme.NeliBackground
+import com.example.ui.theme.NeliGenreCyan
 import com.example.ui.theme.NeliGold
 import com.example.ui.theme.NeliLogoButtonBrush
 import com.example.ui.theme.NeliMagenta
@@ -95,6 +99,8 @@ import com.example.ui.theme.NeliTextSecondary
 import com.example.ui.theme.NeliThemeManager
 import com.example.ui.theme.NeliWarmOrange
 import com.example.ui.tv.tvGeminiFocusable
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.text.style.TextAlign
 
 private const val PREFS_RECENT_SEARCHES = "neli_recent_searches_prefs"
 private const val KEY_RECENT_SEARCH_LIST = "recent_search_queries"
@@ -190,34 +196,48 @@ fun NeliplayInstagramDiscoveryScreen(
         }
     }
 
-    val indexedMedia by produceState<List<Pair<MediaContent, String>>>(
-        initialValue = emptyList(),
-        key1 = safeCatalog
-    ) {
-        value = withContext(Dispatchers.Default) {
-            safeCatalog.map { media ->
-                val searchable = buildString(192) {
-                    append(media.title).append(' ')
-                    append(media.originalTitle).append(' ')
-                    append(media.alternativeTitle).append(' ')
-                    append(media.genre).append(' ')
-                    append(media.primaryGenre).append(' ')
-                    media.subGenres.forEach { append(it).append(' ') }
-                    append(media.synopsis).append(' ')
-                    append(media.releaseYear).append(' ')
-                    append(media.production).append(' ')
-                    media.productionCountries.forEach { append(it).append(' ') }
-                    media.cast.forEach { append(it.name).append(' ') }
-                }.lowercase()
-                media to searchable
-            }
-        }
-    }
+    var selectedCastTarget by remember { mutableStateOf<SelectedCastTarget?>(null) }
 
     val cleanQuery = query.trim()
     val queryLower = cleanQuery.lowercase()
     val queryTokens = remember(queryLower) {
         queryLower.split(Regex("\\s+")).filter { it.length >= 2 }
+    }
+
+    // Precompute compact lowercase searchable corpus per catalog item synchronously so search responds in <5ms
+    val indexedMedia = remember(safeCatalog) {
+        safeCatalog.map { media ->
+            val categoryKeywords = buildString {
+                if (media.isMovie && !media.isSeries) append("movie film cinema ")
+                if (media.isSeries) append("series tv drama episodes ")
+                if (media.isShortDrama || media.isVerticalShortDrama) append("short mini vertical reel ")
+                if (media.isAnime) append("anime animation cartoon ")
+                if (media.isKids) append("kids family children ")
+                if (media.isAdult) append("midnight 18+ mature adult erotic ")
+                if (media.narrated || media.originalLanguage.contains("swahili", true)) append("swahili tanzania east africa ")
+                append(media.categoryId).append(' ')
+                append(media.contentTypeTag).append(' ')
+            }
+            val searchable = buildString(220) {
+                append(media.title).append(' ')
+                append(media.originalTitle).append(' ')
+                append(media.alternativeTitle).append(' ')
+                append(media.genre).append(' ')
+                append(media.primaryGenre).append(' ')
+                media.subGenres.forEach { append(it).append(' ') }
+                append(categoryKeywords)
+                append(media.releaseYear).append(' ')
+                append(media.releaseDate).append(' ')
+                append(media.originalLanguage).append(' ')
+                append(media.production).append(' ')
+                media.productionCountries.forEach { append(it).append(' ') }
+                append(media.director).append(' ')
+                media.cast.forEach { append(it.name).append(' ').append(it.role).append(' ') }
+                append(media.remarks).append(' ')
+                append(media.synopsis).append(' ')
+            }.lowercase()
+            media to searchable
+        }
     }
 
     // Scroll search results back to the top whenever the user enters/updates a query or switches filter tabs
@@ -227,69 +247,91 @@ fun NeliplayInstagramDiscoveryScreen(
         }
     }
 
-    // Trigger remote Hongniu search sync when query changes so missing English/keyword titles pull live quickly
+    // Trigger remote Hongniu search sync in background so missing English/keyword titles pull live quickly
     LaunchedEffect(cleanQuery) {
         if (cleanQuery.length >= 2) {
-            kotlinx.coroutines.delay(150L)
+            kotlinx.coroutines.delay(90L)
             MediaContentRepository.searchHongniuRemote(cleanQuery)
         }
     }
 
-    val searchResultsMedia = remember(safeCatalog, indexedMedia, queryLower, queryTokens, resultFilterTab) {
+    val searchResultsMedia = remember(indexedMedia, queryLower, queryTokens, resultFilterTab) {
         if (queryLower.isBlank()) {
             emptyList()
         } else {
-            val matched = if (indexedMedia.isNotEmpty()) {
-                indexedMedia.mapNotNull { (media, searchable) ->
-                    val directMatch = searchable.contains(queryLower)
-                    val tokenMatch = queryTokens.isNotEmpty() && queryTokens.all { searchable.contains(it) }
-                    if (!directMatch && !tokenMatch) return@mapNotNull null
-
-                    val matchesTab = when (resultFilterTab) {
-                        "Movie" -> media.isMovie && !media.isSeries
-                        "Series" -> media.isSeries
-                        "Live TV" -> false
-                        else -> true
-                    }
-                    if (matchesTab) media else null
+            indexedMedia.mapNotNull { (media, searchable) ->
+                val matchesTab = when (resultFilterTab) {
+                    "Movie" -> media.isMovie && !media.isSeries
+                    "Series" -> media.isSeries
+                    "Live TV" -> false
+                    else -> true
                 }
-            } else {
-                safeCatalog.filter { media ->
-                    val searchable = buildString {
-                        append(media.title).append(' ')
-                        append(media.originalTitle).append(' ')
-                        append(media.alternativeTitle).append(' ')
-                        append(media.genre).append(' ')
-                        append(media.primaryGenre).append(' ')
-                        append(media.subGenres.joinToString(" ")).append(' ')
-                        append(media.synopsis).append(' ')
-                        append(media.releaseYear).append(' ')
-                        append(media.production).append(' ')
-                        append(media.productionCountries.joinToString(" ")).append(' ')
-                        append(media.cast.joinToString(" ") { it.name })
-                    }.lowercase()
+                if (!matchesTab) return@mapNotNull null
 
-                    val directMatch = searchable.contains(queryLower)
-                    val tokenMatch = queryTokens.isNotEmpty() && queryTokens.all { searchable.contains(it) }
-                    if (!directMatch && !tokenMatch) return@filter false
+                val directMatch = searchable.contains(queryLower)
+                val tokenMatch = queryTokens.isNotEmpty() && queryTokens.all { searchable.contains(it) }
+                if (!directMatch && !tokenMatch) return@mapNotNull null
 
-                    when (resultFilterTab) {
-                        "Movie" -> media.isMovie && !media.isSeries
-                        "Series" -> media.isSeries
-                        "Live TV" -> false
-                        else -> true
-                    }
-                }
-            }
-            matched.sortedByDescending { m ->
                 var score = 0
-                if (m.title.equals(cleanQuery, ignoreCase = true)) score += 100
-                else if (m.title.startsWith(cleanQuery, ignoreCase = true)) score += 60
-                else if (m.title.contains(cleanQuery, ignoreCase = true)) score += 35
-                if (m.releaseYear.startsWith("2026")) score += 15
-                else if (m.releaseYear.startsWith("2025")) score += 10
-                score + (m.rating.toDoubleOrNull()?.toInt() ?: 5)
+                if (media.title.equals(cleanQuery, ignoreCase = true) ||
+                    media.originalTitle.equals(cleanQuery, ignoreCase = true)
+                ) {
+                    score += 140
+                } else if (media.title.startsWith(cleanQuery, ignoreCase = true)) {
+                    score += 95
+                } else if (media.title.contains(cleanQuery, ignoreCase = true) ||
+                    media.alternativeTitle.contains(cleanQuery, ignoreCase = true)
+                ) {
+                    score += 65
+                }
+                if (media.genre.contains(queryLower, ignoreCase = true) ||
+                    media.primaryGenre.contains(queryLower, ignoreCase = true) ||
+                    media.subGenres.any { it.contains(queryLower, ignoreCase = true) }
+                ) {
+                    score += 55
+                }
+                if (media.releaseYear.contains(queryLower, ignoreCase = true) ||
+                    media.releaseDate.contains(queryLower, ignoreCase = true)
+                ) {
+                    score += 50
+                }
+                if (media.cast.any { it.name.contains(queryLower, ignoreCase = true) } ||
+                    media.director.contains(queryLower, ignoreCase = true)
+                ) {
+                    score += 52
+                }
+                if (media.productionCountries.any { it.contains(queryLower, ignoreCase = true) } ||
+                    media.production.contains(queryLower, ignoreCase = true) ||
+                    media.originalLanguage.contains(queryLower, ignoreCase = true) ||
+                    media.categoryId.contains(queryLower, ignoreCase = true)
+                ) {
+                    score += 42
+                }
+                if (media.hasPlayableStream) score += 20
+                if (media.releaseYear.startsWith("2026")) score += 15
+                else if (media.releaseYear.startsWith("2025")) score += 10
+                score += (media.rating.toDoubleOrNull()?.toInt() ?: 5)
+                media to score
             }
+                .sortedByDescending { it.second }
+                .map { it.first }
+        }
+    }
+
+    val matchingCastProfiles = remember(safeCatalog, queryLower, queryTokens) {
+        if (queryLower.length < 2) {
+            emptyList()
+        } else {
+            val allStars = MediaContentRepository.getCategoryCastProfiles(
+                categoryKey = "All Stars",
+                catalog = safeCatalog,
+                limit = 48
+            )
+            allStars.filter { actor ->
+                val nameLower = actor.name.lowercase()
+                nameLower.contains(queryLower) ||
+                    (queryTokens.isNotEmpty() && queryTokens.any { tok -> nameLower.contains(tok) })
+            }.take(10)
         }
     }
 
@@ -328,9 +370,72 @@ fun NeliplayInstagramDiscoveryScreen(
 
     val recommendedFallback = remember(safeCatalog) {
         safeCatalog
-            .filter { it.isMovie }
+            .filter { it.isMovie && it.hasPlayableStream }
+            .ifEmpty { safeCatalog.filter { it.isMovie } }
             .sortedByDescending { (if (it.releaseYear.startsWith("2026")) 20 else 0) + (it.rating.toDoubleOrNull()?.toInt() ?: 6) }
-            .take(10)
+            .take(12)
+    }
+
+    // Related fallback: whenever exact results are empty or sparse (< 3), surface partial-token,
+    // genre, year, or cast-adjacent titles so users always discover relevant playable movies fast.
+    val relatedMediaItems = remember(indexedMedia, searchResultsMedia, queryLower, queryTokens, resultFilterTab, recommendedFallback) {
+        if (queryLower.isBlank() || resultFilterTab == "Live TV" || searchResultsMedia.size >= 3) {
+            emptyList()
+        } else {
+            val existingIds = searchResultsMedia.map { it.id }.toSet()
+            val seedGenres = searchResultsMedia.flatMap { listOf(it.primaryGenre) + it.subGenres }
+                .map { it.trim().lowercase() }
+                .filter { it.isNotBlank() }
+                .toSet()
+
+            val scoredRelated = indexedMedia.mapNotNull { (media, searchable) ->
+                if (media.id in existingIds) return@mapNotNull null
+                val tabOk = when (resultFilterTab) {
+                    "Movie" -> media.isMovie && !media.isSeries
+                    "Series" -> media.isSeries
+                    else -> true
+                }
+                if (!tabOk) return@mapNotNull null
+
+                var score = 0
+                queryTokens.forEach { tok ->
+                    if (searchable.contains(tok)) score += 30
+                }
+                val itemGenres = (listOf(media.primaryGenre) + media.subGenres).map { it.lowercase() }
+                if (seedGenres.isNotEmpty() && itemGenres.any { g -> g in seedGenres }) {
+                    score += 25
+                }
+                if (queryLower.length == 4 && queryLower.all { it.isDigit() }) {
+                    val targetYr = queryLower.toIntOrNull() ?: 0
+                    val itemYr = media.releaseYear.take(4).toIntOrNull() ?: 0
+                    if (targetYr in 1980..2030 && itemYr in (targetYr - 2)..(targetYr + 2)) {
+                        score += 20
+                    }
+                }
+                if (score <= 0) return@mapNotNull null
+                if (media.hasPlayableStream) score += 15
+                media to score
+            }
+                .sortedByDescending { it.second }
+                .map { it.first }
+                .take(12)
+
+            if (scoredRelated.isNotEmpty()) {
+                scoredRelated
+            } else {
+                recommendedFallback.filterNot { it.id in existingIds }.take(10)
+            }
+        }
+    }
+
+    val keyboardController = LocalSoftwareKeyboardController.current
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching {
+                focusManager.clearFocus(force = true)
+                keyboardController?.hide()
+            }
+        }
     }
 
     val commitSearch: (String) -> Unit = { term ->
@@ -342,7 +447,8 @@ fun NeliplayInstagramDiscoveryScreen(
         discoveryScrollScope.launch {
             searchListState.scrollToItem(0)
         }
-        focusManager.clearFocus()
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
     }
 
     val pullRefreshState = rememberPullToRefreshState()
@@ -587,7 +693,16 @@ fun NeliplayInstagramDiscoveryScreen(
                         }
                     }
 
-                    // Start.io Production MREC (300x250 Rich/Video Ad) between Trending Searches & Ranking List (0 ads on TV)
+                    // Category-Grouped Stars & Cast Explorer (Western, Chinese, K-Drama, All Stars)
+                    item(key = "search_idle_cast_showcase") {
+                        NeliCategoryCastShowcaseSection(
+                            catalog = safeCatalog,
+                            activeHomeTab = "Trending",
+                            onSelectCast = { target -> selectedCastTarget = target }
+                        )
+                    }
+
+                    // Start.io Production MREC (300x250 Rich/Video Ad) between Cast/Trending & Ranking List (0 ads on TV)
                     if (!isTvDevice) {
                         item(key = "search_idle_startio_mrec") {
                             com.example.ads.StartIoMrecAd(
@@ -713,16 +828,6 @@ fun NeliplayInstagramDiscoveryScreen(
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        // Start.io Production Banner inside Active Search Results (0 ads on TV)
-                        if (!isTvDevice) {
-                            item(key = "search_active_startio_banner") {
-                                com.example.ads.StartIoBannerAd(
-                                    adTag = "search_active_results_banner",
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-                        }
-
                         // Matching Live TV channels
                         if (searchResultsLive.isNotEmpty()) {
                             items(searchResultsLive, key = { "live_res_${it.id}" }) { ch ->
@@ -787,41 +892,99 @@ fun NeliplayInstagramDiscoveryScreen(
                             }
                         }
 
-                        // Matching Movies & Series (MovieBox Result Rows)
-                        items(searchResultsMedia, key = { "media_res_${it.id}" }) { media ->
-                            MovieBoxSearchResultRow(
-                                media = media,
-                                onClick = {
-                                    recentSearches = saveRecentSearch(context, cleanQuery)
-                                    onMediaSelected(media)
+                        // Matching Stars & Cast chips when query matches actor/director names
+                        if (matchingCastProfiles.isNotEmpty()) {
+                            item(key = "search_matching_cast_row") {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        text = "Matching Stars & Cast",
+                                        color = NeliGenreCyan,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                    androidx.compose.foundation.lazy.LazyRow(
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        items(matchingCastProfiles, key = { "search_star_${it.id}" }) { star ->
+                                            Row(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(22.dp))
+                                                    .background(Color(0xFF1A1A24))
+                                                    .border(0.9.dp, NeliMagenta.copy(alpha = 0.55f), RoundedCornerShape(22.dp))
+                                                    .clickable {
+                                                        selectedCastTarget = SelectedCastTarget(
+                                                            name = star.name,
+                                                            tmdbPersonId = star.tmdbPersonId,
+                                                            avatarUrl = star.avatarUrl
+                                                        )
+                                                    }
+                                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Text(
+                                                    text = star.name,
+                                                    color = NeliTextPrimary,
+                                                    fontSize = 12.5.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                if (star.inAppPlayableCount > 0) {
+                                                    Text(
+                                                        text = "${star.inAppPlayableCount} in app",
+                                                        color = NeliNeonCyan,
+                                                        fontSize = 10.5.sp,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
-                            )
+                            }
                         }
 
-                        // Graceful Empty State + Recommended Titles
-                        if (searchResultsMedia.isEmpty() && searchResultsLive.isEmpty()) {
-                            item(key = "search_not_found_notice") {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 18.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text(
-                                        text = "\"$cleanQuery\" is not currently available",
-                                        color = NeliTextPrimary,
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    Text(
-                                        text = "Check out these recommended titles instead:",
-                                        color = NeliTextSecondary,
-                                        fontSize = 13.sp
+                        // Matching Movies & Series (Instant Results) + Inline Native Ad after 5th result
+                        itemsIndexed(searchResultsMedia, key = { _, m -> "media_res_${m.id}" }) { idx, media ->
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                MovieBoxSearchResultRow(
+                                    media = media,
+                                    onClick = {
+                                        recentSearches = saveRecentSearch(context, cleanQuery)
+                                        onMediaSelected(media)
+                                    }
+                                )
+                                if (!isTvDevice && idx == 4) {
+                                    com.example.ads.StartIoNativeCardAd(
+                                        adTag = "search_results_native_5",
+                                        slotIndex = 1,
+                                        modifier = Modifier.fillMaxWidth()
                                     )
                                 }
                             }
-                            items(recommendedFallback, key = { "rec_fb_${it.id}" }) { media ->
+                        }
+
+                        // Related & Similar Fallback Titles when exact matches are empty or sparse (< 3)
+                        if (relatedMediaItems.isNotEmpty() && (searchResultsMedia.isEmpty() && searchResultsLive.isEmpty() || searchResultsMedia.size < 3)) {
+                            item(key = "search_related_notice") {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = if (searchResultsMedia.isEmpty()) 12.dp else 8.dp, bottom = 4.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = if (searchResultsMedia.isEmpty() && searchResultsLive.isEmpty()) {
+                                            "No exact match for \"$cleanQuery\" — Related & Recommended:"
+                                        } else {
+                                            "Related Titles You Might Like"
+                                        },
+                                        color = NeliGenreCyan,
+                                        fontSize = 14.5.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                }
+                            }
+                            items(relatedMediaItems, key = { "related_fb_${it.id}" }) { media ->
                                 MovieBoxSearchResultRow(
                                     media = media,
                                     onClick = { onMediaSelected(media) }
@@ -832,6 +995,19 @@ fun NeliplayInstagramDiscoveryScreen(
                 }
             }
         }
+    }
+
+    val activeCastTarget = selectedCastTarget
+    if (activeCastTarget != null) {
+        NeliCastFilmographyDialog(
+            target = activeCastTarget,
+            catalog = safeCatalog,
+            onPlayOrOpenMedia = { targetMedia ->
+                selectedCastTarget = null
+                onMediaSelected(targetMedia)
+            },
+            onDismiss = { selectedCastTarget = null }
+        )
     }
 }
 
@@ -847,6 +1023,8 @@ private fun MovieBoxSearchRankedRow(
         media.backdropUrl,
         media.streamUrl
     )
+    val fallbackCinemaUrl = MediaContentRepository.resolveFallbackCinemaArtUrl(media.id)
+    var activePosterUrl by remember(media.id, posterUrl) { mutableStateOf(posterUrl) }
     val badgeBg = when (rank) {
         1 -> NeliMagenta
         2 -> NeliWarmOrange
@@ -870,14 +1048,19 @@ private fun MovieBoxSearchRankedRow(
                 .background(Color(0xFF1D1D25))
         ) {
             AsyncImage(
-                model = remember(posterUrl) {
+                model = remember(activePosterUrl) {
                     ImageRequest.Builder(context)
-                        .data(posterUrl)
+                        .data(activePosterUrl)
                         .size(180, 270)
                         .crossfade(false)
                         .diskCachePolicy(CachePolicy.ENABLED)
                         .memoryCachePolicy(CachePolicy.ENABLED)
                         .build()
+                },
+                onError = {
+                    if (activePosterUrl != fallbackCinemaUrl) {
+                        activePosterUrl = fallbackCinemaUrl
+                    }
                 },
                 contentDescription = media.title,
                 contentScale = ContentScale.Crop,
@@ -927,6 +1110,8 @@ private fun MovieBoxSearchResultRow(
         media.backdropUrl,
         media.streamUrl
     )
+    val fallbackCinemaUrl = MediaContentRepository.resolveFallbackCinemaArtUrl(media.id)
+    var activePosterUrl by remember(media.id, posterUrl) { mutableStateOf(posterUrl) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -944,14 +1129,19 @@ private fun MovieBoxSearchResultRow(
                 .background(Color(0xFF1A1A22))
         ) {
             AsyncImage(
-                model = remember(posterUrl) {
+                model = remember(activePosterUrl) {
                     ImageRequest.Builder(context)
-                        .data(posterUrl)
+                        .data(activePosterUrl)
                         .size(180, 270)
                         .crossfade(false)
                         .diskCachePolicy(CachePolicy.ENABLED)
                         .memoryCachePolicy(CachePolicy.ENABLED)
                         .build()
+                },
+                onError = {
+                    if (activePosterUrl != fallbackCinemaUrl) {
+                        activePosterUrl = fallbackCinemaUrl
+                    }
                 },
                 contentDescription = media.title,
                 contentScale = ContentScale.Crop,

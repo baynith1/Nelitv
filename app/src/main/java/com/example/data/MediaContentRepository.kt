@@ -3,6 +3,8 @@ package com.example.data
 import android.content.Context
 import com.example.data.local.DownloadedItemEntity
 import com.example.model.CastMember
+import com.example.model.CatalogSyncStatus
+import com.example.model.ContentClassification
 import com.example.model.EpisodeItem
 import com.example.model.LiveChannel
 import com.example.model.MediaContent
@@ -389,18 +391,20 @@ object MediaContentRepository {
             originalTitle = "Midnight Velvet",
             originalLanguage = "en",
             type = "adult",
+            contentTypeTag = "mature_romance",
+            classification = ContentClassification.MIDNIGHT,
             posterUrl = "https://image.tmdb.org/t/p/w500/oSk0j4yeDOqXNHIjYehgSJ2WujM.jpg",
             backdropUrl = "https://image.tmdb.org/t/p/original/2meX1nMdScFOoV4370rqHWKmXhY.jpg",
             streamUrl = "https://vz-1bb50f2e-8ea.b-cdn.net/9d14eb59-d3a0-4b01-9010-ba9bc5492865/play_480p.mp4",
             streamFormat = "mp4",
-            genre = "X Video",
-            subGenres = listOf("X Video", "XXX", "Erotic Romance", "Adults 18+", "Adult", "Porn", "X", "18+"),
+            genre = "Erotic Romance",
+            subGenres = listOf("Erotic Romance", "Mature Drama", "Adults 18+", "18+"),
             duration = "1h 42m",
             rating = "18+",
             director = "Late Night Cinema",
             screenplay = "Original",
             production = "International 18+",
-            synopsis = "Exclusive late-night adult X Video romance feature streaming in HD.",
+            synopsis = "Exclusive late-night mature romance feature streaming in HD.",
             isTrending = false,
             isComingSoon = false,
             isKids = false,
@@ -418,18 +422,20 @@ object MediaContentRepository {
             originalTitle = "After Hours Secrets",
             originalLanguage = "en",
             type = "adult",
+            contentTypeTag = "mature_romance",
+            classification = ContentClassification.MIDNIGHT,
             posterUrl = "https://image.tmdb.org/t/p/w500/okJESjE3wqN4qDNFOM8TecUVfHX.jpg",
             backdropUrl = "https://image.tmdb.org/t/p/original/vuq5EfA9ED9vnxQgEV4zWEAFmKJ.jpg",
             streamUrl = "https://vz-1bb50f2e-8ea.b-cdn.net/9d14eb59-d3a0-4b01-9010-ba9bc5492865/play_480p.mp4",
             streamFormat = "mp4",
-            genre = "XXX",
-            subGenres = listOf("XXX", "Porn", "X Video", "Sensual Drama", "Adults 18+", "Adult", "X", "18+"),
+            genre = "Mature Drama",
+            subGenres = listOf("Mature Drama", "Sensual Drama", "Erotic Romance", "Adults 18+", "18+"),
             duration = "1h 36m",
             rating = "18+",
             director = "Late Night Cinema",
             screenplay = "Original",
             production = "International 18+",
-            synopsis = "Late-night XXX 18+ cinema feature with full HD poster and thumbnail preview.",
+            synopsis = "Late-night 18+ mature romance cinema feature with HD streaming.",
             isTrending = false,
             isComingSoon = false,
             isKids = false,
@@ -443,22 +449,24 @@ object MediaContentRepository {
         ),
         MediaContent(
             id = "adult_velvet_temptation_hd",
-            title = "Velvet Temptation Uncensored (18+)",
+            title = "Velvet Temptation (18+)",
             originalTitle = "Velvet Temptation",
             originalLanguage = "en",
             type = "adult",
+            contentTypeTag = "mature_romance",
+            classification = ContentClassification.MIDNIGHT,
             posterUrl = "https://image.tmdb.org/t/p/w500/3sUdP791SMnEQuJNIpRCT49pkxe.jpg",
             backdropUrl = "https://image.tmdb.org/t/p/original/2meX1nMdScFOoV4370rqHWKmXhY.jpg",
             streamUrl = "https://vz-1bb50f2e-8ea.b-cdn.net/9d14eb59-d3a0-4b01-9010-ba9bc5492865/play_480p.mp4",
             streamFormat = "mp4",
-            genre = "Porn",
-            subGenres = listOf("Porn", "X Video", "XXX", "Uncensored", "Erotic Romance", "Adults 18+", "Adult", "X", "18+"),
+            genre = "Sensual Drama",
+            subGenres = listOf("Sensual Drama", "Erotic Romance", "Mature Drama", "Adults 18+", "18+"),
             duration = "1h 28m",
             rating = "18+",
-            director = "Redlight Studio",
+            director = "Midnight Cinema",
             screenplay = "Original",
             production = "International 18+",
-            synopsis = "Uncensored 18+ adult feature organized by genre and category in HD.",
+            synopsis = "Mature 18+ romantic drama organized by genre and category in HD.",
             isTrending = false,
             isComingSoon = false,
             isKids = false,
@@ -495,8 +503,51 @@ object MediaContentRepository {
     private val _episodesCatalog = MutableStateFlow<List<EpisodeItem>>(emptyList())
     val episodesCatalog: StateFlow<List<EpisodeItem>> = _episodesCatalog.asStateFlow()
 
-    private val _catalogRotationSeed = MutableStateFlow(System.nanoTime() xor Random.Default.nextLong())
+    private val _catalogRotationSeed = MutableStateFlow(0L)
     val catalogRotationSeed: StateFlow<Long> = _catalogRotationSeed.asStateFlow()
+
+    private val _catalogSyncStatus = MutableStateFlow(CatalogSyncStatus())
+    val catalogSyncStatus: StateFlow<CatalogSyncStatus> = _catalogSyncStatus.asStateFlow()
+
+    private const val INTERESTS_PREFS_NAME = "neli_user_interests_prefs"
+    private const val KEY_USER_INTERESTS = "picked_interest_genres"
+    val AVAILABLE_USER_INTERESTS = listOf(
+        "Action", "Thriller", "Drama", "Sci-Fi", "Comedy",
+        "Horror", "Romance", "Crime", "Anime", "Documentary",
+        "Short Drama", "Swahili", "Mystery", "Adventure"
+    )
+    private val _userInterests = MutableStateFlow<Set<String>>(emptySet())
+    val userInterests: StateFlow<Set<String>> = _userInterests.asStateFlow()
+
+    fun loadUserInterests(context: Context) {
+        try {
+            val prefs = context.applicationContext.getSharedPreferences(INTERESTS_PREFS_NAME, Context.MODE_PRIVATE)
+            _userInterests.value = prefs.getStringSet(KEY_USER_INTERESTS, emptySet()).orEmpty().toSet()
+        } catch (_: Exception) {
+        }
+    }
+
+    fun toggleUserInterest(context: Context, genre: String) {
+        val clean = genre.trim()
+        if (clean.isBlank()) return
+        val updated = _userInterests.value.toMutableSet()
+        if (!updated.add(clean)) {
+            updated.remove(clean)
+        }
+        setUserInterests(context, updated)
+    }
+
+    fun setUserInterests(context: Context, genres: Set<String>) {
+        val cleaned = genres.map { it.trim() }.filter { it.isNotBlank() }.toSet()
+        _userInterests.value = cleaned
+        try {
+            context.applicationContext.getSharedPreferences(INTERESTS_PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putStringSet(KEY_USER_INTERESTS, cleaned)
+                .apply()
+        } catch (_: Exception) {
+        }
+    }
 
     private val _hasSyncedRealFirebaseMovies = MutableStateFlow(false)
     val hasSyncedRealFirebaseMovies: StateFlow<Boolean> = _hasSyncedRealFirebaseMovies.asStateFlow()
@@ -513,6 +564,7 @@ object MediaContentRepository {
     fun initializeAndPrewarmFromCache(context: Context) {
         TitleTranslationService.initPersistentCache(context)
         loadPersistedProviderSyncStates(context)
+        loadUserInterests(context)
         loadSwahiliMoviesFromAssetIfNeeded(context)
     }
 
@@ -566,29 +618,35 @@ object MediaContentRepository {
     ): Result<Int> = withContext(Dispatchers.IO) {
         catalogSyncMutex.withLock {
             com.example.ads.NeliAdManager.setCatalogLoadingOrErrorState(isLoading = true, hasError = false)
+            _catalogSyncStatus.value = _catalogSyncStatus.value.copy(isSyncing = true, activeError = "")
             try {
                 TitleTranslationService.initPersistentCache(context)
                 loadPersistedProviderSyncStates(context)
+                loadUserInterests(context)
                 loadSwahiliMoviesFromAssetIfNeeded(context)
 
-                // Fetch paginated NeliPlay Web catalog (/api/v1/android/catalog) + Hongniu catalog with isolated error tracking
                 val webCatalogJob = async {
-                    val webRes = runCatching { NeliDeepLinkManager.syncWebAndroidCatalog(maxPages = 3, limit = 40) }
+                    val webRes = runCatching { NeliDeepLinkManager.syncWebAndroidCatalog(maxPages = 10, limit = 50) }
                     recordProviderSyncResult(
                         context = context,
                         providerKey = "neliplay_web",
                         success = webRes.isSuccess,
-                        cursorOrPage = 3,
+                        cursorOrPage = 10,
                         syncedRecordsCount = webRes.getOrDefault(0),
                         errorMessage = webRes.exceptionOrNull()?.message.orEmpty()
                     )
                     webRes
                 }
 
-                if (forceRefresh || !hasSyncedInitialCatalog || _mediaCatalog.value.none { it.providerName == HongniuApiService.PROVIDER_NAME }) {
-                    if (forceRefresh) {
-                        rotateMovieCatalogOrder()
+                // Refresh TMDB Trending/Now Playing spotlight strictly for ranking & metadata enrichment
+                // (NEVER inject unplayable streamUrl="" TMDB discovery stubs over playable Hongniu API movies).
+                val tmdbTrendingJob = async {
+                    if (TmdbRepository.resolveTmdbApiKey().isNotBlank()) {
+                        runCatching { TmdbRepository.refreshTmdbTrendingAndLatest(force = forceRefresh) }
                     }
+                }
+
+                if (forceRefresh || !hasSyncedInitialCatalog || _mediaCatalog.value.none { it.providerName == HongniuApiService.PROVIDER_NAME }) {
                     val count = syncHongniuInitialCatalogLocked(forceRefresh = forceRefresh)
                     val hongniuOk = _mediaCatalog.value.any { it.providerName == HongniuApiService.PROVIDER_NAME }
                     hasSyncedInitialCatalog = hongniuOk
@@ -601,9 +659,21 @@ object MediaContentRepository {
                         errorMessage = HongniuApiService.syncStatus.value.lastError
                     )
                 }
-                webCatalogJob.await()
 
-                // Auto-translate all Chinese titles to English immediately, then auto-match & approve TMDB links
+                // Sync all Midnight mature/erotic drama pages cleanly (in original language or English)
+                if (forceRefresh || _mediaCatalog.value.none { it.isAdult && it.providerName == HongniuApiService.PROVIDER_NAME }) {
+                    runCatching {
+                        val midnightPage = HongniuApiService.fetchAllMatureMidnightPages(maxPagesSafetyCap = 30, forceRefresh = forceRefresh)
+                        if (midnightPage.items.isNotEmpty()) {
+                            mergeProviderRecordsSafely(midnightPage.items, midnightPage.episodesBySeriesId, includeAdult = true)
+                        }
+                    }
+                }
+
+                webCatalogJob.await()
+                tmdbTrendingJob.await()
+
+                // Auto-translate non-Midnight CJK titles to English, then connect playable API items with TMDB metadata
                 translateCatalogCjkTitlesToEnglish(context = context)
                 if (TmdbRepository.resolveTmdbApiKey().isNotBlank()) {
                     enrichAllCatalogItemsWithTmdb()
@@ -612,6 +682,15 @@ object MediaContentRepository {
                 val totalReady = _mediaCatalog.value.size
                 _hasSyncedRealFirebaseMovies.value = totalReady > 0
                 _firebaseSyncStatus.value = "Neliplay Catalog • $totalReady Titles Ready"
+                _catalogSyncStatus.value = CatalogSyncStatus(
+                    isSyncing = false,
+                    activeProvider = HongniuApiService.syncStatus.value.activeEndpointLabel,
+                    totalItems = totalReady,
+                    midnightItemsCount = _mediaCatalog.value.count { it.isAdult && it.published },
+                    tmdbDiscoveryCount = _mediaCatalog.value.count { it.isTmdbDiscoveryOnly },
+                    lastSyncedAtMs = System.currentTimeMillis(),
+                    activeError = ""
+                )
                 com.example.ads.NeliAdManager.setCatalogLoadingOrErrorState(
                     isLoading = false,
                     hasError = totalReady == 0
@@ -619,6 +698,10 @@ object MediaContentRepository {
                 startContinuousAutoPull(context)
                 Result.success(totalReady)
             } catch (e: Exception) {
+                _catalogSyncStatus.value = _catalogSyncStatus.value.copy(
+                    isSyncing = false,
+                    activeError = e.localizedMessage ?: "Catalog sync failed"
+                )
                 com.example.ads.NeliAdManager.setCatalogLoadingOrErrorState(
                     isLoading = false,
                     hasError = _mediaCatalog.value.isEmpty()
@@ -862,11 +945,20 @@ object MediaContentRepository {
     suspend fun syncHongniuProviderNow(forceRefresh: Boolean = true): Result<Int> = withContext(Dispatchers.IO) {
         catalogSyncMutex.withLock {
             try {
-                rotateMovieCatalogOrder()
                 val count = syncHongniuInitialCatalogLocked(forceRefresh = forceRefresh)
+                runCatching {
+                    val midnightPage = HongniuApiService.fetchAllMatureMidnightPages(maxPagesSafetyCap = 30, forceRefresh = forceRefresh)
+                    if (midnightPage.items.isNotEmpty()) {
+                        mergeProviderRecordsSafely(midnightPage.items, midnightPage.episodesBySeriesId, includeAdult = true)
+                    }
+                }
+                runCatching {
+                    NeliDeepLinkManager.syncWebAndroidCatalog(maxPages = 10, limit = 50)
+                }
                 hasSyncedInitialCatalog = _mediaCatalog.value.any { it.providerName == HongniuApiService.PROVIDER_NAME }
                 translateCatalogCjkTitlesToEnglish()
                 if (TmdbRepository.resolveTmdbApiKey().isNotBlank()) {
+                    runCatching { TmdbRepository.refreshTmdbTrendingAndLatest(force = forceRefresh) }
                     enrichAllCatalogItemsWithTmdb()
                 }
                 Result.success(count)
@@ -1025,13 +1117,9 @@ object MediaContentRepository {
     private suspend fun syncHongniuInitialCatalogLocked(forceRefresh: Boolean): Int {
         HongniuApiService.updateSyncProgress(isSyncing = true)
         var importedTotal = 0
-        val sessionRandom = Random(System.nanoTime() xor System.currentTimeMillis())
         try {
-            // 1. PRODUCTION FULL-SCALE MULTI-PAGE IMPORT: Fetch 5 full `ac=videolist` pages (`pagesize=100`)
-            //    (500 full Hongniu movies, series, anime, mature romance & short dramas immediately alongside the 78 Swahili films!)
-            val startSeedPage = if (forceRefresh) sessionRandom.nextInt(1, 8) else 1
-            for (offset in 0 until 5) {
-                val targetPage = startSeedPage + offset
+            // Deterministic ordered crawl from page 1..8 so Hongniu API is always #1 primary source
+            for (targetPage in 1..8) {
                 val pageRes = HongniuApiService.fetchCatalogPage(
                     typeId = null,
                     page = targetPage,
@@ -1043,15 +1131,14 @@ object MediaContentRepository {
                     continue
                 }
                 if (pageRes.items.isNotEmpty()) {
-                    val orderedItems = if (forceRefresh) pageRes.items.shuffled(sessionRandom) else pageRes.items
                     val counts = mergeProviderRecordsSafely(
-                        orderedItems,
-                        pageRes.episodesBySeriesId
+                        pageRes.items,
+                        pageRes.episodesBySeriesId,
+                        includeAdult = true
                     )
                     recordPageMetricsLocked(pageRes, counts, syncMode = "all")
                     importedTotal += counts.savedNew + counts.updated
                     _hasSyncedRealFirebaseMovies.value = true
-                    if (offset == 0 && forceRefresh) rotateMovieCatalogOrder()
                 }
             }
 
@@ -1367,7 +1454,8 @@ object MediaContentRepository {
                     cast = preferRicherCast(media.cast, freshMedia.cast),
                     productionCountries = media.productionCountries.ifEmpty { freshMedia.productionCountries },
                     director = media.director.ifBlank { freshMedia.director },
-                    type = if (media.isSeries || normalizedEps.size > 1) "series" else media.type,
+                    type = if (media.isAdult) "adult" else if (media.isSeries || normalizedEps.size > 1) "series" else media.type,
+                    categoryId = if (media.isSeries || normalizedEps.size > 1) "series" else media.categoryId,
                     playbackSources = freshMedia.playbackSources.ifEmpty { media.playbackSources }
                 )
                 mergeProviderRecordsSafely(
@@ -1542,10 +1630,31 @@ object MediaContentRepository {
     internal fun mergeProviderRecordsSafely(
         incomingMedia: List<MediaContent>,
         incomingEpisodes: Map<String, List<EpisodeItem>>,
-        includeAdult: Boolean = false
+        includeAdult: Boolean = true
     ): MergeCounts {
         if (incomingMedia.isEmpty() && incomingEpisodes.isEmpty()) return MergeCounts()
-        val current = _mediaCatalog.value.toMutableList()
+        val (mergedCatalog, updatedEpisodes, counts) = mergeIntoSnapshotSafely(
+            baseCatalog = _mediaCatalog.value,
+            baseEpisodes = _episodesCatalog.value,
+            incomingMedia = incomingMedia,
+            incomingEpisodes = incomingEpisodes,
+            includeAdult = includeAdult
+        )
+        _mediaCatalog.value = mergedCatalog
+        if (updatedEpisodes !== _episodesCatalog.value) {
+            _episodesCatalog.value = updatedEpisodes
+        }
+        return counts
+    }
+
+    private fun mergeIntoSnapshotSafely(
+        baseCatalog: List<MediaContent>,
+        baseEpisodes: List<EpisodeItem>,
+        incomingMedia: List<MediaContent>,
+        incomingEpisodes: Map<String, List<EpisodeItem>>,
+        includeAdult: Boolean
+    ): Triple<List<MediaContent>, List<EpisodeItem>, MergeCounts> {
+        val current = baseCatalog.toMutableList()
         val byProviderId = mutableMapOf<String, Int>()
         val byTmdbTypeKey = mutableMapOf<String, Int>()
         val byTitleYearTypeKey = mutableMapOf<String, Int>()
@@ -1560,21 +1669,20 @@ object MediaContentRepository {
             if (record.tmdbId > 0L) {
                 byTmdbTypeKey["${record.tmdbId}_${record.isSeries}_${record.isAdult}"] = index
             }
-            val normOrig = normalizeDedupTitleKey(record.originalTitle.ifBlank { record.title })
-            val normDisp = normalizeDedupTitleKey(record.title)
             val yearDigits = record.releaseYear.filter { it.isDigit() }.take(4)
-            if (normOrig.isNotBlank()) {
+            val titleVariants = listOf(
+                record.originalTitle.ifBlank { record.title },
+                record.title,
+                record.alternativeTitle
+            ).map { normalizeDedupTitleKey(it) }
+                .filter { it.isNotBlank() }
+                .distinct()
+
+            titleVariants.forEach { normTitle ->
                 if (yearDigits.length == 4) {
-                    byTitleYearTypeKey["${normOrig}_${yearDigits}_${record.isSeries}_${record.isAdult}"] = index
+                    byTitleYearTypeKey["${normTitle}_${yearDigits}_${record.isSeries}_${record.isAdult}"] = index
                 }
-                byTitleTypeIndices.getOrPut("${normOrig}_${record.isSeries}_${record.isAdult}") { mutableListOf() }
-                    .apply { if (!contains(index)) add(index) }
-            }
-            if (normDisp.isNotBlank()) {
-                if (yearDigits.length == 4) {
-                    byTitleYearTypeKey["${normDisp}_${yearDigits}_${record.isSeries}_${record.isAdult}"] = index
-                }
-                byTitleTypeIndices.getOrPut("${normDisp}_${record.isSeries}_${record.isAdult}") { mutableListOf() }
+                byTitleTypeIndices.getOrPut("${normTitle}_${record.isSeries}_${record.isAdult}") { mutableListOf() }
                     .apply { if (!contains(index)) add(index) }
             }
         }
@@ -1588,18 +1696,34 @@ object MediaContentRepository {
         val episodeSeriesRemap = mutableMapOf<String, String>()
 
         incomingMedia.forEach { rawItem ->
-            if (!includeAdult && rawItem.isAdult) return@forEach
-            val item = applyCachedEnglishFields(rawItem)
+            if (rawItem.classification == ContentClassification.EXCLUDED) {
+                return@forEach
+            }
+            val normalizedItem = if (rawItem.classification == ContentClassification.REVIEW_REQUIRED) {
+                if (includeAdult && rawItem.isAdult) {
+                    rawItem.copy(classification = ContentClassification.MIDNIGHT)
+                } else {
+                    return@forEach
+                }
+            } else {
+                rawItem
+            }
+            if (!includeAdult && normalizedItem.isAdult) return@forEach
+            val item = applyCachedEnglishFields(normalizedItem)
             val provKey = if (item.providerId.isNotBlank()) "${item.providerName}:${item.providerId}" else ""
             val tmdbKey = if (item.tmdbId > 0L) "${item.tmdbId}_${item.isSeries}_${item.isAdult}" else ""
             val normOrig = normalizeDedupTitleKey(item.originalTitle.ifBlank { item.title })
             val normDisp = normalizeDedupTitleKey(item.title)
+            val normAlt = normalizeDedupTitleKey(item.alternativeTitle)
             val yearDigits = item.releaseYear.filter { it.isDigit() }.take(4)
             val titleYearKey = if (yearDigits.length == 4 && normOrig.isNotBlank()) {
                 "${normOrig}_${yearDigits}_${item.isSeries}_${item.isAdult}"
             } else ""
             val dispYearKey = if (yearDigits.length == 4 && normDisp.isNotBlank()) {
                 "${normDisp}_${yearDigits}_${item.isSeries}_${item.isAdult}"
+            } else ""
+            val altYearKey = if (yearDigits.length == 4 && normAlt.isNotBlank()) {
+                "${normAlt}_${yearDigits}_${item.isSeries}_${item.isAdult}"
             } else ""
 
             val compatibleTitleMatchIdx = run {
@@ -1609,6 +1733,9 @@ object MediaContentRepository {
                     }
                     if ((normDisp.length >= 4 || TitleTranslationService.containsCjk(normDisp)) && normDisp != normOrig) {
                         add("${normDisp}_${item.isSeries}_${item.isAdult}")
+                    }
+                    if ((normAlt.length >= 4 || TitleTranslationService.containsCjk(normAlt)) && normAlt != normOrig && normAlt != normDisp) {
+                        add("${normAlt}_${item.isSeries}_${item.isAdult}")
                     }
                 }
                 candKeys.firstNotNullOfOrNull { bucketKey ->
@@ -1624,6 +1751,7 @@ object MediaContentRepository {
                 tmdbKey.isNotBlank() && byTmdbTypeKey.containsKey(tmdbKey) -> byTmdbTypeKey[tmdbKey]
                 titleYearKey.isNotBlank() && byTitleYearTypeKey.containsKey(titleYearKey) -> byTitleYearTypeKey[titleYearKey]
                 dispYearKey.isNotBlank() && byTitleYearTypeKey.containsKey(dispYearKey) -> byTitleYearTypeKey[dispYearKey]
+                altYearKey.isNotBlank() && byTitleYearTypeKey.containsKey(altYearKey) -> byTitleYearTypeKey[altYearKey]
                 compatibleTitleMatchIdx != null -> compatibleTitleMatchIdx
                 byId.containsKey(item.id) -> byId[item.id]
                 else -> null
@@ -1679,6 +1807,12 @@ object MediaContentRepository {
                     oldFallbackSources,
                     incFallbackSources
                 )
+                val promotedStreamUrl = old.streamUrl.ifBlank { item.streamUrl }
+                val promotedPlaybackUrl = old.playbackUrl.ifBlank { item.playbackUrl }.ifBlank { promotedStreamUrl }
+                val promotedDownloadUrl = old.downloadUrl.ifBlank { item.downloadUrl }.ifBlank { promotedStreamUrl }
+                val hasVerifiedStream = promotedStreamUrl.isNotBlank() ||
+                    mergedSources.any { it.isAuthorized && it.streamUrl.isNotBlank() && !it.availabilityStatus.equals("unavailable", ignoreCase = true) }
+
                 val keepOldEnglishSynopsis = old.synopsis.isNotBlank() &&
                     !TitleTranslationService.containsCjk(old.synopsis) &&
                     (item.synopsis.isBlank() || TitleTranslationService.containsCjk(item.synopsis) || old.tmdbMatchStatus == com.example.model.TmdbMatchStatus.MATCHED)
@@ -1686,6 +1820,7 @@ object MediaContentRepository {
                 val mergedItem = old.copy(
                     title = choosePreferredUnifiedTitle(old.title, item.title, old.tmdbMatchStatus, mergedSources),
                     originalTitle = old.originalTitle.ifBlank { item.originalTitle.ifBlank { item.title } },
+                    alternativeTitle = old.alternativeTitle.ifBlank { item.alternativeTitle },
                     synopsis = if (keepOldEnglishSynopsis) old.synopsis else item.synopsis.ifBlank { old.synopsis },
                     subGenres = (old.subGenres + item.subGenres).distinct(),
                     tmdbId = if (old.tmdbId > 0L) old.tmdbId else item.tmdbId,
@@ -1696,6 +1831,7 @@ object MediaContentRepository {
                     posterUrl = if (old.tmdbId > 0L && old.posterUrl.contains("tmdb.org")) old.posterUrl else old.posterUrl.ifBlank { item.posterUrl },
                     backdropUrl = if (old.tmdbId > 0L && old.backdropUrl.contains("tmdb.org")) old.backdropUrl else old.backdropUrl.ifBlank { item.backdropUrl },
                     releaseYear = old.releaseYear.ifBlank { item.releaseYear },
+                    releaseDate = old.releaseDate.ifBlank { item.releaseDate },
                     numberOfSeasons = maxOf(old.numberOfSeasons, item.numberOfSeasons),
                     numberOfEpisodes = maxOf(old.numberOfEpisodes, item.numberOfEpisodes),
                     remarks = if (item.numberOfEpisodes > old.numberOfEpisodes && item.remarks.isNotBlank()) {
@@ -1707,12 +1843,27 @@ object MediaContentRepository {
                     productionCountries = old.productionCountries.ifEmpty { item.productionCountries },
                     production = if (old.productionCountries.isNotEmpty()) old.production.ifBlank { item.production } else item.production.ifBlank { old.production },
                     director = old.director.ifBlank { item.director },
-                    streamUrl = old.streamUrl.ifBlank { item.streamUrl },
+                    providerId = old.providerId.ifBlank { item.providerId },
+                    providerName = if (old.isTmdbDiscoveryOnly && !item.isTmdbDiscoveryOnly && item.providerName.isNotBlank()) {
+                        item.providerName
+                    } else {
+                        old.providerName.ifBlank { item.providerName }
+                    },
+                    streamUrl = promotedStreamUrl,
+                    playbackUrl = promotedPlaybackUrl,
+                    downloadUrl = promotedDownloadUrl,
+                    streamFormat = if (old.streamUrl.isBlank() && item.streamUrl.isNotBlank()) item.streamFormat else old.streamFormat,
+                    downloadEnabled = if (hasVerifiedStream) (old.downloadEnabled || item.downloadEnabled) else false,
+                    allowDownload = if (hasVerifiedStream) (old.allowDownload || item.allowDownload) else false,
+                    isComingSoon = if (hasVerifiedStream) false else (old.isComingSoon && item.isComingSoon),
+                    isTmdbDiscoveryOnly = (old.isTmdbDiscoveryOnly && item.isTmdbDiscoveryOnly) || !hasVerifiedStream,
+                    classification = if (old.classification != ContentClassification.GENERAL) old.classification else item.classification,
+                    categoryId = if (old.isSeries || item.isSeries) "series" else old.categoryId.ifBlank { item.categoryId },
                     playbackSources = mergedSources,
                     audioTracks = (old.audioTracks + item.audioTracks).distinctBy { it.streamUrl },
                     narrated = old.narrated || item.narrated,
                     narrationLanguage = old.narrationLanguage.ifBlank { item.narrationLanguage },
-                    newlyAvailableAtMs = if (addedNewAuthSource) nowMs else maxOf(old.newlyAvailableAtMs, item.newlyAvailableAtMs),
+                    newlyAvailableAtMs = if (addedNewAuthSource || (old.isTmdbDiscoveryOnly && hasVerifiedStream)) nowMs else maxOf(old.newlyAvailableAtMs, item.newlyAvailableAtMs),
                     lastSyncedAtMs = nowMs,
                     updatedAtMs = maxOf(old.updatedAtMs, item.updatedAtMs),
                     watchId = old.watchId.ifBlank { item.watchId },
@@ -1731,11 +1882,12 @@ object MediaContentRepository {
                 savedNew++
             }
         }
-        _mediaCatalog.value = current
 
+        var finalCatalog: List<MediaContent> = current
+        var finalEpisodes: List<EpisodeItem> = baseEpisodes
         var addedEpisodesCount = 0
         if (incomingEpisodes.isNotEmpty() || episodeSeriesRemap.isNotEmpty()) {
-            val epsMutable = _episodesCatalog.value.map { ep ->
+            val epsMutable = baseEpisodes.map { ep ->
                 val remappedSeries = episodeSeriesRemap[ep.seriesId]
                 if (remappedSeries != null && remappedSeries != ep.seriesId) {
                     ep.copy(seriesId = remappedSeries)
@@ -1774,12 +1926,12 @@ object MediaContentRepository {
                     }
                 }
             }
-            _episodesCatalog.value = epsMutable
+            finalEpisodes = epsMutable
 
             if (addedEpisodesCount > 0 || seriesWithNewEpisodes.isNotEmpty()) {
                 val episodeCountsBySeries = epsMutable.groupBy { it.seriesId }
                     .mapValues { (_, list) -> list.distinctBy { "${it.seasonNumber}_${it.episodeNumber}" }.size }
-                val updatedCatalog = _mediaCatalog.value.map { s ->
+                finalCatalog = current.map { s ->
                     val epCount = episodeCountsBySeries[s.id] ?: 0
                     if (s.id in seriesWithNewEpisodes || (s.isSeries && epCount > s.numberOfEpisodes)) {
                         s.copy(
@@ -1791,26 +1943,33 @@ object MediaContentRepository {
                         )
                     } else s
                 }
-                _mediaCatalog.value = updatedCatalog
             }
         }
-        return MergeCounts(
+
+        val counts = MergeCounts(
             savedNew = savedNew,
             updated = updated,
             duplicates = duplicates,
             addedEpisodes = addedEpisodesCount
         )
+        return Triple(finalCatalog, finalEpisodes, counts)
     }
 
     internal fun deduplicateCatalogSafely(): Int {
         val snapshot = _mediaCatalog.value
         if (snapshot.size <= 1) return 0
-        _mediaCatalog.value = emptyList()
-        val counts = mergeProviderRecordsSafely(
+        // Build deduplicated snapshot locally so _mediaCatalog is NEVER momentarily wiped to emptyList()
+        val (dedupedCatalog, updatedEpisodes, counts) = mergeIntoSnapshotSafely(
+            baseCatalog = emptyList(),
+            baseEpisodes = _episodesCatalog.value,
             incomingMedia = snapshot,
             incomingEpisodes = emptyMap(),
             includeAdult = true
         )
+        _mediaCatalog.value = dedupedCatalog
+        if (updatedEpisodes !== _episodesCatalog.value) {
+            _episodesCatalog.value = updatedEpisodes
+        }
         return counts.duplicates
     }
 
@@ -2124,7 +2283,7 @@ object MediaContentRepository {
     }
 
     fun filterByGenreTab(tab: String): List<MediaContent> {
-        val all = _mediaCatalog.value.filter { it.published }
+        val all = _mediaCatalog.value.filter { it.published && !it.isAdultContent }
         return when (tab.lowercase()) {
             "all", "popular" -> all.filter { it.featured || it.isTrending }.ifEmpty { all }
             "swahili" -> all.filter { it.narrated || it.narrationLanguage.equals("Swahili", ignoreCase = true) }.ifEmpty { all }
@@ -2160,8 +2319,11 @@ object MediaContentRepository {
         isBackdrop: Boolean = false
     ): String {
         fun normalizeSingleUrl(raw: String): String {
-            val trimmed = raw.trim()
+            val trimmed = raw.trim().replace("\\/", "/")
             if (trimmed.isEmpty() || trimmed.equals("null", ignoreCase = true)) return ""
+            if (trimmed.startsWith("http://image.tmdb.org", ignoreCase = true)) {
+                return "https://" + trimmed.substring("http://".length)
+            }
             if (trimmed.startsWith("https://", ignoreCase = true) || trimmed.startsWith("http://", ignoreCase = true)) {
                 return trimmed
             }
@@ -2169,8 +2331,15 @@ object MediaContentRepository {
                 return "https:$trimmed"
             }
             if (trimmed.startsWith("/")) {
+                val lower = trimmed.lowercase(Locale.US)
+                if (lower.startsWith("/upload/") || lower.startsWith("/mac/") || lower.startsWith("/pic/")) {
+                    return HongniuApiService.sanitizeHttpUrl(trimmed)
+                }
                 val sizeSegment = if (isBackdrop) "w780" else "w500"
                 return "https://image.tmdb.org/t/p/$sizeSegment$trimmed"
+            }
+            if (trimmed.startsWith("upload/", ignoreCase = true) || trimmed.startsWith("mac/", ignoreCase = true)) {
+                return HongniuApiService.sanitizeHttpUrl(trimmed)
             }
             return ""
         }
@@ -2194,11 +2363,35 @@ object MediaContentRepository {
             return ytThumb
         }
 
-        return if (isBackdrop) {
-            "https://image.tmdb.org/t/p/original/2meX1nMdScFOoV4370rqHWKmXhY.jpg"
-        } else {
-            "https://image.tmdb.org/t/p/w500/ui5Ujx256vAI5JbXzeTGVwMkVhs.jpg"
-        }
+        return resolveFallbackCinemaArtUrl(
+            seedKey = cleanStream.ifBlank { primaryCandidate.ifBlank { secondaryCandidate } },
+            isBackdrop = isBackdrop
+        )
+    }
+
+    fun resolveFallbackCinemaArtUrl(
+        seedKey: String = "",
+        isBackdrop: Boolean = false
+    ): String {
+        val posters = listOf(
+            "https://image.tmdb.org/t/p/w500/ui5Ujx256vAI5JbXzeTGVwMkVhs.jpg",
+            "https://image.tmdb.org/t/p/w500/f89U3ADr1oiB1s9GkdPOEpXUk5H.jpg",
+            "https://image.tmdb.org/t/p/w500/qJ2tW6WMUDux911r6m7haRef0WH.jpg",
+            "https://image.tmdb.org/t/p/w500/udDclJoHjfjb8Ekgsd4FDteOkCU.jpg",
+            "https://image.tmdb.org/t/p/w500/8Gxv8gSFCU0XGDykEGv7zR1n2ua.jpg",
+            "https://image.tmdb.org/t/p/w500/okJESjE3wqN4qDNFOM8TecUVfHX.jpg"
+        )
+        val backdrops = listOf(
+            "https://image.tmdb.org/t/p/original/2meX1nMdScFOoV4370rqHWKmXhY.jpg",
+            "https://image.tmdb.org/t/p/original/vuq5EfA9ED9vnxQgEV4zWEAFmKJ.jpg",
+            "https://image.tmdb.org/t/p/w780/oYuLEt3zVCKq57qu2F8dT7NIa6f.jpg",
+            "https://image.tmdb.org/t/p/w780/hkBaDkMWbLaf8B1lsWsKX7Ew3Xq.jpg",
+            "https://image.tmdb.org/t/p/w780/n6bUvigpRFqSwmPp1m2YADdbRBc.jpg",
+            "https://image.tmdb.org/t/p/w780/fm6KqXpk3M2HVveHwCrBSSBaO0V.jpg"
+        )
+        val pool = if (isBackdrop) backdrops else posters
+        val idx = kotlin.math.abs(seedKey.hashCode()) % pool.size
+        return pool[idx]
     }
 
     private val ADULT_SUBSTRING_KEYWORDS = listOf(
@@ -2312,7 +2505,7 @@ object MediaContentRepository {
             }
         }
         // Ensure standard adult aliases/categories are always available for quick filtering
-        listOf("X Video", "XXX", "Porn", "Erotic Romance").forEach { std ->
+        listOf("Mature Drama", "Erotic Romance", "Sensual Drama", "Midnight Series").forEach { std ->
             if (categories.none { it.equals(std, ignoreCase = true) }) {
                 categories.add(std)
             }
@@ -2458,7 +2651,12 @@ object MediaContentRepository {
      */
     fun getAdultContentCatalog(catalog: List<MediaContent> = _mediaCatalog.value): List<MediaContent> {
         return catalog
-            .filter { it.published && it.isAdult }
+            .filter {
+                it.published &&
+                    it.isAdult &&
+                    it.classification != ContentClassification.EXCLUDED &&
+                    it.classification != ContentClassification.REVIEW_REQUIRED
+            }
             .distinctBy { it.id }
             .map { item ->
                 val resolvedPoster = resolveGuaranteedMediaImageUrl(
@@ -2753,8 +2951,16 @@ object MediaContentRepository {
     private suspend fun enrichAllCatalogItemsWithTmdb() = coroutineScope {
         try {
             if (TmdbRepository.resolveTmdbApiKey().isBlank()) return@coroutineScope
-            val candidates = _mediaCatalog.value.toList()
-            for (batch in candidates.chunked(4)) {
+            // Prioritize playable non-adult latest movies & hero candidates FIRST, leaving Midnight independent of TMDB
+            val candidates = _mediaCatalog.value
+                .filter { !it.isAdult && it.published }
+                .sortedWith(
+                    compareByDescending<MediaContent> { it.hasPlayableStream }
+                        .thenByDescending { it.isMovie && !it.isSeries }
+                        .thenByDescending { it.releaseYear.take(4).toIntOrNull() ?: 0 }
+                        .thenBy { it.tmdbMatchStatus == com.example.model.TmdbMatchStatus.MATCHED }
+                )
+            for (batch in candidates.chunked(6)) {
                 val jobs = batch.map { item ->
                     async(Dispatchers.IO) {
                         val enriched = TmdbRepository.enrichMediaContent(item)
@@ -3200,7 +3406,7 @@ object MediaContentRepository {
             rawGenres.any { isAdultKeywordOrQuery(it) }
 
         val effectiveGenres = rawGenres.ifEmpty {
-            if (isAdultDoc) listOf("X Video", "XXX", "Porn", "Adults 18+") else listOf("Action")
+            if (isAdultDoc) listOf("Mature Drama", "Erotic Romance", "Adults 18+") else listOf("Action")
         }
 
         // Preserve the real first genre/category from Firebase (even for Adult items!) so Adult items are organized by their genres & categories
@@ -3282,11 +3488,9 @@ object MediaContentRepository {
             addAll(effectiveGenres)
             if (isAdultDoc) {
                 add("Adults 18+")
-                add("Adult")
-                add("X Video")
-                add("XXX")
-                add("Porn")
-                add("X")
+                add("Mature Drama")
+                add("Erotic Romance")
+                add("Sensual Drama")
                 add("18+")
             } else {
                 add("Movies")
@@ -4124,11 +4328,9 @@ object MediaContentRepository {
                 addAll(allParsedGenres)
                 if (isAdult) {
                     add("Adults 18+")
-                    add("Adult")
-                    add("X Video")
-                    add("XXX")
-                    add("Porn")
-                    add("X")
+                    add("Mature Drama")
+                    add("Erotic Romance")
+                    add("Sensual Drama")
                     add("18+")
                 } else if (isSeries) {
                     add("Series")
@@ -4360,5 +4562,193 @@ object MediaContentRepository {
             }
         }
         return ""
+    }
+
+    data class CategoryCastProfile(
+        val id: String,
+        val name: String,
+        val categoryLabel: String,
+        val avatarUrl: String,
+        val tmdbPersonId: Int = 0,
+        val inAppPlayableCount: Int = 0
+    )
+
+    private val WESTERN_FLAGSHIP_CAST = listOf(
+        Triple("Tom Holland", 1136406, "https://image.tmdb.org/t/p/w185/bBRlrpJm9XkNSg0YT5LCaxqoFMX.jpg"),
+        Triple("Zendaya", 505710, "https://image.tmdb.org/t/p/w185/3WdOloHpjtjL96uVOhFRRCcYSwq.jpg"),
+        Triple("Keanu Reeves", 6384, "https://image.tmdb.org/t/p/w185/4D0PpNI0kmP58hgrwGC3wCjxhnm.jpg"),
+        Triple("Scarlett Johansson", 1245, "https://image.tmdb.org/t/p/w185/6NsMbJXRlDZuDzatN2akFdGuTvx.jpg"),
+        Triple("Tom Cruise", 500, "https://image.tmdb.org/t/p/w185/eOh4ubpOm2I2g0O1V8jG06cU8k.jpg"),
+        Triple("Robert Downey Jr.", 3223, "https://image.tmdb.org/t/p/w185/5qHNjhtjMD4YWH3UP0rm4tKwxCL.jpg"),
+        Triple("Denzel Washington", 5292, "https://image.tmdb.org/t/p/w185/cEU2ARj8r3dE7bE1b7eE6x3rG9B.jpg"),
+        Triple("Jason Statham", 976, "https://image.tmdb.org/t/p/w185/whNwkEQYWLFJA8ij0WyOOAD5xhQ.jpg"),
+        Triple("Dwayne Johnson", 18918, "https://image.tmdb.org/t/p/w185/cgoy7t5Ve075naBPcewZrc08qGw.jpg"),
+        Triple("Leonardo DiCaprio", 6193, "https://image.tmdb.org/t/p/w185/wo2hJpn04vbtmh0B9utCFdsQhxM.jpg")
+    )
+
+    private val CHINESE_FLAGSHIP_CAST = listOf(
+        Triple("Jackie Chan", 18897, "https://image.tmdb.org/t/p/w185/nraZoTzwJQPHspAVsKfgl3RXKKa.jpg"),
+        Triple("Donnie Yen", 1341, "https://image.tmdb.org/t/p/w185/hTlhrrZMj8hZYNK4h2w3kO08M7v.jpg"),
+        Triple("Jet Li", 1336, "https://image.tmdb.org/t/p/w185/5h4tM2hI7o4Z4zJ3f3pL4e1iA3E.jpg"),
+        Triple("Tony Leung", 1337, "https://image.tmdb.org/t/p/w185/n6i3B0W2l5Q8k3S2H4g0J1E6M2A.jpg"),
+        Triple("Andy Lau", 25251, "https://image.tmdb.org/t/p/w185/5a7oN6lG8wK8b9xZ9b0B8hF4oF.jpg"),
+        Triple("Wu Jing", 78871, "https://image.tmdb.org/t/p/w185/6q4c2Q6B3eQ3S6W6Z5r6d5K9xN.jpg"),
+        Triple("Zhang Ziyi", 1339, "https://image.tmdb.org/t/p/w185/3C9zN8M6hJ8Q5G5m3vG3uH2F9V.jpg"),
+        Triple("Stephen Chow", 57607, "https://image.tmdb.org/t/p/w185/s4h5mG2kP5J8u3L8v3T8W7V5D9.jpg"),
+        Triple("Xiao Zhan", 2158711, ""),
+        Triple("Yang Mi", 1252936, "")
+    )
+
+    private val KOREAN_FLAGSHIP_CAST = listOf(
+        Triple("Ma Dong-seok", 1094801, "https://image.tmdb.org/t/p/w185/zt2X8B9g9C2p8t8yK0M4f0J7x3.jpg"),
+        Triple("Lee Jung-jae", 73249, "https://image.tmdb.org/t/p/w185/3h2d5c4e2k4K6D9Y4n8r2t1x9C.jpg"),
+        Triple("Song Kang-ho", 20738, "https://image.tmdb.org/t/p/w185/3o0yV9G2o6R9X1c5M9v0K8Z2gL.jpg"),
+        Triple("Hyun Bin", 544106, "")
+    )
+
+    private fun isWesternCatalogItem(item: MediaContent): Boolean {
+        val meta = "${item.production} ${item.productionCountries.joinToString(" ")} ${item.originalLanguage}".lowercase(Locale.US)
+        return item.originalLanguage.equals("en", ignoreCase = true) ||
+            listOf("united states", "usa", "uk", "united kingdom", "canada", "australia", "france", "germany", "spain", "italy", "europe")
+                .any { meta.contains(it) }
+    }
+
+    private fun isChineseCatalogItem(item: MediaContent): Boolean {
+        val meta = "${item.production} ${item.productionCountries.joinToString(" ")} ${item.originalLanguage} ${item.genre}".lowercase(Locale.US)
+        return item.originalLanguage.equals("zh", ignoreCase = true) ||
+            item.originalLanguage.equals("cn", ignoreCase = true) ||
+            item.originalLanguage.equals("yue", ignoreCase = true) ||
+            listOf("china", "hong kong", "taiwan", "c-drama", "mandarin", "cantonese", "wuxia").any { meta.contains(it) }
+    }
+
+    fun getCategoryCastProfiles(
+        categoryKey: String,
+        catalog: List<MediaContent> = _mediaCatalog.value,
+        limit: Int = 18
+    ): List<CategoryCastProfile> {
+        val normCat = categoryKey.trim().lowercase(Locale.US)
+        val filteredCatalog = when {
+            normCat.contains("western") || normCat == "movie" || normCat == "trending" || normCat == "hollywood" ->
+                catalog.filter { !it.isAdult && isWesternCatalogItem(it) }.ifEmpty { catalog.filter { !it.isAdult } }
+            normCat.contains("chinese") || normCat.contains("c-drama") || normCat == "shorttv" || normCat == "tv" ->
+                catalog.filter { !it.isAdult && isChineseCatalogItem(it) }.ifEmpty { catalog.filter { !it.isAdult } }
+            normCat.contains("korean") || normCat.contains("k-drama") ->
+                catalog.filter { !it.isAdult && (it.originalLanguage.equals("ko", true) || it.production.contains("Korea", true)) }
+            normCat.contains("anime") ->
+                catalog.filter { !it.isAdult && it.isAnime }
+            normCat.contains("swahili") ->
+                catalog.filter { it.narrated || it.isSwahiliNarratedMovie || it.originalLanguage.equals("sw", true) }
+            normCat.contains("midnight") ->
+                catalog.filter { it.isAdult || it.contentTypeTag == "mature_romance" }
+            else -> catalog.filter { !it.isAdult }
+        }
+
+        val aggregated = linkedMapOf<String, CategoryCastProfile>()
+
+        // 1. Collect real cast members appearing in this category's catalog items
+        filteredCatalog.forEach { media ->
+            val playableBoost = if (media.hasPlayableStream) 1 else 0
+            media.cast.forEach { member ->
+                val cleanName = member.name.trim()
+                if (cleanName.length < 2 || cleanName.equals("Cast", true)) return@forEach
+                val key = cleanName.lowercase(Locale.US)
+                val tmdbPersonId = member.id.removePrefix("tmdb_cast_").toIntOrNull() ?: 0
+                val existing = aggregated[key]
+                if (existing == null) {
+                    aggregated[key] = CategoryCastProfile(
+                        id = key,
+                        name = cleanName,
+                        categoryLabel = categoryKey,
+                        avatarUrl = member.avatarUrl,
+                        tmdbPersonId = tmdbPersonId,
+                        inAppPlayableCount = playableBoost
+                    )
+                } else {
+                    aggregated[key] = existing.copy(
+                        avatarUrl = existing.avatarUrl.ifBlank { member.avatarUrl },
+                        tmdbPersonId = if (existing.tmdbPersonId > 0) existing.tmdbPersonId else tmdbPersonId,
+                        inAppPlayableCount = existing.inAppPlayableCount + playableBoost
+                    )
+                }
+            }
+        }
+
+        // 2. Ensure prominent category-specific flagship stars appear neatly under Western / Chinese / Korean tabs
+        val flagshipList = when {
+            normCat.contains("chinese") || normCat.contains("c-drama") || normCat == "shorttv" -> CHINESE_FLAGSHIP_CAST
+            normCat.contains("korean") || normCat.contains("k-drama") -> KOREAN_FLAGSHIP_CAST
+            normCat.contains("western") || normCat == "hollywood" || normCat == "movie" || normCat == "trending" -> WESTERN_FLAGSHIP_CAST
+            normCat == "all" || normCat == "all stars" -> (WESTERN_FLAGSHIP_CAST.take(6) + CHINESE_FLAGSHIP_CAST.take(6))
+            else -> emptyList()
+        }
+
+        flagshipList.forEach { (starName, starTmdbId, starAvatar) ->
+            val key = starName.lowercase(Locale.US)
+            val inAppCount = findPlayableCatalogMoviesByPerson(starName, catalog).size
+            val existing = aggregated[key]
+            if (existing == null) {
+                aggregated[key] = CategoryCastProfile(
+                    id = key,
+                    name = starName,
+                    categoryLabel = categoryKey,
+                    avatarUrl = starAvatar,
+                    tmdbPersonId = starTmdbId,
+                    inAppPlayableCount = inAppCount
+                )
+            } else {
+                aggregated[key] = existing.copy(
+                    avatarUrl = existing.avatarUrl.ifBlank { starAvatar },
+                    tmdbPersonId = if (existing.tmdbPersonId > 0) existing.tmdbPersonId else starTmdbId,
+                    inAppPlayableCount = maxOf(existing.inAppPlayableCount, inAppCount)
+                )
+            }
+        }
+
+        return aggregated.values
+            .sortedWith(
+                compareByDescending<CategoryCastProfile> { it.inAppPlayableCount > 0 }
+                    .thenByDescending { it.inAppPlayableCount }
+                    .thenByDescending { it.avatarUrl.isNotBlank() }
+            )
+            .take(limit)
+    }
+
+    fun findPlayableCatalogMoviesByPerson(
+        personName: String,
+        catalog: List<MediaContent> = _mediaCatalog.value
+    ): List<MediaContent> {
+        val clean = personName.trim()
+        if (clean.length < 2) return emptyList()
+        return catalog.filter { media ->
+            media.published &&
+                (media.cast.any { it.name.contains(clean, ignoreCase = true) } ||
+                    media.director.contains(clean, ignoreCase = true))
+        }.sortedWith(
+            compareByDescending<MediaContent> { it.hasPlayableStream }
+                .thenByDescending { it.releaseYear.take(4).toIntOrNull() ?: 0 }
+        )
+    }
+
+    fun findCatalogMatchForCastCredit(
+        tmdbId: Long,
+        title: String,
+        isSeries: Boolean,
+        catalog: List<MediaContent> = _mediaCatalog.value
+    ): MediaContent? {
+        if (tmdbId > 0L) {
+            val byId = catalog.firstOrNull {
+                it.published && it.tmdbId == tmdbId && it.hasPlayableStream
+            }
+            if (byId != null) return byId
+        }
+        val normTarget = normalizeDedupTitleKey(title)
+        if (normTarget.length < 2) return null
+        return catalog.firstOrNull { media ->
+            media.published && media.hasPlayableStream && (
+                normalizeDedupTitleKey(media.title) == normTarget ||
+                    normalizeDedupTitleKey(media.originalTitle) == normTarget ||
+                    normalizeDedupTitleKey(media.alternativeTitle) == normTarget
+                )
+        }
     }
 }

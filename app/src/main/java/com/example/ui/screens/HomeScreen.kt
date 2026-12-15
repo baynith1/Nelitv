@@ -218,14 +218,14 @@ fun HomeScreen(
             searchQuery = ""
         }
     }
-    var activeGenrePage by rememberSaveable { mutableStateOf<String?>(null) }
+    val activeGenrePage by neliViewModel.activeGenrePage.collectAsState()
     var activeLibrarySection by rememberSaveable { mutableStateOf(LibrarySectionTab.DOWNLOADS) }
     val pendingGenreFilter by neliViewModel.pendingGenreFilter.collectAsState()
 
     LaunchedEffect(pendingGenreFilter) {
         if (!pendingGenreFilter.isNullOrBlank()) {
             isSearchOpen = false
-            activeGenrePage = pendingGenreFilter
+            neliViewModel.openGenrePage(pendingGenreFilter)
             neliViewModel.consumeGenreFilter()
         }
     }
@@ -233,7 +233,7 @@ fun HomeScreen(
     LaunchedEffect(externalTvVoiceSearchTick) {
         if (externalTvVoiceSearchTick > 0 && isTvDevice) {
             isSearchOpen = false
-            activeGenrePage = null
+            neliViewModel.closeGenrePage()
             neliViewModel.selectTab(BottomNavTab.DISCOVERY)
         }
     }
@@ -335,7 +335,11 @@ fun HomeScreen(
     val tvDirectPlayScope = rememberCoroutineScope()
     val openMediaSafely: (MediaContent) -> Unit = { media ->
         MediaContentRepository.ensureMediaInCatalog(media)
-        if (isTvDevice) {
+        val hasDirectPlayable = media.hasPlayableStream
+        if (!hasDirectPlayable) {
+            // Never launch PlayerScreen for metadata-only/upcoming items without a stream URL
+            neliViewModel.openMediaDetails(media.id)
+        } else if (isTvDevice) {
             val distinctLanguages = MediaContentRepository.findAllLanguageVersionsInCatalog(media)
                 .map { it.audioLanguage }
                 .filter { it.isNotBlank() && !it.equals("Unknown Language", ignoreCase = true) }
@@ -355,6 +359,10 @@ fun HomeScreen(
                     }
                     val rawPlayable = seriesEps.firstOrNull()?.toPlayableChannel(hydrated.title)
                         ?: hydrated.toPlayableChannel()
+                    if (rawPlayable.streamUrl.isBlank()) {
+                        neliViewModel.openMediaDetails(hydrated.id)
+                        return@launch
+                    }
                     val resolved = OfflineDownloadManager.resolveOfflineAwareChannel(
                         context = context,
                         channel = rawPlayable,
@@ -364,7 +372,7 @@ fun HomeScreen(
                 }
             }
         } else if (media.isVerticalShortDrama || media.isShortDrama) {
-            // Pre-Update #6: Short Dramas ALWAYS bypass MediaDetailScreen and start direct vertical playback immediately
+            // Pre-Update #6: Short Dramas bypass MediaDetailScreen and start direct vertical playback when stream exists
             val existingEpisodes = MediaContentRepository.getEpisodesForSeries(media.id)
             val immediateChannel = existingEpisodes.firstOrNull()?.toPlayableChannel(media.title)
                 ?: media.toPlayableChannel()
@@ -381,6 +389,10 @@ fun HomeScreen(
                     val (hydrated, hydratedEpisodes) = MediaContentRepository.hydrateHongniuDetailIfNeeded(media)
                     val ep = hydratedEpisodes.firstOrNull()?.toPlayableChannel(hydrated.title)
                         ?: hydrated.toPlayableChannel()
+                    if (ep.streamUrl.isBlank()) {
+                        neliViewModel.openMediaDetails(hydrated.id)
+                        return@launch
+                    }
                     val resolved = OfflineDownloadManager.resolveOfflineAwareChannel(
                         context = context,
                         channel = ep,
@@ -397,9 +409,9 @@ fun HomeScreen(
     }
 
     LaunchedEffect(isOfflineMode) {
-        if (isOfflineMode) {
+        if (isOfflineMode && mediaCatalog.isEmpty()) {
             isSearchOpen = false
-            activeGenrePage = null
+            neliViewModel.closeGenrePage()
             neliViewModel.navigateBackFromMediaDetails()
             activeLibrarySection = LibrarySectionTab.DOWNLOADS
             neliViewModel.selectTab(BottomNavTab.LIBRARY)
@@ -512,7 +524,7 @@ fun HomeScreen(
             onReleaseInlinePlayer?.invoke()
             neliViewModel.navigateBackFromMediaDetails()
         } else if (activeGenrePage != null) {
-            activeGenrePage = null
+            neliViewModel.closeGenrePage()
         } else if (isSearchOpen) {
             isSearchOpen = false
             searchQuery = ""
@@ -595,12 +607,12 @@ fun HomeScreen(
                 onOpenGenre = { genre ->
                     onReleaseInlinePlayer?.invoke()
                     neliViewModel.navigateBackFromMediaDetails()
-                    activeGenrePage = genre
+                    neliViewModel.openGenrePage(genre)
                 },
                 onOpenDownloadsTab = {
                     onReleaseInlinePlayer?.invoke()
                     neliViewModel.navigateBackFromMediaDetails()
-                    activeGenrePage = null
+                    neliViewModel.closeGenrePage()
                     activeLibrarySection = LibrarySectionTab.DOWNLOADS
                     neliViewModel.selectTab(BottomNavTab.LIBRARY)
                 },
@@ -619,7 +631,7 @@ fun HomeScreen(
             genreTitle = genreToShow,
             mediaCatalog = mediaCatalog,
             isTvDevice = isTvDevice,
-            onBack = { activeGenrePage = null },
+            onBack = { neliViewModel.closeGenrePage() },
             onMediaSelected = { media ->
                 openMediaSafely(media)
             },
@@ -702,12 +714,16 @@ fun HomeScreen(
                                 openMediaSafely(media)
                             },
                             onPlayMedia = { media ->
-                                val playable = OfflineDownloadManager.resolveOfflineAwareChannel(
-                                    context = context,
-                                    channel = media.toPlayableChannel(),
-                                    downloads = downloads
-                                )
-                                handleChannelSelection(playable)
+                                if (!media.hasPlayableStream) {
+                                    openMediaSafely(media)
+                                } else {
+                                    val playable = OfflineDownloadManager.resolveOfflineAwareChannel(
+                                        context = context,
+                                        channel = media.toPlayableChannel(),
+                                        downloads = downloads
+                                    )
+                                    handleChannelSelection(playable)
+                                }
                             },
                             onToggleWatchlist = { media ->
                                 neliViewModel.toggleWatchlist(media)
@@ -728,7 +744,7 @@ fun HomeScreen(
                             },
                             onOpenGenre = { genre ->
                                 isSearchOpen = false
-                                activeGenrePage = genre
+                                neliViewModel.openGenrePage(genre)
                             }
                         )
                     }
@@ -788,7 +804,7 @@ fun HomeScreen(
                             },
                             onChannelSelected = { ch -> handleChannelSelection(ch) },
                             onOpenGenre = { genre ->
-                                activeGenrePage = genre
+                                neliViewModel.openGenrePage(genre)
                             }
                         )
                     }
@@ -807,7 +823,13 @@ fun HomeScreen(
                             isTvDevice = isTvDevice,
                             downloadBannerMessage = downloadBannerMessage,
                             onDismissBanner = { neliViewModel.dismissDownloadBanner() },
-                            onStartQuickDownload = { media -> pendingQuickDownloadMedia = media },
+                            onStartQuickDownload = { media ->
+                                if (media.isDownloadPermitted) {
+                                    pendingQuickDownloadMedia = media
+                                } else {
+                                    openMediaSafely(media)
+                                }
+                            },
                             onPauseDownload = { id -> neliViewModel.pauseDownload(id) },
                             onRetryDownload = { item -> neliViewModel.retryDownload(item) },
                             onCancelDownload = { id -> neliViewModel.cancelDownload(id) },
@@ -830,12 +852,23 @@ fun HomeScreen(
                                 )
                             },
                             onPlayQuickMediaOffline = { media ->
-                                val playable = OfflineDownloadManager.resolveOfflineAwareChannel(
-                                    context = context,
-                                    channel = media.toPlayableChannel(),
-                                    downloads = downloads
-                                )
-                                onChannelSelected(playable)
+                                if (media.id in downloadedIds) {
+                                    val playable = OfflineDownloadManager.resolveOfflineAwareChannel(
+                                        context = context,
+                                        channel = media.toPlayableChannel(),
+                                        downloads = downloads
+                                    )
+                                    onChannelSelected(playable)
+                                } else if (!media.hasPlayableStream) {
+                                    openMediaSafely(media)
+                                } else {
+                                    val playable = OfflineDownloadManager.resolveOfflineAwareChannel(
+                                        context = context,
+                                        channel = media.toPlayableChannel(),
+                                        downloads = downloads
+                                    )
+                                    handleChannelSelection(playable)
+                                }
                             },
                             onDeleteDownload = { id -> neliViewModel.deleteDownload(id) },
                             onResumeContinueWatching = resumeContinueWatchingEntry,
@@ -981,7 +1014,7 @@ fun HomeScreen(
                     selectedTab = selectedTab,
                     onTabSelected = { tab ->
                         isSearchOpen = false
-                        activeGenrePage = null
+                        neliViewModel.closeGenrePage()
                         neliViewModel.selectTab(tab)
                     },
                     activeDownloadCount = downloadingIds.size

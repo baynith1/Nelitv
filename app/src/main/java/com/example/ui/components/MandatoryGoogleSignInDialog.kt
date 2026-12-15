@@ -112,18 +112,16 @@ fun requiresMandatoryGoogleSignIn(
 
 private enum class FullPageAuthStep {
     CHOOSER,
-    PHONE_FORM,
     EMAIL_FORM
 }
 
 /**
- * Full-Page Onboarding Sign-Up / Login Experience (NOT a popup):
- * - Top: Official NeliTv logo + app name ("NeliTv")
- * - Main Options Page:
- *   1. Continue with Google (immediately launches Google Account picker & logs in)
- *   2. Phone Number (navigates to dedicated neat Phone Sign-Up / Login page with Back button)
- *   3. Email (navigates to dedicated neat Email Sign-Up / Login page with Back button)
- * - Strictly removes Guest / Incognito login from UI.
+ * MovieBox-inspired Sign-Up / Login Experience styled in NeliPlay's OLED + Magenta/Cyan palette:
+ * - Sign up with email (opens Email + Password sign-up flow)
+ * - Continue with Google (launches Google Account picker & logs in)
+ * - OR divider -> Log in (opens Email + Password login flow)
+ * - User Agreement & Privacy Policy links + QR APK card
+ * - Uses ONLY Google Account and Email + Password (no Phone auth).
  */
 @Composable
 fun MandatoryGoogleSignInDialog(
@@ -146,18 +144,44 @@ fun MandatoryGoogleSignInDialog(
     var emailIdentifierInput by rememberSaveable { mutableStateOf("") }
     var emailPasswordInput by rememberSaveable { mutableStateOf("") }
     var isEmailPasswordVisible by rememberSaveable { mutableStateOf(false) }
+    var activeLegalDialogTitle by rememberSaveable { mutableStateOf<String?>(null) }
 
-    // Phone sub-page form state (identical mechanism to Email)
-    var isPhoneSignUp by rememberSaveable { mutableStateOf(true) }
-    var phoneUsernameInput by rememberSaveable { mutableStateOf("") }
-    var phoneIdentifierInput by rememberSaveable { mutableStateOf("") }
-    var phonePasswordInput by rememberSaveable { mutableStateOf("") }
-    var isPhonePasswordVisible by rememberSaveable { mutableStateOf(false) }
-
-    // Hardware Back inside Phone or Email sub-pages returns smoothly to the Auth Options page
+    // Hardware Back inside Email sub-page returns smoothly to the Auth Options page
     BackHandler(enabled = authStep != FullPageAuthStep.CHOOSER) {
         onClearError()
         authStep = FullPageAuthStep.CHOOSER
+    }
+
+    if (activeLegalDialogTitle != null) {
+        val isPrivacy = activeLegalDialogTitle == "Privacy Policy"
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { activeLegalDialogTitle = null },
+            containerColor = Color(0xFF16161E),
+            title = {
+                Text(
+                    text = activeLegalDialogTitle ?: "Legal Notice",
+                    color = Color.White,
+                    fontWeight = FontWeight.ExtraBold
+                )
+            },
+            text = {
+                Text(
+                    text = if (isPrivacy) {
+                        "NeliPlay protects your account details and syncs only your display name, email, watchlist, and playback progress securely so you can continue watching across devices. Support: support@nelitv.online."
+                    } else {
+                        "By using NeliPlay, you agree to stream free movies, series, and live broadcasts responsibly for personal entertainment in compliance with local age and copyright rules. Support: support@nelitv.online."
+                    },
+                    color = Color(0xFFCBD5E1),
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = { activeLegalDialogTitle = null }) {
+                    Text("Close", color = NeliGenreCyan, fontWeight = FontWeight.Bold)
+                }
+            }
+        )
     }
 
     Box(
@@ -219,7 +243,7 @@ fun MandatoryGoogleSignInDialog(
                         modifier = Modifier
                             .fillMaxSize()
                             .verticalScroll(rememberScrollState())
-                            .padding(horizontal = if (screenProfile.isSmallPhone) 20.dp else 28.dp, vertical = 24.dp),
+                            .padding(horizontal = if (screenProfile.isSmallPhone) 18.dp else 24.dp, vertical = 20.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
                     ) {
@@ -230,171 +254,223 @@ fun MandatoryGoogleSignInDialog(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(16.dp)
                         ) {
-                            // Top Brand Logo + App Name below
+                            // Top NeliPlay Brand Logo
                             NeliAuthBrandHeader(isSmallPhone = screenProfile.isSmallPhone)
 
-                            Spacer(modifier = Modifier.height(6.dp))
-
-                            Text(
-                                text = "Sign Up or Login to watch Live TV, Swahili Movies & Series seamlessly across all your devices.",
-                                color = Color(0xFFB8C4DC),
-                                fontSize = if (screenProfile.isSmallPhone) 12.sp else 13.5.sp,
-                                lineHeight = 19.sp,
-                                textAlign = TextAlign.Center
-                            )
-
-                            Spacer(modifier = Modifier.height(6.dp))
-
-                            // Option 1: Continue with Google (Direct Google Account Picker + Auto-Login)
-                            Button(
-                                onClick = {
-                                    if (!isLoading) {
-                                        onClearError()
-                                        onContinueWithGoogle()
-                                    }
-                                },
-                                enabled = !isLoading,
-                                shape = RoundedCornerShape(16.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = Color.White,
-                                    contentColor = Color(0xFF0F172A)
-                                ),
+                            // MovieBox-Inspired Dark Bottom-Sheet Style Card in NeliPlay Theme
+                            Surface(
+                                color = Color(0xFF1C1C24),
+                                shape = RoundedCornerShape(26.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(54.dp)
-                                    .shadow(12.dp, RoundedCornerShape(16.dp), ambientColor = NeliMagenta, spotColor = NeliMagenta)
-                                    .testTag("mandatory_google_signin_button")
+                                    .border(
+                                        1.dp,
+                                        Brush.linearGradient(
+                                            listOf(NeliMagenta.copy(alpha = 0.55f), NeliGenreCyan.copy(alpha = 0.45f))
+                                        ),
+                                        RoundedCornerShape(26.dp)
+                                    )
                             ) {
-                                if (isLoading) {
-                                    CircularProgressIndicator(
-                                        color = NeliMagenta,
-                                        strokeWidth = 2.5.dp,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(10.dp))
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 20.dp, vertical = 22.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                                ) {
                                     Text(
-                                        text = "Signing in with Google...",
-                                        color = Color(0xFF0F172A),
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Bold
+                                        text = "Welcome to NeliPlay",
+                                        color = Color.White,
+                                        fontSize = if (screenProfile.isSmallPhone) 21.sp else 23.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        textAlign = TextAlign.Center
                                     )
-                                } else {
+
+                                    // 1. Primary Gradient Pill: Sign up with email (NeliPlay Magenta -> Cyan)
                                     Box(
                                         modifier = Modifier
-                                            .size(26.dp)
-                                            .clip(CircleShape)
+                                            .fillMaxWidth()
+                                            .height(52.dp)
+                                            .shadow(10.dp, RoundedCornerShape(26.dp), ambientColor = NeliMagenta, spotColor = NeliMagenta)
+                                            .clip(RoundedCornerShape(26.dp))
                                             .background(
-                                                Brush.linearGradient(listOf(NeliMagenta, NeliWarmOrange))
-                                            ),
+                                                Brush.horizontalGradient(
+                                                    listOf(Color(0xFFEC4899), Color(0xFF9333EA), NeliGenreCyan)
+                                                )
+                                            )
+                                            .clickable {
+                                                onClearError()
+                                                isEmailSignUp = true
+                                                authStep = FullPageAuthStep.EMAIL_FORM
+                                            }
+                                            .testTag("mandatory_signup_email_button"),
                                         contentAlignment = Alignment.Center
                                     ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Email,
+                                                contentDescription = "Sign up with email",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(10.dp))
+                                            Text(
+                                                text = "Sign up with email",
+                                                color = Color.White,
+                                                fontSize = 15.5.sp,
+                                                fontWeight = FontWeight.ExtraBold
+                                            )
+                                        }
+                                    }
+
+                                    // 2. Crisp White Pill: Continue with Google
+                                    Button(
+                                        onClick = {
+                                            if (!isLoading) {
+                                                onClearError()
+                                                onContinueWithGoogle()
+                                            }
+                                        },
+                                        enabled = !isLoading,
+                                        shape = RoundedCornerShape(26.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = Color.White,
+                                            contentColor = Color(0xFF0F172A)
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(52.dp)
+                                            .testTag("mandatory_google_signin_button")
+                                    ) {
+                                        if (isLoading) {
+                                            CircularProgressIndicator(
+                                                color = NeliMagenta,
+                                                strokeWidth = 2.5.dp,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(10.dp))
+                                            Text(
+                                                text = "Signing in with Google...",
+                                                color = Color(0xFF0F172A),
+                                                fontSize = 14.5.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        } else {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(24.dp)
+                                                    .clip(CircleShape)
+                                                    .background(
+                                                        Brush.linearGradient(listOf(Color(0xFFEA4335), Color(0xFFFBBC05), Color(0xFF4285F4)))
+                                                    ),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = "G",
+                                                    color = Color.White,
+                                                    fontSize = 14.sp,
+                                                    fontWeight = FontWeight.Black
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.width(10.dp))
+                                            Text(
+                                                text = "Continue with Google",
+                                                color = Color(0xFF0F172A),
+                                                fontSize = 15.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+
+                                    // 3. OR Divider
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        HorizontalDivider(modifier = Modifier.weight(1f), color = Color(0x26FFFFFF))
                                         Text(
-                                            text = "G",
+                                            text = "OR",
+                                            color = Color(0xFF94A3B8),
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        HorizontalDivider(modifier = Modifier.weight(1f), color = Color(0x26FFFFFF))
+                                    }
+
+                                    // 4. Elevated Dark Pill: Log in (Email + Password)
+                                    Button(
+                                        onClick = {
+                                            onClearError()
+                                            isEmailSignUp = false
+                                            authStep = FullPageAuthStep.EMAIL_FORM
+                                        },
+                                        shape = RoundedCornerShape(26.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = Color(0xFF343440),
+                                            contentColor = Color.White
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(52.dp)
+                                            .testTag("mandatory_toggle_email_mode")
+                                    ) {
+                                        Text(
+                                            text = "Log in",
                                             color = Color.White,
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.Black
+                                            fontSize = 15.5.sp,
+                                            fontWeight = FontWeight.Bold
                                         )
                                     }
-                                    Spacer(modifier = Modifier.width(12.dp))
-                                    Text(
-                                        text = "Continue with Google",
-                                        color = Color(0xFF0F172A),
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+
+                                    // 5. User Agreement & Privacy Policy Links
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "By continuing, you agree to our ",
+                                            color = Color(0xFF94A3B8),
+                                            fontSize = 11.5.sp
+                                        )
+                                        Text(
+                                            text = "User Agreement",
+                                            color = Color.White,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.clickable { activeLegalDialogTitle = "User Agreement" }
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "and ",
+                                            color = Color(0xFF94A3B8),
+                                            fontSize = 11.5.sp
+                                        )
+                                        Text(
+                                            text = "Privacy Policy",
+                                            color = Color.White,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.clickable { activeLegalDialogTitle = "Privacy Policy" }
+                                        )
+                                    }
                                 }
                             }
 
-                            // Divider
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                HorizontalDivider(modifier = Modifier.weight(1f), color = Color(0x33FFFFFF))
-                                Text(
-                                    text = "OR CONTINUE WITH",
-                                    color = Color(0xFF94A3B8),
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    letterSpacing = 0.8.sp
-                                )
-                                HorizontalDivider(modifier = Modifier.weight(1f), color = Color(0x33FFFFFF))
-                            }
-
-                            // Option 2: Phone Number (Opens dedicated full-page Phone form)
-                            OutlinedButton(
-                                onClick = {
-                                    onClearError()
-                                    authStep = FullPageAuthStep.PHONE_FORM
-                                },
-                                shape = RoundedCornerShape(16.dp),
-                                border = BorderStroke(1.3.dp, Color(0xFF34D399).copy(alpha = 0.85f)),
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    containerColor = Color(0x1810B981)
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(54.dp)
-                                    .testTag("mandatory_open_phone_auth_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Phone,
-                                    contentDescription = "Phone Number",
-                                    tint = Color(0xFF34D399),
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Text(
-                                    text = "Continue with Phone Number",
-                                    color = Color.White,
-                                    fontSize = 14.5.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-
-                            // Option 3: Email (Opens dedicated full-page Email form)
-                            OutlinedButton(
-                                onClick = {
-                                    onClearError()
-                                    authStep = FullPageAuthStep.EMAIL_FORM
-                                },
-                                shape = RoundedCornerShape(16.dp),
-                                border = BorderStroke(1.3.dp, NeliGenreCyan.copy(alpha = 0.85f)),
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    containerColor = Color(0x1800E5FF)
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(54.dp)
-                                    .testTag("mandatory_toggle_email_mode")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Email,
-                                    contentDescription = "Email",
-                                    tint = NeliGenreCyan,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Text(
-                                    text = "Continue with Email",
-                                    color = Color.White,
-                                    fontSize = 14.5.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-
-                            Spacer(modifier = Modifier.height(8.dp))
-
-                            // QR Code & GitHub Release Download Section (Requested by User below Google/Auth)
+                            // QR Code & GitHub Release Download Section
                             val context = LocalContext.current
                             val releaseInfo by NeliAppUpdateManager.releaseInfo.collectAsState()
                             val downloadUrl = releaseInfo.apkDownloadUrl.ifBlank { NeliAppUpdateManager.DEFAULT_APK_DOWNLOAD_URL }
@@ -407,11 +483,11 @@ fun MandatoryGoogleSignInDialog(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(16.dp))
-                                    .background(Color(0xFF131836))
+                                    .background(Color(0xFF131628))
                                     .border(1.dp, NeliGenreCyan.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
-                                    .padding(16.dp),
+                                    .padding(14.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -421,39 +497,19 @@ fun MandatoryGoogleSignInDialog(
                                         imageVector = Icons.Default.QrCode2,
                                         contentDescription = "QR Code",
                                         tint = NeliGenreCyan,
-                                        modifier = Modifier.size(20.dp)
+                                        modifier = Modifier.size(18.dp)
                                     )
                                     Text(
-                                        text = "Scan QR to Download NeliTv (${releaseInfo.versionTag.ifBlank { "v2.5" }})",
+                                        text = "Scan QR to Share / Download NeliPlay (${releaseInfo.versionTag.ifBlank { "v2.5" }})",
                                         color = Color.White,
-                                        fontSize = 13.sp,
+                                        fontSize = 12.5.sp,
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
 
-                                Text(
-                                    text = "Scan with your phone camera to download the latest APK direct from GitHub Releases.",
-                                    color = Color(0xFF94A3B8),
-                                    fontSize = 11.5.sp,
-                                    textAlign = TextAlign.Center,
-                                    lineHeight = 16.sp
-                                )
-
-                                Spacer(modifier = Modifier.height(2.dp))
-
                                 NeliQrCodeCanvas(
                                     url = downloadUrl,
-                                    qrSize = 135.dp
-                                )
-
-                                Text(
-                                    text = downloadUrl,
-                                    color = NeliGenreCyan,
-                                    fontSize = 10.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier.fillMaxWidth()
+                                    qrSize = 120.dp
                                 )
 
                                 Row(
@@ -467,7 +523,7 @@ fun MandatoryGoogleSignInDialog(
                                         shape = RoundedCornerShape(12.dp),
                                         border = BorderStroke(1.dp, Color(0x44FFFFFF)),
                                         colors = ButtonDefaults.outlinedButtonColors(containerColor = Color(0x11FFFFFF)),
-                                        modifier = Modifier.weight(1f).height(38.dp)
+                                        modifier = Modifier.weight(1f).height(40.dp)
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.ContentCopy,
@@ -486,7 +542,7 @@ fun MandatoryGoogleSignInDialog(
                                         shape = RoundedCornerShape(12.dp),
                                         border = BorderStroke(1.dp, NeliGenreCyan.copy(alpha = 0.5f)),
                                         colors = ButtonDefaults.outlinedButtonColors(containerColor = Color(0x1a00E5FF)),
-                                        modifier = Modifier.weight(1f).height(38.dp)
+                                        modifier = Modifier.weight(1f).height(40.dp)
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.OpenInBrowser,
@@ -505,59 +561,6 @@ fun MandatoryGoogleSignInDialog(
                             }
                         }
                     }
-                }
-
-                FullPageAuthStep.PHONE_FORM -> {
-                    NeliCredentialSubPage(
-                        title = if (isPhoneSignUp) "Sign Up with Phone" else "Login with Phone",
-                        subtitle = if (isPhoneSignUp) {
-                            "Create your NeliTv account using your Username, Phone Number & Password."
-                        } else {
-                            "Welcome back! Enter your Phone Number or Username and Password."
-                        },
-                        accentColor = Color(0xFF34D399),
-                        isSignUp = isPhoneSignUp,
-                        onToggleMode = { signUp ->
-                            isPhoneSignUp = signUp
-                            onClearError()
-                        },
-                        username = phoneUsernameInput,
-                        onUsernameChange = { phoneUsernameInput = it; onClearError() },
-                        identifier = phoneIdentifierInput,
-                        onIdentifierChange = { phoneIdentifierInput = it; onClearError() },
-                        identifierLabel = if (isPhoneSignUp) "Phone Number" else "Phone Number or Username",
-                        identifierPlaceholder = if (isPhoneSignUp) "e.g. 0712345678" else "0712345678 or username",
-                        identifierKeyboardType = if (isPhoneSignUp) KeyboardType.Phone else KeyboardType.Text,
-                        identifierIcon = Icons.Default.Phone,
-                        password = phonePasswordInput,
-                        onPasswordChange = { phonePasswordInput = it; onClearError() },
-                        isPasswordVisible = isPhonePasswordVisible,
-                        onTogglePasswordVisibility = { isPhonePasswordVisible = !isPhonePasswordVisible },
-                        submitLabel = if (isPhoneSignUp) "Create Account with Phone" else "Login with Phone",
-                        isLoading = isLoading,
-                        errorMessage = errorMessage,
-                        onBack = {
-                            onClearError()
-                            authStep = FullPageAuthStep.CHOOSER
-                        },
-                        onSubmit = {
-                            if (!isLoading) {
-                                if (isPhoneSignUp) {
-                                    onSignUpWithPhone(
-                                        phoneUsernameInput.trim(),
-                                        phoneIdentifierInput.trim(),
-                                        phonePasswordInput
-                                    )
-                                } else {
-                                    onSignInWithPhone(
-                                        phoneIdentifierInput.trim(),
-                                        phonePasswordInput
-                                    )
-                                }
-                            }
-                        },
-                        tagPrefix = "mandatory_phone"
-                    )
                 }
 
                 FullPageAuthStep.EMAIL_FORM -> {
@@ -665,7 +668,7 @@ private fun NeliAuthBrandHeader(isSmallPhone: Boolean) {
                 letterSpacing = (-0.6).sp
             )
             Text(
-                text = "Tv",
+                text = "Play",
                 color = NeliMagenta,
                 fontSize = if (isSmallPhone) 30.sp else 34.sp,
                 fontWeight = FontWeight.Black,

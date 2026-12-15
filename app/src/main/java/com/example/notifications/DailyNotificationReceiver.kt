@@ -5,18 +5,16 @@ import android.content.Context
 import android.content.Intent
 
 /**
- * Receives scheduled daily notification alarms in East Africa Time (EAT) as well as device boot events.
+ * Receives scheduled daily notification alarms in East Africa Time (EAT) and ongoing bar Next Movie actions.
+ * Does NOT auto-start on device boot.
  */
 class DailyNotificationReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent?) {
         val action = intent?.action.orEmpty()
         when (action) {
-            Intent.ACTION_BOOT_COMPLETED,
-            Intent.ACTION_MY_PACKAGE_REPLACED,
-            "android.intent.action.QUICKBOOT_POWERON" -> {
-                NeliNotificationScheduler.scheduleAllDailyNotifications(context)
-                com.example.widget.NeliHomeWidgetProvider.ensureWidgetAutomaticallyPinnedAndUpdated(context)
+            NeliNotificationScheduler.ACTION_NEXT_ONGOING_MOVIE -> {
+                NeliNotificationScheduler.showOrRotateOngoingSpotlightBar(context, advanceIndex = true)
             }
 
             NeliNotificationScheduler.ACTION_DAILY_NOTIFICATION -> {

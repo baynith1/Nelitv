@@ -70,6 +70,7 @@ import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Tv
 import com.example.ui.tv.tvGeminiFocusable
@@ -119,6 +120,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -136,6 +139,7 @@ import androidx.compose.ui.zIndex
 import kotlin.math.absoluteValue
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.example.R
 import com.example.ads.NeliAdManager
 import com.example.data.AuthenticationRepository
 import com.example.data.ChannelRepository
@@ -159,6 +163,7 @@ import com.example.ui.tv.LocalTvConfiguration
 import com.example.model.MediaContent
 import com.example.ui.components.CategoryChipRow
 import com.example.ui.components.ChannelCard
+import com.example.ui.components.NeliFullscreenApkQrDialog
 import com.example.ui.components.NeliShareApkAndAutoUpdateSection
 import com.example.ui.theme.NeliBorder
 import com.example.ui.theme.NeliCardPurple
@@ -193,9 +198,15 @@ fun MediaPosterCard(
             media.streamUrl
         )
     }
-    val posterRequest = remember(media.id, primaryImageUrl) {
+    val fallbackArtUrl = remember(media.id) {
+        MediaContentRepository.resolveFallbackCinemaArtUrl(media.id)
+    }
+    var activePosterUrl by remember(media.id, primaryImageUrl) {
+        mutableStateOf(primaryImageUrl)
+    }
+    val posterRequest = remember(media.id, activePosterUrl) {
         ImageRequest.Builder(context)
-            .data(primaryImageUrl)
+            .data(activePosterUrl)
             .size(300, 450)
             .crossfade(false)
             .build()
@@ -214,7 +225,7 @@ fun MediaPosterCard(
             .background(NeliSurface)
             .border(
                 width = 1.dp,
-                color = if (media.isAdultContent) Color(0x66EF4444) else Color(0x33A855F7),
+                color = if (media.isAdultContent) NeliMagenta.copy(alpha = 0.45f) else Color(0x33A855F7),
                 shape = RoundedCornerShape(16.dp)
             )
             .clickable(onClick = onClick)
@@ -224,18 +235,20 @@ fun MediaPosterCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(2f / 3f)
-                .background(NeliSurfaceVariant),
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color(0xFF231838), Color(0xFF141827))
+                    )
+                ),
             contentAlignment = Alignment.Center
         ) {
-            Icon(
-                imageVector = Icons.Default.Movie,
-                contentDescription = null,
-                tint = NeliMagenta.copy(alpha = 0.35f),
-                modifier = Modifier.size(34.dp)
-            )
-
             AsyncImage(
                 model = posterRequest,
+                onError = {
+                    if (activePosterUrl != fallbackArtUrl) {
+                        activePosterUrl = fallbackArtUrl
+                    }
+                },
                 contentDescription = media.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -253,18 +266,18 @@ fun MediaPosterCard(
                     )
             )
 
-            // Top-left: Adult 18+, Swahili Narration, or Type badge
+            // Top-left: Adult 18+ Pill (no lock), Swahili Narration, or Type badge
             if (media.isAdultContent) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(8.dp)
                         .clip(RoundedCornerShape(6.dp))
-                        .background(Color(0xEEEF4444))
+                        .background(Color(0xD9E51937))
                         .padding(horizontal = 7.dp, vertical = 3.dp)
                 ) {
                     Text(
-                        text = "18+ ADULT",
+                        text = "18+",
                         color = Color.White,
                         fontSize = 9.sp,
                         fontWeight = FontWeight.ExtraBold
@@ -2676,10 +2689,11 @@ fun DownloadTabContent(
     val recommendedGridItems = remember(mediaCatalog, downloadedIds, isOfflineMode) {
         val pool = mediaCatalog.filter {
             it.published && !it.isAdult && !it.isSportsCategory &&
-                (it.posterUrl.isNotBlank() || it.backdropUrl.isNotBlank())
+                (it.posterUrl.isNotBlank() || it.backdropUrl.isNotBlank()) &&
+                (it.hasPlayableStream || it.id in downloadedIds)
         }
-        val downloadedFirst = pool.filter { it.id in downloadedIds }.shuffled()
-        val remaining = pool.filter { it.id !in downloadedIds }.shuffled()
+        val downloadedFirst = pool.filter { it.id in downloadedIds }
+        val remaining = pool.filter { it.id !in downloadedIds }
         (downloadedFirst + remaining).distinctBy { it.id }.take(9)
     }
 
@@ -3116,7 +3130,7 @@ fun DownloadTabContent(
                     }
                 }
 
-                // Pre-Update #2 & #3: Clean 3-Column Randomly Recommended Movies Grid (Offline-aware & online download)
+                // Stable 3-Column Recommended Movies Grid with explicit Play & Download buttons
                 if (recommendedGridItems.isNotEmpty()) {
                     val recRows = recommendedGridItems.chunked(3)
                     item(key = "downloads_recommended_header") {
@@ -3134,7 +3148,7 @@ fun DownloadTabContent(
                                 fontWeight = FontWeight.ExtraBold
                             )
                             Text(
-                                text = if (isOfflineMode) "Tap saved to play" else "Tap to download or play",
+                                text = if (isOfflineMode) "Tap Play on saved items" else "Play or Download",
                                 color = NeliTextSecondary,
                                 fontSize = 11.sp
                             )
@@ -3157,25 +3171,28 @@ fun DownloadTabContent(
                                     rec.backdropUrl,
                                     rec.streamUrl
                                 )
+                                val canPlayNow = isRecDownloaded || (!isOfflineMode && rec.hasPlayableStream)
+                                val canDownloadRec = !isOfflineMode && !isRecDownloaded && rec.isDownloadPermitted
                                 Column(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .clickable {
-                                            if (isRecDownloaded || isOfflineMode) {
-                                                onPlayQuickMediaOffline(rec)
-                                            } else {
-                                                onStartQuickDownload(rec)
-                                            }
-                                        }
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(NeliSurface.copy(alpha = 0.65f))
+                                        .padding(4.dp)
                                         .testTag("downloads_recommended_card_${rec.id}"),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    verticalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .aspectRatio(2f / 3f)
-                                            .clip(RoundedCornerShape(9.dp))
+                                            .clip(RoundedCornerShape(8.dp))
                                             .background(NeliSurfaceVariant)
+                                            .clickable {
+                                                if (canPlayNow) {
+                                                    onPlayQuickMediaOffline(rec)
+                                                }
+                                            }
                                     ) {
                                         AsyncImage(
                                             model = ImageRequest.Builder(context)
@@ -3187,35 +3204,20 @@ fun DownloadTabContent(
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier.fillMaxSize()
                                         )
-                                        Box(
-                                            modifier = Modifier
-                                                .align(Alignment.BottomEnd)
-                                                .padding(4.dp)
-                                                .size(24.dp)
-                                                .clip(CircleShape)
-                                                .background(
-                                                    if (isRecDownloaded) NeliGenreCyan else Color.Black.copy(alpha = 0.72f)
-                                                ),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            when {
-                                                recPct != null && recPct in 0..99 -> Text(
-                                                    text = "$recPct%",
-                                                    color = Color.White,
+                                        if (isRecDownloaded) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.TopStart)
+                                                    .padding(4.dp)
+                                                    .clip(RoundedCornerShape(4.dp))
+                                                    .background(NeliGenreCyan.copy(alpha = 0.9f))
+                                                    .padding(horizontal = 4.dp, vertical = 1.dp)
+                                            ) {
+                                                Text(
+                                                    text = "SAVED",
+                                                    color = Color.Black,
                                                     fontSize = 8.sp,
                                                     fontWeight = FontWeight.Black
-                                                )
-                                                isRecDownloaded -> Icon(
-                                                    imageVector = Icons.Default.PlayArrow,
-                                                    contentDescription = "Play Offline",
-                                                    tint = Color.Black,
-                                                    modifier = Modifier.size(14.dp)
-                                                )
-                                                else -> Icon(
-                                                    imageVector = Icons.Default.Download,
-                                                    contentDescription = "Download ${rec.title}",
-                                                    tint = NeliMagenta,
-                                                    modifier = Modifier.size(14.dp)
                                                 )
                                             }
                                         }
@@ -3224,10 +3226,115 @@ fun DownloadTabContent(
                                         text = rec.title,
                                         color = NeliTextPrimary,
                                         fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.Medium,
+                                        fontWeight = FontWeight.SemiBold,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                    // Explicit Play & Download buttons on every recommended card
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(28.dp)
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(
+                                                    if (canPlayNow) NeliGenreCyan.copy(alpha = 0.18f)
+                                                    else Color.White.copy(alpha = 0.06f)
+                                                )
+                                                .border(
+                                                    0.7.dp,
+                                                    if (canPlayNow) NeliGenreCyan.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.12f),
+                                                    RoundedCornerShape(6.dp)
+                                                )
+                                                .clickable(enabled = canPlayNow) {
+                                                    onPlayQuickMediaOffline(rec)
+                                                }
+                                                .testTag("downloads_recommended_play_${rec.id}"),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.PlayArrow,
+                                                    contentDescription = "Play ${rec.title}",
+                                                    tint = if (canPlayNow) NeliGenreCyan else NeliTextSecondary,
+                                                    modifier = Modifier.size(13.dp)
+                                                )
+                                                Text(
+                                                    text = "Play",
+                                                    color = if (canPlayNow) NeliGenreCyan else NeliTextSecondary,
+                                                    fontSize = 9.5.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(28.dp)
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(
+                                                    when {
+                                                        isRecDownloaded -> Color(0xFF10B981).copy(alpha = 0.18f)
+                                                        canDownloadRec -> NeliMagenta.copy(alpha = 0.22f)
+                                                        else -> Color.White.copy(alpha = 0.06f)
+                                                    }
+                                                )
+                                                .border(
+                                                    0.7.dp,
+                                                    when {
+                                                        isRecDownloaded -> Color(0xFF10B981).copy(alpha = 0.55f)
+                                                        canDownloadRec -> NeliMagenta.copy(alpha = 0.7f)
+                                                        else -> Color.White.copy(alpha = 0.12f)
+                                                    },
+                                                    RoundedCornerShape(6.dp)
+                                                )
+                                                .clickable(enabled = canDownloadRec && recPct == null) {
+                                                    onStartQuickDownload(rec)
+                                                }
+                                                .testTag("downloads_recommended_dl_${rec.id}"),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            when {
+                                                recPct != null && recPct in 0..99 -> Text(
+                                                    text = "$recPct%",
+                                                    color = Color.White,
+                                                    fontSize = 9.sp,
+                                                    fontWeight = FontWeight.Black
+                                                )
+                                                isRecDownloaded -> Text(
+                                                    text = "Saved",
+                                                    color = Color(0xFF34D399),
+                                                    fontSize = 9.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                else -> Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Download,
+                                                        contentDescription = "Download ${rec.title}",
+                                                        tint = if (canDownloadRec) NeliMagenta else NeliTextSecondary,
+                                                        modifier = Modifier.size(12.dp)
+                                                    )
+                                                    Text(
+                                                        text = "Save",
+                                                        color = if (canDownloadRec) NeliMagenta else NeliTextSecondary,
+                                                        fontSize = 9.5.sp,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                             repeat(3 - rowItems.size) {
@@ -3890,8 +3997,15 @@ fun AccountTabContent(
     }
 
     if (showGoogleSignInSheet && currentUser == null) {
+        val dialogFocus = LocalFocusManager.current
+        val dialogKb = LocalSoftwareKeyboardController.current
+        val dismissGoogleDialog = {
+            dialogFocus.clearFocus(force = true)
+            dialogKb?.hide()
+            onDismissGoogleSignInSheet()
+        }
         AlertDialog(
-            onDismissRequest = onDismissGoogleSignInSheet,
+            onDismissRequest = dismissGoogleDialog,
             containerColor = NeliSurface,
             titleContentColor = NeliTextPrimary,
             textContentColor = NeliTextSecondary,
@@ -4094,6 +4208,8 @@ fun AccountTabContent(
             confirmButton = {
                 Button(
                     onClick = {
+                        dialogFocus.clearFocus(force = true)
+                        dialogKb?.hide()
                         onCompleteGoogleSignIn(googleSheetEmail, googleSheetName)
                     },
                     enabled = !isAuthLoading,
@@ -4110,7 +4226,7 @@ fun AccountTabContent(
             },
             dismissButton = {
                 TextButton(
-                    onClick = onDismissGoogleSignInSheet
+                    onClick = dismissGoogleDialog
                 ) {
                     Text(
                         text = "Cancel",
@@ -4395,8 +4511,15 @@ fun AccountTabContent(
 
                     // Edit Username Dialog
                     if (showEditUsernameDialog) {
+                        val editFocus = LocalFocusManager.current
+                        val editKb = LocalSoftwareKeyboardController.current
+                        val dismissEditUsername = {
+                            editFocus.clearFocus(force = true)
+                            editKb?.hide()
+                            showEditUsernameDialog = false
+                        }
                         AlertDialog(
-                            onDismissRequest = { showEditUsernameDialog = false },
+                            onDismissRequest = dismissEditUsername,
                             containerColor = NeliSurface,
                             titleContentColor = NeliTextPrimary,
                             textContentColor = NeliTextSecondary,
@@ -4466,7 +4589,7 @@ fun AccountTabContent(
                                         val clean = editUsernameDraft.trim()
                                         if (clean.length >= 2) {
                                             onUpdateUsername(clean)
-                                            showEditUsernameDialog = false
+                                            dismissEditUsername()
                                         }
                                     },
                                     enabled = !isAuthLoading && editUsernameDraft.trim().length >= 2,
@@ -4482,7 +4605,7 @@ fun AccountTabContent(
                                 }
                             },
                             dismissButton = {
-                                TextButton(onClick = { showEditUsernameDialog = false }) {
+                                TextButton(onClick = dismissEditUsername) {
                                     Text(
                                         text = "Cancel",
                                         color = NeliTextSecondary,
@@ -4609,22 +4732,136 @@ fun AccountTabContent(
                 }
             }
         } else {
-            // When user is logged out, show Google Account Sign In, Phone Number, AND By Email (Login / Sign Up)
+            // MovieBox-Inspired "Me" Header + Welcome to NeliPlay Sign-In Panel (Google + Email & Password only)
             item {
-                NeliGoogleAccountAuthSection(
-                    authError = authError,
-                    isAuthLoading = isAuthLoading,
-                    savedGoogleAccounts = savedGoogleAccounts,
-                    onSignInWithGoogle = onSignInWithGoogle,
-                    onChooseGoogleAccount = onChooseGoogleAccount,
-                    onCompleteGoogleSignIn = onCompleteGoogleSignIn,
-                    onSignInByEmail = onSignIn,
-                    onSignUpByEmail = onSignUp,
-                    onSignInByPhone = onSignInWithPhoneCredentials,
-                    onSignUpByPhone = onSignUpWithPhone,
-                    onSignInAsGuest = onSignInAsGuest,
-                    onClearAuthError = onClearAuthError
-                )
+                var showHeaderQrDialog by rememberSaveable { mutableStateOf(false) }
+                var expandEmailSectionSignal by remember { mutableStateOf(0) }
+                var expandEmailSignUpMode by rememberSaveable { mutableStateOf(false) }
+                val releaseInfo by com.example.data.NeliAppUpdateManager.releaseInfo.collectAsState()
+                val guestIdNumeric = remember(accountContext) {
+                    val androidId = runCatching {
+                        android.provider.Settings.Secure.getString(
+                            accountContext.contentResolver,
+                            android.provider.Settings.Secure.ANDROID_ID
+                        )
+                    }.getOrNull().orEmpty()
+                    val positiveHash = (androidId.hashCode() and 0x3FFFFFFF) % 899_999_999 + 100_000_000
+                    positiveHash.toString()
+                }
+
+                if (showHeaderQrDialog) {
+                    NeliFullscreenApkQrDialog(
+                        apkDownloadUrl = releaseInfo.apkDownloadUrl,
+                        versionTag = releaseInfo.versionTag,
+                        onDismiss = { showHeaderQrDialog = false }
+                    )
+                }
+
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    // Top-Right QR Scanner Icon + "Log in to your account" + "ID: ..." + "Log in" pill
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 2.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            IconButton(
+                                onClick = { showHeaderQrDialog = true },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(NeliSurface.copy(alpha = 0.7f))
+                                    .testTag("me_header_qr_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.QrCodeScanner,
+                                    contentDescription = "Share APK QR Code",
+                                    tint = NeliTextPrimary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "Log in to your account",
+                                    color = NeliTextPrimary,
+                                    fontSize = if (screenProfile.isSmallPhone) 19.sp else 21.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(NeliSurfaceVariant)
+                                        .border(0.6.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(8.dp))
+                                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = "ID: $guestIdNumeric",
+                                        color = NeliTextSecondary,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.width(10.dp))
+
+                            Box(
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(NeliLogoButtonBrush)
+                                    .clickable {
+                                        expandEmailSignUpMode = false
+                                        expandEmailSectionSignal++
+                                    }
+                                    .padding(horizontal = 20.dp)
+                                    .testTag("me_header_login_button"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "Log in",
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            }
+                        }
+                    }
+
+                    NeliGoogleAccountAuthSection(
+                        authError = authError,
+                        isAuthLoading = isAuthLoading,
+                        savedGoogleAccounts = savedGoogleAccounts,
+                        externalEmailExpandSignal = expandEmailSectionSignal,
+                        externalEmailIsSignUp = expandEmailSignUpMode,
+                        onSignInWithGoogle = onSignInWithGoogle,
+                        onChooseGoogleAccount = onChooseGoogleAccount,
+                        onCompleteGoogleSignIn = onCompleteGoogleSignIn,
+                        onSignInByEmail = onSignIn,
+                        onSignUpByEmail = onSignUp,
+                        onOpenPrivacyTerms = { activeInfoPage = AccountInfoPageType.PRIVACY_TERMS },
+                        onClearAuthError = onClearAuthError
+                    )
+                }
             }
         }
 
@@ -5155,8 +5392,12 @@ fun AccountTabContent(
 }
 
 /**
- * 100% Google Account Sign In Section for Nelitv (Free Forever With Ads, No Phone or Password forms).
- * When user taps, shows all Google accounts inside the mobile device so they can choose.
+ * MovieBox-Inspired Account Sign-In / Sign-Up Panel in NeliPlay's Signature OLED & Magenta/Cyan Theme:
+ * - Sign up with email (opens Email + Password sign-up form)
+ * - Continue with Google (real Credential Manager Google Sign-In + saved accounts)
+ * - OR divider -> Log in (opens Email + Password login form)
+ * - User Agreement & Privacy Policy links
+ * - Uses ONLY Google Account and Email + Password (Phone auth removed).
  */
 @Composable
 fun NeliGoogleAccountAuthSection(
@@ -5171,157 +5412,49 @@ fun NeliGoogleAccountAuthSection(
     onSignInByPhone: (phoneOrUsername: String, password: String) -> Unit = { _, _ -> },
     onSignUpByPhone: (username: String, phoneNumber: String, password: String) -> Unit = { _, _, _ -> },
     onSignInAsGuest: (guestName: String) -> Unit = {},
+    onOpenPrivacyTerms: () -> Unit = {},
+    externalEmailExpandSignal: Int = 0,
+    externalEmailIsSignUp: Boolean = false,
     onClearAuthError: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    var selectedTab by rememberSaveable { mutableStateOf("GOOGLE") } // "GOOGLE", "PHONE", or "EMAIL"
-    var isPhoneSignUp by rememberSaveable { mutableStateOf(false) }
-    var phoneSignUpUsername by rememberSaveable { mutableStateOf("") }
-    var phoneOrUsernameInput by rememberSaveable { mutableStateOf("") }
-    var phonePasswordInput by rememberSaveable { mutableStateOf("") }
-    var isPhonePasswordVisible by rememberSaveable { mutableStateOf(false) }
-
+    var showEmailForm by rememberSaveable { mutableStateOf(false) }
     var isEmailSignUp by rememberSaveable { mutableStateOf(false) }
     var emailSignUpUsername by rememberSaveable { mutableStateOf("") }
     var emailOrUsernameInput by rememberSaveable { mutableStateOf("") }
     var emailPasswordInput by rememberSaveable { mutableStateOf("") }
     var isEmailPasswordVisible by rememberSaveable { mutableStateOf(false) }
 
+    LaunchedEffect(externalEmailExpandSignal) {
+        if (externalEmailExpandSignal > 0) {
+            isEmailSignUp = externalEmailIsSignUp
+            showEmailForm = true
+            onClearAuthError()
+        }
+    }
+
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .tvCardGrow(shape = RoundedCornerShape(22.dp))
-            .clip(RoundedCornerShape(22.dp))
-            .background(NeliSurface)
+            .tvCardGrow(shape = RoundedCornerShape(24.dp))
+            .clip(RoundedCornerShape(24.dp))
+            .background(Color(0xFF1A1A22))
             .border(
                 1.dp,
-                Brush.horizontalGradient(listOf(Color(0xFF9333EA), Color(0xFF00E5FF), Color(0xFFEC4899))),
-                RoundedCornerShape(22.dp)
+                Brush.horizontalGradient(listOf(NeliMagenta.copy(alpha = 0.55f), NeliGenreCyan.copy(alpha = 0.45f))),
+                RoundedCornerShape(24.dp)
             )
             .padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Top Header: Sign In / Sign Up
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(46.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(
-                        Brush.linearGradient(
-                            listOf(Color(0xFF9333EA), Color(0xFF00E5FF))
-                        )
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = when (selectedTab) {
-                        "EMAIL" -> Icons.Default.Email
-                        "PHONE" -> Icons.Default.Phone
-                        else -> Icons.Default.Person
-                    },
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(24.dp)
-                )
-            }
-
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Sign In / Sign Up",
-                    color = Color.White,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Black,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "Choose Google, Phone Number, or Email",
-                    color = NeliGenreCyan,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-
-        // Method Selector: Google | Phone | By Email
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(NeliSurfaceVariant)
-                .padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(if (selectedTab == "GOOGLE") NeliMagenta else Color.Transparent)
-                    .clickable {
-                        selectedTab = "GOOGLE"
-                        onClearAuthError()
-                    }
-                    .padding(vertical = 10.dp)
-                    .testTag("auth_method_google_tab"),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "Google",
-                    color = Color.White,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    maxLines = 1
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(if (selectedTab == "PHONE") Color(0xFF10B981) else Color.Transparent)
-                    .clickable {
-                        selectedTab = "PHONE"
-                        onClearAuthError()
-                    }
-                    .padding(vertical = 10.dp)
-                    .testTag("auth_method_phone_tab"),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "Phone",
-                    color = Color.White,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    maxLines = 1
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(if (selectedTab == "EMAIL") NeliMagenta else Color.Transparent)
-                    .clickable {
-                        selectedTab = "EMAIL"
-                        onClearAuthError()
-                    }
-                    .padding(vertical = 10.dp)
-                    .testTag("auth_method_email_tab"),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "By Email",
-                    color = Color.White,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    maxLines = 1
-                )
-            }
-        }
+        Text(
+            text = "Welcome to NeliPlay",
+            color = Color.White,
+            fontSize = 21.sp,
+            fontWeight = FontWeight.ExtraBold,
+            textAlign = TextAlign.Center
+        )
 
         if (!authError.isNullOrBlank()) {
             Box(
@@ -5341,357 +5474,231 @@ fun NeliGoogleAccountAuthSection(
             }
         }
 
-        if (selectedTab == "GOOGLE") {
-            // BIG GOOGLE BUTTON (Real Jetpack Credential Manager Google Sign-In)
-            Button(
-                onClick = {
-                    onSignInWithGoogle()
-                },
-                enabled = !isAuthLoading,
-                colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent),
-                contentPadding = PaddingValues(0.dp),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(54.dp)
-                    .background(
-                        Brush.horizontalGradient(
-                            listOf(Color(0xFF9333EA), Color(0xFF00E5FF), Color(0xFFEC4899))
-                        ),
-                        RoundedCornerShape(14.dp)
+        // 1. Primary Gradient Pill: Sign up with email
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp)
+                .clip(RoundedCornerShape(26.dp))
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(Color(0xFFEC4899), Color(0xFF9333EA), NeliGenreCyan)
                     )
-                    .testTag("big_google_signup_login_button")
-            ) {
-                if (isAuthLoading) {
-                    CircularProgressIndicator(color = Color.White, modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
-                } else {
-                    Row(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(CircleShape)
-                                .background(Color.White),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "G",
-                                color = Color(0xFF4285F4),
-                                fontWeight = FontWeight.Black,
-                                fontSize = 18.sp
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Text(
-                            text = "Sign Up / Login with Google",
-                            color = Color.White,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Black,
-                            letterSpacing = 0.5.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                )
+                .clickable {
+                    isEmailSignUp = true
+                    showEmailForm = true
+                    onClearAuthError()
                 }
-            }
-
-            // Saved Accounts from previous authenticated sessions
-            val accountsToShow = remember(savedGoogleAccounts) {
-                savedGoogleAccounts.distinctBy { it.email.lowercase() }
-            }
-
-            if (accountsToShow.isNotEmpty()) {
+                .testTag("auth_method_email_signup_button"),
+            contentAlignment = Alignment.Center
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Email,
+                    contentDescription = "Sign up with email",
+                    tint = Color.White,
+                    modifier = Modifier.size(19.dp)
+                )
+                Spacer(modifier = Modifier.width(10.dp))
                 Text(
-                    text = "Saved Accounts:",
-                    color = Color(0xFFCBD5E1),
-                    fontSize = 12.sp,
+                    text = "Sign up with email",
+                    color = Color.White,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+            }
+        }
+
+        // 2. Crisp White Pill: Continue with Google
+        Button(
+            onClick = {
+                onClearAuthError()
+                onSignInWithGoogle()
+            },
+            enabled = !isAuthLoading,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = Color.White,
+                contentColor = Color(0xFF0F172A)
+            ),
+            shape = RoundedCornerShape(26.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp)
+                .testTag("big_google_signup_login_button")
+        ) {
+            if (isAuthLoading) {
+                CircularProgressIndicator(
+                    color = NeliMagenta,
+                    modifier = Modifier.size(22.dp),
+                    strokeWidth = 2.5.dp
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .background(
+                            Brush.linearGradient(listOf(Color(0xFFEA4335), Color(0xFFFBBC05), Color(0xFF4285F4)))
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "G",
+                        color = Color.White,
+                        fontWeight = FontWeight.Black,
+                        fontSize = 14.sp
+                    )
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                    text = "Continue with Google",
+                    color = Color(0xFF0F172A),
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        // 3. OR Divider
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            HorizontalDivider(modifier = Modifier.weight(1f), color = Color(0x26FFFFFF))
+            Text(
+                text = "OR",
+                color = NeliTextSecondary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            HorizontalDivider(modifier = Modifier.weight(1f), color = Color(0x26FFFFFF))
+        }
+
+        // 4. Elevated Dark Pill: Log in (Email + Password)
+        Button(
+            onClick = {
+                isEmailSignUp = false
+                showEmailForm = !showEmailForm || isEmailSignUp
+                onClearAuthError()
+            },
+            colors = ButtonDefaults.buttonColors(
+                containerColor = Color(0xFF343440),
+                contentColor = Color.White
+            ),
+            shape = RoundedCornerShape(26.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp)
+                .testTag("auth_method_email_tab")
+        ) {
+            Text(
+                text = "Log in",
+                color = Color.White,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+
+        // Saved Google Accounts quick one-tap sign-in
+        val accountsToShow = remember(savedGoogleAccounts) {
+            savedGoogleAccounts.distinctBy { it.email.lowercase() }
+        }
+        if (accountsToShow.isNotEmpty() && !showEmailForm) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Saved Google Accounts:",
+                    color = NeliTextSecondary,
+                    fontSize = 11.5.sp,
                     fontWeight = FontWeight.Bold
                 )
-
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    accountsToShow.take(5).forEach { saved ->
-                        val accEmail = saved.email
-                        val accName = saved.realName
-                        val cleanName = if (accName.isNotBlank()) accName else accEmail.substringBefore("@")
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(NeliSurfaceVariant)
-                                .border(1.dp, Color(0x33A855F7), RoundedCornerShape(12.dp))
-                                .clickable(enabled = !isAuthLoading) {
-                                    onCompleteGoogleSignIn(accEmail, cleanName)
-                                }
-                                .padding(horizontal = 12.dp, vertical = 10.dp)
-                                .testTag("saved_account_item_${accEmail}"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(0xFF1E293B))
-                                        .border(1.5.dp, Color(0xFF00E5FF), CircleShape),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = cleanName.take(1).uppercase().ifEmpty { "G" },
-                                        color = Color(0xFF00E5FF),
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 15.sp
-                                    )
-                                }
-                                Column {
-                                    Text(
-                                        text = cleanName,
-                                        color = Color.White,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 13.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = accEmail,
-                                        color = Color(0xFF94A3B8),
-                                        fontSize = 11.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(
-                                        Brush.horizontalGradient(
-                                            listOf(Color(0xFF9333EA), Color(0xFFEC4899))
-                                        )
-                                    )
-                                    .padding(horizontal = 12.dp, vertical = 6.dp)
-                            ) {
-                                Text(
-                                    text = "Login",
-                                    color = Color.White,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        } else if (selectedTab == "PHONE") {
-            // PHONE NUMBER SECTION: Login (Phone or Username + Password) OR Sign Up (Username + Phone + Password)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("account_phone_auth_section"),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            isPhoneSignUp = false
-                            onClearAuthError()
-                        },
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(
-                            1.dp,
-                            if (!isPhoneSignUp) Color(0xFF34D399) else Color(0x44A855F7)
-                        ),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = if (!isPhoneSignUp) Color(0x2610B981) else Color.Transparent
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(42.dp)
-                            .testTag("account_phone_login_mode_btn")
-                    ) {
-                        Text(
-                            text = "Login",
-                            color = Color.White,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            isPhoneSignUp = true
-                            onClearAuthError()
-                        },
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(
-                            1.dp,
-                            if (isPhoneSignUp) Color(0xFF34D399) else Color(0x44A855F7)
-                        ),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = if (isPhoneSignUp) Color(0x2610B981) else Color.Transparent
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(42.dp)
-                            .testTag("account_phone_signup_mode_btn")
-                    ) {
-                        Text(
-                            text = "Sign Up",
-                            color = Color.White,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-
-                if (isPhoneSignUp) {
-                    OutlinedTextField(
-                        value = phoneSignUpUsername,
-                        onValueChange = {
-                            phoneSignUpUsername = it
-                            onClearAuthError()
-                        },
-                        label = { Text("Username") },
-                        placeholder = { Text("Choose a username") },
-                        leadingIcon = {
-                            Icon(Icons.Default.Person, contentDescription = null, tint = Color(0xFF34D399))
-                        },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = Color(0xFF34D399),
-                            unfocusedBorderColor = Color(0x44A855F7),
-                            focusedTextColor = NeliTextPrimary,
-                            unfocusedTextColor = NeliTextPrimary
-                        ),
+                accountsToShow.take(4).forEach { saved ->
+                    val accEmail = saved.email
+                    val accName = saved.realName
+                    val cleanName = if (accName.isNotBlank()) accName else accEmail.substringBefore("@")
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("account_phone_username_input")
-                    )
-                }
-
-                OutlinedTextField(
-                    value = phoneOrUsernameInput,
-                    onValueChange = {
-                        phoneOrUsernameInput = it
-                        onClearAuthError()
-                    },
-                    label = { Text(if (isPhoneSignUp) "Phone Number" else "Phone Number or Username") },
-                    placeholder = { Text(if (isPhoneSignUp) "0712345678" else "0712345678 or username") },
-                    leadingIcon = {
-                        Icon(Icons.Default.Phone, contentDescription = null, tint = Color(0xFF34D399))
-                    },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = if (isPhoneSignUp) KeyboardType.Phone else KeyboardType.Text,
-                        imeAction = ImeAction.Next
-                    ),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = Color(0xFF34D399),
-                        unfocusedBorderColor = Color(0x44A855F7),
-                        focusedTextColor = NeliTextPrimary,
-                        unfocusedTextColor = NeliTextPrimary
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("account_phone_identifier_input")
-                )
-
-                OutlinedTextField(
-                    value = phonePasswordInput,
-                    onValueChange = {
-                        phonePasswordInput = it
-                        onClearAuthError()
-                    },
-                    label = { Text("Password") },
-                    leadingIcon = {
-                        Icon(Icons.Default.Lock, contentDescription = null, tint = Color(0xFF34D399))
-                    },
-                    trailingIcon = {
-                        IconButton(onClick = { isPhonePasswordVisible = !isPhonePasswordVisible }) {
-                            Icon(
-                                imageVector = if (isPhonePasswordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                contentDescription = if (isPhonePasswordVisible) "Hide Password" else "Show Password",
-                                tint = NeliTextSecondary
-                            )
-                        }
-                    },
-                    visualTransformation = if (isPhonePasswordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Password,
-                        imeAction = ImeAction.Done
-                    ),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = Color(0xFF34D399),
-                        unfocusedBorderColor = Color(0x44A855F7),
-                        focusedTextColor = NeliTextPrimary,
-                        unfocusedTextColor = NeliTextPrimary
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("account_phone_password_input")
-                )
-
-                Button(
-                    onClick = {
-                        if (!isAuthLoading) {
-                            if (isPhoneSignUp) {
-                                onSignUpByPhone(
-                                    phoneSignUpUsername.trim(),
-                                    phoneOrUsernameInput.trim(),
-                                    phonePasswordInput
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(NeliSurfaceVariant)
+                            .border(1.dp, Color(0x33A855F7), RoundedCornerShape(12.dp))
+                            .clickable(enabled = !isAuthLoading) {
+                                onCompleteGoogleSignIn(accEmail, cleanName)
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .testTag("saved_account_item_$accEmail"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF1E293B))
+                                    .border(1.2.dp, NeliGenreCyan, CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = cleanName.take(1).uppercase().ifEmpty { "G" },
+                                    color = NeliGenreCyan,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp
                                 )
-                            } else {
-                                onSignInByPhone(phoneOrUsernameInput.trim(), phonePasswordInput)
+                            }
+                            Column {
+                                Text(
+                                    text = cleanName,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = accEmail,
+                                    color = NeliTextSecondary,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
-                    },
-                    enabled = !isAuthLoading,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp)
-                        .testTag("account_phone_submit_button")
-                ) {
-                    if (isAuthLoading) {
-                        CircularProgressIndicator(
-                            color = Color.White,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    } else {
                         Text(
-                            text = if (isPhoneSignUp) "Sign Up with Phone" else "Login with Phone",
-                            color = Color.White,
-                            fontSize = 14.sp,
+                            text = "Log in",
+                            color = NeliMagenta,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.ExtraBold
                         )
                     }
                 }
             }
-        } else {
-            // BY EMAIL SECTION: Login (Email or Username + Password) OR Sign Up (Username + Email + Password)
+        }
+
+        // Expandable Email + Password Form (Login or Sign Up)
+        if (showEmailForm) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xFF121218))
+                    .border(0.8.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
+                    .padding(14.dp)
                     .testTag("account_email_auth_section"),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -5714,7 +5721,7 @@ fun NeliGoogleAccountAuthSection(
                         ),
                         modifier = Modifier
                             .weight(1f)
-                            .height(42.dp)
+                            .height(44.dp)
                             .testTag("account_email_login_mode_btn")
                     ) {
                         Text(
@@ -5732,14 +5739,14 @@ fun NeliGoogleAccountAuthSection(
                         shape = RoundedCornerShape(10.dp),
                         border = BorderStroke(
                             1.dp,
-                            if (isEmailSignUp) NeliGenreCyan else Color(0x44A855F7)
+                            if (isEmailSignUp) NeliMagenta else Color(0x44A855F7)
                         ),
                         colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = if (isEmailSignUp) Color(0x2600E5FF) else Color.Transparent
+                            containerColor = if (isEmailSignUp) Color(0x26FF2E7E) else Color.Transparent
                         ),
                         modifier = Modifier
                             .weight(1f)
-                            .height(42.dp)
+                            .height(44.dp)
                             .testTag("account_email_signup_mode_btn")
                     ) {
                         Text(
@@ -5859,7 +5866,7 @@ fun NeliGoogleAccountAuthSection(
                     },
                     enabled = !isAuthLoading,
                     colors = ButtonDefaults.buttonColors(containerColor = NeliMagenta),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(50.dp)
@@ -5873,7 +5880,7 @@ fun NeliGoogleAccountAuthSection(
                         )
                     } else {
                         Text(
-                            text = if (isEmailSignUp) "Sign Up with Email" else "Login with Email",
+                            text = if (isEmailSignUp) "Sign Up with Email" else "Log in with Email",
                             color = Color.White,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.ExtraBold
@@ -5881,6 +5888,38 @@ fun NeliGoogleAccountAuthSection(
                     }
                 }
             }
+        }
+
+        // User Agreement & Privacy Policy Links
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "By continuing, you agree to our ",
+                color = NeliTextSecondary,
+                fontSize = 11.5.sp
+            )
+            Text(
+                text = "User Agreement",
+                color = Color.White,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.clickable(onClick = onOpenPrivacyTerms)
+            )
+            Text(
+                text = " & ",
+                color = NeliTextSecondary,
+                fontSize = 11.5.sp
+            )
+            Text(
+                text = "Privacy Policy",
+                color = Color.White,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.clickable(onClick = onOpenPrivacyTerms)
+            )
         }
     }
 }
