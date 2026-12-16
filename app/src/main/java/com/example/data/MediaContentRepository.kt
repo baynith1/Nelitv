@@ -1500,7 +1500,7 @@ object MediaContentRepository {
         val cleanKeyword = keyword.trim()
         val cacheKey = "${NeliFuzzySearchMatcher.normalize(cleanKeyword)}_$page"
         val cached = remoteSearchCache[cacheKey]
-        if (cached != null && (System.currentTimeMillis() - cached.first) < 180_000L) {
+        if (cached != null && cached.second.items.isNotEmpty() && (System.currentTimeMillis() - cached.first) < 180_000L) {
             return@withContext cached.second
         }
 
@@ -1512,6 +1512,9 @@ object MediaContentRepository {
                 HongniuApiService.searchProvider(keyword = variant, page = page, pageSize = 40)
             }
         }
+        val webCatalogDeferred = async {
+            runCatching { NeliDeepLinkManager.searchWebCatalog(cleanKeyword) }.getOrDefault(emptyList())
+        }
         val zhDeferred = async {
             if (!TitleTranslationService.containsCjk(cleanKeyword) && cleanKeyword.length >= 2) {
                 val zhQuery = TitleTranslationService.translateEnglishQueryToChinese(cleanKeyword)
@@ -1522,10 +1525,17 @@ object MediaContentRepository {
         }
 
         val directResults = directJobs.map { it.await() }
+        val webCatalogHits = webCatalogDeferred.await()
         val zhRes = zhDeferred.await()
 
         val collectedItems = mutableListOf<MediaContent>()
         val combinedEpisodes = linkedMapOf<String, List<EpisodeItem>>()
+        webCatalogHits.forEach { resolved ->
+            collectedItems.add(resolved.media)
+            if (resolved.episodes.isNotEmpty()) {
+                combinedEpisodes[resolved.media.id] = resolved.episodes
+            }
+        }
         directResults.forEach { res ->
             collectedItems.addAll(res.items)
             combinedEpisodes.putAll(res.episodesBySeriesId)

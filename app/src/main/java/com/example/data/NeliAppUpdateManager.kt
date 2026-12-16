@@ -1286,28 +1286,74 @@ object NeliAppUpdateManager {
     }
 
     /**
-     * Shares the Neli TV APK direct download link and GitHub "What's New" release page via Android Share Sheet.
+     * Shares the actual installed NeliPlay `.apk` file directly via WhatsApp, Bluetooth, Nearby Share,
+     * or Telegram using Android's FileProvider (falls back to link share if source APK cannot be copied).
+     */
+    fun shareInstalledApkFile(context: Context) {
+        updateDownloadScope.launch {
+            try {
+                val sourcePath = context.applicationInfo?.sourceDir
+                val sourceApk = sourcePath?.let { File(it) }
+                if (sourceApk == null || !sourceApk.exists() || !sourceApk.canRead()) {
+                    withContext(Dispatchers.Main) { shareApkByLink(context) }
+                    return@launch
+                }
+                val shareApk = File(context.cacheDir, "NeliPlay-Official.apk")
+                if (!shareApk.exists() || shareApk.length() != sourceApk.length()) {
+                    sourceApk.copyTo(shareApk, overwrite = true)
+                }
+                val apkUri = FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    shareApk
+                )
+                withContext(Dispatchers.Main) {
+                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "application/vnd.android.package-archive"
+                        putExtra(Intent.EXTRA_STREAM, apkUri)
+                        putExtra(Intent.EXTRA_SUBJECT, "NeliPlay Official Android APK")
+                        putExtra(
+                            Intent.EXTRA_TEXT,
+                            "Install NeliPlay Official Android APK for Movies, Series, Short TV & Live TV!"
+                        )
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    val chooser = Intent.createChooser(shareIntent, "Send NeliPlay APK File").apply {
+                        if (context !is android.app.Activity) {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                    }
+                    context.startActivity(chooser)
+                }
+            } catch (_: Exception) {
+                withContext(Dispatchers.Main) { shareApkByLink(context) }
+            }
+        }
+    }
+
+    /**
+     * Shares the NeliPlay APK direct download link and GitHub "What's New" release page via Android Share Sheet.
      */
     fun shareApkByLink(context: Context) {
         val info = _releaseInfo.value
         val shareText = buildString {
-            appendLine("Download Neli TV (NeliPlay) Official Android APK!")
-            appendLine("Watch Azam TV Live Sports, Swahili Narrated Movies, Series & Offline Downloads:")
+            appendLine("Download NeliPlay Official Android APK!")
+            appendLine("Watch Movies, Series, Short TV, Live TV & Offline Downloads:")
             appendLine()
             appendLine("Direct APK Download Link:")
             appendLine(info.apkDownloadUrl)
             appendLine()
-            appendLine("What's New & GitHub Release Page (${info.versionTag}):")
+            appendLine("Official Release Page (${info.versionTag}):")
             append(info.releasePageUrl)
         }
 
         try {
             val sendIntent = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
-                putExtra(Intent.EXTRA_SUBJECT, "Download Neli TV (${info.versionTag}) APK")
+                putExtra(Intent.EXTRA_SUBJECT, "Download NeliPlay (${info.versionTag}) APK")
                 putExtra(Intent.EXTRA_TEXT, shareText)
             }
-            val chooser = Intent.createChooser(sendIntent, "Share Neli TV APK Link").apply {
+            val chooser = Intent.createChooser(sendIntent, "Share NeliPlay APK Link").apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(chooser)
@@ -1322,7 +1368,7 @@ object NeliAppUpdateManager {
         val url = _releaseInfo.value.apkDownloadUrl.ifBlank { DEFAULT_APK_DOWNLOAD_URL }
         try {
             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-            clipboard?.setPrimaryClip(ClipData.newPlainText("Neli TV APK Download Link", url))
+            clipboard?.setPrimaryClip(ClipData.newPlainText("NeliPlay APK Download Link", url))
             _apkDownloadStatusMessage.value = "Copied APK link: $url"
         } catch (_: Exception) {
         }

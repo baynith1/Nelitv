@@ -1026,7 +1026,8 @@ fun NeliApp(
                 val resolved = try {
                     NeliDeepLinkManager.resolveWatchItem(
                         token = parsedRoute.token,
-                        shareId = parsedRoute.shareId
+                        shareId = parsedRoute.shareId,
+                        fallbackTitle = parsedRoute.fallbackTitle
                     )
                 } finally {
                     isResolvingDeepLink = false
@@ -1258,11 +1259,16 @@ fun NeliApp(
                                 onActivePlaybackChanged(false)
                                 activeChannel = null
                             } else {
-                                // Live TV, Short Drama, or direct catalog exit: cleanly stop & release playback.
+                                // Live TV, Short Drama, Embedded player, or direct catalog exit: cleanly stop & release playback.
                                 closeAndReleasePlayback()
+                                val isReturningToPortraitDetails =
+                                    !lastWatchedChannel.isLiveBroadcast &&
+                                    !lastWatchedChannel.isShortDramaChannel &&
+                                    resolvedDetailMedia != null &&
+                                    !resolvedDetailMedia.isVerticalShortDrama
                                 val hostAct = com.example.data.AuthenticationRepository.findActivity(context)
-                                if (hostAct != null && !lastWatchedChannel.isShortDramaChannel) {
-                                    NeliAdManager.showExitToCatalogInterstitial(hostAct)
+                                if (hostAct != null && !isReturningToPortraitDetails) {
+                                    NeliAdManager.showExitToCatalogInterstitial(hostAct, "player_exit_catalog")
                                 }
                             }
                         }
@@ -1310,29 +1316,47 @@ fun NeliApp(
                             allowDownload = true,
                             downloadUrl = activePlayerChan.streamUrl
                         )
-                        neliViewModel.addDownload(targetMedia)
+                        NeliAdManager.requestDownloadWithQuotaGate(
+                            context = context,
+                            contentTitle = targetMedia.title,
+                            isSeries = targetMedia.isSeries
+                        ) {
+                            neliViewModel.addDownload(targetMedia)
+                        }
                     },
                     onDownloadEpisode = { episode ->
                         val targetTitle = com.example.data.MediaContentRepository.getMediaById(episode.seriesId)?.title
                             ?: activePlayerChan.name.substringBefore(" •").trim()
                         val targetPoster = com.example.data.MediaContentRepository.getMediaById(episode.seriesId)?.posterUrl
                             ?: activePlayerChan.thumbnailUrl
-                        neliViewModel.addEpisodeDownload(
-                            episode = episode,
-                            seriesTitle = targetTitle,
-                            seriesPoster = targetPoster
-                        )
+                        NeliAdManager.requestDownloadWithQuotaGate(
+                            context = context,
+                            contentTitle = "$targetTitle • Ep ${episode.episodeNumber}",
+                            isSeries = true
+                        ) {
+                            neliViewModel.addEpisodeDownload(
+                                episode = episode,
+                                seriesTitle = targetTitle,
+                                seriesPoster = targetPoster
+                            )
+                        }
                     },
                     onDownloadWholeSeries = { resolvedMedia, episodes ->
                         val targetTitle = resolvedMedia?.title?.takeIf { it.isNotBlank() }
                             ?: activePlayerChan.name.substringBefore(" •").trim()
                         val targetPoster = resolvedMedia?.posterUrl?.takeIf { it.isNotBlank() }
                             ?: activePlayerChan.thumbnailUrl
-                        neliViewModel.addMultipleEpisodeDownloads(
-                            episodes = episodes,
-                            seriesTitle = targetTitle,
-                            seriesPoster = targetPoster
-                        )
+                        NeliAdManager.requestDownloadWithQuotaGate(
+                            context = context,
+                            contentTitle = targetTitle,
+                            isSeries = true
+                        ) {
+                            neliViewModel.addMultipleEpisodeDownloads(
+                                episodes = episodes,
+                                seriesTitle = targetTitle,
+                                seriesPoster = targetPoster
+                            )
+                        }
                     }
                 )
             }
@@ -1367,6 +1391,9 @@ fun NeliApp(
         }
 
         val currentUser by neliViewModel.currentUser.collectAsState()
+        LaunchedEffect(currentUser?.email) {
+            NeliAdManager.setCurrentUserEmail(currentUser?.email)
+        }
         val mediaCatalog by neliViewModel.mediaCatalog.collectAsState()
         val hasResolvedInitialAuth by neliViewModel.hasResolvedInitialAuth.collectAsState()
         val isAuthLoading by neliViewModel.isAuthLoading.collectAsState()
@@ -1569,6 +1596,11 @@ fun NeliApp(
                 modifier = Modifier.align(androidx.compose.ui.Alignment.TopEnd)
             )
         }
+
+        // Global 20-minute usage break & 5-content/24h download rewarded ad gates (0 ads for Free-forever/Admin/VIP/TV)
+        com.example.ads.NeliGlobalAdGatesHost(
+            isAppForegroundActive = !needsMandatorySignIn && !showFirstTimeWelcome && !isTvMode
+        )
 
         // Mandatory In-App Update popup renders over EVERY screen and blocks until updated
         NeliHomepageAutoUpdatePopupDialog()

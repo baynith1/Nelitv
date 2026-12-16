@@ -2,6 +2,9 @@ package com.example.data
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import com.example.model.ContentClassification
 import com.example.model.EpisodeItem
 import com.example.model.LiveChannel
@@ -29,7 +32,8 @@ sealed class NeliDeepLinkRoute {
         val shareId: String? = null,
         val seasonNumber: Int? = null,
         val episodeNumber: Int? = null,
-        val resumeSeconds: Long? = null
+        val resumeSeconds: Long? = null,
+        val fallbackTitle: String? = null
     ) : NeliDeepLinkRoute()
 
     data class Live(
@@ -133,7 +137,7 @@ object NeliDeepLinkManager {
 
         // Normalize `neliplay://<route>/<token>` into path segments `[<route>, <token>]`
         val segments = if (scheme == CUSTOM_SCHEME) {
-            if (host.isNotBlank() && host != "open" && host != "neliplay.ai.studio") {
+            if (host.isNotBlank() && host != "open" && host != "neliplay.ai.studio" && host != "www.neliplay.ai.studio") {
                 listOf(host) + rawSegments
             } else {
                 rawSegments
@@ -143,6 +147,7 @@ object NeliDeepLinkManager {
         }
 
         val shareId = optQuery(query, "s", "shareId")
+        val fallbackTitle = optQuery(query, "title", "t_name", "name")
         val watchQueryToken = optQuery(
             query,
             "watch",
@@ -163,7 +168,7 @@ object NeliDeepLinkManager {
         val second = segments.getOrNull(1)?.trim().orEmpty()
 
         return when (first) {
-            "watch", "movie", "movies-watch", "play", "title" -> {
+            "watch", "movie", "movies-watch", "play", "title", "share" -> {
                 val token = second.ifBlank { watchQueryToken.orEmpty() }.ifBlank { shareId.orEmpty() }
                 if (token.isNotBlank()) {
                     NeliDeepLinkRoute.Watch(
@@ -171,7 +176,8 @@ object NeliDeepLinkManager {
                         shareId = shareId,
                         seasonNumber = seasonNum,
                         episodeNumber = epNum,
-                        resumeSeconds = resumeSeconds
+                        resumeSeconds = resumeSeconds,
+                        fallbackTitle = fallbackTitle
                     )
                 } else {
                     NeliDeepLinkRoute.Home
@@ -208,7 +214,8 @@ object NeliDeepLinkManager {
                         shareId = shareId,
                         seasonNumber = seasonNum,
                         episodeNumber = epNum,
-                        resumeSeconds = resumeSeconds
+                        resumeSeconds = resumeSeconds,
+                        fallbackTitle = fallbackTitle
                     )
                 } else {
                     val canonical = when (first) {
@@ -242,7 +249,8 @@ object NeliDeepLinkManager {
                         shareId = shareId,
                         seasonNumber = seasonNum,
                         episodeNumber = epNum,
-                        resumeSeconds = resumeSeconds
+                        resumeSeconds = resumeSeconds,
+                        fallbackTitle = fallbackTitle
                     )
                     !liveQueryToken.isNullOrBlank() -> NeliDeepLinkRoute.Live(
                         token = liveQueryToken,
@@ -254,7 +262,8 @@ object NeliDeepLinkManager {
                         shareId = shareId,
                         seasonNumber = seasonNum,
                         episodeNumber = epNum,
-                        resumeSeconds = resumeSeconds
+                        resumeSeconds = resumeSeconds,
+                        fallbackTitle = fallbackTitle
                     )
                     else -> NeliDeepLinkRoute.Home
                 }
@@ -268,7 +277,8 @@ object NeliDeepLinkManager {
                         shareId = shareId,
                         seasonNumber = seasonNum,
                         episodeNumber = epNum,
-                        resumeSeconds = resumeSeconds
+                        resumeSeconds = resumeSeconds,
+                        fallbackTitle = fallbackTitle
                     )
                 } else {
                     NeliDeepLinkRoute.Home
@@ -288,15 +298,27 @@ object NeliDeepLinkManager {
     suspend fun resolveWatchItem(
         token: String,
         preferredWebOrigin: String = WEB_BASE_URL,
-        shareId: String? = null
+        shareId: String? = null,
+        fallbackTitle: String? = null
     ): ResolvedDeepLinkItem? = withContext(Dispatchers.IO) {
         val cleanToken = token.trim()
-        if (cleanToken.isBlank()) return@withContext null
+        val cleanTitle = fallbackTitle?.trim()?.takeIf { it.isNotBlank() }
+        if (cleanToken.isBlank() && cleanTitle == null) return@withContext null
         val cleanShare = shareId?.trim()?.takeIf { it.isNotBlank() }
 
-        // 1. Check paginated local catalog cache first (case-insensitive across watchId, shareId, id, contentId, sourceId, tmdbId)
+        // 1. Check paginated local catalog cache first (case-insensitive across watchId, shareId, id, contentId, sourceId, tmdbId, and fallbackTitle)
         val localMatch = findLocalMediaByToken(cleanToken)
             ?: cleanShare?.let { findLocalMediaByToken(it) }
+            ?: cleanTitle?.let { titleHint ->
+                findLocalMediaByToken(titleHint)
+                    ?: MediaContentRepository.mediaCatalog.value
+                        .mapNotNull { candidate ->
+                            val score = NeliFuzzySearchMatcher.scoreMedia(candidate, titleHint)
+                            if (score >= 180) candidate to score else null
+                        }
+                        .maxByOrNull { it.second }
+                        ?.first
+            }
         if (localMatch != null) {
             val localEpisodes = MediaContentRepository.getEpisodesForSeries(localMatch.id)
             val hasPlayableSource = localMatch.streamUrl.isNotBlank() ||
@@ -314,12 +336,16 @@ object NeliDeepLinkManager {
         }
 
         // 2. If not found in the paginated cache (or needs hydration), fetch GET {WEB_BASE_URL}/api/catalog/item/{token}
-        val apiResolved = fetchCatalogItemFromWebApi(cleanToken, preferredWebOrigin)
-            ?: if (cleanShare != null && !cleanShare.equals(cleanToken, ignoreCase = true)) {
-                fetchCatalogItemFromWebApi(cleanShare, preferredWebOrigin)
-            } else {
-                null
-            }
+        val apiResolved = if (cleanToken.isNotBlank()) {
+            fetchCatalogItemFromWebApi(cleanToken, preferredWebOrigin)
+                ?: if (cleanShare != null && !cleanShare.equals(cleanToken, ignoreCase = true)) {
+                    fetchCatalogItemFromWebApi(cleanShare, preferredWebOrigin)
+                } else {
+                    null
+                }
+        } else {
+            null
+        }
         if (apiResolved != null) {
             val registered = MediaContentRepository.ensureMediaInCatalog(apiResolved.media)
             if (apiResolved.episodes.isNotEmpty()) {
@@ -339,9 +365,10 @@ object NeliDeepLinkManager {
             )
         }
 
-        // 4. Final fallback: search Hongniu catalog by token if it looks like a title slug
-        val searchTerm = cleanToken.replace("-", " ").replace("_", " ").trim()
-        if (searchTerm.length >= 3 && !searchTerm.all { it.isDigit() }) {
+        // 4. Final fallback: search Hongniu + Web catalog using fallbackTitle or readable token slug
+        val searchTerm = cleanTitle
+            ?: cleanToken.replace("-", " ").replace("_", " ").trim()
+        if (searchTerm.length >= 2 && !searchTerm.all { it.isDigit() }) {
             val remoteHit = runCatching {
                 MediaContentRepository.searchHongniuRemote(searchTerm).items.firstOrNull()
             }.getOrNull()
@@ -375,6 +402,30 @@ object NeliDeepLinkManager {
         val url = "$base/api/catalog/item/$encoded"
         val body = executeGetJson(url) ?: return@withContext null
         parseCatalogItemPayload(body, fallbackToken = token)
+    }
+
+    /**
+     * Searches the NeliPlay web catalog API by keyword so titles available on the server
+     * (e.g., "Spider-Man: Brand New Day") are always discoverable from Android Search and Recent chips.
+     */
+    suspend fun searchWebCatalog(
+        query: String,
+        webBaseUrl: String = WEB_BASE_URL
+    ): List<ResolvedDeepLinkItem> = withContext(Dispatchers.IO) {
+        val clean = query.trim()
+        if (clean.length < 2) return@withContext emptyList()
+        val encoded = encodeQueryComponent(clean)
+        val base = webBaseUrl.trimEnd('/')
+        val endpoints = listOf(
+            "$base/api/v1/android/catalog?q=$encoded&limit=25",
+            "$base/api/catalog/search?q=$encoded&limit=25"
+        )
+        for (url in endpoints) {
+            val body = executeGetJson(url) ?: continue
+            val parsed = parseAndroidCatalogResolvedItems(body)
+            if (parsed.isNotEmpty()) return@withContext parsed
+        }
+        emptyList()
     }
 
     /**
@@ -833,15 +884,22 @@ object NeliDeepLinkManager {
         seasonNumber: Int? = null,
         resumeSeconds: Long? = null
     ): String {
+        val safeTitleHint = media.title.trim().take(60)
         val apiUrl = normalizeHttpsShareUrl(media.watchUrl)
             .ifBlank { normalizeHttpsShareUrl(media.shareUrl) }
         if (apiUrl.isNotBlank()) {
-            return appendPlaybackQueryParamsIfNeeded(
+            val withPlayback = appendPlaybackQueryParamsIfNeeded(
                 baseUrl = apiUrl,
                 episodeNumber = episodeNumber,
                 seasonNumber = seasonNumber,
                 resumeSeconds = resumeSeconds
             )
+            return if (safeTitleHint.isNotBlank() && !withPlayback.contains("title=")) {
+                val sep = if (withPlayback.contains("?")) "&" else "?"
+                "$withPlayback${sep}title=${encodeQueryComponent(safeTitleHint)}"
+            } else {
+                withPlayback
+            }
         }
 
         val watchId = media.watchId.trim()
@@ -854,6 +912,7 @@ object NeliDeepLinkManager {
         val encodedWatchId = encodePathComponent(watchId)
         val params = buildList {
             add("s=${encodeQueryComponent(shareId)}")
+            if (safeTitleHint.isNotBlank()) add("title=${encodeQueryComponent(safeTitleHint)}")
             if (seasonNumber != null && seasonNumber > 0) add("season=$seasonNumber")
             if (episodeNumber != null && episodeNumber > 0) add("ep=$episodeNumber")
             if (resumeSeconds != null && resumeSeconds > 5L) add("t=$resumeSeconds")
@@ -862,10 +921,34 @@ object NeliDeepLinkManager {
     }
 
     /**
+     * Direct `neliplay://` URI that ALWAYS launches directly inside the installed NeliPlay Android app
+     * (even on Android 12+ side-loaded APKs where HTTPS App Links default to browser unless enabled).
+     */
+    fun buildAppDirectWatchUrl(
+        media: MediaContent,
+        episodeNumber: Int? = null,
+        seasonNumber: Int? = null,
+        resumeSeconds: Long? = null
+    ): String {
+        val watchId = media.watchId.trim()
+            .ifBlank { media.id.removePrefix("vod_").trim() }
+            .ifBlank { media.contentId.trim() }
+            .ifBlank { media.providerId.trim() }
+            .ifBlank { slugify(media.title) }
+        val shareId = media.shareId.trim().ifBlank { buildStableShareCode(watchId) }
+        val safeTitleHint = media.title.trim().take(60)
+        val params = buildList {
+            add("s=${encodeQueryComponent(shareId)}")
+            if (safeTitleHint.isNotBlank()) add("title=${encodeQueryComponent(safeTitleHint)}")
+            if (seasonNumber != null && seasonNumber > 0) add("season=$seasonNumber")
+            if (episodeNumber != null && episodeNumber > 0) add("ep=$episodeNumber")
+            if (resumeSeconds != null && resumeSeconds > 5L) add("t=$resumeSeconds")
+        }
+        return "$CUSTOM_SCHEME://watch/${encodePathComponent(watchId)}?${params.joinToString("&")}"
+    }
+
+    /**
      * Builds the canonical HTTPS web link for sharing a Live TV channel.
-     * Prefers API-returned `watchUrl` / `shareUrl`; otherwise builds
-     * `https://neliplay.ai.studio/live/${channel.watchId}?s=${channel.shareId}`
-     * (falling back cleanly to `${channel.id}` or `${channel.contentId}`).
      */
     fun buildLiveShareUrl(channel: LiveChannel): String {
         val apiUrl = normalizeHttpsShareUrl(channel.watchUrl)
@@ -881,9 +964,51 @@ object NeliDeepLinkManager {
         return "$WEB_BASE_URL/live/${encodePathComponent(channelToken)}?s=${encodeQueryComponent(shareId)}"
     }
 
+    fun buildAppDirectLiveUrl(channel: LiveChannel): String {
+        val channelToken = channel.watchId.trim()
+            .ifBlank { channel.id.trim() }
+            .ifBlank { channel.contentId.trim() }
+            .ifBlank { slugify(channel.name) }
+        val shareId = channel.shareId.trim().ifBlank { buildStableShareCode(channelToken) }
+        return "$CUSTOM_SCHEME://live/${encodePathComponent(channelToken)}?s=${encodeQueryComponent(shareId)}"
+    }
+
     /**
-     * Returns strictly the `https://` web URL for Android's share sheet text so WhatsApp, Telegram,
-     * and browsers open the link directly with rich OpenGraph previews (never raw `neliplay://`).
+     * Opens Android's "Open by default / Supported links" settings screen for NeliPlay so
+     * side-loaded APK users on Android 12+ can allow WhatsApp HTTPS links to open directly inside NeliPlay.
+     */
+    fun openAppLinksDefaultSettings(context: Context) {
+        runCatching {
+            val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                Intent(
+                    Settings.ACTION_APP_OPEN_BY_DEFAULT_SETTINGS,
+                    Uri.parse("package:${context.packageName}")
+                )
+            } else {
+                Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:${context.packageName}")
+                )
+            }
+            if (context !is android.app.Activity) {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        }.onFailure {
+            runCatching {
+                val fallback = Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:${context.packageName}")
+                ).apply {
+                    if (context !is android.app.Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(fallback)
+            }
+        }
+    }
+
+    /**
+     * Returns the canonical `https://` web URL for a Movie, Series, or Episode.
      */
     fun buildShareSheetTextForMedia(
         media: MediaContent,
@@ -900,7 +1025,7 @@ object NeliDeepLinkManager {
     }
 
     /**
-     * Returns strictly the `https://` web URL for Android's share sheet text for Live TV or VOD channels.
+     * Returns the canonical `https://` web URL for Live TV or VOD channels.
      */
     fun buildShareSheetTextForLiveChannel(channel: LiveChannel): String {
         if (!channel.isLiveBroadcast) {
@@ -921,13 +1046,16 @@ object NeliDeepLinkManager {
                 .ifBlank { channel.id.removePrefix("vod_").removePrefix("ep_").removePrefix("dl_").trim() }
                 .ifBlank { channel.contentId.trim() }
             val shareCode = channel.shareId.trim().ifBlank { buildStableShareCode(watchToken) }
-            return "$WEB_BASE_URL/watch/${encodePathComponent(watchToken)}?s=${encodeQueryComponent(shareCode)}"
+            val safeTitle = channel.name.trim().take(60)
+            return "$WEB_BASE_URL/watch/${encodePathComponent(watchToken)}?s=${encodeQueryComponent(shareCode)}&title=${encodeQueryComponent(safeTitle)}"
         }
         return buildLiveShareUrl(channel)
     }
 
     /**
-     * Opens Android's native Share Sheet with ONLY the HTTPS NeliPlay web URL for a Movie, Series, or Episode.
+     * Opens Android's native Share Sheet with a WhatsApp-friendly NeliPlay deep link message:
+     * includes the verified HTTPS App Link (opens directly in NeliPlay when installed),
+     * the direct `neliplay://` instant-open link, and the official APK download link.
      */
     fun shareMediaContent(
         context: Context,
@@ -936,29 +1064,79 @@ object NeliDeepLinkManager {
         seasonNumber: Int? = null,
         resumeSeconds: Long? = null
     ) {
-        val shareUrl = buildShareSheetTextForMedia(
+        val httpsUrl = buildWatchShareUrl(
             media = media,
             episodeNumber = episodeNumber,
             seasonNumber = seasonNumber,
             resumeSeconds = resumeSeconds
         )
-        launchShareSheet(context, subject = "${media.title} on NeliPlay", text = shareUrl)
+        val appDirectUrl = buildAppDirectWatchUrl(
+            media = media,
+            episodeNumber = episodeNumber,
+            seasonNumber = seasonNumber,
+            resumeSeconds = resumeSeconds
+        )
+        val apkUrl = NeliAppUpdateManager.releaseInfo.value.apkDownloadUrl
+            .ifBlank { NeliAppUpdateManager.DEFAULT_APK_DOWNLOAD_URL }
+        val epLabel = if (episodeNumber != null && episodeNumber > 0) " (Ep $episodeNumber)" else ""
+        val message = buildString {
+            appendLine("Watch \"${media.title}$epLabel\" on NeliPlay")
+            appendLine(httpsUrl)
+            appendLine()
+            appendLine("Open directly in NeliPlay app:")
+            appendLine(appDirectUrl)
+            appendLine()
+            append("Don't have NeliPlay yet? Download APK: $apkUrl")
+        }
+        launchShareSheet(context, subject = "${media.title} on NeliPlay", text = message)
     }
 
     /**
-     * Opens Android's native Share Sheet with ONLY the HTTPS NeliPlay web URL for a Live TV channel or playing stream.
+     * Opens Android's native Share Sheet for a Live TV channel or playing VOD stream.
      */
     fun shareLiveChannel(context: Context, channel: LiveChannel) {
-        val shareUrl = buildShareSheetTextForLiveChannel(channel)
+        if (!channel.isLiveBroadcast) {
+            val resolvedMedia = MediaContentRepository.resolveMediaForPlaybackChannel(channel)
+            if (resolvedMedia != null) {
+                shareMediaContent(
+                    context = context,
+                    media = resolvedMedia,
+                    episodeNumber = channel.episodeNumber.takeIf { it > 0 },
+                    seasonNumber = channel.seasonNumber.takeIf { it > 0 }
+                )
+                return
+            }
+        }
+        val httpsUrl = buildShareSheetTextForLiveChannel(channel)
+        val appDirectUrl = if (channel.isLiveBroadcast) {
+            buildAppDirectLiveUrl(channel)
+        } else {
+            val watchToken = channel.watchId.trim()
+                .ifBlank { channel.seriesId.trim() }
+                .ifBlank { channel.id.removePrefix("vod_").removePrefix("ep_").removePrefix("dl_").trim() }
+            val shareCode = channel.shareId.trim().ifBlank { buildStableShareCode(watchToken) }
+            "$CUSTOM_SCHEME://watch/${encodePathComponent(watchToken)}?s=${encodeQueryComponent(shareCode)}&title=${encodeQueryComponent(channel.name.take(60))}"
+        }
+        val apkUrl = NeliAppUpdateManager.releaseInfo.value.apkDownloadUrl
+            .ifBlank { NeliAppUpdateManager.DEFAULT_APK_DOWNLOAD_URL }
         val subject = if (channel.isLiveBroadcast) {
             "${channel.name} Live on NeliPlay"
         } else {
             "${channel.name} on NeliPlay"
         }
+        val message = buildString {
+            appendLine("Watch \"${channel.name}\" on NeliPlay")
+            appendLine(httpsUrl)
+            appendLine()
+            appendLine("Open directly in NeliPlay app:")
+            appendLine(appDirectUrl)
+            appendLine()
+            append("Get NeliPlay APK: $apkUrl")
+        }
         launchShareSheet(
             context = context,
             subject = subject,
-            text = shareUrl
+            text = message
         )
     }
 

@@ -900,12 +900,9 @@ fun PlayerScreen(
                     onDownloadWholeSeries(activeSeriesMedia, episodesToSave)
                 },
                 onDownloadSelectedEpisodes = { selectedEpisodes ->
-                    if (selectedEpisodes.isNotEmpty()) {
-                        if (selectedEpisodes.size >= seriesEpisodes.size && seriesEpisodes.isNotEmpty()) {
-                            onDownloadWholeSeries(activeSeriesMedia, selectedEpisodes)
-                        } else {
-                            selectedEpisodes.forEach { ep -> onDownloadEpisode(ep) }
-                        }
+                    when {
+                        selectedEpisodes.size == 1 -> onDownloadEpisode(selectedEpisodes.first())
+                        selectedEpisodes.size > 1 -> onDownloadWholeSeries(activeSeriesMedia, selectedEpisodes)
                     }
                 },
                 onOpenEpisodesDrawer = { isEpisodeDrawerOpen = true },

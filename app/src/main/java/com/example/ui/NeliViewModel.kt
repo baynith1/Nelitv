@@ -537,7 +537,6 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onReturnFromWatchPage(watchedChannel: LiveChannel) {
-        val fromDetails = cameFromMediaDetailsForPlayback
         cameFromMediaDetailsForPlayback = false
 
         if (watchedChannel.isLiveBroadcast) {
@@ -546,7 +545,9 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
+        val existingSelectedId = _selectedMediaId.value
         val resolvedMedia = MediaContentRepository.resolveMediaForPlaybackChannel(watchedChannel)
+            ?: existingSelectedId?.let { MediaContentRepository.getMediaById(it) }
         val isShortDrama = watchedChannel.isShortDramaChannel || (resolvedMedia?.isVerticalShortDrama == true)
         if (isShortDrama) {
             // Short Dramas NEVER open MediaDetailScreen; keep originating tab (e.g., ShortTV / Search / Genre) intact
@@ -554,8 +555,10 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        if (fromDetails && resolvedMedia != null) {
-            _selectedMediaId.value = resolvedMedia.id
+        // Always return landscape Movie/Series playback to its Portrait Player / Details page
+        val targetMediaId = resolvedMedia?.id ?: existingSelectedId
+        if (!targetMediaId.isNullOrBlank()) {
+            _selectedMediaId.value = targetMediaId
         } else {
             _selectedMediaId.value = null
         }

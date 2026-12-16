@@ -114,6 +114,11 @@
                 <data android:scheme="neliplay" android:host="watch" />
                 <data android:scheme="neliplay" android:host="live" />
                 <data android:scheme="neliplay" android:host="movie" />
+                <data android:scheme="neliplay" android:host="play" />
+                <data android:scheme="neliplay" android:host="title" />
+                <data android:scheme="neliplay" android:host="share" />
+                <data android:scheme="neliplay" android:host="channel" />
+                <data android:scheme="neliplay" android:host="tv" />
                 <data android:scheme="neliplay" android:host="open" />
                 <data android:scheme="neliplay" android:host="movies" />
                 <data android:scheme="neliplay" android:host="series" />
@@ -124,50 +129,20 @@
                 <data android:scheme="neliplay" android:host="genre" />
                 <data android:scheme="neliplay" android:host="country" />
                 <data android:scheme="neliplay" android:host="year" />
+                <data android:scheme="neliplay" android:host="neliplay.ai.studio" />
+                <data android:scheme="neliplay" android:host="www.neliplay.ai.studio" />
             </intent-filter>
             <!-- Verified Android App Links: https://neliplay.ai.studio/... (verified via /.well-known/assetlinks.json) -->
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="https" android:host="neliplay.ai.studio" android:pathPrefix="/watch/" />
-                <data android:scheme="https" android:host="neliplay.ai.studio" android:pathPrefix="/live/" />
-                <data android:scheme="https" android:host="neliplay.ai.studio" android:pathPrefix="/movie/" />
-                <data android:scheme="https" android:host="neliplay.ai.studio" android:pathPrefix="/series/" />
-                <data android:scheme="https" android:host="neliplay.ai.studio" android:pathPrefix="/anime/" />
-                <data android:scheme="https" android:host="neliplay.ai.studio" android:pathPrefix="/short-drama/" />
-                <data android:scheme="https" android:host="neliplay.ai.studio" android:pathPrefix="/watch" />
-                <data android:scheme="https" android:host="neliplay.ai.studio" android:pathPrefix="/live" />
-                <data android:scheme="https" android:host="neliplay.ai.studio" android:pathPrefix="/movie" />
-                <data android:scheme="https" android:host="neliplay.ai.studio" android:pathPrefix="/movies" />
-                <data android:scheme="https" android:host="neliplay.ai.studio" android:pathPrefix="/series" />
-                <data android:scheme="https" android:host="neliplay.ai.studio" android:pathPrefix="/anime" />
-                <data android:scheme="https" android:host="neliplay.ai.studio" android:pathPrefix="/short-drama" />
-                <data android:scheme="https" android:host="neliplay.ai.studio" android:pathPrefix="/short-dramas" />
-                <data android:scheme="https" android:host="neliplay.ai.studio" android:pathPrefix="/search" />
-                <data android:scheme="https" android:host="neliplay.ai.studio" android:pathPrefix="/genre" />
-                <data android:scheme="https" android:host="neliplay.ai.studio" android:pathPrefix="/country" />
-                <data android:scheme="https" android:host="neliplay.ai.studio" android:pathPrefix="/year" />
-                <data android:scheme="https" android:host="neliplay.ai.studio" android:path="/" />
-                <data android:scheme="https" android:host="www.neliplay.ai.studio" android:pathPrefix="/watch/" />
-                <data android:scheme="https" android:host="www.neliplay.ai.studio" android:pathPrefix="/live/" />
-                <data android:scheme="https" android:host="www.neliplay.ai.studio" android:pathPrefix="/movie/" />
-                <data android:scheme="https" android:host="www.neliplay.ai.studio" android:pathPrefix="/series/" />
-                <data android:scheme="https" android:host="www.neliplay.ai.studio" android:pathPrefix="/anime/" />
-                <data android:scheme="https" android:host="www.neliplay.ai.studio" android:pathPrefix="/short-drama/" />
-                <data android:scheme="https" android:host="www.neliplay.ai.studio" android:pathPrefix="/watch" />
-                <data android:scheme="https" android:host="www.neliplay.ai.studio" android:pathPrefix="/live" />
-                <data android:scheme="https" android:host="www.neliplay.ai.studio" android:pathPrefix="/movie" />
-                <data android:scheme="https" android:host="www.neliplay.ai.studio" android:pathPrefix="/movies" />
-                <data android:scheme="https" android:host="www.neliplay.ai.studio" android:pathPrefix="/series" />
-                <data android:scheme="https" android:host="www.neliplay.ai.studio" android:pathPrefix="/anime" />
-                <data android:scheme="https" android:host="www.neliplay.ai.studio" android:pathPrefix="/short-drama" />
-                <data android:scheme="https" android:host="www.neliplay.ai.studio" android:pathPrefix="/short-dramas" />
-                <data android:scheme="https" android:host="www.neliplay.ai.studio" android:pathPrefix="/search" />
-                <data android:scheme="https" android:host="www.neliplay.ai.studio" android:pathPrefix="/genre" />
-                <data android:scheme="https" android:host="www.neliplay.ai.studio" android:pathPrefix="/country" />
-                <data android:scheme="https" android:host="www.neliplay.ai.studio" android:pathPrefix="/year" />
-                <data android:scheme="https" android:host="www.neliplay.ai.studio" android:path="/" />
+                <data android:scheme="https" />
+                <data android:scheme="http" />
+                <data android:host="neliplay.ai.studio" android:pathPrefix="/" />
+                <data android:host="www.neliplay.ai.studio" android:pathPrefix="/" />
+                <data android:host="nelitv.web.app" android:pathPrefix="/" />
+                <data android:host="nelitv.firebaseapp.com" android:pathPrefix="/" />
             </intent-filter>
         </activity>
 

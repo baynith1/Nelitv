@@ -66,11 +66,13 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -304,6 +306,17 @@ fun VerticalDramaPlayerOverlay(
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubFraction by remember { mutableFloatStateOf(0f) }
 
+    // First short episode opens immediately; opening any next short video requires watching a rewarded ad
+    // for standard mobile users (0 ads for Free-forever emails, Admin, VIP, and Android TV).
+    val unlockedShortEpisodeIds = remember(seriesMedia?.id, initialMatchedEp?.id, cleanEpId) {
+        mutableStateListOf<String>().apply {
+            val firstId = initialMatchedEp?.id?.takeIf { it.isNotBlank() } ?: cleanEpId
+            if (firstId.isNotBlank()) add(firstId)
+        }
+    }
+    var pendingAdGateEpisode by remember { mutableStateOf<EpisodeItem?>(null) }
+    var isLaunchingShortRewardAd by remember { mutableStateOf(false) }
+
     LaunchedEffect(feedbackToast) {
         if (feedbackToast != null) {
             delay(2_400L)
@@ -323,8 +336,20 @@ fun VerticalDramaPlayerOverlay(
         when (val slot = slots.getOrNull(pagerState.currentPage)) {
             is VerticalDramaSlot.EpisodeSlot -> {
                 val targetId = slot.episode.id
-                if (activeChannel.episodeId != targetId && activeChannel.id != "ep_$targetId" && activeChannel.id != targetId) {
-                    playerController.switchChannel(slot.episode.toPlayableChannel(seriesTitle))
+                val needsRewardedUnlock = !isTvDevice &&
+                    com.example.ads.NeliAdManager.isAdsAllowed(context) &&
+                    targetId !in unlockedShortEpisodeIds
+                if (needsRewardedUnlock) {
+                    if (playbackInfo.isPlaying) {
+                        playerController.togglePlayPause()
+                    }
+                    com.example.ads.NeliAdManager.preloadRewardedVideoAd(context.applicationContext)
+                    pendingAdGateEpisode = slot.episode
+                } else {
+                    pendingAdGateEpisode = null
+                    if (activeChannel.episodeId != targetId && activeChannel.id != "ep_$targetId" && activeChannel.id != targetId) {
+                        playerController.switchChannel(slot.episode.toPlayableChannel(seriesTitle))
+                    }
                 }
                 // Warm DNS/TLS & initial manifest for next 1-2 Short Drama episodes on IO thread
                 val upcomingUrls = listOf(1, 2)
@@ -343,6 +368,7 @@ fun VerticalDramaPlayerOverlay(
             }
             is VerticalDramaSlot.NextSeasonTransitionSlot,
             is VerticalDramaSlot.SeriesEndedSlot -> {
+                pendingAdGateEpisode = null
                 // Pause video cleanly on season boundary / ended card
                 if (playbackInfo.isPlaying) {
                     playerController.togglePlayPause()
@@ -994,6 +1020,119 @@ fun VerticalDramaPlayerOverlay(
                     }
                 }
                 }
+                }
+            }
+        }
+
+        // Short TV Next-Episode Rewarded Ad Gate ("Watch an ad to continue watching")
+        val gatedEpisode = pendingAdGateEpisode
+        if (gatedEpisode != null && !isTvDevice && com.example.ads.NeliAdManager.isAdsAllowed(context)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xD805060C))
+                    .padding(24.dp)
+                    .testTag("short_tv_next_episode_ad_gate"),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 380.dp)
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(Color(0xFF131522))
+                        .border(1.dp, NeliMagenta.copy(alpha = 0.55f), RoundedCornerShape(22.dp))
+                        .padding(22.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(52.dp)
+                            .clip(CircleShape)
+                            .background(NeliMagenta.copy(alpha = 0.18f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PlayArrow,
+                            contentDescription = null,
+                            tint = NeliMagenta,
+                            modifier = Modifier.size(30.dp)
+                        )
+                    }
+                    Text(
+                        text = "Watch an Ad to Continue Watching",
+                        color = Color.White,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        text = "Watch a short ad to unlock Episode ${gatedEpisode.episodeNumber} of $seriesTitle.",
+                        color = Color(0xFFCBD5E1),
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        textAlign = TextAlign.Center
+                    )
+                    Button(
+                        enabled = !isLaunchingShortRewardAd,
+                        onClick = {
+                            isLaunchingShortRewardAd = true
+                            val hostAct = com.example.data.AuthenticationRepository.findActivity(context)
+                            com.example.ads.NeliAdManager.showContinueWatchingRewardedAd(
+                                activity = hostAct,
+                                onContinueGranted = {
+                                    isLaunchingShortRewardAd = false
+                                    if (gatedEpisode.id !in unlockedShortEpisodeIds) {
+                                        unlockedShortEpisodeIds.add(gatedEpisode.id)
+                                    }
+                                    pendingAdGateEpisode = null
+                                    playerController.switchChannel(gatedEpisode.toPlayableChannel(seriesTitle))
+                                },
+                                onAdSkipped = {
+                                    isLaunchingShortRewardAd = false
+                                    feedbackToast = "Finish the ad to unlock Episode ${gatedEpisode.episodeNumber}"
+                                }
+                            )
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = NeliMagenta),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("short_tv_watch_ad_continue_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PlayArrow,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Watch Ad & Continue",
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                    TextButton(
+                        onClick = {
+                            pendingAdGateEpisode = null
+                            if (pagerState.currentPage > 0) {
+                                scope.launch { pagerState.animateScrollToPage(pagerState.currentPage - 1) }
+                            } else {
+                                onBack()
+                            }
+                        }
+                    ) {
+                        Text(
+                            text = "Back",
+                            color = Color(0xFF94A3B8),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                 }
             }
         }

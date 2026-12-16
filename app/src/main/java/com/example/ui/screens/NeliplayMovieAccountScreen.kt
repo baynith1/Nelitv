@@ -851,8 +851,20 @@ private fun MovieBoxSettingsSubScreen(
                         HorizontalDivider(color = dividerColor, modifier = Modifier.padding(horizontal = 14.dp))
 
                         MovieBoxSettingsActionRow(
-                            title = "About us",
-                            onClick = { onOpenInfoPage(AccountInfoPageType.ABOUT_US) }
+                            title = "About NeliPlay",
+                            onClick = { onOpenInfoPage(AccountInfoPageType.ABOUT_NELIPLAY) }
+                        )
+                        HorizontalDivider(color = dividerColor, modifier = Modifier.padding(horizontal = 14.dp))
+
+                        MovieBoxSettingsActionRow(
+                            title = "About Baynith Alex",
+                            onClick = { onOpenInfoPage(AccountInfoPageType.ABOUT_BAYNITH_ALEX) }
+                        )
+                        HorizontalDivider(color = dividerColor, modifier = Modifier.padding(horizontal = 14.dp))
+
+                        MovieBoxSettingsActionRow(
+                            title = "About Nelson Betram",
+                            onClick = { onOpenInfoPage(AccountInfoPageType.ABOUT_NELSON_BETRAM) }
                         )
                         HorizontalDivider(color = dividerColor, modifier = Modifier.padding(horizontal = 14.dp))
 

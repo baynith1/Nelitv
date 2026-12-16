@@ -200,13 +200,47 @@ fun NeliplayInstagramDiscoveryScreen(
 
     val cleanQuery = query.trim()
     val queryLower = cleanQuery.lowercase()
-    val queryTokens = remember(queryLower) {
-        queryLower.split(Regex("\\s+")).filter { it.length >= 2 }
+    val queryTokens = remember(cleanQuery) {
+        com.example.data.NeliFuzzySearchMatcher.tokenize(cleanQuery).filter { it.length >= 2 }
+    }
+
+    var searchTriggerTick by remember { mutableStateOf(0) }
+    var isSearchingRemote by remember { mutableStateOf(false) }
+    var remoteSearchResults by remember { mutableStateOf<List<MediaContent>>(emptyList()) }
+
+    // Trigger remote Hongniu + NeliPlay web search and capture results directly so tapping Recent chips always populates matches
+    LaunchedEffect(cleanQuery, searchTriggerTick) {
+        if (cleanQuery.length >= 2) {
+            isSearchingRemote = true
+            try {
+                kotlinx.coroutines.delay(90L)
+                val remotePage = runCatching {
+                    MediaContentRepository.searchHongniuRemote(cleanQuery)
+                }.getOrNull()
+                remoteSearchResults = remotePage?.items?.filter {
+                    !it.isSportsCategory &&
+                        (!isFamilyMode || (!it.isAdult && it.contentTypeTag != "mature_romance" && !it.rating.equals("18+", true)))
+                }.orEmpty()
+            } finally {
+                isSearchingRemote = false
+            }
+        } else {
+            isSearchingRemote = false
+            remoteSearchResults = emptyList()
+        }
+    }
+
+    val combinedSearchPool = remember(safeCatalog, remoteSearchResults) {
+        if (remoteSearchResults.isEmpty()) {
+            safeCatalog
+        } else {
+            (safeCatalog + remoteSearchResults).distinctBy { it.id }
+        }
     }
 
     // Precompute compact lowercase searchable corpus per catalog item synchronously so search responds in <5ms
-    val indexedMedia = remember(safeCatalog) {
-        safeCatalog.map { media ->
+    val indexedMedia = remember(combinedSearchPool) {
+        combinedSearchPool.map { media ->
             val categoryKeywords = buildString {
                 if (media.isMovie && !media.isSeries) append("movie film cinema ")
                 if (media.isSeries) append("series tv drama episodes ")
@@ -247,19 +281,11 @@ fun NeliplayInstagramDiscoveryScreen(
         }
     }
 
-    // Trigger remote Hongniu search sync in background so missing English/keyword titles pull live quickly
-    LaunchedEffect(cleanQuery) {
-        if (cleanQuery.length >= 2) {
-            kotlinx.coroutines.delay(90L)
-            MediaContentRepository.searchHongniuRemote(cleanQuery)
-        }
-    }
-
-    val searchResultsMedia = remember(safeCatalog, cleanQuery, resultFilterTab) {
+    val searchResultsMedia = remember(combinedSearchPool, cleanQuery, resultFilterTab) {
         if (cleanQuery.isBlank()) {
             emptyList()
         } else {
-            safeCatalog.mapNotNull { media ->
+            combinedSearchPool.mapNotNull { media ->
                 val matchesTab = when (resultFilterTab) {
                     "Movie" -> media.isMovie && !media.isSeries
                     "Series" -> media.isSeries
@@ -278,10 +304,10 @@ fun NeliplayInstagramDiscoveryScreen(
     }
 
     // YouTube-style live clickable autocomplete & "did you mean" search recommendations
-    val youtubeStyleSuggestions = remember(safeCatalog, cleanQuery, recentSearches) {
+    val youtubeStyleSuggestions = remember(combinedSearchPool, cleanQuery, recentSearches) {
         com.example.data.NeliFuzzySearchMatcher.buildSuggestions(
             rawQuery = cleanQuery,
-            catalog = safeCatalog,
+            catalog = combinedSearchPool,
             recentSearches = recentSearches,
             allowMature = false,
             limit = 6
@@ -420,7 +446,9 @@ fun NeliplayInstagramDiscoveryScreen(
 
     val commitSearch: (String) -> Unit = { term ->
         val clean = term.trim()
+        resultFilterTab = "All"
         setQuery(clean)
+        searchTriggerTick++
         if (clean.length >= 2) {
             recentSearches = saveRecentSearch(context, clean)
         }
@@ -998,8 +1026,33 @@ fun NeliplayInstagramDiscoveryScreen(
                             }
                         }
 
+                        if (isSearchingRemote && searchResultsMedia.isEmpty() && searchResultsLive.isEmpty()) {
+                            item(key = "search_remote_loading") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 22.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    androidx.compose.material3.CircularProgressIndicator(
+                                        color = NeliMagenta,
+                                        strokeWidth = 2.5.dp,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Text(
+                                        text = "Searching NeliPlay catalog for \"$cleanQuery\"...",
+                                        color = NeliTextSecondary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                            }
+                        }
+
                         // Related & Similar Fallback Titles when exact matches are empty or sparse (< 3)
-                        if (relatedMediaItems.isNotEmpty() && (searchResultsMedia.isEmpty() && searchResultsLive.isEmpty() || searchResultsMedia.size < 3)) {
+                        if (!isSearchingRemote && relatedMediaItems.isNotEmpty() && (searchResultsMedia.isEmpty() && searchResultsLive.isEmpty() || searchResultsMedia.size < 3)) {
                             item(key = "search_related_notice") {
                                 Column(
                                     modifier = Modifier

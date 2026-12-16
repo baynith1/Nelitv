@@ -653,14 +653,38 @@ fun NeliShareApkAndAutoUpdateSection(
                 }
             }
 
+            // Direct APK File Share (WhatsApp / Bluetooth / Nearby Share)
+            Button(
+                onClick = { NeliAppUpdateManager.shareInstalledApkFile(context) },
+                colors = ButtonDefaults.buttonColors(containerColor = NeliMagenta),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("send_apk_file_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Share,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(17.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Send APK File (WhatsApp / Share)",
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+            }
+
             // Share by Link & Copy APK Link Buttons
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Button(
+                OutlinedButton(
                     onClick = { NeliAppUpdateManager.shareApkByLink(context) },
-                    colors = ButtonDefaults.buttonColors(containerColor = NeliMagenta),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .weight(1f)
@@ -670,7 +694,7 @@ fun NeliShareApkAndAutoUpdateSection(
                     Icon(
                         imageVector = Icons.Default.Share,
                         contentDescription = null,
-                        tint = Color.White,
+                        tint = NeliGenreCyan,
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
@@ -678,7 +702,7 @@ fun NeliShareApkAndAutoUpdateSection(
                         text = "Share by Link",
                         color = Color.White,
                         fontSize = 12.5.sp,
-                        fontWeight = FontWeight.ExtraBold
+                        fontWeight = FontWeight.Bold
                     )
                 }
 
@@ -705,10 +729,31 @@ fun NeliShareApkAndAutoUpdateSection(
                     )
                 }
             }
-        }
 
-        // 2. Home Screen Widget Setup & Instant Home Screen Placement Card (Below Share APK • Scan to Download)
-        NeliHomeWidgetAccountSetupCard()
+            // Enable Direct In-App Links so shared WhatsApp movie links open inside NeliPlay instead of browser
+            OutlinedButton(
+                onClick = { com.example.data.NeliDeepLinkManager.openAppLinksDefaultSettings(context) },
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("enable_direct_app_links_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.OpenInBrowser,
+                    contentDescription = null,
+                    tint = NeliGenreCyan,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Enable Direct In-App Links (WhatsApp)",
+                    color = Color.White,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
 
         // 2. Check for New Update & Automatic Update Card (GitHub Release + What's New)
         Column(

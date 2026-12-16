@@ -4868,29 +4868,9 @@ fun AccountTabContent(
             }
         }
 
-        // 1. Share APK (Display QR Code for Share APK & Auto-Update)
+        // 1. Share APK (Display QR Code for Share APK, Direct APK Share & Auto-Update)
         item {
             NeliShareApkAndAutoUpdateSection()
-        }
-
-        // 2. Subscription (Streaming): Plan Tier, Renewal Date & Step-by-Step Phone Payment Guide
-        item {
-            NeliAccountSubscriptionSection(
-                subState = subState,
-                isVerifiedPremiumMember = isVerifiedPremiumMember,
-                isFreeForeverVip = isFreeForeverVipUser,
-                isSpecialAdFree = isSpecialAdFreeUser,
-                nowMs = accountCurrentTimeMs
-            )
-        }
-
-        // 3. Library & Activity: Continue Watching (with exact last line + %), Watchlist, Favorites & Ratings
-        item {
-            NeliAccountLibraryAndActivitySection(
-                watchlist = watchlist,
-                onResumeContinueWatching = onResumeContinueWatching,
-                onPlayWatchlistItem = onPlayWatchlistItem
-            )
         }
 
         // Theme Colour Changer Card (Black Mode <-> White Mode)
@@ -5299,16 +5279,11 @@ fun AccountTabContent(
             NeliAccountSecurityAndNotificationsSection(currentUser = currentUser)
         }
 
-        // Information & Relevant Pages (About Us, Help & FAQ, Terms & Privacy)
+        // About NeliPlay, Founders, Help & Privacy Pages
         item {
             NeliAccountSupportAndPagesSection(
                 onOpenPage = { pageType -> activeInfoPage = pageType }
             )
-        }
-
-        // Watch NeliTv on PC & Desktop Section (moved from Top Header Bar to the bottom of Account Page)
-        item {
-            NeliWatchOnPcAccountSection()
         }
 
         // NeliTv AI Assistant Setup & Permissions Card — hidden when IS_AI_ENABLED == false

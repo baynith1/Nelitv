@@ -71,7 +71,7 @@ data class AdPlacementConfig(
     val movieDetailsMrecEnabled: Boolean = true,
     val seriesDetailsAdEnabled: Boolean = true,
     val playerPortraitBannerEnabled: Boolean = true,
-    val exitInterstitialCooldownMs: Long = 30 * 60 * 1_000L, // 30-minute cooldown
+    val exitInterstitialCooldownMs: Long = 5 * 60 * 1_000L, // 5-minute production cooldown
     val shortsFeedNativeEnabled: Boolean = true,
     val shortsPlayerBannerEnabled: Boolean = true,
     val optionalRewardedEnabled: Boolean = true
@@ -80,7 +80,7 @@ data class AdPlacementConfig(
 data class UnityAdsDiagnosticsState(
     val sdkInitialized: Boolean = false,
     val isSdkReady: Boolean = false,
-    val isTestModeEnabled: Boolean = BuildConfig.DEBUG,
+    val isTestModeEnabled: Boolean = NeliAdManager.IS_TEST_MODE_ENABLED,
     val gameId: String = NeliAdManager.UNITY_GAME_ID,
     val orgCoreId: String = NeliAdManager.UNITY_ORG_CORE_ID,
     val lastBannerStatus: String = "Idle",
@@ -113,19 +113,22 @@ object NeliAdManager {
     const val PLACEMENT_REWARDED: String = "BP_Rewarded_Android"
     const val APP_ADS_TXT_LINE: String = "unityads.com, 11270749429576, DIRECT"
 
-    // Test Ads enabled so user can visually verify every Unity Ads placement across mobile pages (0 ads on Android TV)
-    const val IS_TEST_MODE_ENABLED: Boolean = true
+    // PRODUCTION MODE: Live Unity Ads ready for end users (0 ads on Android TV, Free-forever VIP emails, Admin, and VIP)
+    const val IS_TEST_MODE_ENABLED: Boolean = false
 
     // Frequency & Quota Policies
-    const val DAILY_INTERSTITIAL_CAP: Int = 5
-    const val INTERSTITIAL_COOLDOWN_MS: Long = 30 * 60 * 1_000L // 30 minutes
+    const val DAILY_INTERSTITIAL_CAP: Int = 12
+    const val INTERSTITIAL_COOLDOWN_MS: Long = 5 * 60 * 1_000L // 5 minutes
+    const val USAGE_REWARDED_AD_INTERVAL_MS: Long = 20 * 60 * 1_000L // 20 minutes active use
     const val CONTENT_UNLOCK_DURATION_MS: Long = 24 * 60 * 60 * 1_000L // 24 hours
-    const val FREE_MOVIES_PER_DAY: Int = 3
-    const val FREE_SERIES_PER_DAY: Int = 2
-    const val MAX_EXTRA_DOWNLOAD_TOKENS_PER_DAY: Int = 5
+    const val DOWNLOAD_QUOTA_WINDOW_MS: Long = 24 * 60 * 60 * 1_000L // 24-hour rolling reset
+    const val FREE_DOWNLOADS_PER_24H: Int = 5 // 5 total content downloads (any mix of movies/series/episodes) per 24h
+    const val FREE_MOVIES_PER_DAY: Int = 5
+    const val FREE_SERIES_PER_DAY: Int = 5
+    const val MAX_EXTRA_DOWNLOAD_TOKENS_PER_DAY: Int = 50 // Unlimited extra downloads via 1 rewarded ad each
 
     private const val NO_FILL_COOLDOWN_MS: Long = 30_000L
-    private const val INLINE_SERIAL_GAP_MS: Long = 350L
+    private const val INLINE_SERIAL_GAP_MS: Long = 800L
     private const val PREFS_NAME = "neli_unity_ads_quota_prefs"
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -167,6 +170,15 @@ object NeliAdManager {
     private var dailySeriesDownloadsUsed: Int = 0
 
     @Volatile
+    private var windowDownloadsUsed: Int = 0
+
+    @Volatile
+    private var downloadWindowStartMs: Long = 0L
+
+    @Volatile
+    private var activeUsageAccumulatedMs: Long = 0L
+
+    @Volatile
     private var dailyRewardTokensEarned: Int = 0
 
     @Volatile
@@ -174,6 +186,24 @@ object NeliAdManager {
 
     @Volatile
     private var isKidsAgeRestricted: Boolean = false
+
+    private val _currentSignedInEmail = MutableStateFlow("")
+    val currentSignedInEmail: StateFlow<String> = _currentSignedInEmail.asStateFlow()
+
+    private val _isUsageContinueAdRequired = MutableStateFlow(false)
+    val isUsageContinueAdRequired: StateFlow<Boolean> = _isUsageContinueAdRequired.asStateFlow()
+
+    data class PendingDownloadAdGate(
+        val contentTitle: String,
+        val isSeries: Boolean,
+        val usedCount: Int,
+        val limitCount: Int,
+        val resetCountdownLabel: String,
+        val onProceedDownload: () -> Unit
+    )
+
+    private val _pendingDownloadGate = MutableStateFlow<PendingDownloadAdGate?>(null)
+    val pendingDownloadGate: StateFlow<PendingDownloadAdGate?> = _pendingDownloadGate.asStateFlow()
 
     private val _placementConfig = MutableStateFlow(AdPlacementConfig())
     val placementConfig: StateFlow<AdPlacementConfig> = _placementConfig.asStateFlow()
@@ -204,6 +234,22 @@ object NeliAdManager {
     )
     val diagnosticsState: StateFlow<UnityAdsDiagnosticsState> = _diagnosticsState.asStateFlow()
 
+    fun setCurrentUserEmail(email: String?) {
+        val clean = email?.trim().orEmpty()
+        _currentSignedInEmail.value = clean
+        if (isEmailExemptFromAdsAndLimits(clean)) {
+            _isUsageContinueAdRequired.value = false
+            _pendingDownloadGate.value = null
+        }
+    }
+
+    fun isEmailExemptFromAdsAndLimits(email: String?): Boolean {
+        val clean = email?.trim().orEmpty()
+        if (clean.isBlank()) return false
+        return NeliFreeForeverAccountsManager.isAdFreeVipEmail(clean) ||
+            NeliAdminManager.isAdminEmail(clean)
+    }
+
     private fun todayDayKey(nowMs: Long = System.currentTimeMillis()): String {
         return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(nowMs))
     }
@@ -213,6 +259,12 @@ object NeliAdManager {
         val today = todayDayKey(nowMs)
         if (context != null) {
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val savedWindowStart = prefs.getLong("dl_window_start_ms", downloadWindowStartMs)
+            val savedWindowUsed = prefs.getInt("dl_window_used", windowDownloadsUsed)
+            if (savedWindowStart > 0L) {
+                downloadWindowStartMs = savedWindowStart
+                windowDownloadsUsed = savedWindowUsed
+            }
             val savedDay = prefs.getString("day_key", "")
             if (savedDay == today) {
                 currentQuotaDayKey = today
@@ -222,14 +274,19 @@ object NeliAdManager {
                 dailyRewardTokensEarned = prefs.getInt("reward_tokens_earned", dailyRewardTokensEarned)
                 dailyRewardTokensAvailable = prefs.getInt("reward_tokens_avail", dailyRewardTokensAvailable)
                 lastInterstitialShownAtMs = prefs.getLong("last_interstitial_ms", lastInterstitialShownAtMs)
-                return
             }
+        }
+        // Reset rolling 24-hour download window once 24 hours have elapsed
+        if (downloadWindowStartMs > 0L && (nowMs - downloadWindowStartMs) >= DOWNLOAD_QUOTA_WINDOW_MS) {
+            downloadWindowStartMs = 0L
+            windowDownloadsUsed = 0
+            dailyMovieDownloadsUsed = 0
+            dailySeriesDownloadsUsed = 0
+            persistQuotas(context)
         }
         if (currentQuotaDayKey != today) {
             currentQuotaDayKey = today
             dailyInterstitialCount = 0
-            dailyMovieDownloadsUsed = 0
-            dailySeriesDownloadsUsed = 0
             dailyRewardTokensEarned = 0
             dailyRewardTokensAvailable = 0
             persistQuotas(context)
@@ -245,6 +302,8 @@ object NeliAdManager {
                 .putInt("interstitial_count", dailyInterstitialCount)
                 .putInt("movie_dl_count", dailyMovieDownloadsUsed)
                 .putInt("series_dl_count", dailySeriesDownloadsUsed)
+                .putInt("dl_window_used", windowDownloadsUsed)
+                .putLong("dl_window_start_ms", downloadWindowStartMs)
                 .putInt("reward_tokens_earned", dailyRewardTokensEarned)
                 .putInt("reward_tokens_avail", dailyRewardTokensAvailable)
                 .putLong("last_interstitial_ms", lastInterstitialShownAtMs)
@@ -297,9 +356,10 @@ object NeliAdManager {
     fun isAdsAllowed(context: Context): Boolean {
         if (NeliTvDetector.isTelevision(context)) return false
         val subState = NeliSubscriptionManager.subscriptionState.value
-        val activeEmail = subState.linkedUserEmail
+        val activeEmail = subState.linkedUserEmail.ifBlank { _currentSignedInEmail.value }
         if (subState.isActiveNow) return false
-        if (NeliFreeForeverAccountsManager.isAdFreeVipEmail(activeEmail)) return false
+        if (isEmailExemptFromAdsAndLimits(activeEmail)) return false
+        if (isEmailExemptFromAdsAndLimits(_currentSignedInEmail.value)) return false
         if (NeliAdminManager.isAdminSessionActive.value) return false
         return true
     }
@@ -431,7 +491,7 @@ object NeliAdManager {
     @Volatile
     private var activeBannerLoadStartedAtMs: Long = 0L
 
-    private const val BANNER_LOAD_SLOT_TTL_MS: Long = 6_000L
+    private const val BANNER_LOAD_SLOT_TTL_MS: Long = 16_000L
 
     @Synchronized
     fun tryAcquireBannerLoadSlot(tag: String, nowMs: Long = System.currentTimeMillis()): Boolean {
@@ -480,8 +540,34 @@ object NeliAdManager {
         activeEpisodeGraceMediaIds.clear()
         dailyMovieDownloadsUsed = 0
         dailySeriesDownloadsUsed = 0
+        windowDownloadsUsed = 0
+        downloadWindowStartMs = 0L
+        activeUsageAccumulatedMs = 0L
+        _isUsageContinueAdRequired.value = false
+        _pendingDownloadGate.value = null
         dailyRewardTokensEarned = 0
         dailyRewardTokensAvailable = 0
+    }
+
+    // 20-Minute Active Usage Rewarded Ad Gate (0 ads for Free-forever, Admin, VIP, Android TV)
+    fun recordActiveAppUsageTick(context: Context, deltaMs: Long) {
+        if (deltaMs <= 0L) return
+        if (!isAdsAllowed(context) || isRunningInRobolectricTest()) {
+            activeUsageAccumulatedMs = 0L
+            _isUsageContinueAdRequired.value = false
+            return
+        }
+        if (_isUsageContinueAdRequired.value || _isAdCurrentlyDisplaying.value) return
+        activeUsageAccumulatedMs += deltaMs
+        if (activeUsageAccumulatedMs >= USAGE_REWARDED_AD_INTERVAL_MS) {
+            if (!isRewardedReady) preloadRewardedVideoAd(context.applicationContext)
+            _isUsageContinueAdRequired.value = true
+        }
+    }
+
+    fun reset20MinUsageTimer() {
+        activeUsageAccumulatedMs = 0L
+        _isUsageContinueAdRequired.value = false
     }
 
     // 24h Rewarded Unlock & Active Episode Grace
@@ -508,7 +594,29 @@ object NeliAdManager {
         activeEpisodeGraceMediaIds.remove(mediaId.trim())
     }
 
-    // Download Quota Policy: 3 free movies + 2 free series/day, retries = 0, +1 token via rewarded ad up to 5/day
+    // Unified 5-Content / 24-Hour Rolling Download Quota Policy:
+    // - 5 free downloads per 24h across ANY combination of movies/series/episodes.
+    // - After 5 downloads, each additional download requires watching 1 rewarded ad.
+    // - Resets automatically to 5 free downloads after 24 hours.
+    // - Free-forever emails, Admin, VIP, and Android TV have ZERO download limits and ZERO ads.
+    @Synchronized
+    fun getRemainingFreeDownloads(context: Context?, nowMs: Long = System.currentTimeMillis()): Int {
+        ensureQuotaDayFresh(context, nowMs)
+        if (context != null && !isAdsAllowed(context)) return Int.MAX_VALUE
+        return (FREE_DOWNLOADS_PER_24H - windowDownloadsUsed).coerceAtLeast(0)
+    }
+
+    @Synchronized
+    fun formatResetCountdown(context: Context?, nowMs: Long = System.currentTimeMillis()): String {
+        ensureQuotaDayFresh(context, nowMs)
+        if (downloadWindowStartMs <= 0L) return "24h 0m"
+        val remainingMs = (downloadWindowStartMs + DOWNLOAD_QUOTA_WINDOW_MS - nowMs).coerceAtLeast(0L)
+        val totalMinutes = (remainingMs / 60_000L).toInt()
+        val hours = totalMinutes / 60
+        val mins = totalMinutes % 60
+        return "${hours}h ${mins}m"
+    }
+
     @Synchronized
     fun evaluateDownloadQuota(
         context: Context?,
@@ -519,16 +627,9 @@ object NeliAdManager {
         ensureQuotaDayFresh(context, nowMs)
         if (isRetry) return DownloadQuotaDecision.ALLOWED_RETRY_FREE
         if (context != null && !isAdsAllowed(context)) return DownloadQuotaDecision.ALLOWED_FREE
-        if (isSeries) {
-            if (dailySeriesDownloadsUsed < FREE_SERIES_PER_DAY) return DownloadQuotaDecision.ALLOWED_FREE
-        } else {
-            if (dailyMovieDownloadsUsed < FREE_MOVIES_PER_DAY) return DownloadQuotaDecision.ALLOWED_FREE
-        }
+        if (windowDownloadsUsed < FREE_DOWNLOADS_PER_24H) return DownloadQuotaDecision.ALLOWED_FREE
         if (dailyRewardTokensAvailable > 0) return DownloadQuotaDecision.ALLOWED_REWARD_TOKEN
-        if (dailyRewardTokensEarned < MAX_EXTRA_DOWNLOAD_TOKENS_PER_DAY) {
-            return DownloadQuotaDecision.REQUIRES_REWARDED_AD
-        }
-        return DownloadQuotaDecision.DAILY_CAP_REACHED
+        return DownloadQuotaDecision.REQUIRES_REWARDED_AD
     }
 
     @Synchronized
@@ -540,18 +641,17 @@ object NeliAdManager {
     ) {
         ensureQuotaDayFresh(context, nowMs)
         if (isRetry) return
-        if (isSeries) {
-            if (dailySeriesDownloadsUsed < FREE_SERIES_PER_DAY) {
-                dailySeriesDownloadsUsed += 1
-            } else if (dailyRewardTokensAvailable > 0) {
-                dailyRewardTokensAvailable -= 1
-            }
-        } else {
-            if (dailyMovieDownloadsUsed < FREE_MOVIES_PER_DAY) {
-                dailyMovieDownloadsUsed += 1
-            } else if (dailyRewardTokensAvailable > 0) {
-                dailyRewardTokensAvailable -= 1
-            }
+        if (context != null && !isAdsAllowed(context)) return
+        if (downloadWindowStartMs == 0L) {
+            downloadWindowStartMs = nowMs
+        }
+        if (windowDownloadsUsed < FREE_DOWNLOADS_PER_24H) {
+            windowDownloadsUsed += 1
+            if (isSeries) dailySeriesDownloadsUsed += 1 else dailyMovieDownloadsUsed += 1
+        } else if (dailyRewardTokensAvailable > 0) {
+            dailyRewardTokensAvailable -= 1
+            windowDownloadsUsed += 1
+            if (isSeries) dailySeriesDownloadsUsed += 1 else dailyMovieDownloadsUsed += 1
         }
         persistQuotas(context)
     }
@@ -559,11 +659,41 @@ object NeliAdManager {
     @Synchronized
     fun grantExtraDownloadToken(context: Context?, nowMs: Long = System.currentTimeMillis()): Boolean {
         ensureQuotaDayFresh(context, nowMs)
-        if (dailyRewardTokensEarned >= MAX_EXTRA_DOWNLOAD_TOKENS_PER_DAY) return false
         dailyRewardTokensEarned += 1
         dailyRewardTokensAvailable += 1
         persistQuotas(context)
         return true
+    }
+
+    fun requestDownloadWithQuotaGate(
+        context: Context,
+        contentTitle: String,
+        isSeries: Boolean = false,
+        isRetry: Boolean = false,
+        onProceedDownload: () -> Unit
+    ) {
+        val decision = evaluateDownloadQuota(context, isSeries = isSeries, isRetry = isRetry)
+        if (decision == DownloadQuotaDecision.ALLOWED_FREE ||
+            decision == DownloadQuotaDecision.ALLOWED_RETRY_FREE ||
+            decision == DownloadQuotaDecision.ALLOWED_REWARD_TOKEN
+        ) {
+            recordDownloadStarted(context, isSeries = isSeries, isRetry = isRetry)
+            onProceedDownload()
+            return
+        }
+        if (!isRewardedReady) preloadRewardedVideoAd(context.applicationContext)
+        _pendingDownloadGate.value = PendingDownloadAdGate(
+            contentTitle = contentTitle.ifBlank { "this title" },
+            isSeries = isSeries,
+            usedCount = windowDownloadsUsed.coerceAtLeast(FREE_DOWNLOADS_PER_24H),
+            limitCount = FREE_DOWNLOADS_PER_24H,
+            resetCountdownLabel = formatResetCountdown(context),
+            onProceedDownload = onProceedDownload
+        )
+    }
+
+    fun clearPendingDownloadGate() {
+        _pendingDownloadGate.value = null
     }
 
     fun preloadInterstitialAd(context: Context) {
@@ -836,14 +966,49 @@ object NeliAdManager {
     }
 
     /**
-     * Shows a Unity Rewarded Video when download quota needs an extra token.
-     * Graceful no-ad fallback: if no ad is filled/ready, allows the download to proceed cleanly.
+     * Shows a Unity Rewarded Video for "Watch an ad to continue watching" (20-min usage gate or next Short TV episode).
+     * Exempts Free-forever emails, Admin, VIP, and Android TV immediately.
+     */
+    fun showContinueWatchingRewardedAd(
+        activity: Activity?,
+        onContinueGranted: () -> Unit,
+        onAdSkipped: () -> Unit = {}
+    ) {
+        if (activity == null ||
+            isRunningInRobolectricTest() ||
+            activity.isFinishing ||
+            activity.isDestroyed ||
+            !isAdsAllowed(activity)
+        ) {
+            onContinueGranted()
+            return
+        }
+        if (!isDeviceOnline(activity) || _isAdCurrentlyDisplaying.value) {
+            onContinueGranted()
+            return
+        }
+        if (!isRewardedReady) {
+            preloadRewardedVideoAd(activity.applicationContext)
+            // Graceful no-fill fallback so users are never permanently locked out if Unity has no fill
+            onContinueGranted()
+            return
+        }
+        offerOptionalRewardedAd(
+            activity = activity,
+            onRewardEarned = { onContinueGranted() },
+            onSkippedOrUnavailable = { onAdSkipped() }
+        )
+    }
+
+    /**
+     * Shows a Unity Rewarded Video when download quota needs an extra token (after 5 free downloads/24h).
      */
     fun showDownloadRewardedAd(
         activity: Activity?,
         isSeries: Boolean = false,
         isRetry: Boolean = false,
-        onProceed: () -> Unit
+        onProceed: () -> Unit,
+        onSkipped: () -> Unit = {}
     ) {
         val decision = evaluateDownloadQuota(activity, isSeries = isSeries, isRetry = isRetry)
         if (decision == DownloadQuotaDecision.ALLOWED_FREE ||
@@ -863,8 +1028,10 @@ object NeliAdManager {
             return
         }
         if (!isRewardedReady) {
-            preloadRewardedVideoAd(activity)
-            // No-ad fallback: never block user download when inventory has no fill
+            preloadRewardedVideoAd(activity.applicationContext)
+            // Graceful fallback when Unity has no fill so download still works
+            grantExtraDownloadToken(activity)
+            recordDownloadStarted(activity, isSeries = isSeries, isRetry = false)
             onProceed()
             return
         }
@@ -877,8 +1044,7 @@ object NeliAdManager {
                 onProceed()
             },
             onSkippedOrUnavailable = {
-                // Graceful fallback if Unity fails mid-show
-                onProceed()
+                onSkipped()
             }
         )
     }
@@ -896,6 +1062,7 @@ fun NeliUnityBannerAd(
 ) {
     val context = LocalContext.current
     val subState by NeliSubscriptionManager.subscriptionState.collectAsState()
+    val signedInEmail by NeliAdManager.currentSignedInEmail.collectAsState()
     val isAdminSession by NeliAdminManager.isAdminSessionActive.collectAsState()
     val isSdkReady by NeliAdManager.isSdkReady.collectAsState()
     val isInventoryPaused by NeliAdManager.isInventoryPaused.collectAsState()
@@ -911,7 +1078,8 @@ fun NeliUnityBannerAd(
     }
 
     val isVipAdFree = subState.isActiveNow ||
-        NeliFreeForeverAccountsManager.isAdFreeVipEmail(subState.linkedUserEmail) ||
+        NeliAdManager.isEmailExemptFromAdsAndLimits(subState.linkedUserEmail) ||
+        NeliAdManager.isEmailExemptFromAdsAndLimits(signedInEmail) ||
         isAdminSession
 
     if (!isEnabledByConfig ||
@@ -933,12 +1101,14 @@ fun NeliUnityBannerAd(
     LaunchedEffect(adTag, isSdkReady, isInventoryPaused) {
         NeliAdManager.initialize(context.applicationContext)
         if (isSdkReady && !isInventoryPaused && NeliAdManager.canRequestInlineAd(bannerKey) && !slotTurnGranted) {
+            // Brief settle delay so fast-scrolling past banners in LazyColumn doesn't spawn colliding loads
+            delay(450L)
             val waitMs = NeliAdManager.reserveInlineRequestDelayMs()
             if (waitMs > 0L) delay(waitMs)
-            // Serialize BP_Banner_Android loads so Unity Ads never hits concurrent show timeouts
+            // Strictly serialize BP_Banner_Android load+show so Unity Ads never hits concurrent show timeouts
             var attempts = 0
-            while (!NeliAdManager.tryAcquireBannerLoadSlot(bannerKey) && attempts < 20) {
-                delay(350L)
+            while (!NeliAdManager.tryAcquireBannerLoadSlot(bannerKey) && attempts < 36) {
+                delay(450L)
                 attempts++
             }
             if (NeliAdManager.canRequestInlineAd(bannerKey) && NeliAdManager.tryAcquireBannerLoadSlot(bannerKey)) {
@@ -965,23 +1135,21 @@ fun NeliUnityBannerAd(
         }
     }
 
-    // Measure inner Unity BannerView at full 320x50dp so its WebView renders/shows without timeout,
-    // while reporting 0px height to the parent container until onBannerLoaded fires (zero blank space).
+    // Unity Ads 4.22.0 requires BannerView to have a real visible non-zero height and alpha = 1f
+    // during load()+show(); clipping to 0px or alpha=0f prevents WebView rendering and causes
+    // "[UnityAds] Timeout while trying to show BP_Banner_Android". On error/no-fill, isFailed collapses to 0dp.
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .clipToBounds()
             .layout { measurable, constraints ->
                 val bannerHeightPx = 50.dp.roundToPx()
                 val placeable = measurable.measure(
                     constraints.copy(minHeight = bannerHeightPx, maxHeight = bannerHeightPx)
                 )
-                val reportedHeight = if (isAdLoaded) bannerHeightPx else 0
-                layout(placeable.width, reportedHeight) {
+                layout(placeable.width, bannerHeightPx) {
                     placeable.placeRelative(0, 0)
                 }
             }
-            .alpha(if (isAdLoaded) 1f else 0f)
             .testTag("unity_banner_$adTag"),
         contentAlignment = Alignment.Center
     ) {
@@ -989,7 +1157,6 @@ fun NeliUnityBannerAd(
             modifier = Modifier.fillMaxWidth(),
             factory = { ctx ->
                 val density = ctx.resources.displayMetrics.density
-                val bannerWidthPx = (320f * density).roundToInt()
                 val bannerHeightPx = (50f * density).roundToInt()
 
                 val container = FrameLayout(ctx).apply {
@@ -997,6 +1164,7 @@ fun NeliUnityBannerAd(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         bannerHeightPx
                     )
+                    visibility = View.VISIBLE
                 }
                 try {
                     val bannerView = BannerView(
@@ -1004,12 +1172,16 @@ fun NeliUnityBannerAd(
                         NeliAdManager.PLACEMENT_BANNER,
                         UnityBannerSize(320, 50)
                     )
+                    bannerView.visibility = View.VISIBLE
                     bannerView.listener = object : BannerView.IListener {
                         override fun onBannerLoaded(bannerAdView: BannerView?) {
-                            NeliAdManager.releaseBannerLoadSlot(bannerKey)
                             isAdLoaded = true
                             isFailed = false
                             NeliAdManager.clearInlineAdFailure(bannerKey)
+                            // Allow brief window for Unity's internal show() to finish before next banner starts
+                            container.postDelayed({
+                                NeliAdManager.releaseBannerLoadSlot(bannerKey)
+                            }, 900L)
                         }
 
                         override fun onBannerShown(bannerAdView: BannerView?) {
@@ -1036,21 +1208,36 @@ fun NeliUnityBannerAd(
                     }
                     bannerHolder[0] = bannerView
                     val lp = FrameLayout.LayoutParams(
-                        bannerWidthPx,
-                        bannerHeightPx,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
                         Gravity.CENTER
                     )
                     container.addView(bannerView, lp)
 
-                    // Trigger Unity BannerView.load() only once attached & laid out on the Activity window
+                    // Trigger Unity BannerView.load() only once attached, laid out with real size, and visible
+                    var loadDispatched = false
                     val triggerLoad = {
-                        if (!activity.isFinishing && !activity.isDestroyed && bannerHolder[0] === bannerView) {
+                        if (!loadDispatched &&
+                            !activity.isFinishing &&
+                            !activity.isDestroyed &&
+                            bannerHolder[0] === bannerView &&
+                            container.isAttachedToWindow &&
+                            container.width > 0 &&
+                            container.height > 0
+                        ) {
+                            loadDispatched = true
                             runCatching { bannerView.load() }.onFailure { err ->
                                 NeliAdManager.releaseBannerLoadSlot(bannerKey)
                                 isAdLoaded = false
                                 isFailed = true
                                 NeliAdManager.recordInlineAdFailure(bannerKey, err.message ?: "LOAD_EXCEPTION")
                             }
+                        }
+                    }
+
+                    container.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                        if (!loadDispatched && container.width > 0 && container.height > 0) {
+                            container.post { triggerLoad() }
                         }
                     }
                     if (container.isAttachedToWindow) {

@@ -191,6 +191,19 @@ object NeliFuzzySearchMatcher {
                     val ratioScore = (320 * matchedCount) / wordTokens.size
                     val yearBonus = if (yearTokens.isNotEmpty() && yearTokens.any { it == itemYear }) 80 else 0
                     score = maxOf(score, ratioScore + yearBonus)
+                } else if (wordTokens.size >= 2 && matchedCount >= 1) {
+                    // Franchise / subtitle fallback: e.g. searching "Spider-Man: Brand New Day" should still
+                    // surface all "Spider-Man" titles (matched substantive token len >= 4 or compound like "spiderman")
+                    val substantiveMatches = wordTokens.filter { wt ->
+                        wt.length >= 4 && tokenMatchesCorpus(wt, titleTokens, combinedTitleCompact) > 0
+                    }
+                    val leadCompound = (wordTokens.take(2).joinToString("")).takeIf { it.length >= 6 }
+                    val leadCompoundHit = leadCompound != null && combinedTitleCompact.contains(leadCompound)
+                    if (substantiveMatches.isNotEmpty() || leadCompoundHit) {
+                        val base = if (leadCompoundHit) 250 else 170 + (substantiveMatches.size * 35)
+                        val yearBonus = if (yearTokens.isNotEmpty() && yearTokens.any { it == itemYear }) 45 else 0
+                        score = maxOf(score, base + yearBonus)
+                    }
                 }
             } else if (yearTokens.isNotEmpty() && yearTokens.any { it == itemYear }) {
                 score = maxOf(score, 260)
@@ -300,9 +313,10 @@ object NeliFuzzySearchMatcher {
             if (nonYearTokens.isNotEmpty() && nonYearTokens.size < tokens.size) {
                 add(nonYearTokens.joinToString(" "))
             }
-            // If user typed a long title like "spider man brand new day", also query the core phrase
+            // If user typed a long title like "Spider-Man: Brand New Day", query both the franchise head & subtitle
             if (nonYearTokens.size >= 3) {
                 add(nonYearTokens.take(2).joinToString(" "))
+                add(nonYearTokens.take(2).joinToString("-"))
                 val tail = nonYearTokens.drop(2).joinToString(" ")
                 if (tail.length >= 4) add(tail)
             }
@@ -310,9 +324,17 @@ object NeliFuzzySearchMatcher {
             val longestToken = nonYearTokens.maxByOrNull { it.length }
             if (!longestToken.isNullOrBlank() && longestToken.length >= 4) {
                 add(longestToken)
-                if (longestToken.startsWith("spid")) add("spider")
+                if (longestToken.startsWith("spid")) {
+                    add("spider")
+                    add("spider-man")
+                }
             }
-        }.map { it.trim() }.filter { it.length >= 2 }.distinct().take(5)
+            // First substantive token fallback (e.g., "spider" from "Spider-Man: Brand New Day")
+            val firstSubstantive = nonYearTokens.firstOrNull { it.length >= 4 }
+            if (!firstSubstantive.isNullOrBlank() && firstSubstantive != longestToken) {
+                add(firstSubstantive)
+            }
+        }.map { it.trim() }.filter { it.length >= 2 }.distinct().take(6)
     }
 }
 

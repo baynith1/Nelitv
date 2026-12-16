@@ -569,6 +569,10 @@ fun HomeScreen(
                 onBack = {
                     onReleaseInlinePlayer?.invoke()
                     neliViewModel.navigateBackFromMediaDetails()
+                    val hostAct = com.example.data.AuthenticationRepository.findActivity(context)
+                    if (hostAct != null) {
+                        com.example.ads.NeliAdManager.showExitToCatalogInterstitial(hostAct, "media_details_exit")
+                    }
                 },
                 onPlayChannel = { playable ->
                     val resolvedChannel = OfflineDownloadManager.resolveOfflineAwareChannel(
@@ -579,24 +583,50 @@ fun HomeScreen(
                     handleChannelSelection(resolvedChannel)
                 },
                 onToggleWatchlist = { neliViewModel.toggleWatchlist(it) },
-                onDownloadMedia = { neliViewModel.addDownload(it) },
+                onDownloadMedia = { target ->
+                    com.example.ads.NeliAdManager.requestDownloadWithQuotaGate(
+                        context = context,
+                        contentTitle = target.title,
+                        isSeries = target.isSeries
+                    ) {
+                        neliViewModel.addDownload(target)
+                    }
+                },
                 onDownloadEpisode = { ep ->
-                    neliViewModel.addEpisodeDownload(
-                        episode = ep,
-                        seriesTitle = selectedMedia.title,
-                        seriesPoster = selectedMedia.posterUrl
-                    )
+                    com.example.ads.NeliAdManager.requestDownloadWithQuotaGate(
+                        context = context,
+                        contentTitle = "${selectedMedia.title} • Ep ${ep.episodeNumber}",
+                        isSeries = true
+                    ) {
+                        neliViewModel.addEpisodeDownload(
+                            episode = ep,
+                            seriesTitle = selectedMedia.title,
+                            seriesPoster = selectedMedia.posterUrl
+                        )
+                    }
                 },
                 onDownloadMediaWithQuality = { media, quality ->
-                    neliViewModel.addDownload(media, quality)
+                    com.example.ads.NeliAdManager.requestDownloadWithQuotaGate(
+                        context = context,
+                        contentTitle = media.title,
+                        isSeries = media.isSeries
+                    ) {
+                        neliViewModel.addDownload(media, quality)
+                    }
                 },
                 onDownloadEpisodeWithQuality = { ep, quality ->
-                    neliViewModel.addEpisodeDownload(
-                        episode = ep,
-                        seriesTitle = selectedMedia.title,
-                        seriesPoster = selectedMedia.posterUrl,
-                        quality = quality
-                    )
+                    com.example.ads.NeliAdManager.requestDownloadWithQuotaGate(
+                        context = context,
+                        contentTitle = "${selectedMedia.title} • Ep ${ep.episodeNumber}",
+                        isSeries = true
+                    ) {
+                        neliViewModel.addEpisodeDownload(
+                            episode = ep,
+                            seriesTitle = selectedMedia.title,
+                            seriesPoster = selectedMedia.posterUrl,
+                            quality = quality
+                        )
+                    }
                 },
                 onSelectRecommendedMedia = { rec ->
                     openMediaSafely(rec)
@@ -907,8 +937,13 @@ fun HomeScreen(
                                 onSelectQuality = { quickDownloadSelectedQuality = it },
                                 onConfirmDownload = { chosenQuality ->
                                     pendingQuickDownloadMedia = null
-                                    // Rule F: Never gate standard downloads behind rewarded ads
-                                    neliViewModel.addDownload(quickMedia, chosenQuality)
+                                    com.example.ads.NeliAdManager.requestDownloadWithQuotaGate(
+                                        context = context,
+                                        contentTitle = quickMedia.title,
+                                        isSeries = quickMedia.isSeries
+                                    ) {
+                                        neliViewModel.addDownload(quickMedia, chosenQuality)
+                                    }
                                 },
                                 onDismiss = { pendingQuickDownloadMedia = null }
                             )
