@@ -480,7 +480,7 @@ fun NeliplayGenreScreen(
                         }
                     }
                     if (!isTvDevice && !isAdultView && (rank == 5 || rank == 12)) {
-                        com.example.ads.StartIoBannerAd(
+                        com.example.ads.NeliUnityBannerAd(
                             adTag = "genre_ranking_inline_$rank",
                             modifier = Modifier
                                 .fillMaxWidth()

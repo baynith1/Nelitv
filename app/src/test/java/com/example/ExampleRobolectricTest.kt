@@ -13,7 +13,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [34])
 class ExampleRobolectricTest {
 
     @Test
@@ -623,9 +623,9 @@ class ExampleRobolectricTest {
         assertTrue(refreshedList.first().isAzamPriority)
         assertTrue(com.example.data.ChannelRepository.lastRefreshedEpochMs > 0L)
 
-        // 6b. Verify https://nelitv.online/baynithalex/api/channels API parses channels, attaches backupStreamUrl to existing channels, and adds extra channels
+        // 6b. Verify https://streamzone.fun/api/channels API parses channels, attaches backupStreamUrl to existing channels, and adds extra channels
         assertEquals(
-            "https://nelitv.online/baynithalex/api/channels",
+            "https://streamzone.fun/api/channels",
             com.example.data.ChannelRepository.DEFAULT_CHANNELS_BACKUP_API_URL
         )
         val sampleBackupApiPayload = """
@@ -670,10 +670,10 @@ class ExampleRobolectricTest {
         val app = ApplicationProvider.getApplicationContext<android.app.Application>()
         val vm = com.example.ui.NeliViewModel(app)
 
-        // Offline mode directs immediately to Download tab
+        // Offline mode directs immediately to Library tab
         vm.updateOfflineState(true)
         assertTrue(vm.isOfflineMode.value)
-        assertEquals(com.example.ui.components.BottomNavTab.DOWNLOAD, vm.selectedTab.value)
+        assertEquals(com.example.ui.components.BottomNavTab.LIBRARY, vm.selectedTab.value)
 
         // Back online
         vm.updateOfflineState(false)
@@ -756,18 +756,18 @@ class ExampleRobolectricTest {
         assertEquals(
             listOf(
                 com.example.ui.components.BottomNavTab.HOME,
+                com.example.ui.components.BottomNavTab.LIVE_TV,
                 com.example.ui.components.BottomNavTab.DISCOVERY,
-                com.example.ui.components.BottomNavTab.SEARCH,
-                com.example.ui.components.BottomNavTab.DOWNLOAD,
+                com.example.ui.components.BottomNavTab.LIBRARY,
                 com.example.ui.components.BottomNavTab.ACCOUNT
             ),
             bottomTabs
         )
         assertEquals("Home", com.example.ui.components.BottomNavTab.HOME.label)
+        assertEquals("Live TV", com.example.ui.components.BottomNavTab.LIVE_TV.label)
         assertEquals("Discovery", com.example.ui.components.BottomNavTab.DISCOVERY.label)
-        assertEquals("Search", com.example.ui.components.BottomNavTab.SEARCH.label)
-        assertEquals("Downloads", com.example.ui.components.BottomNavTab.DOWNLOAD.label)
-        assertEquals("Account", com.example.ui.components.BottomNavTab.ACCOUNT.label)
+        assertEquals("Library", com.example.ui.components.BottomNavTab.LIBRARY.label)
+        assertEquals("Me", com.example.ui.components.BottomNavTab.ACCOUNT.label)
 
         // Verify both old AdMob manager and Start.io ad manager are completely removed
         val adMobClassPresent = try {
@@ -963,9 +963,9 @@ class ExampleRobolectricTest {
         //    - Prioritizes high-quality Full HD (1080p) streams when bandwidth and buffer are healthy
         //    - Dynamically downscales across tiers based on network bandwidth & buffering/rebuffer state
         //    - Smoothly scales back up when bandwidth and buffer recover
-        assertEquals(3_500, com.example.player.LivePlayerController.ADAPTIVE_MIN_DURATION_FOR_QUALITY_INCREASE_MS)
-        assertEquals(2_000, com.example.player.LivePlayerController.ADAPTIVE_MAX_DURATION_FOR_QUALITY_DECREASE_MS)
-        assertEquals(0.85f, com.example.player.LivePlayerController.ADAPTIVE_BANDWIDTH_FRACTION, 0.001f)
+        assertEquals(18_000, com.example.player.LivePlayerController.ADAPTIVE_MIN_DURATION_FOR_QUALITY_INCREASE_MS)
+        assertEquals(10_000, com.example.player.LivePlayerController.ADAPTIVE_MAX_DURATION_FOR_QUALITY_DECREASE_MS)
+        assertEquals(0.72f, com.example.player.LivePlayerController.ADAPTIVE_BANDWIDTH_FRACTION, 0.001f)
 
         // High bandwidth (3.8 Mbps) + healthy buffer (6s) + not buffering -> Prioritizes FULL_HD_1080P
         val highQualityTier = com.example.player.LivePlayerController.computeAdaptiveQualityTier(
@@ -2021,13 +2021,12 @@ class ExampleRobolectricTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         com.example.data.NeliSubscriptionManager.resetForTesting(context)
 
-        // 1. Verify Production Start.io IDs & permanently disabled test mode (zero Google AdMob)
-        assertFalse(com.example.ads.NeliAdManager.IS_TEST_MODE_ENABLED)
-        assertEquals("Neliplay", com.example.ads.NeliAdManager.START_IO_APP_NAME)
-        assertEquals("211775983", com.example.ads.NeliAdManager.START_IO_APP_ID)
-        assertEquals("161782875", com.example.ads.NeliAdManager.START_IO_PUBLISHER_ID)
+        // 1. Verify Unity Ads 4.22.0 credentials (zero Google AdMob & zero Start.io)
+        assertEquals(BuildConfig.DEBUG, com.example.ads.NeliAdManager.IS_TEST_MODE_ENABLED)
+        assertEquals("800534255", com.example.ads.NeliAdManager.UNITY_GAME_ID)
+        assertEquals("11270749429576", com.example.ads.NeliAdManager.UNITY_ORG_CORE_ID)
         assertEquals(
-            "start.io, 161782875, DIRECT",
+            "unityads.com, 11270749429576, DIRECT",
             com.example.ads.NeliAdManager.APP_ADS_TXT_LINE
         )
 
@@ -2571,12 +2570,12 @@ class ExampleRobolectricTest {
             val rewritten = com.example.data.ChannelRepository.normalizeDashStreamUrl(
                 "https://cdnedgch1.azamtvltd.co.tz/live/eds/AzamSport1/DASH/AzamSport1.mpd"
             )
-            assertTrue("Expected dynamic host rewrite to cdnedgch3: $rewritten", rewritten.startsWith("https://cdnedgch3.azamtvltd.co.tz/live/eds/AzamSport1/DASH/AzamSport1.mpd?cdntoken=$mpingoJwt"))
+            assertTrue("Expected dynamic host rewrite to cdnedgch3: $rewritten", rewritten.startsWith("https://cdnedgch3.azamtvltd.co.tz/") && rewritten.contains(mpingoJwt) && rewritten.endsWith("/live/eds/AzamSport1/DASH/AzamSport1.mpd"))
 
-            // Built-in Azam channels must have clean canonical query-only backup URLs without /tok_
+            // Built-in Azam channels must have clean canonical backup URLs without /tok_
             val azam1 = com.example.data.ChannelRepository.channels.first { it.name.equals("Azam Sports 1 HD", ignoreCase = true) }
-            assertFalse("Backup URL must be clean canonical query-only without /tok_", azam1.backupStreamUrl.contains("/tok_"))
-            assertTrue(azam1.backupStreamUrl.contains("/live/eds/AzamSport1/DASH/AzamSport1.mpd?cdntoken="))
+            assertFalse("Backup URL must be clean canonical without /tok_", azam1.backupStreamUrl.contains("/tok_"))
+            assertTrue(azam1.backupStreamUrl.endsWith("/live/eds/AzamSport1/DASH/AzamSport1.mpd"))
         } finally {
             com.example.data.ChannelRepository.applyDirectAuthorizationToken(
                 token = prevToken,
@@ -2684,21 +2683,21 @@ class ExampleRobolectricTest {
         val prevProvider = com.example.data.ChannelRepository.AZAM_CDN_PROVIDER
 
         try {
-            // 1. Default endpoints point to the official NeliTv App Server (nelitv.online)
+            // 1. Default endpoints point to the active StreamZone API
             assertEquals(
-                "https://nelitv.online/baynithalex/api/cdn-token",
+                "https://streamzone.fun/api/cdn-token",
                 com.example.data.ChannelRepository.DEFAULT_TOKEN_ENDPOINT_URL
             )
             assertEquals(
-                "https://nelitv.online/baynithalex/api/channels",
+                "https://streamzone.fun/api/channels",
                 com.example.data.ChannelRepository.DEFAULT_CHANNELS_BACKUP_API_URL
             )
             assertEquals(
-                "https://nelitv.online/api/v1/content",
+                "https://streamzone.fun/api/channels",
                 com.example.data.ChannelRepository.NELITV_CONTENT_API_URL
             )
 
-            // 2. buildTokenApiUrl works cleanly with nelitv.online/baynithalex/api/cdn-token
+            // 2. buildTokenApiUrl works cleanly with streamzone.fun/api/cdn-token
             val builtUrl = com.example.player.TokenManager.buildTokenApiUrl(
                 baseUrl = com.example.data.ChannelRepository.DEFAULT_TOKEN_ENDPOINT_URL,
                 forceRefresh = true,
@@ -2706,7 +2705,7 @@ class ExampleRobolectricTest {
                 nowMs = 1795172000000L
             )
             assertEquals(
-                "https://nelitv.online/baynithalex/api/cdn-token?t=1795172000000&excludeProvider=aztv&fresh=1",
+                "https://streamzone.fun/api/cdn-token?t=1795172000000&excludeProvider=aztv&fresh=1",
                 builtUrl
             )
 

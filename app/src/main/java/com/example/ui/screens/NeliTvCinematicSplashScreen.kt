@@ -75,6 +75,7 @@ import kotlinx.coroutines.launch
 fun NeliTvCinematicSplashScreen(
     onSplashFinished: () -> Unit
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val density = LocalDensity.current
 
     val cinemaEaseOut = remember { CubicBezierEasing(0.16f, 1f, 0.3f, 1f) }
@@ -104,6 +105,16 @@ fun NeliTvCinematicSplashScreen(
     val exitAlpha = remember { Animatable(1f) }
 
     LaunchedEffect(Unit) {
+        // Preload local catalog + run fast background sync during TV splash so content is immediately ready
+        launch(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                com.example.data.MediaContentRepository.initializeAndPrewarmFromCache(context.applicationContext)
+                com.example.data.MediaContentRepository.syncLocalJsonCatalogWithTmdb(
+                    context = context.applicationContext,
+                    forceRefresh = false
+                )
+            }
+        }
         // Smooth 5-second progress bar across the full TV splash experience
         launch {
             tvLoadingProgress.animateTo(

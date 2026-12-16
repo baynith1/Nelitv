@@ -1558,7 +1558,7 @@ fun NeliHomepageAutoUpdatePopupDialog() {
                         .testTag("mandatory_install_update_button")
                 ) {
                     Text(
-                        text = "Sanikisha App",
+                        text = "Install Update",
                         color = Color.White,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.ExtraBold
@@ -1625,7 +1625,7 @@ fun NeliHomepageAutoUpdatePopupDialog() {
                             .testTag("mandatory_download_update_button")
                     ) {
                         Text(
-                            text = "Sanikisha App",
+                            text = "Update Now",
                             color = Color.White,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.ExtraBold
@@ -1633,7 +1633,7 @@ fun NeliHomepageAutoUpdatePopupDialog() {
                     }
 
                     Text(
-                        text = "Baadaye",
+                        text = "Later",
                         color = NeliTextSecondary,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,

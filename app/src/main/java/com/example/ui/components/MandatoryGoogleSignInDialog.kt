@@ -242,6 +242,7 @@ fun MandatoryGoogleSignInDialog(
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
+                            .imePadding()
                             .verticalScroll(rememberScrollState())
                             .padding(horizontal = if (screenProfile.isSmallPhone) 18.dp else 24.dp, vertical = 20.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -716,6 +717,7 @@ private fun NeliCredentialSubPage(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .imePadding()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = if (screenProfile.isSmallPhone) 18.dp else 24.dp, vertical = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally

@@ -542,13 +542,10 @@ class NeliSyncMultiVersionAndAdsTest {
         // Configurable placement toggles defaults check
         val defaultCfg = NeliAdManager.placementConfig.value
         assertTrue(defaultCfg.homepageBannerEnabled)
-        assertTrue(defaultCfg.homepageNativeEnabled)
-        assertEquals(7, defaultCfg.searchNativeInterval)
-        assertTrue(defaultCfg.movieDetailsMrecEnabled)
-        assertTrue(defaultCfg.seriesDetailsAdEnabled)
-        assertTrue(defaultCfg.playerPortraitBannerEnabled)
-        assertTrue(defaultCfg.shortsFeedNativeEnabled)
-        assertTrue(defaultCfg.shortsPlayerBannerEnabled)
+        assertTrue(defaultCfg.categoryBannerEnabled)
+        assertTrue(defaultCfg.searchBannerEnabled)
+        assertTrue(defaultCfg.downloadsBannerEnabled)
+        assertEquals(NeliAdManager.INTERSTITIAL_COOLDOWN_MS, defaultCfg.exitInterstitialCooldownMs)
         assertTrue(defaultCfg.optionalRewardedEnabled)
 
         // Global Guard: Loading or error state suppresses interstitials

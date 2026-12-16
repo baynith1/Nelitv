@@ -195,6 +195,13 @@ fun NeliplayLibraryScreen(
                 }
             }
 
+            if (!isTvDevice) {
+                com.example.ads.NeliUnityBannerAd(
+                    adTag = "library_top_above_tabs",
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
             // Segmented Tabs: Downloads | Watched | My List | More
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),

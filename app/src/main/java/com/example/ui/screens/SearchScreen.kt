@@ -69,10 +69,16 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.rememberCoroutineScope
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
-import com.example.ads.StartIoNativeCardAd
 import com.example.ads.NeliAdManager
+import com.example.ads.NeliUnityBannerAd
+import com.example.data.NeliSearchCoordinator
+import com.example.data.SearchUiPhase
 import com.example.model.LiveChannel
 import com.example.model.MediaContent
 import com.example.ui.theme.NeliGenreCyan
@@ -108,7 +114,21 @@ fun SearchScreen(
     val resultsGridState = rememberLazyGridState()
     val idleListState = rememberLazyListState()
 
+    val coroutineScope = rememberCoroutineScope()
+    val searchCoordinator = remember(coroutineScope) {
+        NeliSearchCoordinator(scope = coroutineScope)
+    }
+    val searchUiState by searchCoordinator.state.collectAsState()
     val cleanQuery = query.trim().lowercase()
+
+    LaunchedEffect(query, mediaCatalog, channels) {
+        searchCoordinator.updateQuery(
+            rawQuery = query,
+            localCatalog = mediaCatalog,
+            channels = channels,
+            allowMature = false
+        )
+    }
 
     LaunchedEffect(cleanQuery, selectedFilter) {
         if (cleanQuery.isNotEmpty()) {
@@ -118,19 +138,14 @@ fun SearchScreen(
         }
     }
 
-    // Filtered Live Channels
-    val filteredChannels by remember(cleanQuery, selectedFilter, channels) {
+    // Filtered Live Channels from Coordinator
+    val filteredChannels by remember(searchUiState.channelResults, selectedFilter) {
         derivedStateOf {
             if (selectedFilter == SearchCategoryFilter.MOVIES || selectedFilter == SearchCategoryFilter.SERIES) {
                 emptyList()
             } else {
-                channels.filter { ch ->
-                    val matchesQuery = cleanQuery.isEmpty() ||
-                        ch.name.lowercase().contains(cleanQuery) ||
-                        ch.description.lowercase().contains(cleanQuery) ||
-                        ch.categories.any { it.lowercase().contains(cleanQuery) }
-
-                    val matchesFilter = when (selectedFilter) {
+                searchUiState.channelResults.filter { ch ->
+                    when (selectedFilter) {
                         SearchCategoryFilter.ALL -> true
                         SearchCategoryFilter.LIVE_TV -> true
                         SearchCategoryFilter.SPORTS -> ch.categories.any { it.contains("sport", ignoreCase = true) }
@@ -138,27 +153,19 @@ fun SearchScreen(
                         SearchCategoryFilter.SWAHILI_DJ -> ch.language.equals("sw", ignoreCase = true)
                         else -> false
                     }
-                    matchesQuery && matchesFilter
                 }
             }
         }
     }
 
-    // Filtered Movies & Series
-    val filteredMedia by remember(cleanQuery, selectedFilter, mediaCatalog) {
+    // Filtered Movies & Series from Coordinator (incremental pagination)
+    val filteredMedia by remember(searchUiState.visibleMedia, selectedFilter) {
         derivedStateOf {
             if (selectedFilter == SearchCategoryFilter.LIVE_TV || selectedFilter == SearchCategoryFilter.SPORTS) {
                 emptyList()
             } else {
-                mediaCatalog.filter { media ->
-                    val matchesQuery = cleanQuery.isEmpty() ||
-                        media.title.lowercase().contains(cleanQuery) ||
-                        media.synopsis.lowercase().contains(cleanQuery) ||
-                        media.genre.lowercase().contains(cleanQuery) ||
-                        media.cast.any { it.name.lowercase().contains(cleanQuery) } ||
-                        media.narrationLanguage.lowercase().contains(cleanQuery)
-
-                    val matchesFilter = when (selectedFilter) {
+                searchUiState.visibleMedia.filter { media ->
+                    when (selectedFilter) {
                         SearchCategoryFilter.ALL -> true
                         SearchCategoryFilter.MOVIES -> !media.isSeries
                         SearchCategoryFilter.SERIES -> media.isSeries
@@ -167,13 +174,12 @@ fun SearchScreen(
                             media.genre.contains("Family", ignoreCase = true)
                         else -> false
                     }
-                    matchesQuery && matchesFilter
                 }
             }
         }
     }
 
-    val isSearchActive = cleanQuery.isNotEmpty()
+    val isSearchActive = searchUiState.phase != SearchUiPhase.IDLE && cleanQuery.isNotEmpty()
 
     Column(
         modifier = modifier
@@ -310,12 +316,60 @@ fun SearchScreen(
                 )
             }
 
-            if (totalResults == 0) {
-                // Empty State
+            if (searchUiState.phase == SearchUiPhase.LOADING && totalResults == 0) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(32.dp),
+                        .padding(32.dp)
+                        .testTag("search_loading_state"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        CircularProgressIndicator(color = NeliGenreCyan)
+                        Text(
+                            text = "Searching catalog...",
+                            color = NeliTextSecondary,
+                            fontSize = 14.sp
+                        )
+                    }
+                }
+            } else if (searchUiState.phase == SearchUiPhase.ERROR && totalResults == 0) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(32.dp)
+                        .testTag("search_error_state"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = searchUiState.errorMessage.ifBlank { "Search temporarily unavailable." },
+                            color = NeliTextPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                searchCoordinator.updateQuery(query, mediaCatalog, channels, allowMature = false)
+                            },
+                            modifier = Modifier.testTag("search_retry_button")
+                        ) {
+                            Text("Retry", color = NeliGenreCyan)
+                        }
+                    }
+                }
+            } else if (totalResults == 0) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(32.dp)
+                        .testTag("search_empty_state"),
                     contentAlignment = Alignment.Center
                 ) {
                     Column(
@@ -329,13 +383,13 @@ fun SearchScreen(
                             tint = NeliTextSecondary.copy(alpha = 0.4f)
                         )
                         Text(
-                            text = "Hakuna kilichopatikana kwa \"$query\"",
+                            text = "No results found for \"$query\"",
                             color = NeliTextPrimary,
                             fontWeight = FontWeight.Bold,
                             fontSize = 16.sp
                         )
                         Text(
-                            text = "Jaribu kutafuta jina la channel (mfano: Azam Sports, Sinema Zetu) au movie (mfano: Action, Bongo, DJ)",
+                            text = "Try searching by movie title, actor, genre, release year, or Live TV channel.",
                             color = NeliTextSecondary,
                             fontSize = 13.sp,
                             modifier = Modifier.widthIn(max = 280.dp),
@@ -344,6 +398,26 @@ fun SearchScreen(
                     }
                 }
             } else {
+                if (searchUiState.phase == SearchUiPhase.PARTIAL) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                            color = NeliGenreCyan
+                        )
+                        Text(
+                            text = "Loading more results...",
+                            color = NeliTextSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
                 LazyVerticalGrid(
                     state = resultsGridState,
                     columns = GridCells.Adaptive(minSize = 140.dp),
@@ -354,7 +428,6 @@ fun SearchScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    // Channels Section
                     if (filteredChannels.isNotEmpty()) {
                         item(span = { GridItemSpan(maxLineSpan) }) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -372,7 +445,6 @@ fun SearchScreen(
                         }
                     }
 
-                    // Movies Section with Ad Placement B: Clean Native ad inserted naturally every ~7 items
                     if (filteredMedia.isNotEmpty()) {
                         item(span = { GridItemSpan(maxLineSpan) }) {
                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
@@ -394,15 +466,32 @@ fun SearchScreen(
                             if (chunkIdx < mediaChunks.lastIndex || filteredMedia.size >= adInterval) {
                                 item(
                                     span = { GridItemSpan(maxLineSpan) },
-                                    key = "search_native_slot_$chunkIdx"
+                                    key = "search_banner_slot_$chunkIdx"
                                 ) {
-                                    StartIoNativeCardAd(
+                                    NeliUnityBannerAd(
                                         adTag = "search_results_$chunkIdx",
-                                        slotIndex = chunkIdx % 3,
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(vertical = 4.dp)
                                     )
+                                }
+                            }
+                        }
+
+                        if (searchUiState.hasMore) {
+                            item(span = { GridItemSpan(maxLineSpan) }, key = "search_load_more") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { searchCoordinator.loadMore() },
+                                        modifier = Modifier.testTag("search_load_more_button")
+                                    ) {
+                                        Text("Load More", color = NeliGenreCyan, fontWeight = FontWeight.Bold)
+                                    }
                                 }
                             }
                         }
@@ -483,9 +572,9 @@ fun SearchScreen(
                     }
                 }
 
-                // 4. Start.io Production Native Card Ad in Search
+                // 4. Unity Ads Banner in Search (collapses to 0dp on no-fill / TV / VIP)
                 item {
-                    StartIoNativeCardAd(
+                    NeliUnityBannerAd(
                         adTag = "search_default",
                         modifier = Modifier
                             .fillMaxWidth()

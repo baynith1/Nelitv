@@ -168,7 +168,7 @@ dependencies {
   implementation(libs.okhttp)
   // implementation(libs.play.services.location)
   // implementation(libs.play.services.ads)
-  implementation(libs.startio.inapp.sdk)
+  implementation(libs.unity.ads)
   // implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)

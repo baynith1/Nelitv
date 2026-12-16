@@ -91,6 +91,16 @@ fun NeliAnimatedSplashScreen(
     val exitScale = remember { Animatable(1f) }
 
     LaunchedEffect(Unit) {
+        // Preload local catalog + run fast background sync during splash so content is ready immediately on entry
+        launch(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                com.example.data.MediaContentRepository.initializeAndPrewarmFromCache(context.applicationContext)
+                com.example.data.MediaContentRepository.syncLocalJsonCatalogWithTmdb(
+                    context = context.applicationContext,
+                    forceRefresh = false
+                )
+            }
+        }
         // Ambient OLED dual-tone aura wakes smoothly
         launch {
             ambientGlowAlpha.animateTo(

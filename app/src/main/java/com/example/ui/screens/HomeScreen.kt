@@ -16,9 +16,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
-import com.example.ads.StartIoBannerAd
-import com.example.ads.StartIoMrecAd
-import com.example.ads.StartIoNativeCardAd
+import com.example.ads.NeliUnityBannerAd
 import com.example.ads.NeliAdManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
@@ -142,9 +140,8 @@ import com.example.ui.theme.NeliTextPrimary
 import com.example.ui.theme.NeliTextSecondary
 import com.example.ui.theme.NeliThemeManager
 import com.example.ui.theme.rememberNeliScreenProfile
+import com.example.ui.tv.NeliTvAppRoot
 import com.example.ui.tv.NeliTvDetector
-import com.example.ui.tv.NeliTvSideNavigationRail
-import com.example.ui.tv.NeliTvTopBar
 import com.example.ui.tv.tvGeminiFocusable
 import com.example.ui.tv.tvPlayerControlFocus
 import kotlinx.coroutines.delay
@@ -1002,63 +999,12 @@ fun HomeScreen(
     }
 
     if (isTvDevice) {
-        // Smart TV Layout: Pure OLED Black canvas + D-Pad Side Navigation Rail + Simple TV TopBar (No Voice Search)
-        Box(
-            modifier = modifier
-                .fillMaxSize()
-                .background(Color(0xFF000000))
-                .testTag("home_screen_tv")
-        ) {
-            Row(modifier = Modifier.fillMaxSize()) {
-                NeliTvSideNavigationRail(
-                    selectedTab = selectedTab,
-                    onTabSelected = { tab ->
-                        isSearchOpen = false
-                        neliViewModel.closeGenrePage()
-                        neliViewModel.selectTab(tab)
-                    },
-                    activeDownloadCount = downloadingIds.size
-                )
-
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                ) {
-                    NeliTvTopBar(
-                        activeTabLabel = when (selectedTab) {
-                            BottomNavTab.HOME -> "Neliplay Cinema"
-                            BottomNavTab.LIVE_TV -> "Live TV"
-                            BottomNavTab.DISCOVERY -> "Discovery & Search"
-                            BottomNavTab.LIBRARY -> "My Library"
-                            BottomNavTab.ACCOUNT -> "Account & Settings"
-                        },
-                        searchQuery = searchQuery,
-                        onSearchQueryChange = { searchQuery = it },
-                        isSearchOpen = isSearchOpen,
-                        onToggleSearch = {
-                            if (selectedTab == BottomNavTab.DISCOVERY) {
-                                isSearchOpen = false
-                                searchQuery = ""
-                                neliViewModel.selectTab(BottomNavTab.HOME)
-                            } else {
-                                isSearchOpen = false
-                                neliViewModel.selectTab(BottomNavTab.DISCOVERY)
-                            }
-                        },
-                        adminSmsMessage = adminSmsMessage
-                    )
-
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                    ) {
-                        mainTabsContent()
-                    }
-                }
-            }
-        }
+        // Dedicated 3-Page Android TV Root (HOME, SEARCH, PLAYER — 16:9 landscape rows, zero ads)
+        NeliTvAppRoot(
+            channels = liveChannels,
+            mediaCatalog = mediaCatalog,
+            modifier = modifier.testTag("home_screen_tv")
+        )
     } else {
         // Mobile & Tablet Layout: Pure OLED Black Canvas with permanently docked 5-tab Bottom Navigation
         // Each of the 5 tabs renders its own clean inset-aware header; show standalone TopNavBar only when search overlay is active
@@ -1637,44 +1583,23 @@ private fun LiveTvHomeTab(
                             modifier = Modifier.testTag("all_channels_vertical_block_$rowIndex")
                         )
                         if (!isTvDevice && (rowIndex + 1) % 3 == 0) {
-                            val adType = ((rowIndex + 1) / 3) % 3
-                            when (adType) {
-                                1 -> StartIoBannerAd(
-                                    adTag = "live_tv_row_banner_$rowIndex",
-                                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
-                                )
-                                2 -> StartIoMrecAd(
-                                    adTag = "live_tv_row_mrec_$rowIndex",
-                                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
-                                )
-                                else -> StartIoNativeCardAd(
-                                    adTag = "live_tv_row_native_$rowIndex",
-                                    slotIndex = (rowIndex / 3),
-                                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
-                                )
-                            }
+                            NeliUnityBannerAd(
+                                adTag = "live_tv_row_banner_$rowIndex",
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
+                            )
                         }
                     }
                 }
             }
 
-            // Start.io Production Banner & Native Card anchored cleanly at the end of Live TV feed (strictly 0 ads on TV)
+            // Unity Ads Banner anchored cleanly at the end of Live TV feed (strictly 0 ads on TV)
             if (!isTvDevice) {
-                item(key = "home_startio_banner_below_live_tv", contentType = "ad_banner") {
-                    StartIoBannerAd(
+                item(key = "home_unity_banner_below_live_tv", contentType = "ad_banner") {
+                    NeliUnityBannerAd(
                         adTag = "home_below_live_tv",
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = 14.dp, bottom = 6.dp)
-                    )
-                }
-                item(key = "home_startio_native_below_live_tv", contentType = "ad_native") {
-                    StartIoNativeCardAd(
-                        adTag = "live_tv_native_card",
-                        slotIndex = 1,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 6.dp)
                     )
                 }
             }

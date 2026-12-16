@@ -100,7 +100,7 @@ private enum class FullAdminSectionTab(val id: String, val label: String) {
     WATCHING("watching", "Wanaotazama Sasa"),
     HARAKAPAY("harakapay", "Mapato HarakaPay"),
     FREE_FOREVER("free_forever", "5 Free Forever VIP"),
-    AD_DIAGNOSTICS("ad_diagnostics", "Start.io Ad Diagnostics")
+    AD_DIAGNOSTICS("ad_diagnostics", "Unity Ads Diagnostics")
 }
 
 /**
@@ -512,10 +512,10 @@ fun FullAdminDashboardScreen(
             }
         }
 
-        // 10. Real Start.io Production Ad Diagnostics
+        // 10. Unity Ads 4.22.0 Diagnostics
         if (selectedSection == FullAdminSectionTab.ALL || selectedSection == FullAdminSectionTab.AD_DIAGNOSTICS) {
             item {
-                StartIoAdDiagnosticsCard()
+                UnityAdsDiagnosticsCard()
             }
         }
     }
@@ -1839,7 +1839,7 @@ private fun PlatformAndDeviceTelemetryCard(snapshot: NeliRealtimeAdminSnapshot) 
 }
 
 @Composable
-private fun StartIoAdDiagnosticsCard() {
+private fun UnityAdsDiagnosticsCard() {
     val context = LocalContext.current
     val diag by com.example.ads.NeliAdManager.diagnosticsState.collectAsState()
     LaunchedEffect(Unit) {
@@ -1848,7 +1848,7 @@ private fun StartIoAdDiagnosticsCard() {
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .testTag("startio_ad_diagnostics_card"),
+            .testTag("unity_ad_diagnostics_card"),
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = NeliSurface)
     ) {
@@ -1865,7 +1865,7 @@ private fun StartIoAdDiagnosticsCard() {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "START.IO PRODUCTION AD DIAGNOSTICS",
+                    text = "UNITY ADS 4.22.0 DIAGNOSTICS",
                     color = NeliGenreCyan,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Black
@@ -1876,20 +1876,19 @@ private fun StartIoAdDiagnosticsCard() {
                         com.example.ads.NeliAdManager.refreshDiagnosticsSnapshot()
                     },
                     shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.testTag("admin_startio_reload_button")
+                    modifier = Modifier.testTag("admin_unity_reload_button")
                 ) {
                     Text("Reload Ads", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
             }
             listOf(
-                "App ID / Publisher" to "${diag.appId} / ${diag.publisherId}",
-                "Test Mode" to if (diag.isTestModeEnabled) "ENABLED" else "OFF (STRICT PRODUCTION)",
+                "Game ID / Org ID" to "${diag.gameId} / ${diag.orgCoreId}",
+                "Test Mode" to if (diag.isTestModeEnabled) "DEBUG TEST MODE" else "OFF (PRODUCTION)",
                 "SDK Ready" to if (diag.isSdkReady) "READY" else if (diag.sdkInitialized) "INITIALIZING" else "IDLE",
                 "Banner Status" to diag.lastBannerStatus,
-                "MREC Status" to diag.lastMrecStatus,
-                "Native Status" to diag.lastNativeStatus,
                 "Interstitial Status" to diag.lastInterstitialStatus,
                 "Rewarded Status" to diag.lastRewardedStatus,
+                "Daily Interstitial Cap" to "${diag.dailyInterstitialsShown} / ${diag.dailyInterstitialCap}",
                 "Midnight 0-Ad Suppression" to if (diag.isMidnightSuppressed) "ACTIVE (0 ADS)" else "INACTIVE",
                 "Cooldown Remaining" to "${diag.cooldownRemainingMs / 1000L}s",
                 "Last SDK Reason" to diag.lastErrorReason.ifBlank { "None" }

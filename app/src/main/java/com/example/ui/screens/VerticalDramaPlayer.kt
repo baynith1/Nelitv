@@ -98,7 +98,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
-import com.example.ads.StartIoBannerAd
+import com.example.ads.NeliUnityBannerAd
 import com.example.model.EpisodeItem
 import com.example.model.LiveChannel
 import com.example.model.MediaContent
@@ -949,9 +949,19 @@ fun VerticalDramaPlayerOverlay(
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
                             .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xD9000000))))
-                            .padding(start = 14.dp, end = 14.dp, top = 20.dp, bottom = 16.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                            .navigationBarsPadding()
+                            .padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        // Responsive Unity Banner directly above the Episode label (0 ads on TV)
+                        if (!isTvDevice) {
+                            NeliUnityBannerAd(
+                                adTag = "shorts_player_above_episode",
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 2.dp)
+                            )
+                        }
                         Text(
                             text = currentEpisodeSlot.episode.name.ifBlank { "Episode ${currentEpisodeSlot.episode.episodeNumber}" },
                             color = Color.White,
@@ -984,14 +994,6 @@ fun VerticalDramaPlayerOverlay(
                     }
                 }
                 }
-                }
-                if (!isTvDevice) {
-                    StartIoBannerAd(
-                        adTag = "shorts_player_banner",
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .navigationBarsPadding()
-                    )
                 }
             }
         }

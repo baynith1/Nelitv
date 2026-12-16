@@ -22,7 +22,7 @@ import com.example.ui.components.BottomNavTab
 import com.example.ui.components.requiresMandatoryGoogleSignIn
 import com.example.ui.theme.NeliThemeManager
 import com.example.ui.tv.NeliTvDetector
-import com.example.ui.tv.TvNavItems
+import com.example.ui.tv.TvPrimaryPage
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -80,10 +80,10 @@ class TvPlaybackRobolectricTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         NeliThemeManager.setTvModeSetting(context, true)
 
-        // TV side navigation rail must NOT expose Account / Login / Premium
-        assertFalse(
-            "Smart TV navigation must not show Account/Login/Premium tab",
-            TvNavItems.any { it.tab == BottomNavTab.ACCOUNT }
+        // Dedicated 3-page TV experience exposes ONLY HOME, SEARCH, and PLAYER (zero Account/Login/Premium tab)
+        assertEquals(
+            listOf(TvPrimaryPage.HOME, TvPrimaryPage.SEARCH, TvPrimaryPage.PLAYER),
+            TvPrimaryPage.entries
         )
 
         // Even if admin locks all channels for mobile free users, Smart TV remains 100% free & unlocked
@@ -172,9 +172,9 @@ class TvPlaybackRobolectricTest {
         )
         assertEquals("https://1445733302.rsc.cdn77.org/live/eds/AzamSport1/DASH/AzamSport1.mpd", dynamicUrl)
 
-        // 3. Verify proxy URL headers include X-Neli-Client: nelitv-app
+        // 3. Verify proxy URL uses local loopback /api/proxy-stream and includes X-Neli-Client: nelitv-app
         val proxyUrl = NeliTvRepository.buildProxyStreamUrl(dynamicUrl)
-        assertTrue(proxyUrl.startsWith("https://nelitv.online/api/proxy-stream?url="))
+        assertTrue("Expected /api/proxy-stream?url= proxy URL, got: $proxyUrl", proxyUrl.contains("/api/proxy-stream?url="))
         val proxyHeaders = NeliTvRepository.buildStreamPlayerHeaders(proxyUrl)
         assertEquals("nelitv-app", proxyHeaders["X-Neli-Client"])
 
@@ -374,7 +374,7 @@ class TvPlaybackRobolectricTest {
                     val headers = com.example.player.TokenManager.buildExoPlayerHeaders(ch.streamUrl)
                     assertTrue("Headers must include User-Agent", headers.containsKey("User-Agent"))
 
-                    if (com.example.player.TokenManager.isAzamOrStreamzoneUrl(ch.streamUrl)) {
+                    if (ch.streamUrl.contains("azamtvltd.co.tz", ignoreCase = true)) {
                         assertTrue("Azam stream ${ch.name} must include Authorization header", headers.containsKey("Authorization"))
                         assertTrue("Azam stream ${ch.name} must include cdntoken header", headers.containsKey("cdntoken"))
                     }

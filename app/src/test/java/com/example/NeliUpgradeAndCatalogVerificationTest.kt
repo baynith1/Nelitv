@@ -38,7 +38,7 @@ import org.robolectric.annotation.Config
 import java.util.Calendar
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [34])
 class NeliUpgradeAndCatalogVerificationTest {
 
     private lateinit var context: Context
@@ -438,10 +438,10 @@ class NeliUpgradeAndCatalogVerificationTest {
     }
 
     @Test
-    fun `startio production mode diagnostics and midnight ad suppression behave strictly`() {
-        assertFalse(NeliAdManager.IS_TEST_MODE_ENABLED)
-        assertEquals("211775983", NeliAdManager.START_IO_APP_ID)
-        assertEquals("161782875", NeliAdManager.START_IO_PUBLISHER_ID)
+    fun `unity ads diagnostics and midnight ad suppression behave strictly`() {
+        assertEquals(BuildConfig.DEBUG, NeliAdManager.IS_TEST_MODE_ENABLED)
+        assertEquals("800534255", NeliAdManager.UNITY_GAME_ID)
+        assertEquals("11270749429576", NeliAdManager.UNITY_ORG_CORE_ID)
         val t0 = 5_000_000L
         NeliAdManager.recordInlineAdFailure("banner_diag_test", t0)
         assertFalse(NeliAdManager.canRequestInlineAd("banner_diag_test", t0 + 89_000L))
@@ -452,11 +452,11 @@ class NeliUpgradeAndCatalogVerificationTest {
         assertTrue(NeliAdManager.isAdsAllowed(context))
 
         NeliAdManager.setMidnightContentActive(true)
-        assertFalse("Midnight screen must suppress all Start.io ads", NeliAdManager.isAdsAllowed(context))
+        assertFalse("Midnight screen must suppress all Unity Ads", NeliAdManager.isAdsAllowed(context))
         val snap = NeliAdManager.refreshDiagnosticsSnapshot()
         assertTrue(snap.isMidnightSuppressed)
-        assertFalse(snap.isTestModeEnabled)
-        assertEquals("211775983", snap.appId)
+        assertEquals(BuildConfig.DEBUG, snap.isTestModeEnabled)
+        assertEquals("800534255", snap.gameId)
 
         NeliAdManager.setMidnightContentActive(false)
         assertTrue(NeliAdManager.isAdsAllowed(context))

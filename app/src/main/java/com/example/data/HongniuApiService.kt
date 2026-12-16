@@ -87,13 +87,8 @@ object HongniuApiService {
         val expectedFormat: String
     )
 
-    // Verified API failover pool (ONLY domains verified live returning HTTP 200 + MacCMS JSON/XML)
-    fun verifiedFailoverPool(): List<EndpointSpec> = listOf(
-        EndpointSpec("primary_zy2_josn", "Primary (hongniuzy2.com at/josn)", primaryJsonUrl, "JSON"),
-        EndpointSpec("backup_zy3_json", "Backup JSON (hongniuzy3.com at/json)", backupJsonUrl, "JSON"),
-        EndpointSpec("backup_zy3_josn", "Backup JOSN (hongniuzy3.com at/josn)", backupJosnUrl, "JSON"),
-        EndpointSpec("backup_zy3_xml", "Backup XML (hongniuzy3.com at/xml)", backupXmlUrl, "XML")
-    )
+    // Verified API failover pool (all 8 owner-verified Hongniu MacCMS JSON/XML endpoints, preserving exact at/josn/ spelling)
+    fun verifiedFailoverPool(): List<EndpointSpec> = allConfiguredEndpoints()
 
     private fun allConfiguredEndpoints(): List<EndpointSpec> = listOf(
         EndpointSpec("primary_zy2_josn", "Primary (hongniuzy2.com at/josn)", primaryJsonUrl, "JSON"),

@@ -1457,7 +1457,7 @@ fun NeliApp(
             }
         }
 
-        // Trigger Start.io App Open Ad gently after SDK init & preload settle (never on TV, never triggers duplicate requests if unfilled)
+        // Preload Unity Ads gently after SDK init settle (never on TV, never blocks cold launch)
         val isAdSdkReady by NeliAdManager.isSdkReady.collectAsState()
         var hasShownLaunchAppOpenAd by remember { mutableStateOf(false) }
         LaunchedEffect(isAdSdkReady, hasResolvedInitialAuth, needsMandatorySignIn, showFullPlayer, isTvMode) {

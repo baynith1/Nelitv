@@ -16,7 +16,7 @@ import com.example.ui.screens.loadRecentSearches
 import com.example.ui.screens.saveRecentSearch
 import com.example.ui.theme.NeliThemeManager
 import com.example.ui.tv.NeliTvDetector
-import com.example.ui.tv.TvNavItems
+import com.example.ui.tv.TvPrimaryPage
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -40,13 +40,15 @@ class NeliUpdate17VerificationTest {
     }
 
     @Test
-    fun `startio production credentials active with zero admob and zero tv ads`() {
+    fun `unity ads credentials active with zero startio admob and zero tv ads`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        assertFalse(NeliAdManager.IS_TEST_MODE_ENABLED)
-        assertEquals("211775983", NeliAdManager.START_IO_APP_ID)
-        assertEquals("161782875", NeliAdManager.START_IO_PUBLISHER_ID)
-        assertEquals("Neliplay", NeliAdManager.START_IO_APP_NAME)
-        assertEquals("start.io, 161782875, DIRECT", NeliAdManager.APP_ADS_TXT_LINE)
+        assertEquals(BuildConfig.DEBUG, NeliAdManager.IS_TEST_MODE_ENABLED)
+        assertEquals("800534255", NeliAdManager.UNITY_GAME_ID)
+        assertEquals("11270749429576", NeliAdManager.UNITY_ORG_CORE_ID)
+        assertEquals("BP_Banner_Android", NeliAdManager.PLACEMENT_BANNER)
+        assertEquals("BP_Interstitial_Android", NeliAdManager.PLACEMENT_INTERSTITIAL)
+        assertEquals("BP_Rewarded_Android", NeliAdManager.PLACEMENT_REWARDED)
+        assertEquals("unityads.com, 11270749429576, DIRECT", NeliAdManager.APP_ADS_TXT_LINE)
 
         val adMobPresent = try {
             Class.forName("com.example.ads.NeliAdMobManager")
@@ -65,12 +67,11 @@ class NeliUpdate17VerificationTest {
         assertFalse(requiresMandatoryGoogleSignIn(currentUser = null, isTelevision = true))
         assertEquals(
             listOf(
-                BottomNavTab.HOME,
-                BottomNavTab.LIVE_TV,
-                BottomNavTab.DISCOVERY,
-                BottomNavTab.LIBRARY
+                TvPrimaryPage.HOME,
+                TvPrimaryPage.SEARCH,
+                TvPrimaryPage.PLAYER
             ),
-            TvNavItems.map { it.tab }
+            TvPrimaryPage.entries
         )
     }
 

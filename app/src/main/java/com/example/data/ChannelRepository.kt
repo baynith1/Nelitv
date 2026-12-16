@@ -1685,7 +1685,7 @@ object ChannelRepository {
     }
 
     /**
-     * Groups channels into vertical chunks of 6 channels so an inline Start.io MREC / Muted Video Ad
+     * Groups channels into vertical chunks of 6 channels for clean Live TV grid spacing and inline banners
      * is embedded after every 6 channels in the All Channels vertical view.
      */
     fun getAllChannelsChunkedEverySixForAds(
@@ -3304,6 +3304,9 @@ object ChannelRepository {
 
         val basePath = trimmed.substringBefore("?")
         val isLegacyAzamHost = AZAM_HOST_REGEX.containsMatchIn(basePath)
+        if (!isLegacyAzamHost && (basePath.endsWith(".m3u8", ignoreCase = true) || basePath.endsWith(".mp4", ignoreCase = true))) {
+            return trimmed
+        }
         val hasEdsPath = basePath.contains("/live/eds/", ignoreCase = true)
 
         if (hasEdsPath) {

@@ -353,11 +353,61 @@ object TmdbRepository {
                 director = directorName,
                 seasons = tmdbSeasons
             )
+            if (!isTmdbResultCompatibleWithMedia(media, enriched)) {
+                return@withContext null
+            }
             enrichmentCache[media.id] = enriched
             enriched
         } catch (_: Exception) {
             null
         }
+    }
+
+    /**
+     * Guards against applying a mismatched TMDB title/poster onto a Hongniu/catalog stream.
+     * Note: Never rejects a playable stream just because its TMDB release date is in the future.
+     */
+    fun isTmdbResultCompatibleWithMedia(
+        media: MediaContent,
+        tmdb: TmdbEnrichmentResult
+    ): Boolean {
+        if (media.tmdbId > 0L && tmdb.tmdbId.toLong() == media.tmdbId) return true
+        val tmdbTitleNorm = tmdb.englishTitle.lowercase(Locale.US).replace(Regex("[^a-z0-9\\s]"), " ").trim()
+        if (tmdbTitleNorm.isBlank()) return true
+
+        val candidateTitles = listOf(media.title, media.alternativeTitle, media.originalTitle)
+            .map { it.lowercase(Locale.US).replace(Regex("[^a-z0-9\\s]"), " ").trim() }
+            .filter { it.isNotBlank() }
+
+        // If media only has non-Latin title (e.g., CJK before translation), allow TMDB match if year isn't wildly off
+        val hasLatinCandidate = candidateTitles.any { it.any { c -> c in 'a'..'z' } }
+        val titleMatches = if (!hasLatinCandidate) {
+            true
+        } else {
+            val tmdbTokens = tmdbTitleNorm.split(Regex("\\s+")).filter { it.length >= 2 }.toSet()
+            candidateTitles.any { cand ->
+                cand == tmdbTitleNorm ||
+                    cand.contains(tmdbTitleNorm) ||
+                    tmdbTitleNorm.contains(cand) ||
+                    run {
+                        val candTokens = cand.split(Regex("\\s+")).filter { it.length >= 2 }.toSet()
+                        if (candTokens.isEmpty() || tmdbTokens.isEmpty()) false
+                        else {
+                            val overlap = candTokens.intersect(tmdbTokens).size
+                            val ratio = overlap.toDouble() / minOf(candTokens.size, tmdbTokens.size).toDouble()
+                            overlap >= 1 && ratio >= 0.5
+                        }
+                    }
+            }
+        }
+        if (!titleMatches) return false
+
+        val mediaYear = media.releaseYear.trim().take(4).toIntOrNull()
+        val tmdbYear = tmdb.releaseYear.trim().take(4).toIntOrNull()
+        if (mediaYear != null && tmdbYear != null && kotlin.math.abs(mediaYear - tmdbYear) > 3) {
+            return false
+        }
+        return true
     }
 
     private fun fetchTmdbDetailsJson(mediaType: String, tmdbId: Int, apiKey: String): JSONObject? {

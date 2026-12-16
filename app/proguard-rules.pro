@@ -44,10 +44,11 @@
 -keep class com.google.android.gms.ads.** { *; }
 -dontwarn com.google.errorprone.annotations.**
 
-# Keep Start.io Ads SDK classes, interfaces, and WebView JS bridges
--keep class com.startapp.** { *; }
--keep interface com.startapp.** { *; }
+# Keep Unity Ads SDK classes, interfaces, and WebView JS bridges
+-keep class com.unity3d.** { *; }
+-keep interface com.unity3d.** { *; }
 -keepattributes Exceptions,InnerClasses,Signature,Deprecated,SourceFile,LineNumberTable,*Annotation*,EnclosingMethod
--dontwarn com.startapp.**
+-dontwarn com.unity3d.**
+
 
 

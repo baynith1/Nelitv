@@ -255,11 +255,11 @@ fun NeliplayInstagramDiscoveryScreen(
         }
     }
 
-    val searchResultsMedia = remember(indexedMedia, queryLower, queryTokens, resultFilterTab) {
-        if (queryLower.isBlank()) {
+    val searchResultsMedia = remember(safeCatalog, cleanQuery, resultFilterTab) {
+        if (cleanQuery.isBlank()) {
             emptyList()
         } else {
-            indexedMedia.mapNotNull { (media, searchable) ->
+            safeCatalog.mapNotNull { media ->
                 val matchesTab = when (resultFilterTab) {
                     "Movie" -> media.isMovie && !media.isSeries
                     "Series" -> media.isSeries
@@ -268,54 +268,24 @@ fun NeliplayInstagramDiscoveryScreen(
                 }
                 if (!matchesTab) return@mapNotNull null
 
-                val directMatch = searchable.contains(queryLower)
-                val tokenMatch = queryTokens.isNotEmpty() && queryTokens.all { searchable.contains(it) }
-                if (!directMatch && !tokenMatch) return@mapNotNull null
-
-                var score = 0
-                if (media.title.equals(cleanQuery, ignoreCase = true) ||
-                    media.originalTitle.equals(cleanQuery, ignoreCase = true)
-                ) {
-                    score += 140
-                } else if (media.title.startsWith(cleanQuery, ignoreCase = true)) {
-                    score += 95
-                } else if (media.title.contains(cleanQuery, ignoreCase = true) ||
-                    media.alternativeTitle.contains(cleanQuery, ignoreCase = true)
-                ) {
-                    score += 65
-                }
-                if (media.genre.contains(queryLower, ignoreCase = true) ||
-                    media.primaryGenre.contains(queryLower, ignoreCase = true) ||
-                    media.subGenres.any { it.contains(queryLower, ignoreCase = true) }
-                ) {
-                    score += 55
-                }
-                if (media.releaseYear.contains(queryLower, ignoreCase = true) ||
-                    media.releaseDate.contains(queryLower, ignoreCase = true)
-                ) {
-                    score += 50
-                }
-                if (media.cast.any { it.name.contains(queryLower, ignoreCase = true) } ||
-                    media.director.contains(queryLower, ignoreCase = true)
-                ) {
-                    score += 52
-                }
-                if (media.productionCountries.any { it.contains(queryLower, ignoreCase = true) } ||
-                    media.production.contains(queryLower, ignoreCase = true) ||
-                    media.originalLanguage.contains(queryLower, ignoreCase = true) ||
-                    media.categoryId.contains(queryLower, ignoreCase = true)
-                ) {
-                    score += 42
-                }
-                if (media.hasPlayableStream) score += 20
-                if (media.releaseYear.startsWith("2026")) score += 15
-                else if (media.releaseYear.startsWith("2025")) score += 10
-                score += (media.rating.toDoubleOrNull()?.toInt() ?: 5)
+                val score = com.example.data.NeliFuzzySearchMatcher.scoreMedia(media, cleanQuery)
+                if (score <= 0) return@mapNotNull null
                 media to score
             }
                 .sortedByDescending { it.second }
                 .map { it.first }
         }
+    }
+
+    // YouTube-style live clickable autocomplete & "did you mean" search recommendations
+    val youtubeStyleSuggestions = remember(safeCatalog, cleanQuery, recentSearches) {
+        com.example.data.NeliFuzzySearchMatcher.buildSuggestions(
+            rawQuery = cleanQuery,
+            catalog = safeCatalog,
+            recentSearches = recentSearches,
+            allowMature = false,
+            limit = 6
+        )
     }
 
     val matchingCastProfiles = remember(safeCatalog, queryLower, queryTokens) {
@@ -347,8 +317,18 @@ fun NeliplayInstagramDiscoveryScreen(
         }
     }
 
-    val trendingKeywords = remember(safeCatalog) {
-        safeCatalog
+    // Strict non-Midnight pool for Trending chips & Rankings (no Midnight/18+ in Rankings!)
+    val nonMidnightCatalog = remember(safeCatalog) {
+        safeCatalog.filter {
+            !it.isAdult &&
+                it.classification != com.example.model.ContentClassification.MIDNIGHT &&
+                it.contentTypeTag != "mature_romance" &&
+                !it.rating.equals("18+", ignoreCase = true)
+        }
+    }
+
+    val trendingKeywords = remember(nonMidnightCatalog) {
+        nonMidnightCatalog
             .filter { it.title.length in 3..26 }
             .sortedByDescending { (if (it.releaseYear.startsWith("2026")) 20 else 0) + (it.rating.toDoubleOrNull()?.toInt() ?: 5) }
             .map { it.title }
@@ -356,11 +336,11 @@ fun NeliplayInstagramDiscoveryScreen(
             .take(8)
     }
 
-    val idleRankedItems = remember(safeCatalog, idleRankTab) {
+    val idleRankedItems = remember(nonMidnightCatalog, idleRankTab) {
         val pool = when (idleRankTab) {
-            "Series" -> safeCatalog.filter { it.isSeries && !it.isVerticalShortDrama }
-            "Short TV" -> safeCatalog.filter { it.isVerticalShortDrama || it.isShortDrama }
-            else -> safeCatalog.filter { it.isMovie && !it.isSeries }
+            "Series" -> nonMidnightCatalog.filter { it.isSeries && !it.isVerticalShortDrama }
+            "Short TV" -> nonMidnightCatalog.filter { it.isVerticalShortDrama || it.isShortDrama }
+            else -> nonMidnightCatalog.filter { it.isMovie && !it.isSeries }
         }
         pool.sortedByDescending {
             (if (it.releaseYear.startsWith("2026")) 30 else if (it.releaseYear.startsWith("2025")) 20 else 0) +
@@ -368,10 +348,10 @@ fun NeliplayInstagramDiscoveryScreen(
         }.take(15)
     }
 
-    val recommendedFallback = remember(safeCatalog) {
-        safeCatalog
+    val recommendedFallback = remember(nonMidnightCatalog) {
+        nonMidnightCatalog
             .filter { it.isMovie && it.hasPlayableStream }
-            .ifEmpty { safeCatalog.filter { it.isMovie } }
+            .ifEmpty { nonMidnightCatalog.filter { it.isMovie } }
             .sortedByDescending { (if (it.releaseYear.startsWith("2026")) 20 else 0) + (it.rating.toDoubleOrNull()?.toInt() ?: 6) }
             .take(12)
     }
@@ -693,20 +673,30 @@ fun NeliplayInstagramDiscoveryScreen(
                         }
                     }
 
+                    // Ad Banner directly below "Everyone is searching"
+                    if (!isTvDevice) {
+                        item(key = "search_below_everyone_searching_banner") {
+                            com.example.ads.NeliUnityBannerAd(
+                                adTag = "search_below_everyone_searching",
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+
                     // Category-Grouped Stars & Cast Explorer (Western, Chinese, K-Drama, All Stars)
                     item(key = "search_idle_cast_showcase") {
                         NeliCategoryCastShowcaseSection(
-                            catalog = safeCatalog,
+                            catalog = nonMidnightCatalog,
                             activeHomeTab = "Trending",
                             onSelectCast = { target -> selectedCastTarget = target }
                         )
                     }
 
-                    // Start.io Production MREC (300x250 Rich/Video Ad) between Cast/Trending & Ranking List (0 ads on TV)
+                    // Ad Banner directly below "Stars & Cast"
                     if (!isTvDevice) {
-                        item(key = "search_idle_startio_mrec") {
-                            com.example.ads.StartIoMrecAd(
-                                adTag = "search_idle_mrec",
+                        item(key = "search_below_stars_cast_banner") {
+                            com.example.ads.NeliUnityBannerAd(
+                                adTag = "search_below_stars_cast",
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
@@ -772,8 +762,8 @@ fun NeliplayInstagramDiscoveryScreen(
                         }
                     }
                     if (!isTvDevice) {
-                        item(key = "search_idle_startio_banner") {
-                            com.example.ads.StartIoBannerAd(
+                        item(key = "search_idle_unity_banner") {
+                            com.example.ads.NeliUnityBannerAd(
                                 adTag = "search_idle_bottom_banner",
                                 modifier = Modifier.fillMaxWidth()
                             )
@@ -821,6 +811,52 @@ fun NeliplayInstagramDiscoveryScreen(
                         }
                     }
                     HorizontalDivider(color = Color.White.copy(alpha = 0.06f))
+
+                    // YouTube-style live clickable autocomplete suggestions while typing
+                    if (youtubeStyleSuggestions.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Color(0xFF111118))
+                                .padding(horizontal = 14.dp, vertical = 4.dp)
+                                .testTag("youtube_search_suggestions_panel")
+                        ) {
+                            youtubeStyleSuggestions.forEach { suggestion ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { commitSearch(suggestion) }
+                                        .padding(vertical = 8.dp, horizontal = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Search,
+                                        contentDescription = null,
+                                        tint = NeliGenreCyan,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = suggestion,
+                                        color = NeliTextPrimary,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        text = "Search",
+                                        color = NeliMagenta,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                        HorizontalDivider(color = Color.White.copy(alpha = 0.06f))
+                    }
 
                     LazyColumn(
                         state = searchListState,
@@ -954,9 +990,8 @@ fun NeliplayInstagramDiscoveryScreen(
                                     }
                                 )
                                 if (!isTvDevice && idx == 4) {
-                                    com.example.ads.StartIoNativeCardAd(
-                                        adTag = "search_results_native_5",
-                                        slotIndex = 1,
+                                    com.example.ads.NeliUnityBannerAd(
+                                        adTag = "search_results_banner_5",
                                         modifier = Modifier.fillMaxWidth()
                                     )
                                 }

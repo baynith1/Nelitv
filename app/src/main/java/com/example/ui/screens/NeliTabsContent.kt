@@ -24,11 +24,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.ui.focus.onFocusEvent
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -665,19 +668,19 @@ fun DiscoveryTabContent(
         MediaContentRepository.rotateMediaListForSeed(rawSeries, effectiveSeed, "discovery_series")
     }
 
-    val adultList = remember(discoveryCatalog) {
-        MediaContentRepository.getAdultContentCatalog(discoveryCatalog)
+    val adultList = remember(mediaCatalog) {
+        MediaContentRepository.getAdultContentCatalog(mediaCatalog)
     }
 
     var selectedAdultCategory by rememberSaveable { mutableStateOf("All") }
 
-    val adultCategories = remember(discoveryCatalog) {
-        MediaContentRepository.getAdultGenreAndCategoryFilters(discoveryCatalog)
+    val adultCategories = remember(mediaCatalog) {
+        MediaContentRepository.getAdultGenreAndCategoryFilters(mediaCatalog)
     }
 
-    val adultsByGenreAndCategory = remember(discoveryCatalog, selectedAdultCategory) {
+    val adultsByGenreAndCategory = remember(mediaCatalog, selectedAdultCategory) {
         MediaContentRepository.getAdultsGroupedByGenreAndCategory(
-            catalog = discoveryCatalog,
+            catalog = mediaCatalog,
             selectedAdultCategory = selectedAdultCategory
         )
     }
@@ -1066,7 +1069,7 @@ fun DiscoveryTabContent(
                             }
                         }
 
-                        com.example.ads.StartIoBannerAd(
+                        com.example.ads.NeliUnityBannerAd(
                             adTag = "discovery_spotlight_banner",
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1184,20 +1187,12 @@ fun DiscoveryTabContent(
                             }
                         }
 
-                        com.example.ads.StartIoBannerAd(
-                            adTag = "discovery_movie_cat_$index",
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 6.dp, bottom = 2.dp)
-                        )
-
                         if (index % 2 == 0) {
-                            com.example.ads.StartIoNativeCardAd(
-                                adTag = "discovery_movie_native_$index",
-                                slotIndex = index,
+                            com.example.ads.NeliUnityBannerAd(
+                                adTag = "discovery_movie_cat_$index",
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = screenProfile.horizontalPadding, vertical = 6.dp)
+                                    .padding(top = 6.dp, bottom = 2.dp)
                             )
                         }
                     }
@@ -1206,7 +1201,7 @@ fun DiscoveryTabContent(
 
             // Banner between Movies and Series
             item(key = "discovery_banner_between_movies_and_series") {
-                com.example.ads.StartIoBannerAd(
+                com.example.ads.NeliUnityBannerAd(
                     adTag = "discovery_movies_series",
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1266,13 +1261,15 @@ fun DiscoveryTabContent(
                 }
             }
 
-            item(key = "discovery_banner_between_series_and_adults") {
-                com.example.ads.StartIoBannerAd(
-                    adTag = "discovery_series_adults",
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 4.dp)
-                )
+            if (!selectedFilter.equals("Adults", true)) {
+                item(key = "discovery_banner_between_series_and_adults") {
+                    com.example.ads.NeliUnityBannerAd(
+                        adTag = "discovery_series_adults",
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp)
+                    )
+                }
             }
 
             // 8. ADULTS (18+) SECTION ORGANIZED BY GENRES & CATEGORIES
@@ -1426,13 +1423,6 @@ fun DiscoveryTabContent(
                                 )
                             }
                         }
-
-                        com.example.ads.StartIoBannerAd(
-                            adTag = "discovery_adult_cat_$idx",
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 6.dp, bottom = 2.dp)
-                        )
                     }
                 }
             }
@@ -3130,6 +3120,18 @@ fun DownloadTabContent(
                     }
                 }
 
+                // Ad Banner between Downloads list and Recommended For You when user has downloaded items
+                if ((seriesFolders.isNotEmpty() || standaloneMovies.isNotEmpty()) && !com.example.ui.tv.NeliTvDetector.isTelevision(context)) {
+                    item(key = "downloads_between_list_and_recommended_banner") {
+                        com.example.ads.NeliUnityBannerAd(
+                            adTag = "downloads_between_list_and_recommended",
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp)
+                        )
+                    }
+                }
+
                 // Stable 3-Column Recommended Movies Grid with explicit Play & Download buttons
                 if (recommendedGridItems.isNotEmpty()) {
                     val recRows = recommendedGridItems.chunked(3)
@@ -4307,10 +4309,11 @@ fun AccountTabContent(
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
+            .imePadding()
             .padding(horizontal = screenProfile.horizontalPadding)
             .testTag("account_tab_screen"),
         verticalArrangement = Arrangement.spacedBy(screenProfile.cardSpacing),
-        contentPadding = PaddingValues(top = safeAccountTop, bottom = 32.dp)
+        contentPadding = PaddingValues(top = safeAccountTop, bottom = 36.dp)
     ) {
         if (currentUser != null) {
             // Logged-in User Profile Card
@@ -5399,6 +5402,7 @@ fun AccountTabContent(
  * - User Agreement & Privacy Policy links
  * - Uses ONLY Google Account and Email + Password (Phone auth removed).
  */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun NeliGoogleAccountAuthSection(
     authError: String?,
@@ -5785,6 +5789,10 @@ fun NeliGoogleAccountAuthSection(
                     )
                 }
 
+                val emailBringIntoView = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
+                val passwordBringIntoView = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
+                val formBringScope = rememberCoroutineScope()
+
                 OutlinedTextField(
                     value = emailOrUsernameInput,
                     onValueChange = {
@@ -5810,6 +5818,15 @@ fun NeliGoogleAccountAuthSection(
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .bringIntoViewRequester(emailBringIntoView)
+                        .onFocusEvent { focusState ->
+                            if (focusState.isFocused) {
+                                formBringScope.launch {
+                                    kotlinx.coroutines.delay(180L)
+                                    emailBringIntoView.bringIntoView()
+                                }
+                            }
+                        }
                         .testTag("account_email_identifier_input")
                 )
 
@@ -5847,6 +5864,15 @@ fun NeliGoogleAccountAuthSection(
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .bringIntoViewRequester(passwordBringIntoView)
+                        .onFocusEvent { focusState ->
+                            if (focusState.isFocused) {
+                                formBringScope.launch {
+                                    kotlinx.coroutines.delay(180L)
+                                    passwordBringIntoView.bringIntoView()
+                                }
+                            }
+                        }
                         .testTag("account_email_password_input")
                 )
 

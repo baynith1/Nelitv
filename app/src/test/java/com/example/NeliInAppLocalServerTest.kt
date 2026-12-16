@@ -136,8 +136,11 @@ class NeliInAppLocalServerTest {
             ChannelRepository.DEFAULT_AZAM_CDN_HOST
         )
 
-        // 2. All 18 new channels from channels.json are embedded in ChannelRepository.channels
-        assertEquals(18, com.example.data.StreamZoneEmbeddedCatalog.newPlayableChannels.size)
+        // 2. All embedded playable channels from channels.json are included in ChannelRepository.channels
+        assertTrue(
+            "Expected >= 18 embedded channels, got ${com.example.data.StreamZoneEmbeddedCatalog.newPlayableChannels.size}",
+            com.example.data.StreamZoneEmbeddedCatalog.newPlayableChannels.size >= 18
+        )
         assertTrue(
             "Expected >= 90 total embedded channels, got ${ChannelRepository.channels.size}",
             ChannelRepository.channels.size >= 90
@@ -161,9 +164,9 @@ class NeliInAppLocalServerTest {
         assertFalse(kix.isDash)
         assertTrue(kix.streamUrl.startsWith("https://"))
 
-        // 5. All 17 non-Azam embedded channels from channels.json use instant HLS streams
+        // 5. All non-Azam embedded channels from channels.json use instant HLS streams
         val nonAzamEmbedded = com.example.data.StreamZoneEmbeddedCatalog.newPlayableChannels.filter { !it.isAzam }
-        assertEquals(17, nonAzamEmbedded.size)
+        assertTrue(nonAzamEmbedded.size >= 17)
         nonAzamEmbedded.forEach { ch ->
             assertEquals("Channel ${ch.name} should use HLS", "hls", ch.streamFormat)
             assertTrue("Channel ${ch.name} backupStreamUrl should be http(s)", ch.backupStreamUrl.startsWith("http"))

@@ -278,7 +278,7 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
             updateOfflineState(false)
             // Automatically resume any downloads that were interrupted by network loss
             OfflineDownloadManager.resumeInterruptedDownloads(appContext, dao)
-            // Only reload Start.io inventory when actually recovering from an offline state
+            // Only reload Unity Ads inventory when actually recovering from an offline state
             if (wasOffline) {
                 com.example.ads.NeliAdManager.onNetworkRestored(appContext)
             }

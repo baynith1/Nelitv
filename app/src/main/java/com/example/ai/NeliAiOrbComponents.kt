@@ -266,7 +266,7 @@ fun NeliAiVoiceWaveform(
 }
 
 /**
- * Compact glowing "Neli AI" pill placed in TopNavBar (Mobile) and NeliTvTopBar (Smart TV).
+ * Compact glowing "Neli AI" pill placed in TopNavBar (Mobile).
  */
 @Composable
 fun NeliAiTopBarTriggerChip(

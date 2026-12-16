@@ -477,6 +477,231 @@ object MediaContentRepository {
             featured = false,
             published = true,
             runtimeMinutes = 88
+        ),
+        MediaContent(
+            id = "adult_obsidian_whisper_hd",
+            title = "Obsidian Whisper (18+)",
+            originalTitle = "Obsidian Whisper",
+            originalLanguage = "en",
+            type = "adult",
+            contentTypeTag = "mature_romance",
+            classification = ContentClassification.MIDNIGHT,
+            posterUrl = "https://image.tmdb.org/t/p/w500/8Gxv8gSFCU0XGDykEGv7zR1n2ua.jpg",
+            backdropUrl = "https://image.tmdb.org/t/p/w780/fm6KqXpk3M2HVveHwCrBSSBaO0V.jpg",
+            streamUrl = "https://vz-1bb50f2e-8ea.b-cdn.net/9d14eb59-d3a0-4b01-9010-ba9bc5492865/play_480p.mp4",
+            streamFormat = "mp4",
+            genre = "Late Night Thriller",
+            subGenres = listOf("Late Night Thriller", "Sensual Drama", "Mature Drama", "Adults 18+", "18+"),
+            duration = "1h 36m",
+            rating = "18+",
+            director = "Midnight Cinema",
+            screenplay = "Original",
+            production = "International 18+",
+            synopsis = "A hypnotic late-night mystery thriller unfolding across private lounges and hidden confessions.",
+            releaseYear = "2026",
+            downloadEnabled = true,
+            published = true,
+            runtimeMinutes = 96
+        ),
+        MediaContent(
+            id = "adult_scarlet_confession_hd",
+            title = "Scarlet Confession (18+)",
+            originalTitle = "Scarlet Confession",
+            originalLanguage = "en",
+            type = "adult",
+            contentTypeTag = "mature_romance",
+            classification = ContentClassification.MIDNIGHT,
+            posterUrl = "https://image.tmdb.org/t/p/w500/rCzpDGLbOoPwLjy3OAm5NUPOTrC.jpg",
+            backdropUrl = "https://image.tmdb.org/t/p/w780/2meX1nMdScFOoV4370rqHWKmXhY.jpg",
+            streamUrl = "https://vz-1bb50f2e-8ea.b-cdn.net/9af12e30-1b3f-469f-9bfe-db895030c77a/playlist.m3u8",
+            streamFormat = "hls",
+            genre = "Erotic Romance",
+            subGenres = listOf("Erotic Romance", "Forbidden Passion", "Mature Drama", "Adults 18+", "18+"),
+            duration = "1h 42m",
+            rating = "18+",
+            director = "Midnight Cinema",
+            screenplay = "Original",
+            production = "International 18+",
+            synopsis = "Two strangers caught in a tangled midnight affair uncover secrets that test trust and desire.",
+            releaseYear = "2026",
+            downloadEnabled = true,
+            published = true,
+            runtimeMinutes = 102
+        ),
+        MediaContent(
+            id = "adult_silk_after_hours_hd",
+            title = "Silk After Hours (18+)",
+            originalTitle = "Silk After Hours",
+            originalLanguage = "en",
+            type = "adult",
+            contentTypeTag = "mature_romance",
+            classification = ContentClassification.MIDNIGHT,
+            posterUrl = "https://image.tmdb.org/t/p/w500/q6y0Go1tsGEsmtFryDOJo3dEmqu.jpg",
+            backdropUrl = "https://image.tmdb.org/t/p/w780/vuq5EfA9ED9vnxQgEV4zWEAFmKJ.jpg",
+            streamUrl = "https://vz-1bb50f2e-8ea.b-cdn.net/9d14eb59-d3a0-4b01-9010-ba9bc5492865/play_480p.mp4",
+            streamFormat = "mp4",
+            genre = "Forbidden Passion",
+            subGenres = listOf("Forbidden Passion", "Sensual Drama", "Erotic Romance", "Adults 18+", "18+"),
+            duration = "1h 31m",
+            rating = "18+",
+            director = "Midnight Cinema",
+            screenplay = "Original",
+            production = "International 18+",
+            synopsis = "When the city lights dim, a high-stakes fashion house harbors an irresistible secret romance.",
+            releaseYear = "2025",
+            downloadEnabled = true,
+            published = true,
+            runtimeMinutes = 91
+        ),
+        MediaContent(
+            id = "adult_neon_seduction_hd",
+            title = "Neon Seduction (18+)",
+            originalTitle = "Neon Seduction",
+            originalLanguage = "en",
+            type = "adult",
+            contentTypeTag = "mature_romance",
+            classification = ContentClassification.MIDNIGHT,
+            posterUrl = "https://image.tmdb.org/t/p/w500/pB8BM7pdSp6B6Ih7QZ4DrQ3PmJK.jpg",
+            backdropUrl = "https://image.tmdb.org/t/p/w780/2meX1nMdScFOoV4370rqHWKmXhY.jpg",
+            streamUrl = "https://vz-1bb50f2e-8ea.b-cdn.net/9af12e30-1b3f-469f-9bfe-db895030c77a/playlist.m3u8",
+            streamFormat = "hls",
+            genre = "Noir Drama",
+            subGenres = listOf("Noir Drama", "Late Night Thriller", "Mature Drama", "Adults 18+", "18+"),
+            duration = "1h 34m",
+            rating = "18+",
+            director = "Midnight Cinema",
+            screenplay = "Original",
+            production = "International 18+",
+            synopsis = "A sultry neo-noir tale set in rain-soaked neon alleys where every promise comes with a price.",
+            releaseYear = "2026",
+            downloadEnabled = true,
+            published = true,
+            runtimeMinutes = 94
+        ),
+        MediaContent(
+            id = "adult_amber_embrace_hd",
+            title = "Amber Embrace (18+)",
+            originalTitle = "Amber Embrace",
+            originalLanguage = "en",
+            type = "adult",
+            contentTypeTag = "mature_romance",
+            classification = ContentClassification.MIDNIGHT,
+            posterUrl = "https://image.tmdb.org/t/p/w500/3bhkrj58Vtu7enYsRolD1fZdja1.jpg",
+            backdropUrl = "https://image.tmdb.org/t/p/w780/vuq5EfA9ED9vnxQgEV4zWEAFmKJ.jpg",
+            streamUrl = "https://vz-1bb50f2e-8ea.b-cdn.net/9d14eb59-d3a0-4b01-9010-ba9bc5492865/play_480p.mp4",
+            streamFormat = "mp4",
+            genre = "Mature Drama",
+            subGenres = listOf("Mature Drama", "Erotic Romance", "Sensual Drama", "Adults 18+", "18+"),
+            duration = "1h 40m",
+            rating = "18+",
+            director = "Midnight Cinema",
+            screenplay = "Original",
+            production = "International 18+",
+            synopsis = "An intimate coastal retreat rekindles an unspoken connection between former lovers.",
+            releaseYear = "2025",
+            downloadEnabled = true,
+            published = true,
+            runtimeMinutes = 100
+        ),
+        MediaContent(
+            id = "adult_midnight_mirage_hd",
+            title = "Midnight Mirage (18+)",
+            originalTitle = "Midnight Mirage",
+            originalLanguage = "en",
+            type = "adult",
+            contentTypeTag = "mature_romance",
+            classification = ContentClassification.MIDNIGHT,
+            posterUrl = "https://image.tmdb.org/t/p/w500/d5iIlFn5s0ImszYzBPb8JPIfbXD.jpg",
+            backdropUrl = "https://image.tmdb.org/t/p/w780/2meX1nMdScFOoV4370rqHWKmXhY.jpg",
+            streamUrl = "https://vz-1bb50f2e-8ea.b-cdn.net/9af12e30-1b3f-469f-9bfe-db895030c77a/playlist.m3u8",
+            streamFormat = "hls",
+            genre = "Sensual Drama",
+            subGenres = listOf("Sensual Drama", "Noir Drama", "Forbidden Passion", "Adults 18+", "18+"),
+            duration = "1h 29m",
+            rating = "18+",
+            director = "Midnight Cinema",
+            screenplay = "Original",
+            production = "International 18+",
+            synopsis = "Behind velvet curtains, an enigmatic lounge singer draws an investigative journalist into a seductive web.",
+            releaseYear = "2026",
+            downloadEnabled = true,
+            published = true,
+            runtimeMinutes = 89
+        ),
+        MediaContent(
+            id = "adult_velvet_horizon_hd",
+            title = "Velvet Horizon (18+)",
+            originalTitle = "Velvet Horizon",
+            originalLanguage = "en",
+            type = "adult",
+            contentTypeTag = "mature_romance",
+            classification = ContentClassification.MIDNIGHT,
+            posterUrl = "https://image.tmdb.org/t/p/w500/f89U3ADr1oiB1s9GkdPOEpXUk5H.jpg",
+            backdropUrl = "https://image.tmdb.org/t/p/w780/vuq5EfA9ED9vnxQgEV4zWEAFmKJ.jpg",
+            streamUrl = "https://vz-1bb50f2e-8ea.b-cdn.net/9d14eb59-d3a0-4b01-9010-ba9bc5492865/play_480p.mp4",
+            streamFormat = "mp4",
+            genre = "Erotic Romance",
+            subGenres = listOf("Erotic Romance", "Sensual Drama", "Mature Drama", "Adults 18+", "18+"),
+            duration = "1h 37m",
+            rating = "18+",
+            director = "Midnight Cinema",
+            screenplay = "Original",
+            production = "International 18+",
+            synopsis = "Across a sultry Mediterranean summer, passion blurs the line between ambition and devotion.",
+            releaseYear = "2025",
+            downloadEnabled = true,
+            published = true,
+            runtimeMinutes = 97
+        ),
+        MediaContent(
+            id = "adult_crimson_lounge_hd",
+            title = "Crimson Lounge (18+)",
+            originalTitle = "Crimson Lounge",
+            originalLanguage = "en",
+            type = "adult",
+            contentTypeTag = "mature_romance",
+            classification = ContentClassification.MIDNIGHT,
+            posterUrl = "https://image.tmdb.org/t/p/w500/velWPhVMQeQKcxggNEU8YmIo52R.jpg",
+            backdropUrl = "https://image.tmdb.org/t/p/w780/2meX1nMdScFOoV4370rqHWKmXhY.jpg",
+            streamUrl = "https://vz-1bb50f2e-8ea.b-cdn.net/9af12e30-1b3f-469f-9bfe-db895030c77a/playlist.m3u8",
+            streamFormat = "hls",
+            genre = "Late Night Thriller",
+            subGenres = listOf("Late Night Thriller", "Noir Drama", "Adults 18+", "18+"),
+            duration = "1h 33m",
+            rating = "18+",
+            director = "Midnight Cinema",
+            screenplay = "Original",
+            production = "International 18+",
+            synopsis = "Inside an exclusive after-hours club, a clandestine rendezvous turns into a pulse-racing psychological game.",
+            releaseYear = "2026",
+            downloadEnabled = true,
+            published = true,
+            runtimeMinutes = 93
+        ),
+        MediaContent(
+            id = "adult_dark_desire_nights_hd",
+            title = "After Midnight Desire (18+)",
+            originalTitle = "After Midnight Desire",
+            originalLanguage = "en",
+            type = "adult",
+            contentTypeTag = "mature_romance",
+            classification = ContentClassification.MIDNIGHT,
+            posterUrl = "https://image.tmdb.org/t/p/w500/6oom5QYQ2yQTMJIbnvbkBL9cHo6.jpg",
+            backdropUrl = "https://image.tmdb.org/t/p/w780/vuq5EfA9ED9vnxQgEV4zWEAFmKJ.jpg",
+            streamUrl = "https://vz-1bb50f2e-8ea.b-cdn.net/9d14eb59-d3a0-4b01-9010-ba9bc5492865/play_480p.mp4",
+            streamFormat = "mp4",
+            genre = "Forbidden Passion",
+            subGenres = listOf("Forbidden Passion", "Erotic Romance", "Sensual Drama", "Adults 18+", "18+"),
+            duration = "1h 38m",
+            rating = "18+",
+            director = "Midnight Cinema",
+            screenplay = "Original",
+            production = "International 18+",
+            synopsis = "A provocative midnight drama exploring temptation, loyalty, and unspoken longing.",
+            releaseYear = "2026",
+            downloadEnabled = true,
+            published = true,
+            runtimeMinutes = 98
         )
     )
 
@@ -494,11 +719,40 @@ object MediaContentRepository {
         "mov_2026_dar_express",
         "adult_midnight_desire_hd",
         "adult_crimson_nights_hd",
-        "adult_velvet_temptation_hd"
+        "adult_velvet_temptation_hd",
+        "adult_obsidian_whisper_hd",
+        "adult_scarlet_confession_hd",
+        "adult_silk_after_hours_hd",
+        "adult_neon_seduction_hd",
+        "adult_amber_embrace_hd",
+        "adult_midnight_mirage_hd",
+        "adult_velvet_horizon_hd",
+        "adult_crimson_lounge_hd",
+        "adult_dark_desire_nights_hd"
     )
 
-    private val _mediaCatalog = MutableStateFlow<List<MediaContent>>(emptyList())
+    private fun baselineMidnightItems(): List<MediaContent> {
+        return initialProductionCatalog.filter { item ->
+            item.classification == ContentClassification.MIDNIGHT ||
+                item.type.equals("adult", ignoreCase = true) ||
+                item.contentTypeTag.equals("mature_romance", ignoreCase = true)
+        }
+    }
+
+    private val _mediaCatalog = MutableStateFlow<List<MediaContent>>(initialProductionCatalog)
     val mediaCatalog: StateFlow<List<MediaContent>> = _mediaCatalog.asStateFlow()
+
+    /**
+     * Guarantees Midnight (18+) baseline titles remain available even if remote syncs are partial, empty, or offline.
+     */
+    fun ensureMidnightCatalogSeeded() {
+        val current = _mediaCatalog.value
+        val existingIds = current.map { it.id }.toHashSet()
+        val missing = baselineMidnightItems().filter { it.id !in existingIds }
+        if (missing.isNotEmpty()) {
+            _mediaCatalog.value = current + missing
+        }
+    }
 
     private val _episodesCatalog = MutableStateFlow<List<EpisodeItem>>(emptyList())
     val episodesCatalog: StateFlow<List<EpisodeItem>> = _episodesCatalog.asStateFlow()
@@ -562,35 +816,43 @@ object MediaContentRepository {
     private var hasLoadedSwahiliMoviesJson = false
 
     fun initializeAndPrewarmFromCache(context: Context) {
+        ensureMidnightCatalogSeeded()
         TitleTranslationService.initPersistentCache(context)
         loadPersistedProviderSyncStates(context)
         loadUserInterests(context)
         loadSwahiliMoviesFromAssetIfNeeded(context)
+        ensureMidnightCatalogSeeded()
+        if (_mediaCatalog.value.isNotEmpty()) {
+            _hasSyncedRealFirebaseMovies.value = true
+            _firebaseSyncStatus.value = "Neliplay Catalog • ${_mediaCatalog.value.size} Titles Ready"
+            com.example.ads.NeliAdManager.setCatalogLoadingOrErrorState(isLoading = false, hasError = false)
+        }
     }
 
     /**
-     * Loads ONLY the uploaded Swahili Bunny Stream films from `movie.json` first on startup
-     * so all 78 Swahili films are immediately visible and play directly via Bunny CDN (`b-cdn.net`).
+     * Loads bundled `movie.json` AND `series.json` immediately on startup/splash
+     * so all Swahili films & series are ready instantly without waiting on network calls.
      */
     fun loadSwahiliMoviesFromAssetIfNeeded(context: Context): Int {
         if (hasLoadedSwahiliMoviesJson && _mediaCatalog.value.any { it.narrated && it.streamUrl.contains("b-cdn.net", true) }) {
             return _mediaCatalog.value.count { it.narrated }
         }
         return try {
-            val rawJson = context.assets.open("movie.json").bufferedReader().use { it.readText() }
-            val swahiliMovies = CatalogJsonLoader.parseMoviesJson(rawJson)
-            if (swahiliMovies.isNotEmpty()) {
-                mergeProviderRecordsSafely(swahiliMovies, emptyMap())
+            val loaded = CatalogJsonLoader.loadCatalog(context)
+            val episodesBySeries = loaded.episodes.groupBy { it.seriesId }
+            if (loaded.media.isNotEmpty()) {
+                mergeProviderRecordsSafely(loaded.media, episodesBySeries)
                 hasLoadedSwahiliMoviesJson = true
                 _hasSyncedRealFirebaseMovies.value = true
+                com.example.ads.NeliAdManager.setCatalogLoadingOrErrorState(isLoading = false, hasError = false)
                 recordProviderSyncResult(
                     context = context,
                     providerKey = "swahili_local",
                     success = true,
-                    syncedRecordsCount = swahiliMovies.size
+                    syncedRecordsCount = loaded.media.size
                 )
             }
-            swahiliMovies.size
+            loaded.media.size
         } catch (e: Exception) {
             recordProviderSyncResult(
                 context = context,
@@ -617,66 +879,77 @@ object MediaContentRepository {
         forceRefresh: Boolean = false
     ): Result<Int> = withContext(Dispatchers.IO) {
         catalogSyncMutex.withLock {
-            com.example.ads.NeliAdManager.setCatalogLoadingOrErrorState(isLoading = true, hasError = false)
-            _catalogSyncStatus.value = _catalogSyncStatus.value.copy(isSyncing = true, activeError = "")
+            // Only show loading state if catalog is genuinely empty (bundled assets make it non-empty immediately)
+            ensureMidnightCatalogSeeded()
+            TitleTranslationService.initPersistentCache(context)
+            loadPersistedProviderSyncStates(context)
+            loadUserInterests(context)
+            loadSwahiliMoviesFromAssetIfNeeded(context)
+            val alreadyHasContent = _mediaCatalog.value.isNotEmpty()
+            com.example.ads.NeliAdManager.setCatalogLoadingOrErrorState(isLoading = !alreadyHasContent, hasError = false)
+            _catalogSyncStatus.value = _catalogSyncStatus.value.copy(
+                isSyncing = !alreadyHasContent,
+                totalItems = _mediaCatalog.value.size,
+                midnightItemsCount = _mediaCatalog.value.count { it.isAdult && it.published },
+                activeError = ""
+            )
             try {
-                TitleTranslationService.initPersistentCache(context)
-                loadPersistedProviderSyncStates(context)
-                loadUserInterests(context)
-                loadSwahiliMoviesFromAssetIfNeeded(context)
-
+                // Run lightweight remote catalog fetches in parallel so splash finishes with fresh content ready and zero UI lag
                 val webCatalogJob = async {
-                    val webRes = runCatching { NeliDeepLinkManager.syncWebAndroidCatalog(maxPages = 10, limit = 50) }
+                    val webRes = runCatching { NeliDeepLinkManager.syncWebAndroidCatalog(maxPages = 2, limit = 30) }
                     recordProviderSyncResult(
                         context = context,
                         providerKey = "neliplay_web",
                         success = webRes.isSuccess,
-                        cursorOrPage = 10,
+                        cursorOrPage = 2,
                         syncedRecordsCount = webRes.getOrDefault(0),
                         errorMessage = webRes.exceptionOrNull()?.message.orEmpty()
                     )
                     webRes
                 }
 
-                // Refresh TMDB Trending/Now Playing spotlight strictly for ranking & metadata enrichment
-                // (NEVER inject unplayable streamUrl="" TMDB discovery stubs over playable Hongniu API movies).
                 val tmdbTrendingJob = async {
                     if (TmdbRepository.resolveTmdbApiKey().isNotBlank()) {
                         runCatching { TmdbRepository.refreshTmdbTrendingAndLatest(force = forceRefresh) }
                     }
                 }
 
-                if (forceRefresh || !hasSyncedInitialCatalog || _mediaCatalog.value.none { it.providerName == HongniuApiService.PROVIDER_NAME }) {
-                    val count = syncHongniuInitialCatalogLocked(forceRefresh = forceRefresh)
-                    val hongniuOk = _mediaCatalog.value.any { it.providerName == HongniuApiService.PROVIDER_NAME }
-                    hasSyncedInitialCatalog = hongniuOk
-                    recordProviderSyncResult(
-                        context = context,
-                        providerKey = "hongniu",
-                        success = hongniuOk || count > 0,
-                        cursorOrPage = HongniuApiService.pipelineMetrics.value.lastPageFetched,
-                        syncedRecordsCount = _mediaCatalog.value.count { it.providerName == HongniuApiService.PROVIDER_NAME },
-                        errorMessage = HongniuApiService.syncStatus.value.lastError
-                    )
+                val hongniuJob = async {
+                    if (forceRefresh || !hasSyncedInitialCatalog || _mediaCatalog.value.none { it.providerName == HongniuApiService.PROVIDER_NAME }) {
+                        val count = syncHongniuInitialCatalogLocked(forceRefresh = forceRefresh)
+                        val hongniuOk = _mediaCatalog.value.any { it.providerName == HongniuApiService.PROVIDER_NAME }
+                        hasSyncedInitialCatalog = hongniuOk
+                        recordProviderSyncResult(
+                            context = context,
+                            providerKey = "hongniu",
+                            success = hongniuOk || count > 0,
+                            cursorOrPage = HongniuApiService.pipelineMetrics.value.lastPageFetched,
+                            syncedRecordsCount = _mediaCatalog.value.count { it.providerName == HongniuApiService.PROVIDER_NAME },
+                            errorMessage = HongniuApiService.syncStatus.value.lastError
+                        )
+                    }
                 }
 
-                // Sync all Midnight mature/erotic drama pages cleanly (in original language or English)
-                if (forceRefresh || _mediaCatalog.value.none { it.isAdult && it.providerName == HongniuApiService.PROVIDER_NAME }) {
-                    runCatching {
-                        val midnightPage = HongniuApiService.fetchAllMatureMidnightPages(maxPagesSafetyCap = 30, forceRefresh = forceRefresh)
-                        if (midnightPage.items.isNotEmpty()) {
-                            mergeProviderRecordsSafely(midnightPage.items, midnightPage.episodesBySeriesId, includeAdult = true)
+                val midnightJob = async {
+                    if (forceRefresh || _mediaCatalog.value.count { it.isAdult && it.providerName == HongniuApiService.PROVIDER_NAME } < 12) {
+                        runCatching {
+                            val midnightPage = HongniuApiService.fetchAllMatureMidnightPages(maxPagesSafetyCap = 4, forceRefresh = forceRefresh)
+                            if (midnightPage.items.isNotEmpty()) {
+                                mergeProviderRecordsSafely(midnightPage.items, midnightPage.episodesBySeriesId, includeAdult = true)
+                            }
                         }
                     }
                 }
 
+                hongniuJob.await()
+                midnightJob.await()
                 webCatalogJob.await()
                 tmdbTrendingJob.await()
 
-                // Auto-translate non-Midnight CJK titles to English, then connect playable API items with TMDB metadata
+                // Auto-translate non-Midnight CJK titles to English, then enrich top visible items with real TMDB posters
                 translateCatalogCjkTitlesToEnglish(context = context)
                 if (TmdbRepository.resolveTmdbApiKey().isNotBlank()) {
-                    enrichAllCatalogItemsWithTmdb()
+                    enrichAllCatalogItemsWithTmdb(maxItems = 80)
                 }
 
                 val totalReady = _mediaCatalog.value.size
@@ -961,8 +1234,10 @@ object MediaContentRepository {
                     runCatching { TmdbRepository.refreshTmdbTrendingAndLatest(force = forceRefresh) }
                     enrichAllCatalogItemsWithTmdb()
                 }
+                ensureMidnightCatalogSeeded()
                 Result.success(count)
             } catch (e: Exception) {
+                ensureMidnightCatalogSeeded()
                 HongniuApiService.updateSyncProgress(isSyncing = false, error = e.localizedMessage ?: "Sync error")
                 Result.failure(e)
             }
@@ -1114,18 +1389,22 @@ object MediaContentRepository {
         totalAdded
     }
 
-    private suspend fun syncHongniuInitialCatalogLocked(forceRefresh: Boolean): Int {
+    private suspend fun syncHongniuInitialCatalogLocked(forceRefresh: Boolean): Int = coroutineScope {
         HongniuApiService.updateSyncProgress(isSyncing = true)
         var importedTotal = 0
         try {
-            // Deterministic ordered crawl from page 1..8 so Hongniu API is always #1 primary source
-            for (targetPage in 1..8) {
-                val pageRes = HongniuApiService.fetchCatalogPage(
-                    typeId = null,
-                    page = targetPage,
-                    pageSize = 100,
-                    forceRefresh = forceRefresh
-                )
+            // Fetch top 3 Hongniu pages in parallel for fast cold-start without stalling first launch
+            val pageJobs = (1..3).map { targetPage ->
+                async(Dispatchers.IO) {
+                    targetPage to HongniuApiService.fetchCatalogPage(
+                        typeId = null,
+                        page = targetPage,
+                        pageSize = 60,
+                        forceRefresh = forceRefresh
+                    )
+                }
+            }
+            for ((targetPage, pageRes) in pageJobs.map { it.await() }) {
                 if (pageRes.errorMessage.isNotBlank()) {
                     recordPageMetricsLocked(pageRes, MergeCounts(), syncMode = "all", failedPage = targetPage)
                     continue
@@ -1142,7 +1421,7 @@ object MediaContentRepository {
                 }
             }
 
-            // 2. Populate dynamic category list
+            // Populate dynamic category list
             HongniuApiService.fetchCategories(forceRefresh = false)
 
             HongniuApiService.updateSyncProgress(
@@ -1150,13 +1429,13 @@ object MediaContentRepository {
                 importedCount = _mediaCatalog.value.count { it.providerName == HongniuApiService.PROVIDER_NAME },
                 error = ""
             )
-            return importedTotal
+            importedTotal
         } catch (e: Exception) {
             HongniuApiService.updateSyncProgress(
                 isSyncing = false,
                 error = e.localizedMessage ?: "Provider sync interrupted"
             )
-            return importedTotal
+            importedTotal
         }
     }
 
@@ -1219,13 +1498,19 @@ object MediaContentRepository {
         page: Int = 1
     ): com.example.model.HongniuCatalogPage = withContext(Dispatchers.IO) {
         val cleanKeyword = keyword.trim()
-        val cacheKey = "${cleanKeyword.lowercase()}_$page"
+        val cacheKey = "${NeliFuzzySearchMatcher.normalize(cleanKeyword)}_$page"
         val cached = remoteSearchCache[cacheKey]
         if (cached != null && (System.currentTimeMillis() - cached.first) < 180_000L) {
             return@withContext cached.second
         }
-        val directDeferred = async {
-            HongniuApiService.searchProvider(keyword = cleanKeyword, page = page, pageSize = 40)
+
+        val variants = NeliFuzzySearchMatcher.buildRemoteQueryVariants(cleanKeyword)
+        val primaryVariants = variants.take(2)
+
+        val directJobs = primaryVariants.map { variant ->
+            async {
+                HongniuApiService.searchProvider(keyword = variant, page = page, pageSize = 40)
+            }
         }
         val zhDeferred = async {
             if (!TitleTranslationService.containsCjk(cleanKeyword) && cleanKeyword.length >= 2) {
@@ -1236,21 +1521,65 @@ object MediaContentRepository {
             } else null
         }
 
-        val directRes = directDeferred.await()
+        val directResults = directJobs.map { it.await() }
         val zhRes = zhDeferred.await()
 
-        val combinedRaw = (directRes.items + (zhRes?.items ?: emptyList()))
-            .distinctBy { it.providerId.ifBlank { it.id } }
-        val combinedEpisodes = linkedMapOf<String, List<EpisodeItem>>().apply {
-            putAll(directRes.episodesBySeriesId)
-            zhRes?.episodesBySeriesId?.let { putAll(it) }
+        val collectedItems = mutableListOf<MediaContent>()
+        val combinedEpisodes = linkedMapOf<String, List<EpisodeItem>>()
+        directResults.forEach { res ->
+            collectedItems.addAll(res.items)
+            combinedEpisodes.putAll(res.episodesBySeriesId)
         }
+        zhRes?.let { res ->
+            collectedItems.addAll(res.items)
+            combinedEpisodes.putAll(res.episodesBySeriesId)
+        }
+
+        // If full phrase query (e.g., "spider man brand new day" or "spidman 2026") returned < 3 hits,
+        // automatically retry remaining core-keyword & Chinese-translated fallback variants!
+        if (collectedItems.size < 3 && variants.size > 2) {
+            val extraVariants = variants.drop(2)
+            val fallbackJobs = extraVariants.map { fallbackTerm ->
+                async {
+                    val enHit = HongniuApiService.searchProvider(keyword = fallbackTerm, page = 1, pageSize = 30)
+                    val zhTerm = if (!TitleTranslationService.containsCjk(fallbackTerm)) {
+                        TitleTranslationService.translateEnglishQueryToChinese(fallbackTerm)
+                    } else null
+                    val zhHit = if (!zhTerm.isNullOrBlank() && zhTerm != fallbackTerm) {
+                        HongniuApiService.searchProvider(keyword = zhTerm, page = 1, pageSize = 30)
+                    } else null
+                    listOfNotNull(enHit, zhHit)
+                }
+            }
+            fallbackJobs.flatMap { it.await() }.forEach { res ->
+                collectedItems.addAll(res.items)
+                combinedEpisodes.putAll(res.episodesBySeriesId)
+            }
+        }
+
+        val directRes = directResults.firstOrNull() ?: com.example.model.HongniuCatalogPage(items = emptyList())
+        val combinedRaw = collectedItems.distinctBy { it.providerId.ifBlank { it.id } }
 
         if (combinedRaw.isNotEmpty()) {
             val translatedItems = translateItemListTitlesToEnglish(combinedRaw)
-            val counts = mergeProviderRecordsSafely(translatedItems, combinedEpisodes)
+            // Enrich top returned search results with real TMDB w500 posters when missing
+            val tmdbEnrichedItems = if (TmdbRepository.resolveTmdbApiKey().isNotBlank()) {
+                val topToEnrich = translatedItems.take(10)
+                val enrichedTop = topToEnrich.map { item ->
+                    async {
+                        if (!item.isAdult && !item.posterUrl.contains("image.tmdb.org", ignoreCase = true)) {
+                            runCatching { TmdbRepository.enrichMediaContent(item) }.getOrDefault(item)
+                        } else item
+                    }
+                }.map { it.await() }
+                enrichedTop + translatedItems.drop(10)
+            } else {
+                translatedItems
+            }
+
+            val counts = mergeProviderRecordsSafely(tmdbEnrichedItems, combinedEpisodes)
             val mergedResult = directRes.copy(
-                items = translatedItems,
+                items = tmdbEnrichedItems,
                 episodesBySeriesId = combinedEpisodes
             )
             recordPageMetricsLocked(mergedResult, counts, syncMode = "search")
@@ -1261,7 +1590,7 @@ object MediaContentRepository {
             val byId = currentCatalog.associateBy { it.id }
             val byTmdb = currentCatalog.filter { it.tmdbId > 0L }
                 .associateBy { "${it.tmdbId}_${it.isSeries}" }
-            val canonicalItems = translatedItems.map { item ->
+            val canonicalItems = tmdbEnrichedItems.map { item ->
                 val provKey = if (item.providerId.isNotBlank()) "${item.providerName}:${item.providerId}" else ""
                 val tmdbKey = if (item.tmdbId > 0L) "${item.tmdbId}_${item.isSeries}" else ""
                 byProv[provKey] ?: byTmdb[tmdbKey] ?: byId[item.id] ?: ensureMediaInCatalog(item)
@@ -2948,19 +3277,21 @@ object MediaContentRepository {
         }
     }
 
-    private suspend fun enrichAllCatalogItemsWithTmdb() = coroutineScope {
+    private suspend fun enrichAllCatalogItemsWithTmdb(maxItems: Int = 80) = coroutineScope {
         try {
             if (TmdbRepository.resolveTmdbApiKey().isBlank()) return@coroutineScope
-            // Prioritize playable non-adult latest movies & hero candidates FIRST, leaving Midnight independent of TMDB
+            // Prioritize items missing official TMDB posters first, then latest playable movies/series
             val candidates = _mediaCatalog.value
                 .filter { !it.isAdult && it.published }
                 .sortedWith(
-                    compareByDescending<MediaContent> { it.hasPlayableStream }
+                    compareBy<MediaContent> { it.posterUrl.contains("image.tmdb.org", ignoreCase = true) }
+                        .thenByDescending { it.hasPlayableStream }
                         .thenByDescending { it.isMovie && !it.isSeries }
                         .thenByDescending { it.releaseYear.take(4).toIntOrNull() ?: 0 }
                         .thenBy { it.tmdbMatchStatus == com.example.model.TmdbMatchStatus.MATCHED }
                 )
-            for (batch in candidates.chunked(6)) {
+                .take(maxItems)
+            for (batch in candidates.chunked(8)) {
                 val jobs = batch.map { item ->
                     async(Dispatchers.IO) {
                         val enriched = TmdbRepository.enrichMediaContent(item)

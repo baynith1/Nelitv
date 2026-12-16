@@ -118,9 +118,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.R
 import com.example.ads.NeliAdManager
-import com.example.ads.StartIoBannerAd
-import com.example.ads.StartIoMrecAd
-import com.example.ads.StartIoNativeCardAd
+import com.example.ads.NeliUnityBannerAd
 import com.example.data.MediaContentRepository
 import com.example.data.NeliDeepLinkManager
 import com.example.data.NeliWatchProgressManager
@@ -674,10 +672,9 @@ fun MediaDetailScreen(
                 contentPadding = PaddingValues(top = 14.dp, bottom = 92.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // Ad Placement E: Single subtle banner below portrait inline player on mobile (never in landscape, TV, or Midnight)
-                if (!isTvDevice && useInlinePortraitPlayer && !isMidnightProtected) {
+                if (!isTvDevice) {
                     item(key = "player_portrait_banner", contentType = "ad_banner") {
-                        StartIoBannerAd(
+                        NeliUnityBannerAd(
                             adTag = "player_portrait_banner",
                             modifier = Modifier.padding(horizontal = 14.dp)
                         )
@@ -1094,16 +1091,7 @@ fun MediaDetailScreen(
                     }
                 }
 
-                // Ad Placement D (Series Details): ONE clean Native ad below title/metadata/actions and above episodes
-                if (!isTvDevice && media.isSeries) {
-                    item(key = "series_detail_native_ad", contentType = "ad_native") {
-                        StartIoNativeCardAd(
-                            adTag = "series_detail_native",
-                            slotIndex = 1,
-                            modifier = Modifier.padding(horizontal = 14.dp)
-                        )
-                    }
-                }
+
 
                 // ── RESOURCE SECTION (Series Episodes OR Movie Quality Cards) ──
                 item(key = "detail_resource_section") {
@@ -1394,11 +1382,11 @@ fun MediaDetailScreen(
                     }
                 }
 
-                // ── Ad Placement C (Movie Details): Single MREC 300x250 below metadata/resources and before Related Movies (never on Midnight/Adult) ──
-                if (!isTvDevice && !media.isSeries && !isMidnightProtected) {
-                    item(key = "movie_detail_mrec_ad", contentType = "ad_mrec") {
-                        StartIoMrecAd(
-                            adTag = "movie_detail_mrec",
+                // Ad Banner between Resources and For You (both Movies & Series — 0 ads on TV)
+                if (!isTvDevice) {
+                    item(key = "detail_between_resources_and_foryou_banner", contentType = "ad_banner") {
+                        NeliUnityBannerAd(
+                            adTag = if (media.isSeries) "series_between_resources_foryou" else "movie_between_resources_foryou",
                             modifier = Modifier.padding(horizontal = 14.dp)
                         )
                     }

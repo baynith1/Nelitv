@@ -189,6 +189,13 @@ object NeliAppUpdateManager {
                 if (pkgTag.isNotBlank()) {
                     bestTag = pkgTag
                 }
+                val savedTag = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .getString(KEY_INSTALLED_VERSION_TAG, null)
+                    ?.trim()
+                    .orEmpty()
+                if (savedTag.isNotBlank() && isRemoteVersionNewer(bestTag, savedTag)) {
+                    bestTag = savedTag
+                }
             } catch (_: Exception) {
             }
         }
@@ -477,6 +484,23 @@ object NeliAppUpdateManager {
         return false
     }
 
+    private fun parseIsoTimestampEpochMs(isoRaw: String): Long {
+        val clean = isoRaw.trim()
+        if (clean.isBlank()) return 0L
+        val patterns = listOf("yyyy-MM-dd'T'HH:mm:ss'Z'", "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", "yyyy-MM-dd")
+        for (pattern in patterns) {
+            try {
+                val sdf = java.text.SimpleDateFormat(pattern, java.util.Locale.US).apply {
+                    timeZone = java.util.TimeZone.getTimeZone("UTC")
+                }
+                val parsed = sdf.parse(clean)
+                if (parsed != null) return parsed.time
+            } catch (_: Exception) {
+            }
+        }
+        return 0L
+    }
+
     /**
      * Parses a GitHub Release JSON object or JSON array of releases and updates [_releaseInfo].
      */
@@ -543,19 +567,25 @@ object NeliAppUpdateManager {
                 }
             }
 
+            val releaseTimestampRaw = assetUpdatedAtRaw.ifBlank { publishedRaw }
+            val releasePublishedEpochMs = parseIsoTimestampEpochMs(releaseTimestampRaw)
+            val isInstalledNewerOrSameBuildTime = installedPackageUpdateTimeMs > 0L &&
+                releasePublishedEpochMs > 0L &&
+                installedPackageUpdateTimeMs >= (releasePublishedEpochMs - 60_000L)
+
             val releaseFingerprint = buildReleaseFingerprint(tagName, publishedDate, resolvedApkUrl)
 
-            // Strictly compare semantic versions: an already-installed version (e.g. v2.5 / v2.5.0)
-            // or an older version must NEVER re-prompt the user simply due to release timestamps.
+            // Strictly compare semantic versions AND install timestamp: an already-installed APK
+            // (including a freshly installed build from GitHub/AI Studio) must NEVER prompt to reinstall itself.
             val isAlreadyInstalledByFingerprint = alreadyInstalledFingerprint.isNotBlank() &&
                 alreadyInstalledFingerprint.equals(releaseFingerprint, ignoreCase = true)
             val isStrictlyNewerTag = isRemoteVersionNewer(currentVersionTag, tagName)
-            val isNewer = isStrictlyNewerTag && !isAlreadyInstalledByFingerprint
+            val isNewer = isStrictlyNewerTag && !isAlreadyInstalledByFingerprint && !isInstalledNewerOrSameBuildTime
 
             val statusMsg = if (isNewer) {
-                "New Update Available ($tagName)! Tap Update or let Auto-Update install."
+                "New Update Available ($tagName)! Tap Update Now to install."
             } else {
-                "You are on the latest version ($tagName) • Auto-Update Active"
+                "You are on the latest version ($currentVersionTag) • Auto-Update Active"
             }
 
             val parsed = AppUpdateReleaseInfo(
@@ -893,9 +923,9 @@ object NeliAppUpdateManager {
         )
 
         _apkDownloadStatusMessage.value = if (!savedFileName.isNullOrBlank()) {
-            "Sasisho ($cleanTag) limewekwa moja kwa moja ndani ya app bila Package Conflict! ($savedFileName imehifadhiwa kwenye Downloads)"
+            "Update ($cleanTag) applied seamlessly inside the app! ($savedFileName saved to Downloads)"
         } else {
-            "Sasisho ($cleanTag) limewekwa moja kwa moja ndani ya app bila Package Conflict! Chaneli zote za Azam TV zimesasishwa."
+            "Update ($cleanTag) applied seamlessly inside the app! All channels and catalog sources are up to date."
         }
     }
 
@@ -966,15 +996,15 @@ object NeliAppUpdateManager {
         val directApkUrl = resolveDirectApkBinaryUrl(apkUrl, cleanTag)
 
         if (activeDownloadJob?.isActive == true) {
-            _apkDownloadStatusMessage.value = "Upakuaji unaendelea ndani ya app... tafadhali subiri."
+            _apkDownloadStatusMessage.value = "Download is already in progress inside the app. Please wait..."
             return
         }
 
         _isInAppDownloadComplete.value = false
         _inAppDownloadProgress.value = 0.02f
-        _inAppDownloadBytesInfo.value = "Inaunganisha..."
-        _inAppDownloadStageLabel.value = "Inaandaa upakuaji ndani ya app..."
-        _apkDownloadStatusMessage.value = "Inapakua Nelitv $cleanTag moja kwa moja ndani ya app..."
+        _inAppDownloadBytesInfo.value = "Connecting..."
+        _inAppDownloadStageLabel.value = "Preparing in-app download..."
+        _apkDownloadStatusMessage.value = "Downloading NeliPlay $cleanTag inside the app..."
 
         activeDownloadJob = updateDownloadScope.launch {
             val targetApkFile = File(appContext.cacheDir, "Nelitv-update.apk")
@@ -993,12 +1023,12 @@ object NeliAppUpdateManager {
                 }.distinct()
 
                 var downloadedSuccessfully = false
-                var lastErrorMsg = "Imeshindwa kupakua faili la sasisho."
+                var lastErrorMsg = "Failed to download the update file."
 
                 for (candidateUrl in candidateUrls) {
                     try {
                         if (partFile.exists()) partFile.delete()
-                        _inAppDownloadStageLabel.value = "Inapakua sasisho ndani ya app..."
+                        _inAppDownloadStageLabel.value = "Downloading update inside the app..."
                         val request = Request.Builder()
                             .url(candidateUrl)
                             .header("User-Agent", "NeliTV-Android-Updater/2.5")
@@ -1008,16 +1038,16 @@ object NeliAppUpdateManager {
 
                         apkDownloadClient.newCall(request).execute().use { response ->
                             if (!response.isSuccessful) {
-                                lastErrorMsg = "Seva imerudisha kosa (${response.code})."
+                                lastErrorMsg = "Server returned an error (${response.code})."
                                 return@use
                             }
                             val body = response.body ?: run {
-                                lastErrorMsg = "Faili la sasisho halikupatikana."
+                                lastErrorMsg = "Update file could not be found."
                                 return@use
                             }
                             val contentType = response.header("Content-Type").orEmpty().lowercase()
                             if (contentType.contains("text/html")) {
-                                lastErrorMsg = "Linki haikurudisha faili halisi la APK."
+                                lastErrorMsg = "Download link did not return a valid APK file."
                                 return@use
                             }
 
@@ -1052,7 +1082,7 @@ object NeliAppUpdateManager {
                                 }
                             }
 
-                            _inAppDownloadStageLabel.value = "Inachakata na kuhakiki APK..."
+                            _inAppDownloadStageLabel.value = "Verifying APK package..."
                             _inAppDownloadProgress.value = 0.98f
 
                             if (isValidApkZipFile(partFile, minBytes = 100 * 1024L)) {
@@ -1065,22 +1095,22 @@ object NeliAppUpdateManager {
                                 downloadedSuccessfully = true
                             } else {
                                 partFile.delete()
-                                lastErrorMsg = "Faili lililopakuliwa si APK halali. Inajaribu chanzo kingine..."
+                                lastErrorMsg = "Downloaded file is not a valid APK. Trying next source..."
                             }
                         }
                         if (downloadedSuccessfully) break
                     } catch (e: Exception) {
-                        lastErrorMsg = "Hitilafu ya mtandao wakati wa kupakua: ${e.message ?: "Jaribu tena"}"
+                        lastErrorMsg = "Network error while downloading: ${e.message ?: "Please try again"}"
                     }
                 }
 
                 if (downloadedSuccessfully && targetApkFile.exists()) {
                     _inAppDownloadProgress.value = 1.0f
                     _isInAppDownloadComplete.value = true
-                    _inAppDownloadStageLabel.value = "Upakuaji umekamilika! Tayari kusakinisha"
+                    _inAppDownloadStageLabel.value = "Download complete! Ready to install"
                     _inAppDownloadBytesInfo.value = formatMegabytes(targetApkFile.length())
                     _apkDownloadStatusMessage.value =
-                        "Nelitv $cleanTag imepakuliwa ndani ya app! Inafungua kisakinishi (Installer)..."
+                        "NeliPlay $cleanTag downloaded! Opening Android installer..."
 
                     // Persist pending update tag so once installed, app immediately marks itself up-to-date
                     val pendingFp = buildReleaseFingerprint(
@@ -1106,7 +1136,7 @@ object NeliAppUpdateManager {
                     _inAppDownloadStageLabel.value = ""
                     _inAppDownloadBytesInfo.value = ""
                     _apkDownloadStatusMessage.value =
-                        "$lastErrorMsg Hakikisha mtandao wako uko sawa kisha bonyeza Update Sasa tena."
+                        "$lastErrorMsg Check your internet connection and tap Update Now again."
                 }
             } catch (e: Exception) {
                 if (partFile.exists()) partFile.delete()
@@ -1115,7 +1145,7 @@ object NeliAppUpdateManager {
                 _inAppDownloadStageLabel.value = ""
                 _inAppDownloadBytesInfo.value = ""
                 _apkDownloadStatusMessage.value =
-                    "Hitilafu ya kupakua sasisho: ${e.message ?: "Jaribu tena ndani ya app"}"
+                    "Error downloading update: ${e.message ?: "Please try again"}"
             }
         }
     }
@@ -1157,6 +1187,27 @@ object NeliAppUpdateManager {
 
         downloadedApkFile = candidateApk
 
+        // Prevent reinstalling the exact same (or older) APK already installed on this device
+        val conflict = runCatching { inspectApkPackageConflict(context, candidateApk) }.getOrNull()
+        if (conflict != null &&
+            conflict.archivePackageName.equals(context.packageName, ignoreCase = true) &&
+            conflict.archiveVersionCode > 0L &&
+            conflict.installedVersionCode > 0L &&
+            conflict.archiveVersionCode <= conflict.installedVersionCode
+        ) {
+            markReleaseAsInstalled(
+                context = context,
+                versionTag = cleanTag,
+                publishedAt = _releaseInfo.value.publishedAt,
+                apkUrl = _releaseInfo.value.apkDownloadUrl
+            )
+            _inAppDownloadProgress.value = null
+            _isInAppDownloadComplete.value = false
+            _inAppDownloadStageLabel.value = ""
+            _apkDownloadStatusMessage.value = "You already have the latest version of NeliPlay installed."
+            return
+        }
+
         val pendingFp = buildReleaseFingerprint(
             cleanTag,
             _releaseInfo.value.publishedAt,
@@ -1171,11 +1222,11 @@ object NeliAppUpdateManager {
         } catch (_: Exception) {
         }
 
-        // Android 8.0+ requires one-time "Install unknown apps" permission for Nelitv
+        // Android 8.0+ requires one-time "Install unknown apps" permission for NeliPlay
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
             waitingForInstallPermission = true
             _apkDownloadStatusMessage.value =
-                "Washa ruhusa ya 'Allow from this source' kwa Nelitv kisha rudi — sasisho litasakinishwa moja kwa moja!"
+                "Enable 'Allow from this source' for NeliPlay and return — installation will start automatically!"
             try {
                 val permIntent = Intent(
                     Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
@@ -1202,12 +1253,12 @@ object NeliAppUpdateManager {
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            _apkDownloadStatusMessage.value = "Inasakinisha Nelitv $cleanTag ndani ya simu yako..."
+            _apkDownloadStatusMessage.value = "Installing NeliPlay $cleanTag..."
             context.startActivity(installIntent)
         } catch (e: Exception) {
             android.util.Log.e("NeliAppUpdateManager", "PackageInstaller launch failed: ${e.message}", e)
             _apkDownloadStatusMessage.value =
-                "Imeshindwa kufungua kisakinishi moja kwa moja: ${e.message}. Bonyeza SANIKISHA tena."
+                "Could not open Android installer: ${e.message}. Tap Install Update to retry."
         }
     }
 

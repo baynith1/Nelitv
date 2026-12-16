@@ -266,10 +266,11 @@ class HongniuApiIntegrationTest {
         // Auto failover disabled: must NOT switch even after threshold
         assertFalse(HongniuApiService.evaluateFailoverThresholdReached(currentFailures = 5, threshold = 3, autoEnabled = false))
 
-        // Verified failover pool must only contain live-verified API domains (never 404 portal domains)
+        // Verified failover pool must contain all 8 owner-verified API domains (never 404 portal domains)
         val pool = HongniuApiService.verifiedFailoverPool()
+        assertEquals(8, pool.size)
         assertTrue("Primary hongniuzy2.com/at/josn/ must be in pool", pool.any { it.url.contains("hongniuzy2.com/api.php/provide/vod/at/josn/") })
-        assertTrue("Verified backup hongniuzy3.com/at/json/ must be in pool", pool.any { it.url.contains("hongniuzy3.com/api.php/provide/vod/at/json/") })
+        assertTrue("Verified backup hongniuzy3.com/at/xml/ must be in pool", pool.any { it.url.contains("hongniuzy3.com/api.php/provide/vod/at/xml/") })
         assertTrue("Portal 404 domain hongniuzy.com must NOT be activated in pool", pool.none { it.url.contains("://hongniuzy.com") })
     }
 

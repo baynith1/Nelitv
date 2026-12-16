@@ -92,8 +92,7 @@ import coil.request.CachePolicy
 import coil.request.ImageRequest
 import com.example.R
 import com.example.ads.NeliAdManager
-import com.example.ads.StartIoBannerAd
-import com.example.ads.StartIoNativeCardAd
+import com.example.ads.NeliUnityBannerAd
 import com.example.data.ContinueWatchingEntry
 import com.example.data.HongniuApiService
 import com.example.data.MediaContentRepository
@@ -198,6 +197,8 @@ fun NeliplayMovieHomeTab(
     val safeCatalog = remember(mediaCatalog, regionInfo.isSwahiliRegion) {
         val base = mediaCatalog.filter {
             !it.isAdult &&
+                it.classification != com.example.model.ContentClassification.MIDNIGHT &&
+                !it.type.equals("adult", ignoreCase = true) &&
                 !it.isSportsCategory &&
                 it.contentTypeTag != "mature_romance" &&
                 !it.rating.equals("18+", true) &&
@@ -701,12 +702,11 @@ fun NeliplayMovieHomeTab(
                             onSelectShort = onMediaSelected
                         )
                     }
-                    // Ad Placement G: Single clean Native card inside Short Dramas browse feed (zero video overlay)
+                    // Ad Banner directly below Latest / Hottest / All buttons
                     if (!isTvDevice) {
-                        item(key = "shorts_feed_native_ad", contentType = "ad_native") {
-                            StartIoNativeCardAd(
-                                adTag = "shorts_feed_native",
-                                slotIndex = 2,
+                        item(key = "shorts_below_filters_banner", contentType = "ad_banner") {
+                            NeliUnityBannerAd(
+                                adTag = "shorts_below_filters_banner",
                                 modifier = Modifier.padding(horizontal = 14.dp)
                             )
                         }
@@ -745,10 +745,10 @@ fun NeliplayMovieHomeTab(
                     }
                 }
 
-                // ── Start.io Production Banner below Hero (Mobile/Tablet ONLY — zero ads on TV or Midnight) ──
-                if (!isTvDevice && selectedTopTab != "ShortTV" && selectedTopTab != "Midnight") {
-                    item(key = "startio_home_hero_banner", contentType = "ad_banner") {
-                        StartIoBannerAd(
+                // ── Unity Ads Banner directly below Hero Slider (Mobile/Tablet ONLY — zero ads on TV) ──
+                if (!isTvDevice && selectedTopTab != "ShortTV") {
+                    item(key = "unity_home_hero_banner", contentType = "ad_banner") {
+                        NeliUnityBannerAd(
                             adTag = "home_hero_banner_$selectedTopTab",
                             modifier = Modifier.padding(horizontal = 14.dp)
                         )
@@ -807,6 +807,14 @@ fun NeliplayMovieHomeTab(
                             onMediaSelected = onMediaSelected
                         )
                     }
+                    if (!isTvDevice) {
+                        item(key = "unity_home_after_picked_banner", contentType = "ad_banner") {
+                            NeliUnityBannerAd(
+                                adTag = "home_after_picked_banner_$selectedTopTab",
+                                modifier = Modifier.padding(horizontal = 14.dp)
+                            )
+                        }
+                    }
                 }
 
                 // ── 2C. Recent Added BELOW Picked For You: 2026 & Upcoming first, then 2025/2024 ──
@@ -825,20 +833,36 @@ fun NeliplayMovieHomeTab(
                             onMediaSelected = onMediaSelected
                         )
                     }
+                    if (!isTvDevice) {
+                        item(key = "unity_home_after_recent_banner", contentType = "ad_banner") {
+                            NeliUnityBannerAd(
+                                adTag = "home_after_recent_banner_$selectedTopTab",
+                                modifier = Modifier.padding(horizontal = 14.dp)
+                            )
+                        }
+                    }
                 }
 
                 // ── 2D. Stars & Cast grouped by Category (Western / Chinese / K-Drama / Anime / All Stars) ──
-                if (mediaCatalog.isNotEmpty()) {
+                if (safeCatalog.isNotEmpty() && selectedTopTab != "ShortTV" && selectedTopTab != "Midnight") {
                     item(key = "home_category_cast_showcase", contentType = "cast_showcase") {
                         NeliCategoryCastShowcaseSection(
-                            catalog = mediaCatalog,
+                            catalog = safeCatalog,
                             activeHomeTab = selectedTopTab,
                             onSelectCast = { target -> selectedCastTarget = target }
                         )
                     }
+                    if (!isTvDevice) {
+                        item(key = "unity_home_after_cast_banner", contentType = "ad_banner") {
+                            NeliUnityBannerAd(
+                                adTag = "home_after_cast_banner_$selectedTopTab",
+                                modifier = Modifier.padding(horizontal = 14.dp)
+                            )
+                        }
+                    }
                 }
 
-                // ── 3. Movie Rankings with Inline Filter Pills (Trending / Movie tabs) ──
+                // ── 3. Movie Rankings with Inline Filter Pills (Trending / Movie tabs — zero Midnight items) ──
                 if (rankedMovies.isNotEmpty() && (selectedTopTab == "Trending" || selectedTopTab == "Movie")) {
                     item(key = "movie_rankings_section", contentType = "rankings") {
                         MovieBoxRankedCarouselSection(
@@ -853,18 +877,16 @@ fun NeliplayMovieHomeTab(
                     }
                 }
 
-                // ── Start.io Production Native Card Ad after Movie Rankings (Mobile/Tablet ONLY, Ad Rule A) ──
                 if (!isTvDevice && (selectedTopTab == "Trending" || selectedTopTab == "Movie")) {
-                    item(key = "startio_home_after_movies_native", contentType = "ad_native") {
-                        StartIoNativeCardAd(
-                            adTag = "home_after_movies_native",
-                            slotIndex = 0,
+                    item(key = "unity_home_after_movies_banner", contentType = "ad_banner") {
+                        NeliUnityBannerAd(
+                            adTag = "home_after_movies_banner",
                             modifier = Modifier.padding(horizontal = 14.dp)
                         )
                     }
                 }
 
-                // ── 4. Series Rankings with Inline Filter Pills (Trending / TV tabs) ──
+                // ── 4. Series Rankings with Inline Filter Pills (Trending / TV tabs — zero Midnight items) ──
                 if (rankedSeries.isNotEmpty() && (selectedTopTab == "Trending" || selectedTopTab == "TV")) {
                     item(key = "series_rankings_section", contentType = "rankings") {
                         MovieBoxRankedCarouselSection(
@@ -879,12 +901,10 @@ fun NeliplayMovieHomeTab(
                     }
                 }
 
-                // ── Start.io Production Native Card Ad after Series Rankings (Mobile/Tablet ONLY) ──
                 if (!isTvDevice && (selectedTopTab == "Trending" || selectedTopTab == "TV")) {
-                    item(key = "startio_home_after_series_native", contentType = "ad_native") {
-                        StartIoNativeCardAd(
-                            adTag = "home_after_series_native",
-                            slotIndex = 1,
+                    item(key = "unity_home_after_series_banner", contentType = "ad_banner") {
+                        NeliUnityBannerAd(
+                            adTag = "home_after_series_banner",
                             modifier = Modifier.padding(horizontal = 14.dp)
                         )
                     }
@@ -913,9 +933,17 @@ fun NeliplayMovieHomeTab(
                             onMediaSelected = onMediaSelected
                         )
                     }
+                    if (!isTvDevice) {
+                        item(key = "unity_home_after_swahili_banner", contentType = "ad_banner") {
+                            NeliUnityBannerAd(
+                                adTag = "home_after_swahili_banner",
+                                modifier = Modifier.padding(horizontal = 14.dp)
+                            )
+                        }
+                    }
                 }
 
-                // ── 7. Anime Rankings with Inline Filter Pills ──
+                // ── 7. Anime Rankings with Inline Filter Pills (zero Midnight items) ──
                 if (rankedAnime.isNotEmpty() && (selectedTopTab == "Trending" || selectedTopTab == "Anime")) {
                     item(key = "anime_rankings_section", contentType = "rankings") {
                         MovieBoxRankedCarouselSection(
@@ -928,10 +956,27 @@ fun NeliplayMovieHomeTab(
                             onMediaSelected = onMediaSelected
                         )
                     }
+                    if (!isTvDevice) {
+                        item(key = "unity_home_after_anime_banner", contentType = "ad_banner") {
+                            NeliUnityBannerAd(
+                                adTag = "home_after_anime_banner",
+                                modifier = Modifier.padding(horizontal = 14.dp)
+                            )
+                        }
+                    }
                 }
 
-                // ── 9. Endless 3/4/5-Column Poster Feed ──
+                // ── 9. Endless 3/4/5-Column Poster Feed (Explore More / All ShortTV / All Midnight) ──
                 if (endlessRows.isNotEmpty()) {
+                    // Dedicated Ad Banner above "All ShortTV" header
+                    if (!isTvDevice && selectedTopTab == "ShortTV") {
+                        item(key = "shorts_above_all_short_tv_banner", contentType = "ad_banner") {
+                            NeliUnityBannerAd(
+                                adTag = "shorts_above_all_short_tv",
+                                modifier = Modifier.padding(horizontal = 14.dp)
+                            )
+                        }
+                    }
                     item(key = "endless_feed_header", contentType = "header") {
                         val providerTotal = syncStatus.totalProviderCatalogCount
                         val countLabel = if (providerTotal > safeCatalog.size && selectedTopTab == "Trending") {
@@ -940,7 +985,11 @@ fun NeliplayMovieHomeTab(
                             "All >"
                         }
                         MovieSectionHeader(
-                            title = if (selectedTopTab == "Trending") "Explore More" else "All $selectedTopTab",
+                            title = when (selectedTopTab) {
+                                "Trending" -> "Explore More"
+                                "ShortTV" -> "All Short TV"
+                                else -> "All $selectedTopTab"
+                            },
                             actionLabel = countLabel,
                             onActionClick = { onOpenGenre(if (selectedTopTab == "Trending") "Popular" else selectedTopTab) }
                         )
@@ -969,10 +1018,10 @@ fun NeliplayMovieHomeTab(
                                     Spacer(modifier = Modifier.weight(1f))
                                 }
                             }
-                            if (!isTvDevice && selectedTopTab != "Midnight" && (rowIdx + 1) % 6 == 0) {
-                                StartIoNativeCardAd(
-                                    adTag = "home_endless_native_${selectedTopTab}_$rowIdx",
-                                    slotIndex = (rowIdx / 6) % 3,
+                            // Ad Banner after every 2 grid rows (Explore More, All Short TV, Midnight, etc. — 0 ads on TV)
+                            if (!isTvDevice && (rowIdx + 1) % 2 == 0) {
+                                NeliUnityBannerAd(
+                                    adTag = "home_endless_banner_${selectedTopTab}_$rowIdx",
                                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
                                 )
                             }
