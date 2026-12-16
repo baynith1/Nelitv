@@ -410,11 +410,30 @@ object TmdbRepository {
         return true
     }
 
+    private fun buildTmdbRequest(pathAndQuery: String, apiKey: String): Request {
+        val cleanKey = apiKey.trim()
+        val isBearerV4 = cleanKey.length > 45 && cleanKey.contains(".")
+        val baseUrl = "https://api.themoviedb.org/3/$pathAndQuery"
+        val finalUrl = if (isBearerV4) {
+            baseUrl
+        } else {
+            val sep = if (baseUrl.contains("?")) "&" else "?"
+            "$baseUrl${sep}api_key=$cleanKey"
+        }
+        val builder = Request.Builder()
+            .url(finalUrl)
+            .header("Accept", "application/json")
+            .get()
+        if (isBearerV4) {
+            builder.header("Authorization", "Bearer $cleanKey")
+        }
+        return builder.build()
+    }
+
     private fun fetchTmdbDetailsJson(mediaType: String, tmdbId: Int, apiKey: String): JSONObject? {
         return try {
             val appendParam = if (mediaType == "tv") "credits,aggregate_credits" else "credits"
-            val url = "https://api.themoviedb.org/3/$mediaType/$tmdbId?api_key=$apiKey&language=en-US&append_to_response=$appendParam"
-            val req = Request.Builder().url(url).get().build()
+            val req = buildTmdbRequest("$mediaType/$tmdbId?language=en-US&append_to_response=$appendParam", apiKey)
             httpClient.newCall(req).execute().use { resp ->
                 if (resp.isSuccessful) {
                     val body = resp.body?.string().orEmpty()
@@ -435,7 +454,7 @@ object TmdbRepository {
         translatedEnglishHint: String = ""
     ): Pair<Int, TmdbMatchStatus> {
         val qualitySuffixRegex = Regex("\\b(HD|CAM|TS|TC|4K|1080P|720P|480P|HDTV|WEBRIP|WEB-DL|BLURAY|BDRIP|DVDRIP|SUB|DUB)\\b", RegexOption.IGNORE_CASE)
-        val candidateTitles = listOf(
+        val rawCleaned = listOf(
             translatedEnglishHint,
             media.title,
             media.originalTitle,
@@ -450,9 +469,21 @@ object TmdbRepository {
                     .trim()
             }
             .filter { it.length >= 2 }
-            .distinct()
 
+        // If title ends in a sequel number (e.g. "Spider-man 4"), also add franchise root ("Spider-man") paired with release year
         val targetYear = media.releaseYear.filter { it.isDigit() }.take(4).toIntOrNull()
+        val candidateTitles = buildList {
+            addAll(rawCleaned)
+            if (targetYear != null) {
+                rawCleaned.forEach { title ->
+                    val strippedSequel = title.replace(Regex("\\s+[0-9]{1,2}$"), "").trim()
+                    if (strippedSequel.length >= 4 && strippedSequel != title) {
+                        add(strippedSequel)
+                    }
+                }
+            }
+        }.distinct()
+
         var bestId = 0
         var bestScore = 0
 
@@ -471,14 +502,15 @@ object TmdbRepository {
                     val yearParam = if (yearFilter != null) {
                         if (mediaType == "tv") "&first_air_date_year=$yearFilter" else "&year=$yearFilter"
                     } else ""
-                    val searchUrl =
-                        "https://api.themoviedb.org/3/search/$mediaType?api_key=$apiKey&language=$lang&query=$encodedQuery&include_adult=false$yearParam"
-                    val searchReq = Request.Builder().url(searchUrl).get().build()
+                    val searchReq = buildTmdbRequest(
+                        "search/$mediaType?language=$lang&query=$encodedQuery&include_adult=false$yearParam",
+                        apiKey
+                    )
                     httpClient.newCall(searchReq).execute().use { resp ->
                         if (!resp.isSuccessful) return@use
                         val body = resp.body?.string().orEmpty()
                         val results = JSONObject(body).optJSONArray("results") ?: return@use
-                        val limit = minOf(results.length(), 6)
+                        val limit = minOf(results.length(), 8)
                         for (i in 0 until limit) {
                             val item = results.optJSONObject(i) ?: continue
                             val id = item.optInt("id", 0)
@@ -487,6 +519,7 @@ object TmdbRepository {
                             val rOrig = item.optString("original_title", item.optString("original_name", "")).trim()
                             val rDate = item.optString("release_date", item.optString("first_air_date", "")).take(4).toIntOrNull()
                             val rLang = item.optString("original_language", "").lowercase(Locale.US)
+                            val hasPoster = item.optString("poster_path", "").startsWith("/")
 
                             var score = 0
                             val normQuery = normalizeForCompare(q)
@@ -494,12 +527,25 @@ object TmdbRepository {
                             val normOrig = normalizeForCompare(rOrig)
                             val normOrigMedia = normalizeForCompare(media.originalTitle)
 
+                            val qWords = q.lowercase(Locale.US).replace(Regex("[^a-z0-9\\s]"), " ")
+                                .split(Regex("\\s+")).filter { it.length >= 2 }.toSet()
+                            val rWords = rTitle.lowercase(Locale.US).replace(Regex("[^a-z0-9\\s]"), " ")
+                                .split(Regex("\\s+")).filter { it.length >= 2 }.toSet()
+                            val wordOverlap = if (qWords.isNotEmpty() && rWords.isNotEmpty()) {
+                                qWords.intersect(rWords).size
+                            } else 0
+                            val wordRatio = if (qWords.isNotEmpty() && rWords.isNotEmpty()) {
+                                wordOverlap.toDouble() / minOf(qWords.size, rWords.size).toDouble()
+                            } else 0.0
+
                             val isExactTitleMatch = normQuery == normTitle || normQuery == normOrig ||
                                 (normOrigMedia.length >= 2 && (normOrigMedia == normTitle || normOrigMedia == normOrig))
                             when {
                                 isExactTitleMatch -> score += 68
                                 normTitle.contains(normQuery) || normOrig.contains(normQuery) ||
-                                    (normQuery.contains(normTitle) && normTitle.length >= 3) -> score += 42
+                                    (normQuery.contains(normTitle) && normTitle.length >= 3) -> score += 48
+                                wordOverlap >= 2 && wordRatio >= 0.5 -> score += 46
+                                wordOverlap >= 1 && wordRatio >= 0.65 && qWords.size <= 2 -> score += 38
                             }
 
                             if (targetYear != null && rDate != null) {
@@ -522,6 +568,7 @@ object TmdbRepository {
                             ) {
                                 score += 10
                             }
+                            if (hasPoster) score += 4
 
                             if (score > bestScore) {
                                 bestScore = score
@@ -537,7 +584,7 @@ object TmdbRepository {
         }
 
         return when {
-            bestId > 0 && bestScore >= 64 -> bestId to TmdbMatchStatus.MATCHED
+            bestId > 0 && bestScore >= 60 -> bestId to TmdbMatchStatus.MATCHED
             bestId > 0 && bestScore >= 40 -> 0 to TmdbMatchStatus.MANUAL_REVIEW
             else -> 0 to TmdbMatchStatus.UNMATCHED
         }

@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -647,22 +648,29 @@ private fun LibraryMyListSection(
         return
     }
 
-    val rows = remember(watchlist) { watchlist.chunked(2) }
     val context = LocalContext.current
 
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .testTag("library_mylist_grid"),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 96.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        items(rows, key = { row -> row.joinToString("_") { it.id } }) { pair ->
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                pair.forEach { item ->
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val gridColumns = when {
+            maxWidth >= 840.dp -> 4
+            maxWidth >= 560.dp -> 3
+            else -> 2
+        }
+        val rows = remember(watchlist, gridColumns) { watchlist.chunked(gridColumns) }
+
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("library_mylist_grid"),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 96.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            items(rows, key = { row -> row.joinToString("_") { it.id } }) { pair ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    pair.forEach { item ->
                     Column(
                         modifier = Modifier
                             .weight(1f)
@@ -779,8 +787,9 @@ private fun LibraryMyListSection(
                         }
                     }
                 }
-                if (pair.size == 1) {
-                    Spacer(modifier = Modifier.weight(1f))
+                    repeat(gridColumns - pair.size) {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
                 }
             }
         }

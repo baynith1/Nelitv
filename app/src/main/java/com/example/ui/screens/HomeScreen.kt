@@ -121,7 +121,11 @@ import com.example.ui.NeliViewModel
 import com.example.ui.components.BottomNavTab
 import com.example.ui.components.ChannelCard
 import com.example.ui.components.LiveIndicatorBadge
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import com.example.ui.components.NeliBottomBar
+import com.example.ui.components.NeliTabletNavigationRail
 import com.example.ui.components.NeliHomepageAutoUpdatePopupDialog
 import com.example.ui.components.TopNavBar
 import androidx.compose.ui.text.TextStyle
@@ -1041,79 +1045,201 @@ fun HomeScreen(
             modifier = modifier.testTag("home_screen_tv")
         )
     } else {
-        // Mobile & Tablet Layout: Pure OLED Black Canvas with permanently docked 5-tab Bottom Navigation
-        // Each of the 5 tabs renders its own clean inset-aware header; show standalone TopNavBar only when search overlay is active
+        // Mobile & Adaptive Tablet Layout:
+        // - Tablets (>= 600.dp): Ergonomic left Navigation Rail (compact 84.dp on Medium, 208.dp sidebar on Expanded)
+        // - Phones (< 600.dp): Auto-hiding bottom navigation bar (hides on scroll down, reveals smoothly on scroll up)
         val showStandaloneTopBar = isSearchOpen
+        var isBottomBarVisible by remember { mutableStateOf(true) }
+        LaunchedEffect(selectedTab, isSearchOpen) {
+            isBottomBarVisible = true
+        }
+        val bottomBarScrollConnection = remember {
+            object : NestedScrollConnection {
+                private var scrollDeltaAccumulator = 0f
 
-        Box(
+                override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                    val dy = available.y
+                    if (dy != 0f) {
+                        // Reset accumulator when scroll direction flips so reveal/hide responds immediately
+                        if ((dy > 0f && scrollDeltaAccumulator < 0f) || (dy < 0f && scrollDeltaAccumulator > 0f)) {
+                            scrollDeltaAccumulator = 0f
+                        }
+                        scrollDeltaAccumulator += dy
+                        if (scrollDeltaAccumulator <= -28f && isBottomBarVisible) {
+                            // User scrolled down -> hide bottom menu for immersive viewing
+                            isBottomBarVisible = false
+                            scrollDeltaAccumulator = 0f
+                        } else if (scrollDeltaAccumulator >= 16f && !isBottomBarVisible) {
+                            // User started scrolling up -> immediately reveal bottom menu
+                            isBottomBarVisible = true
+                            scrollDeltaAccumulator = 0f
+                        }
+                    }
+                    return Offset.Zero
+                }
+            }
+        }
+
+        BoxWithConstraints(
             modifier = modifier
                 .fillMaxSize()
                 .background(if (NeliThemeManager.isLightMode) Color(0xFFFFF7F6) else Color(0xFF000000))
                 .testTag("home_screen")
         ) {
-            Column(
-                modifier = Modifier.fillMaxSize()
-            ) {
-                if (showStandaloneTopBar) {
-                    TopNavBar(
-                        searchQuery = searchQuery,
-                        onSearchQueryChange = { query ->
-                            searchQuery = query
-                            if (!isSearchOpen) {
-                                isSearchOpen = true
-                            }
-                        },
-                        isSearchOpen = isSearchOpen,
-                        onToggleSearch = {
-                            if (isSearchOpen) {
-                                isSearchOpen = false
-                                searchQuery = ""
-                            } else {
-                                isSearchOpen = true
-                            }
-                        },
-                        activeTabLabel = selectedTab.label,
-                        isOfflineMode = isOfflineMode,
-                        onOfflineClick = {
-                            isSearchOpen = false
-                            activeLibrarySection = LibrarySectionTab.DOWNLOADS
-                            neliViewModel.selectTab(BottomNavTab.LIBRARY)
-                        },
-                        onBrandClick = {
-                            isSearchOpen = false
-                            searchQuery = ""
-                            neliViewModel.selectTab(BottomNavTab.HOME)
-                        },
-                        onPremiumClick = {
-                            isSearchOpen = false
-                            searchQuery = ""
-                            showPremiumPage = true
-                        },
-                        isActiveMember = isPremiumActive,
-                        onOpenNeliAi = onOpenNeliAi,
-                        isCastActive = isCastActive,
-                        onCastClick = { showCastDialog = true },
-                        adminSmsMessage = adminSmsMessage
-                    )
-                }
+            val isTabletLayout = maxWidth >= 600.dp
+            val isExpandedTablet = maxWidth >= 900.dp
 
+            if (isTabletLayout) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("home_screen_tablet_layout")
+                ) {
+                    NeliTabletNavigationRail(
+                        selectedTab = selectedTab,
+                        onTabSelected = { tab ->
+                            isSearchOpen = false
+                            neliViewModel.selectTab(tab)
+                        },
+                        activeDownloadCount = downloadingIds.size,
+                        isExpanded = isExpandedTablet
+                    )
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                    ) {
+                        if (showStandaloneTopBar) {
+                            TopNavBar(
+                                searchQuery = searchQuery,
+                                onSearchQueryChange = { query ->
+                                    searchQuery = query
+                                    if (!isSearchOpen) {
+                                        isSearchOpen = true
+                                    }
+                                },
+                                isSearchOpen = isSearchOpen,
+                                onToggleSearch = {
+                                    if (isSearchOpen) {
+                                        isSearchOpen = false
+                                        searchQuery = ""
+                                    } else {
+                                        isSearchOpen = true
+                                    }
+                                },
+                                activeTabLabel = selectedTab.label,
+                                isOfflineMode = isOfflineMode,
+                                onOfflineClick = {
+                                    isSearchOpen = false
+                                    activeLibrarySection = LibrarySectionTab.DOWNLOADS
+                                    neliViewModel.selectTab(BottomNavTab.LIBRARY)
+                                },
+                                onBrandClick = {
+                                    isSearchOpen = false
+                                    searchQuery = ""
+                                    neliViewModel.selectTab(BottomNavTab.HOME)
+                                },
+                                onPremiumClick = {
+                                    isSearchOpen = false
+                                    searchQuery = ""
+                                    showPremiumPage = true
+                                },
+                                isActiveMember = isPremiumActive,
+                                onOpenNeliAi = onOpenNeliAi,
+                                isCastActive = isCastActive,
+                                onCastClick = { showCastDialog = true },
+                                adminSmsMessage = adminSmsMessage
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                        ) {
+                            mainTabsContent()
+                        }
+                    }
+                }
+            } else {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
+                        .fillMaxSize()
+                        .nestedScroll(bottomBarScrollConnection)
                 ) {
-                    mainTabsContent()
-                }
+                    Column(
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        if (showStandaloneTopBar) {
+                            TopNavBar(
+                                searchQuery = searchQuery,
+                                onSearchQueryChange = { query ->
+                                    searchQuery = query
+                                    if (!isSearchOpen) {
+                                        isSearchOpen = true
+                                    }
+                                },
+                                isSearchOpen = isSearchOpen,
+                                onToggleSearch = {
+                                    if (isSearchOpen) {
+                                        isSearchOpen = false
+                                        searchQuery = ""
+                                    } else {
+                                        isSearchOpen = true
+                                    }
+                                },
+                                activeTabLabel = selectedTab.label,
+                                isOfflineMode = isOfflineMode,
+                                onOfflineClick = {
+                                    isSearchOpen = false
+                                    activeLibrarySection = LibrarySectionTab.DOWNLOADS
+                                    neliViewModel.selectTab(BottomNavTab.LIBRARY)
+                                },
+                                onBrandClick = {
+                                    isSearchOpen = false
+                                    searchQuery = ""
+                                    neliViewModel.selectTab(BottomNavTab.HOME)
+                                },
+                                onPremiumClick = {
+                                    isSearchOpen = false
+                                    searchQuery = ""
+                                    showPremiumPage = true
+                                },
+                                isActiveMember = isPremiumActive,
+                                onOpenNeliAi = onOpenNeliAi,
+                                isCastActive = isCastActive,
+                                onCastClick = { showCastDialog = true },
+                                adminSmsMessage = adminSmsMessage
+                            )
+                        }
 
-                // Permanently docked YouTube-style bottom navigation bar (sits cleanly above Android nav bar)
-                NeliBottomBar(
-                    selectedTab = selectedTab,
-                    onTabSelected = { tab ->
-                        isSearchOpen = false
-                        neliViewModel.selectTab(tab)
-                    },
-                    activeDownloadCount = downloadingIds.size
-                )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                        ) {
+                            mainTabsContent()
+                        }
+                    }
+
+                    // Auto-hiding bottom navigation bar: glides down out of view on scroll down, glides back up on scroll up
+                    AnimatedVisibility(
+                        visible = isBottomBarVisible,
+                        enter = slideInVertically(animationSpec = tween(220)) { it } + fadeIn(animationSpec = tween(180)),
+                        exit = slideOutVertically(animationSpec = tween(220)) { it } + fadeOut(animationSpec = tween(160)),
+                        modifier = Modifier.align(Alignment.BottomCenter)
+                    ) {
+                        NeliBottomBar(
+                            selectedTab = selectedTab,
+                            onTabSelected = { tab ->
+                                isSearchOpen = false
+                                neliViewModel.selectTab(tab)
+                            },
+                            activeDownloadCount = downloadingIds.size
+                        )
+                    }
+                }
             }
 
             // Launch welcome / v2.5 update dialog with notification prompt

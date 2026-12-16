@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
@@ -205,6 +206,7 @@ fun NeliplayInstagramDiscoveryScreen(
     }
 
     var searchTriggerTick by remember { mutableStateOf(0) }
+    var isQueryCommitted by remember { mutableStateOf(false) }
     var isSearchingRemote by remember { mutableStateOf(false) }
     var remoteSearchResults by remember { mutableStateOf<List<MediaContent>>(emptyList()) }
 
@@ -281,11 +283,28 @@ fun NeliplayInstagramDiscoveryScreen(
         }
     }
 
-    val searchResultsMedia = remember(combinedSearchPool, cleanQuery, resultFilterTab) {
+    val allowMatureSearch = remember(queryLower) {
+        queryLower.contains("midnight") ||
+            queryLower.contains("18+") ||
+            queryLower.contains("mature") ||
+            queryLower.contains("adult") ||
+            queryLower.contains("erotic")
+    }
+
+    val searchResultsMedia = remember(combinedSearchPool, cleanQuery, resultFilterTab, allowMatureSearch) {
         if (cleanQuery.isBlank()) {
             emptyList()
         } else {
             combinedSearchPool.mapNotNull { media ->
+                if (!allowMatureSearch && (
+                        media.isAdult ||
+                            media.classification == com.example.model.ContentClassification.MIDNIGHT ||
+                            media.contentTypeTag == "mature_romance" ||
+                            media.rating.equals("18+", ignoreCase = true)
+                        )
+                ) {
+                    return@mapNotNull null
+                }
                 val matchesTab = when (resultFilterTab) {
                     "Movie" -> media.isMovie && !media.isSeries
                     "Series" -> media.isSeries
@@ -447,6 +466,7 @@ fun NeliplayInstagramDiscoveryScreen(
     val commitSearch: (String) -> Unit = { term ->
         val clean = term.trim()
         resultFilterTab = "All"
+        isQueryCommitted = true
         setQuery(clean)
         searchTriggerTick++
         if (clean.length >= 2) {
@@ -461,11 +481,17 @@ fun NeliplayInstagramDiscoveryScreen(
 
     val pullRefreshState = rememberPullToRefreshState()
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(NeliBackground)
-            .testTag("discovery_search_screen")
+            .testTag("discovery_search_screen"),
+        contentAlignment = Alignment.TopCenter
+    ) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .widthIn(max = 920.dp)
     ) {
         // ── MovieBox Top Search Bar ──
         Row(
@@ -507,7 +533,10 @@ fun NeliplayInstagramDiscoveryScreen(
                     }
                     BasicTextField(
                         value = query,
-                        onValueChange = { setQuery(it) },
+                        onValueChange = {
+                            isQueryCommitted = false
+                            setQuery(it)
+                        },
                         singleLine = true,
                         textStyle = TextStyle(
                             color = NeliTextPrimary,
@@ -840,8 +869,8 @@ fun NeliplayInstagramDiscoveryScreen(
                     }
                     HorizontalDivider(color = Color.White.copy(alpha = 0.06f))
 
-                    // YouTube-style live clickable autocomplete suggestions while typing
-                    if (youtubeStyleSuggestions.isNotEmpty()) {
+                    // YouTube-style live clickable autocomplete suggestions while typing (hidden after committing a Recent/Search click so #1 original result shows right at the top)
+                    if (!isQueryCommitted && youtubeStyleSuggestions.isNotEmpty()) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1083,6 +1112,7 @@ fun NeliplayInstagramDiscoveryScreen(
                 }
             }
         }
+    }
     }
 
     val activeCastTarget = selectedCastTarget

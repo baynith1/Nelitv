@@ -946,10 +946,11 @@ object MediaContentRepository {
                 webCatalogJob.await()
                 tmdbTrendingJob.await()
 
-                // Auto-translate non-Midnight CJK titles to English, then enrich top visible items with real TMDB posters
+                // Auto-translate non-Midnight CJK titles to English, then enrich top visible items immediately + ALL remaining catalog items progressively in background with real TMDB posters
                 translateCatalogCjkTitlesToEnglish(context = context)
                 if (TmdbRepository.resolveTmdbApiKey().isNotBlank()) {
-                    enrichAllCatalogItemsWithTmdb(maxItems = 80)
+                    enrichAllCatalogItemsWithTmdb(maxItems = 60)
+                    launchProgressiveFullCatalogTmdbPosterSync(context)
                 }
 
                 val totalReady = _mediaCatalog.value.size
@@ -1232,7 +1233,8 @@ object MediaContentRepository {
                 translateCatalogCjkTitlesToEnglish()
                 if (TmdbRepository.resolveTmdbApiKey().isNotBlank()) {
                     runCatching { TmdbRepository.refreshTmdbTrendingAndLatest(force = forceRefresh) }
-                    enrichAllCatalogItemsWithTmdb()
+                    enrichAllCatalogItemsWithTmdb(maxItems = 80)
+                    launchProgressiveFullCatalogTmdbPosterSync(null)
                 }
                 ensureMidnightCatalogSeeded()
                 Result.success(count)
@@ -1572,9 +1574,9 @@ object MediaContentRepository {
 
         if (combinedRaw.isNotEmpty()) {
             val translatedItems = translateItemListTitlesToEnglish(combinedRaw)
-            // Enrich top returned search results with real TMDB w500 posters when missing
+            // Enrich top 20 returned search results with real TMDB w500 posters immediately when missing
             val tmdbEnrichedItems = if (TmdbRepository.resolveTmdbApiKey().isNotBlank()) {
-                val topToEnrich = translatedItems.take(10)
+                val topToEnrich = translatedItems.take(20)
                 val enrichedTop = topToEnrich.map { item ->
                     async {
                         if (!item.isAdult && !item.posterUrl.contains("image.tmdb.org", ignoreCase = true)) {
@@ -1582,7 +1584,7 @@ object MediaContentRepository {
                         } else item
                     }
                 }.map { it.await() }
-                enrichedTop + translatedItems.drop(10)
+                enrichedTop + translatedItems.drop(20)
             } else {
                 translatedItems
             }
@@ -3287,39 +3289,90 @@ object MediaContentRepository {
         }
     }
 
-    private suspend fun enrichAllCatalogItemsWithTmdb(maxItems: Int = 80) = coroutineScope {
+    private val isProgressiveTmdbEnriching = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /**
+     * Continuously enriches ALL non-adult catalog items missing an official `image.tmdb.org` poster
+     * in smooth background batches once connected, persisting enriched posters to local cache so
+     * every movie & series displays real TMDB artwork without ever lagging the UI.
+     */
+    fun launchProgressiveFullCatalogTmdbPosterSync(context: Context?) {
+        if (TmdbRepository.resolveTmdbApiKey().isBlank()) return
+        if (!isProgressiveTmdbEnriching.compareAndSet(false, true)) return
+        val appCtx = context?.applicationContext
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO).launch {
+            try {
+                enrichAllCatalogItemsWithTmdb(maxItems = Int.MAX_VALUE, gentleBatchDelayMs = 120L, contextToPersist = appCtx)
+            } finally {
+                isProgressiveTmdbEnriching.set(false)
+            }
+        }
+    }
+
+    private fun persistTmdbPosterCache(context: Context) {
+        runCatching {
+            val prefs = context.applicationContext.getSharedPreferences("neli_tmdb_poster_cache", Context.MODE_PRIVATE)
+            val editor = prefs.edit()
+            _mediaCatalog.value
+                .filter { it.posterUrl.contains("image.tmdb.org", ignoreCase = true) }
+                .take(1200)
+                .forEach { item ->
+                    val key = item.providerId.ifBlank { item.id }
+                    editor.putString(key, "${item.posterUrl}|${item.backdropUrl}|${item.tmdbId}")
+                }
+            editor.apply()
+        }
+    }
+
+    private suspend fun enrichAllCatalogItemsWithTmdb(
+        maxItems: Int = 80,
+        gentleBatchDelayMs: Long = 0L,
+        contextToPersist: Context? = null
+    ) = coroutineScope {
         try {
             if (TmdbRepository.resolveTmdbApiKey().isBlank()) return@coroutineScope
             // Prioritize items missing official TMDB posters first, then latest playable movies/series
             val candidates = _mediaCatalog.value
-                .filter { !it.isAdult && it.published }
+                .filter { !it.isAdult && it.published && !it.posterUrl.contains("image.tmdb.org", ignoreCase = true) }
                 .sortedWith(
-                    compareBy<MediaContent> { it.posterUrl.contains("image.tmdb.org", ignoreCase = true) }
-                        .thenByDescending { it.hasPlayableStream }
+                    compareByDescending<MediaContent> { it.hasPlayableStream }
                         .thenByDescending { it.isMovie && !it.isSeries }
                         .thenByDescending { it.releaseYear.take(4).toIntOrNull() ?: 0 }
                         .thenBy { it.tmdbMatchStatus == com.example.model.TmdbMatchStatus.MATCHED }
                 )
-                .take(maxItems)
+                .let { list -> if (maxItems == Int.MAX_VALUE) list else list.take(maxItems) }
+
+            var updatedSinceSave = 0
             for (batch in candidates.chunked(8)) {
                 val jobs = batch.map { item ->
                     async(Dispatchers.IO) {
-                        val enriched = TmdbRepository.enrichMediaContent(item)
+                        val enriched = runCatching { TmdbRepository.enrichMediaContent(item) }.getOrDefault(item)
                         if (enriched != item) {
                             updateSingleEnrichedMedia(enriched)
+                            updatedSinceSave++
                         }
-                        if (enriched.isSeries) {
+                        if (enriched.isSeries && enriched.tmdbId > 0L) {
                             val seriesEps = getEpisodesForSeries(enriched.id)
                             if (seriesEps.isNotEmpty()) {
-                                val enrichedEps = TmdbRepository.enrichSeriesEpisodes(enriched, seriesEps)
+                                val enrichedEps = runCatching { TmdbRepository.enrichSeriesEpisodes(enriched, seriesEps) }.getOrDefault(seriesEps)
                                 updateSeriesEpisodes(enriched.id, enrichedEps)
                             }
                         }
                     }
                 }
                 jobs.forEach { it.await() }
+                if (contextToPersist != null && updatedSinceSave >= 24) {
+                    updatedSinceSave = 0
+                    persistTmdbPosterCache(contextToPersist)
+                }
+                if (gentleBatchDelayMs > 0L) {
+                    kotlinx.coroutines.delay(gentleBatchDelayMs)
+                }
             }
             deduplicateCatalogSafely()
+            if (contextToPersist != null && updatedSinceSave > 0) {
+                persistTmdbPosterCache(contextToPersist)
+            }
         } catch (_: Exception) {
         }
     }

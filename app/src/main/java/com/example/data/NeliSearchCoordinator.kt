@@ -98,45 +98,50 @@ object NeliFuzzySearchMatcher {
         return prev[lenB] <= maxDist
     }
 
+    private val GENERIC_QUERY_TOKENS = setOf(
+        "the", "a", "an", "of", "in", "on", "at", "to", "for", "and", "or", "is", "are",
+        "man", "men", "new", "day", "days", "one", "two", "part", "season", "episode",
+        "movie", "film", "series", "show", "vol", "volume", "hd", "4k", "official", "full"
+    )
+
+    private val FRANCHISE_ALIAS_GROUPS = listOf(
+        listOf("spider man brand new day", "spider man new day", "spider man 4", "spiderman 4", "蜘蛛侠 崭新之日", "蜘蛛侠4")
+    )
+
     private fun tokenMatchesCorpus(queryToken: String, corpusTokens: List<String>, corpusCompact: String): Int {
         if (queryToken.isBlank()) return 0
         if (corpusTokens.any { it == queryToken }) return 100
-        if (corpusTokens.any { it.startsWith(queryToken) }) return 80
-        if (queryToken.length >= 3 && corpusCompact.contains(queryToken)) return 75
+        if (queryToken.length >= 3 && corpusTokens.any { it.startsWith(queryToken) }) return 82
 
-        // Typo tolerance: e.g. "spidman" -> "spiderman" (distance 2), "spder" -> "spider" (distance 1)
+        // Build adjacent 2-word joins (e.g. "spider" + "man" -> "spiderman") so compound queries match cleanly
+        // WITHOUT matching arbitrary substrings inside unrelated words (e.g. "man" inside "woman")
+        val adjacentPairs = if (corpusTokens.size >= 2) {
+            List(corpusTokens.size - 1) { idx -> corpusTokens[idx] + corpusTokens[idx + 1] }
+        } else {
+            emptyList()
+        }
+        if (queryToken.length >= 5) {
+            if (adjacentPairs.any { it == queryToken }) return 95
+            if (adjacentPairs.any { it.startsWith(queryToken) }) return 84
+            if (corpusTokens.any { it.contains(queryToken) }) return 74
+        }
+
+        // Typo tolerance strictly against whole word tokens or adjacent 2-word joins (NEVER arbitrary cross-word slices!)
         val allowedDist = when {
-            queryToken.length >= 6 -> 2
-            queryToken.length >= 4 -> 1
+            queryToken.length >= 7 -> 2
+            queryToken.length >= 5 -> 1
             else -> 0
         }
         if (allowedDist > 0) {
+            val firstChar = queryToken[0]
             for (ct in corpusTokens) {
-                if (ct.length >= 3 && editDistanceWithin(queryToken, ct, allowedDist)) {
-                    return 62
+                if (ct.length >= 4 && ct[0] == firstChar && editDistanceWithin(queryToken, ct, allowedDist)) {
+                    return 64
                 }
             }
-            // Check sliding window over compact title for compound words like "spiderman" vs "spider-man"
-            if (queryToken.length >= 5 && corpusCompact.length >= queryToken.length - allowedDist) {
-                val winLen = queryToken.length.coerceAtMost(corpusCompact.length)
-                val maxStart = (corpusCompact.length - winLen).coerceAtMost(24)
-                for (s in 0..maxStart) {
-                    val slice = corpusCompact.substring(s, s + winLen)
-                    if (editDistanceWithin(queryToken, slice, allowedDist)) {
-                        return 60
-                    }
-                    if (s + winLen + 1 <= corpusCompact.length) {
-                        val slicePlus = corpusCompact.substring(s, s + winLen + 1)
-                        if (editDistanceWithin(queryToken, slicePlus, allowedDist)) {
-                            return 60
-                        }
-                    }
-                    if (s + winLen + 2 <= corpusCompact.length && allowedDist >= 2) {
-                        val slicePlus2 = corpusCompact.substring(s, s + winLen + 2)
-                        if (editDistanceWithin(queryToken, slicePlus2, allowedDist)) {
-                            return 58
-                        }
-                    }
+            for (pair in adjacentPairs) {
+                if (pair.length >= 5 && pair[0] == firstChar && editDistanceWithin(queryToken, pair, allowedDist)) {
+                    return 66
                 }
             }
         }
@@ -154,54 +159,86 @@ object NeliFuzzySearchMatcher {
             .filter { it.isNotBlank() }
         val compactTitles = titleVariants.map { it.replace(" ", "") }
         val titleTokens = titleVariants.flatMap { it.split(" ") }.filter { it.isNotBlank() }.distinct()
-        val combinedTitleCompact = compactTitles.joinToString("")
+        val combinedTitleCompact = compactTitles.joinToString(" ")
 
         var score = 0
         for (i in titleVariants.indices) {
             val t = titleVariants[i]
             val ct = compactTitles[i]
             when {
-                t == normQ || ct == compactQ -> score = maxOf(score, 1000)
-                t.startsWith(normQ) || ct.startsWith(compactQ) -> score = maxOf(score, 820)
-                t.contains(normQ) || (compactQ.length >= 3 && ct.contains(compactQ)) -> score = maxOf(score, 660)
+                t == normQ || ct == compactQ -> score = maxOf(score, 1100)
+                t.startsWith(normQ) || (compactQ.length >= 4 && ct.startsWith(compactQ)) -> score = maxOf(score, 900)
+                t.contains(normQ) || (compactQ.length >= 5 && ct.contains(compactQ)) -> score = maxOf(score, 740)
             }
         }
 
-        // Token + typo + year-aware scoring (handles "spidman", "spider 2026", "brand new day", "spiderman brand new day")
+        // Known bilingual / sequel title alias match (e.g. "Spider-man: New Day" <-> "Spider-man 4" / "蜘蛛侠：崭新之日")
+        val rawTitlesLower = listOf(item.title, item.alternativeTitle, item.originalTitle).map { normalize(it) }
+        for (group in FRANCHISE_ALIAS_GROUPS) {
+            val queryMatchesGroup = group.any { alias ->
+                val na = normalize(alias)
+                normQ == na || compactQ == na.replace(" ", "") || normQ.contains(na) || na.contains(normQ) && normQ.length >= 10
+            }
+            if (queryMatchesGroup) {
+                val itemMatchesGroup = group.any { alias ->
+                    val na = normalize(alias)
+                    val ca = na.replace(" ", "")
+                    rawTitlesLower.any { rt -> rt == na || rt.contains(na) || rt.replace(" ", "").contains(ca) }
+                }
+                if (itemMatchesGroup) {
+                    score = maxOf(score, 1020)
+                }
+            }
+        }
+
+        // Token + franchise-head + typo + year-aware scoring
         if (queryTokens.isNotEmpty()) {
             val yearTokens = queryTokens.filter { YEAR_TOKEN_REGEX.matches(it) }
             val wordTokens = queryTokens.filterNot { YEAR_TOKEN_REGEX.matches(it) }
             val itemYear = item.releaseYear.take(4)
 
             if (wordTokens.isNotEmpty()) {
+                val distinctiveTokens = wordTokens.filter { it.length >= 4 && it !in GENERIC_QUERY_TOKENS }
+                    .ifEmpty { listOf(wordTokens.first()) }
+                val leadDistinctive = distinctiveTokens.first()
+                val leadCompound = if (wordTokens.size >= 2) {
+                    (wordTokens[0] + wordTokens[1]).takeIf { it.length >= 6 }
+                } else null
+
                 var matchedCount = 0
                 var tokenScoreSum = 0
+                var distinctiveMatched = 0
                 for (wt in wordTokens) {
                     val m = tokenMatchesCorpus(wt, titleTokens, combinedTitleCompact)
                     if (m > 0) {
                         matchedCount++
                         tokenScoreSum += m
+                        if (wt in distinctiveTokens) distinctiveMatched++
                     }
                 }
-                if (matchedCount == wordTokens.size) {
-                    val yearBonus = if (yearTokens.isNotEmpty() && yearTokens.any { it == itemYear }) 140 else 0
-                    score = maxOf(score, 460 + (tokenScoreSum / wordTokens.size) + yearBonus)
-                } else if (wordTokens.size >= 2 && matchedCount >= (wordTokens.size * 2) / 3 && matchedCount >= 1) {
-                    // Partial multi-word title match (e.g. user wrote extra/misspelled word in long title)
-                    val ratioScore = (320 * matchedCount) / wordTokens.size
-                    val yearBonus = if (yearTokens.isNotEmpty() && yearTokens.any { it == itemYear }) 80 else 0
-                    score = maxOf(score, ratioScore + yearBonus)
-                } else if (wordTokens.size >= 2 && matchedCount >= 1) {
-                    // Franchise / subtitle fallback: e.g. searching "Spider-Man: Brand New Day" should still
-                    // surface all "Spider-Man" titles (matched substantive token len >= 4 or compound like "spiderman")
-                    val substantiveMatches = wordTokens.filter { wt ->
-                        wt.length >= 4 && tokenMatchesCorpus(wt, titleTokens, combinedTitleCompact) > 0
+
+                // Require at least one distinctive token match when query has distinctive terms
+                // so unrelated titles matching only generic words ("man"/"day"/"new") never appear!
+                if (distinctiveMatched > 0 || (leadCompound != null && compactTitles.any { it.contains(leadCompound) })) {
+                    val startsWithLeadCompound = leadCompound != null && compactTitles.any { it.startsWith(leadCompound) }
+                    val containsLeadCompound = leadCompound != null && compactTitles.any { it.contains(leadCompound) }
+                    val startsWithLeadWord = titleVariants.any { it.startsWith(leadDistinctive) } ||
+                        compactTitles.any { it.startsWith(leadDistinctive) }
+                    val leadBonus = when {
+                        startsWithLeadCompound -> 420
+                        containsLeadCompound -> 310
+                        startsWithLeadWord -> 260
+                        else -> 0
                     }
-                    val leadCompound = (wordTokens.take(2).joinToString("")).takeIf { it.length >= 6 }
-                    val leadCompoundHit = leadCompound != null && combinedTitleCompact.contains(leadCompound)
-                    if (substantiveMatches.isNotEmpty() || leadCompoundHit) {
-                        val base = if (leadCompoundHit) 250 else 170 + (substantiveMatches.size * 35)
-                        val yearBonus = if (yearTokens.isNotEmpty() && yearTokens.any { it == itemYear }) 45 else 0
+                    val yearBonus = if (yearTokens.isNotEmpty() && yearTokens.any { it == itemYear }) 120 else 0
+
+                    if (matchedCount == wordTokens.size) {
+                        score = maxOf(score, 520 + (tokenScoreSum / wordTokens.size) + leadBonus + yearBonus)
+                    } else if (wordTokens.size >= 2 && matchedCount >= 2) {
+                        val ratioScore = (300 * matchedCount) / wordTokens.size
+                        score = maxOf(score, ratioScore + leadBonus + yearBonus)
+                    } else if (distinctiveMatched >= 1) {
+                        val base = 180 + (distinctiveMatched * 50) + leadBonus
                         score = maxOf(score, base + yearBonus)
                     }
                 }
@@ -210,7 +247,7 @@ object NeliFuzzySearchMatcher {
             }
         }
 
-        // Metadata fallback (cast, director, genre, countries, year, synopsis)
+        // Metadata fallback (cast, director, genre, countries, year) — strict whole-phrase or all-token match
         if (score == 0) {
             val castCorpus = (item.cast.map { it.name } + item.director).joinToString(" ").let(::normalize)
             val metaCorpus = listOf(
@@ -220,26 +257,24 @@ object NeliFuzzySearchMatcher {
                 item.releaseYear,
                 item.production,
                 item.productionCountries.joinToString(" "),
-                item.originalLanguage,
-                item.synopsis
+                item.originalLanguage
             ).joinToString(" ").let(::normalize)
-            val metaCompact = metaCorpus.replace(" ", "")
             val castTokens = castCorpus.split(" ").filter { it.isNotBlank() }
+            val metaTokens = metaCorpus.split(" ").filter { it.isNotBlank() }
 
-            val castHit = castCorpus.contains(normQ) ||
-                (queryTokens.isNotEmpty() && queryTokens.all { tokenMatchesCorpus(it, castTokens, castCorpus.replace(" ", "")) > 0 })
-            val metaHit = metaCorpus.contains(normQ) ||
-                (compactQ.length >= 4 && metaCompact.contains(compactQ)) ||
-                (queryTokens.isNotEmpty() && queryTokens.all { metaCorpus.contains(it) })
+            val castHit = (normQ.length >= 4 && castCorpus.contains(normQ)) ||
+                (queryTokens.isNotEmpty() && queryTokens.all { tokenMatchesCorpus(it, castTokens, castCorpus) > 0 })
+            val metaHit = (normQ.length >= 4 && metaCorpus.contains(normQ)) ||
+                (queryTokens.size >= 2 && queryTokens.all { tok -> metaTokens.any { it == tok } })
 
-            if (castHit) score = 310
-            else if (metaHit) score = 210
+            if (castHit) score = 280
+            else if (metaHit) score = 190
         }
 
         if (score > 0) {
             if (item.hasPlayableStream) score += 45
-            if (item.posterUrl.contains("image.tmdb.org", ignoreCase = true)) score += 15
-            if (item.releaseYear.startsWith("2026")) score += 12
+            if (item.posterUrl.contains("image.tmdb.org", ignoreCase = true)) score += 20
+            if (item.releaseYear.startsWith("2026")) score += 14
             else if (item.releaseYear.startsWith("2025")) score += 8
         }
         return score

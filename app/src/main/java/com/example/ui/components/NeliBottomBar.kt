@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -205,3 +206,194 @@ private fun BottomNavItemCell(
         }
     }
 }
+
+/**
+ * Adaptive Tablet Navigation Rail for Medium (`>= 600.dp`) and Expanded (`>= 900.dp`) tablets.
+ * Replaces the phone bottom bar with an ergonomic left-side rail featuring NeliPlay branding,
+ * glowing active pill indicators, badge dots, and >= 52.dp touch targets.
+ */
+@Composable
+fun NeliTabletNavigationRail(
+    selectedTab: BottomNavTab,
+    onTabSelected: (BottomNavTab) -> Unit,
+    activeDownloadCount: Int = 0,
+    hasAppUpdateAvailable: Boolean = false,
+    isExpanded: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val isLightMode = NeliThemeManager.isLightMode
+    val railBgColor = if (isLightMode) Color(0xFFFFFFFF) else Color(0xFF0A0A10)
+    val dividerColor = if (isLightMode) Color(0x1A000000) else Color(0xFF1F1F29)
+    val activePillBg = NeliMagenta.copy(alpha = if (isLightMode) 0.14f else 0.18f)
+    val railWidth = if (isExpanded) 208.dp else 84.dp
+
+    Row(
+        modifier = modifier
+            .fillMaxHeight()
+            .background(railBgColor)
+            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Start))
+            .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Vertical))
+            .testTag("neli_tablet_nav_rail")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxHeight()
+                .padding(top = 24.dp, bottom = 16.dp, start = 10.dp, end = 10.dp),
+            horizontalAlignment = if (isExpanded) Alignment.Start else Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // NeliPlay Brand Header in Tablet Rail
+            Row(
+                modifier = Modifier
+                    .padding(horizontal = if (isExpanded) 8.dp else 0.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                        .background(
+                            androidx.compose.ui.graphics.Brush.linearGradient(
+                                listOf(NeliMagenta, Color(0xFF7B2FF7))
+                            )
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "N",
+                        color = Color.White,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Black
+                    )
+                }
+                if (isExpanded) {
+                    Column {
+                        Text(
+                            text = "NeliPlay",
+                            color = if (isLightMode) Color(0xFF1A1025) else Color.White,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Black
+                        )
+                        Text(
+                            text = "Tablet Cinema",
+                            color = if (isLightMode) Color(0xFF6B5D75) else Color(0xFF8E90A6),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(
+                color = dividerColor,
+                thickness = 0.75.dp,
+                modifier = Modifier.padding(vertical = 4.dp)
+            )
+
+            BottomNavTab.entries.forEach { tab ->
+                val isSelected = selectedTab == tab
+                val showDot = when (tab) {
+                    BottomNavTab.LIBRARY -> activeDownloadCount > 0
+                    BottomNavTab.ACCOUNT -> hasAppUpdateAvailable
+                    else -> false
+                }
+                val itemColor by animateColorAsState(
+                    targetValue = when {
+                        isSelected -> NeliMagenta
+                        isLightMode -> Color(0xFF5D5068)
+                        else -> Color(0xFFA7A9BC)
+                    },
+                    label = "tablet_rail_tint_${tab.name}"
+                )
+
+                if (isExpanded) {
+                    Row(
+                        modifier = Modifier
+                            .size(width = railWidth - 20.dp, height = 52.dp)
+                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp))
+                            .background(if (isSelected) activePillBg else Color.Transparent)
+                            .clickable { onTabSelected(tab) }
+                            .padding(horizontal = 14.dp)
+                            .testTag("tablet_${tab.tag}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (isSelected) tab.selectedIcon else tab.unselectedIcon,
+                                contentDescription = tab.label,
+                                tint = itemColor,
+                                modifier = Modifier.size(24.dp)
+                            )
+                            if (showDot) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .offset(x = 2.dp, y = (-1).dp)
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(NeliLiveRed)
+                                )
+                            }
+                        }
+                        Text(
+                            text = tab.label,
+                            color = itemColor,
+                            fontSize = 14.5.sp,
+                            fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .size(width = railWidth - 20.dp, height = 58.dp)
+                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp))
+                            .background(if (isSelected) activePillBg else Color.Transparent)
+                            .clickable { onTabSelected(tab) }
+                            .testTag("tablet_${tab.tag}"),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (isSelected) tab.selectedIcon else tab.unselectedIcon,
+                                contentDescription = tab.label,
+                                tint = itemColor,
+                                modifier = Modifier.size(24.dp)
+                            )
+                            if (showDot) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .offset(x = 2.dp, y = (-1).dp)
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(NeliLiveRed)
+                                )
+                            }
+                        }
+                        Text(
+                            text = tab.label,
+                            color = itemColor,
+                            fontSize = 10.5.sp,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxHeight()
+                .width(1.dp)
+                .background(dividerColor)
+        )
+    }
+}
+
