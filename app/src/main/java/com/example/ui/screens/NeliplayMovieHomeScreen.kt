@@ -755,30 +755,6 @@ fun NeliplayMovieHomeTab(
                     }
                 }
 
-                // ── 2. Continue Watching Rail (Trending tab only) ──
-                if (continueMovies.isNotEmpty() && selectedTopTab == "Trending") {
-                    item(key = "continue_watching_section", contentType = "rail") {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            MovieSectionHeader(
-                                title = "Continue Watching",
-                                actionLabel = "All >",
-                                onActionClick = onOpenLibrary
-                            )
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = 14.dp),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                items(continueMovies, key = { "cw_${it.id}" }) { entry ->
-                                    ContinueWatchingMovieCard(
-                                        entry = entry,
-                                        onClick = { onResumeContinueWatching(entry) }
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
                 // ── 2A. Interactive Persisted "Pick Interest" Bar right above Picked For You ──
                 if (selectedTopTab != "ShortTV" && selectedTopTab != "Midnight") {
                     item(key = "pick_interest_chip_bar", contentType = "interests") {

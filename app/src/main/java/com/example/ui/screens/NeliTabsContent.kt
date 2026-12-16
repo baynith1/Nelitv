@@ -2676,15 +2676,32 @@ fun DownloadTabContent(
         openedSeriesFolderKey = null
     }
 
-    val recommendedGridItems = remember(mediaCatalog, downloadedIds, isOfflineMode) {
+    val tmdbSpotlight by com.example.data.TmdbRepository.tmdbTrendingSpotlight.collectAsState()
+    val recommendedGridItems = remember(mediaCatalog, downloadedIds, isOfflineMode, tmdbSpotlight) {
         val pool = mediaCatalog.filter {
             it.published && !it.isAdult && !it.isSportsCategory &&
+                !it.isVerticalShortDrama &&
                 (it.posterUrl.isNotBlank() || it.backdropUrl.isNotBlank()) &&
                 (it.hasPlayableStream || it.id in downloadedIds)
         }
-        val downloadedFirst = pool.filter { it.id in downloadedIds }
-        val remaining = pool.filter { it.id !in downloadedIds }
-        (downloadedFirst + remaining).distinctBy { it.id }.take(9)
+        val trendingTmdbMovies = pool
+            .filter { it.isMovie && !it.isSeries && it.hasPlayableStream }
+            .sortedByDescending { item ->
+                val tmdbBoost = com.example.data.TmdbRepository.tmdbLatestAndTrendingBoost(item, tmdbSpotlight)
+                val hasTmdbPoster = if (item.posterUrl.contains("image.tmdb.org", ignoreCase = true)) 120 else 0
+                val hasTmdbId = if (item.tmdbId > 0L) 60 else 0
+                val yearScore = when {
+                    item.releaseYear.startsWith("2026") -> 90
+                    item.releaseYear.startsWith("2025") -> 55
+                    else -> 0
+                }
+                val ratingScore = (item.rating.toDoubleOrNull()?.times(6)?.toInt() ?: 0)
+                tmdbBoost + hasTmdbPoster + hasTmdbId + yearScore + ratingScore
+            }
+        val downloadedFirst = if (isOfflineMode) pool.filter { it.id in downloadedIds } else emptyList()
+        (downloadedFirst + trendingTmdbMovies + pool)
+            .distinctBy { it.id }
+            .take(15)
     }
 
     Box(
@@ -3132,9 +3149,10 @@ fun DownloadTabContent(
                     }
                 }
 
-                // Stable 3-Column Recommended Movies Grid with explicit Play & Download buttons
+                // Adaptive Recommended New Trending TMDB Movies Grid with verified streaming links & Play/Download buttons
                 if (recommendedGridItems.isNotEmpty()) {
-                    val recRows = recommendedGridItems.chunked(3)
+                    val recCols = if (screenProfile.isTablet) 4 else 3
+                    val recRows = recommendedGridItems.chunked(recCols)
                     item(key = "downloads_recommended_header") {
                         Row(
                             modifier = Modifier
@@ -3150,7 +3168,7 @@ fun DownloadTabContent(
                                 fontWeight = FontWeight.ExtraBold
                             )
                             Text(
-                                text = if (isOfflineMode) "Tap Play on saved items" else "Play or Download",
+                                text = if (isOfflineMode) "Tap Play on saved items" else "Trending TMDB • Stream & Download",
                                 color = NeliTextSecondary,
                                 fontSize = 11.sp
                             )
