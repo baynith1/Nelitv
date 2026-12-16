@@ -127,7 +127,8 @@ object NeliAdManager {
     const val FREE_SERIES_PER_DAY: Int = 5
     const val MAX_EXTRA_DOWNLOAD_TOKENS_PER_DAY: Int = 50 // Unlimited extra downloads via 1 rewarded ad each
 
-    private const val NO_FILL_COOLDOWN_MS: Long = 30_000L
+    private const val NO_FILL_COOLDOWN_MS: Long = 120_000L // 2-minute base cooldown on NO_FILL
+    private const val MAX_NO_FILL_COOLDOWN_MS: Long = 10 * 60_000L // 10-minute max exponential backoff
     private const val INLINE_SERIAL_GAP_MS: Long = 800L
     private const val PREFS_NAME = "neli_unity_ads_quota_prefs"
 
@@ -150,6 +151,9 @@ object NeliAdManager {
 
     @Volatile
     private var globalNoFillPausedUntilMs: Long = 0L
+
+    @Volatile
+    private var consecutiveBannerNoFillCount: Int = 0
 
     @Volatile
     private var nextInlineSlotWindowAtMs: Long = 0L
@@ -451,6 +455,7 @@ object NeliAdManager {
         val appContext = context.applicationContext
         if (NeliTvDetector.isTelevision(appContext) || !isAdsAllowed(appContext)) return
         globalNoFillPausedUntilMs = 0L
+        consecutiveBannerNoFillCount = 0
         lastBannerFailedAtMs = 0L
         inlineAdFailedAtByTag.clear()
         _isInventoryPaused.value = false
@@ -464,6 +469,9 @@ object NeliAdManager {
 
     fun canRequestInlineAd(tag: String, nowMs: Long = System.currentTimeMillis()): Boolean {
         if (nowMs < globalNoFillPausedUntilMs) return false
+        if (_isInventoryPaused.value && nowMs >= globalNoFillPausedUntilMs) {
+            _isInventoryPaused.value = false
+        }
         val failedAt = inlineAdFailedAtByTag[tag] ?: 0L
         if (failedAt > 0L && nowMs - failedAt < NO_FILL_COOLDOWN_MS) return false
         return true
@@ -471,17 +479,37 @@ object NeliAdManager {
 
     fun recordInlineAdFailure(tag: String, reason: String = "NO_FILL", nowMs: Long = System.currentTimeMillis()) {
         inlineAdFailedAtByTag[tag] = nowMs
+        lastBannerFailedAtMs = nowMs
+        if (isNoFillOrEmptyError(reason)) {
+            consecutiveBannerNoFillCount = (consecutiveBannerNoFillCount + 1).coerceAtMost(4)
+            val multiplier = 1L shl (consecutiveBannerNoFillCount - 1)
+            val backoffMs = (NO_FILL_COOLDOWN_MS * multiplier).coerceAtMost(MAX_NO_FILL_COOLDOWN_MS)
+            globalNoFillPausedUntilMs = nowMs + backoffMs
+            _isInventoryPaused.value = true
+            mainHandler.postDelayed({
+                if (System.currentTimeMillis() >= globalNoFillPausedUntilMs) {
+                    _isInventoryPaused.value = false
+                }
+            }, backoffMs + 250L)
+        }
         _diagnosticsState.value = _diagnosticsState.value.copy(
             lastBannerStatus = "No Fill / Hidden ($reason)",
-            lastErrorReason = reason
+            lastErrorReason = reason,
+            isInventoryPaused = _isInventoryPaused.value,
+            cooldownRemainingMs = (globalNoFillPausedUntilMs - nowMs).coerceAtLeast(0L)
         )
     }
 
     fun clearInlineAdFailure(tag: String) {
         inlineAdFailedAtByTag.remove(tag)
+        consecutiveBannerNoFillCount = 0
+        globalNoFillPausedUntilMs = 0L
+        _isInventoryPaused.value = false
         _diagnosticsState.value = _diagnosticsState.value.copy(
             lastBannerStatus = "Loaded",
-            lastErrorReason = ""
+            lastErrorReason = "",
+            isInventoryPaused = false,
+            cooldownRemainingMs = 0L
         )
     }
 
@@ -534,7 +562,9 @@ object NeliAdManager {
         lastInterstitialShownAtMs = 0L
         dailyInterstitialCount = 0
         globalNoFillPausedUntilMs = 0L
+        consecutiveBannerNoFillCount = 0
         lastBannerFailedAtMs = 0L
+        _isInventoryPaused.value = false
         inlineAdFailedAtByTag.clear()
         unlockedContentUntilMs.clear()
         activeEpisodeGraceMediaIds.clear()
