@@ -554,11 +554,12 @@ object NeliFirebaseSyncManager {
                 put("updatedAt", now)
             }.toString()
 
+            val currentFirebaseUser = runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull()
             val uid = state.linkedUserUid.ifBlank {
-                FirebaseAuth.getInstance().currentUser?.uid.orEmpty()
+                currentFirebaseUser?.uid.orEmpty()
             }
             val email = state.linkedUserEmail.ifBlank {
-                FirebaseAuth.getInstance().currentUser?.email.orEmpty()
+                currentFirebaseUser?.email.orEmpty()
             }
 
             // 1. Write to RTDB

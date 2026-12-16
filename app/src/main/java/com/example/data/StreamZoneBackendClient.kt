@@ -651,6 +651,11 @@ object StreamZoneBackendClient {
             lower.contains("crown")
     }
 
+    internal fun resetForTest() {
+        providerChannelIdByNormalizedName.clear()
+        _snapshot.value = BackendSnapshot()
+    }
+
     private fun normalizeKey(raw: String): String =
         raw.trim().lowercase().replace(Regex("[^a-z0-9]+"), "")
 }
