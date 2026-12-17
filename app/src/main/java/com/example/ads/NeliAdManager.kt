@@ -336,8 +336,12 @@ object NeliAdManager {
         val lower = message.orEmpty().lowercase(Locale.US)
         return lower.contains("no_fill") ||
             lower.contains("no fill") ||
-            lower.contains("empty") ||
+            lower.contains("no ad fill") ||
+            lower.contains("no_ad_fill") ||
+            lower.contains("load_no_fill") ||
+            lower.contains("no ads") ||
             lower.contains("no_ads") ||
+            lower.contains("empty") ||
             lower.contains("internal_error")
     }
 
@@ -1129,16 +1133,19 @@ fun NeliUnityBannerAd(
         return
     }
 
-    // Automatically retry initial load if it failed transiently (never affects an already-loaded visible banner)
+    // Only retry an un-loaded banner AFTER the global NO_FILL inventory cooldown expires naturally.
+    // Never clear global backoff here and never tear down an already-loaded visible banner.
     LaunchedEffect(adTag, isFailed, hasLoadedOnce, isInventoryPaused, retryAttempt) {
-        if (!hasLoadedOnce && isFailed && !isInventoryPaused && retryAttempt < 6) {
-            val backoffMs = (12_000L + retryAttempt * 8_000L).coerceAtMost(35_000L)
-            delay(backoffMs)
-            if (!hasLoadedOnce && isFailed) {
-                NeliAdManager.clearInlineAdFailure(bannerKey)
-                slotTurnGranted = false
-                isFailed = false
-                retryAttempt += 1
+        if (!hasLoadedOnce && isFailed && !isInventoryPaused && retryAttempt < 2) {
+            if (NeliAdManager.canRequestInlineAd(bannerKey)) {
+                delay(1_500L)
+                if (!hasLoadedOnce && isFailed && !NeliAdManager.isInventoryPaused.value &&
+                    NeliAdManager.canRequestInlineAd(bannerKey)
+                ) {
+                    slotTurnGranted = false
+                    isFailed = false
+                    retryAttempt += 1
+                }
             }
         }
     }
@@ -1146,15 +1153,32 @@ fun NeliUnityBannerAd(
     LaunchedEffect(adTag, isSdkReady, isInventoryPaused, retryAttempt) {
         NeliAdManager.initialize(context.applicationContext)
         if (!hasLoadedOnce && isSdkReady && !isInventoryPaused && !slotTurnGranted && !isFailed) {
+            if (!NeliAdManager.canRequestInlineAd(bannerKey)) {
+                isFailed = true
+                return@LaunchedEffect
+            }
             // Brief settle delay so fast-scrolling past banners in LazyColumn doesn't spawn colliding loads
-            delay(350L)
+            delay(450L)
+            if (NeliAdManager.isInventoryPaused.value || !NeliAdManager.canRequestInlineAd(bannerKey)) {
+                isFailed = true
+                return@LaunchedEffect
+            }
             val waitMs = NeliAdManager.reserveInlineRequestDelayMs()
             if (waitMs > 0L) delay(waitMs)
-            // Strictly serialize BP_Banner_Android initial load+show so Unity Ads never hits concurrent show timeouts
+            // Strictly serialize BP_Banner_Android initial load+show and abort immediately if global NO_FILL triggers
             var attempts = 0
             while (!NeliAdManager.tryAcquireBannerLoadSlot(bannerKey) && attempts < 36) {
+                if (NeliAdManager.isInventoryPaused.value || !NeliAdManager.canRequestInlineAd(bannerKey)) {
+                    isFailed = true
+                    return@LaunchedEffect
+                }
                 delay(450L)
                 attempts++
+            }
+            if (NeliAdManager.isInventoryPaused.value || !NeliAdManager.canRequestInlineAd(bannerKey)) {
+                NeliAdManager.releaseBannerLoadSlot(bannerKey)
+                isFailed = true
+                return@LaunchedEffect
             }
             if (NeliAdManager.tryAcquireBannerLoadSlot(bannerKey)) {
                 slotTurnGranted = true
@@ -1165,7 +1189,7 @@ fun NeliUnityBannerAd(
         }
     }
 
-    if (!hasLoadedOnce && (!isSdkReady || !slotTurnGranted || isFailed || isInventoryPaused)) {
+    if (!hasLoadedOnce && (!isSdkReady || !slotTurnGranted || isFailed || isInventoryPaused || !NeliAdManager.canRequestInlineAd(bannerKey))) {
         return
     }
 
@@ -1253,9 +1277,13 @@ fun NeliUnityBannerAd(
                                 isFailed = true
                                 runCatching { bannerAdView?.destroy() }
                                 bannerHolder[0] = null
+                                val reason = listOfNotNull(
+                                    errorInfo?.errorCode?.name,
+                                    errorInfo?.errorMessage
+                                ).joinToString(": ").ifBlank { "NO_FILL" }
                                 NeliAdManager.recordInlineAdFailure(
                                     tag = bannerKey,
-                                    reason = errorInfo?.errorMessage ?: "NO_FILL"
+                                    reason = reason
                                 )
                             }
 
@@ -1269,7 +1297,7 @@ fun NeliUnityBannerAd(
                         )
                         container.addView(bannerView, lp)
 
-                        // Trigger Unity BannerView.load() only once attached, laid out with real size, and visible
+                        // Trigger Unity BannerView.load() only once attached, laid out with real size, visible, and not paused
                         var loadDispatched = false
                         val triggerLoad = {
                             if (!loadDispatched &&
@@ -1280,12 +1308,22 @@ fun NeliUnityBannerAd(
                                 container.width > 0 &&
                                 container.height > 0
                             ) {
-                                loadDispatched = true
-                                runCatching { bannerView.load() }.onFailure { err ->
+                                if (!loadedFlag.get() && !hasLoadedOnce &&
+                                    (NeliAdManager.isInventoryPaused.value || !NeliAdManager.canRequestInlineAd(bannerKey))
+                                ) {
+                                    loadDispatched = true
                                     NeliAdManager.releaseBannerLoadSlot(bannerKey)
-                                    if (!loadedFlag.get() && !hasLoadedOnce) {
-                                        isFailed = true
-                                        NeliAdManager.recordInlineAdFailure(bannerKey, err.message ?: "LOAD_EXCEPTION")
+                                    isFailed = true
+                                    runCatching { bannerView.destroy() }
+                                    bannerHolder[0] = null
+                                } else {
+                                    loadDispatched = true
+                                    runCatching { bannerView.load() }.onFailure { err ->
+                                        NeliAdManager.releaseBannerLoadSlot(bannerKey)
+                                        if (!loadedFlag.get() && !hasLoadedOnce) {
+                                            isFailed = true
+                                            NeliAdManager.recordInlineAdFailure(bannerKey, err.message ?: "LOAD_EXCEPTION")
+                                        }
                                     }
                                 }
                             }

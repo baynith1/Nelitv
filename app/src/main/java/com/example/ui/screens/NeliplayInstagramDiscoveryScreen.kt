@@ -569,6 +569,7 @@ fun NeliplayInstagramDiscoveryScreen(
         searchTriggerTick++
         if (clean.length >= 2) {
             recentSearches = saveRecentSearch(context, clean)
+            com.example.data.NeliUserTasteEngine.recordSearchInterest(context, clean)
         }
         discoveryScrollScope.launch {
             searchListState.scrollToItem(0)

@@ -156,6 +156,17 @@ object NeliWatchProgressManager {
 
         _continueWatching.value = updated
         persistContinueWatching(context.applicationContext, updated)
+
+        if (!isLiveBroadcast) {
+            NeliUserTasteEngine.recordWatchProgressSignal(
+                context = context.applicationContext,
+                id = seriesId.ifBlank { id },
+                title = title,
+                genre = entry.genre,
+                isSeries = isSeries || seriesId.isNotBlank(),
+                progressPercent = pct
+            )
+        }
     }
 
     fun removeContinueWatching(context: Context, id: String) {

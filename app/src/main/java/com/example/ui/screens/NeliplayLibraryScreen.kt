@@ -278,6 +278,7 @@ fun NeliplayLibraryScreen(
                         downloadedIds = downloadedIds,
                         downloadingIds = downloadingIds,
                         mediaCatalog = mediaCatalog,
+                        watchlist = watchlist,
                         isOfflineMode = isOfflineMode,
                         downloadBannerMessage = downloadBannerMessage,
                         onDismissBanner = onDismissBanner,

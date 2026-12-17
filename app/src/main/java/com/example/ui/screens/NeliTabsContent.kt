@@ -84,6 +84,7 @@ import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Tv
+import com.example.ui.components.downloadsPersonalizedRecommendationsSection
 import com.example.ui.tv.tvGeminiFocusable
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SearchOff
@@ -2621,6 +2622,7 @@ fun DownloadTabContent(
     downloadedIds: Set<String> = emptySet(),
     downloadingIds: Set<String> = emptySet(),
     mediaCatalog: List<MediaContent> = emptyList(),
+    watchlist: List<com.example.data.local.WatchlistItemEntity> = emptyList(),
     isOfflineMode: Boolean = false,
     downloadBannerMessage: String? = null,
     onDismissBanner: () -> Unit = {},
@@ -2685,32 +2687,58 @@ fun DownloadTabContent(
         openedSeriesFolderKey = null
     }
 
+    LaunchedEffect(Unit) {
+        com.example.data.NeliUserTasteEngine.initialize(context)
+        com.example.data.NeliWatchProgressManager.initialize(context)
+    }
+
     val tmdbSpotlight by com.example.data.TmdbRepository.tmdbTrendingSpotlight.collectAsState()
-    val recommendedGridItems = remember(mediaCatalog, downloadedIds, isOfflineMode, tmdbSpotlight) {
-        val pool = mediaCatalog.filter {
-            it.published && !it.isAdult && !it.isSportsCategory &&
-                !it.isVerticalShortDrama &&
-                (it.posterUrl.isNotBlank() || it.backdropUrl.isNotBlank()) &&
-                (it.hasPlayableStream || it.id in downloadedIds)
-        }
-        val trendingTmdbMovies = pool
-            .filter { it.isMovie && !it.isSeries && it.hasPlayableStream }
-            .sortedByDescending { item ->
-                val tmdbBoost = com.example.data.TmdbRepository.tmdbLatestAndTrendingBoost(item, tmdbSpotlight)
-                val hasTmdbPoster = if (item.posterUrl.contains("image.tmdb.org", ignoreCase = true)) 120 else 0
-                val hasTmdbId = if (item.tmdbId > 0L) 60 else 0
-                val yearScore = when {
-                    item.releaseYear.startsWith("2026") -> 90
-                    item.releaseYear.startsWith("2025") -> 55
-                    else -> 0
-                }
-                val ratingScore = (item.rating.toDoubleOrNull()?.times(6)?.toInt() ?: 0)
-                tmdbBoost + hasTmdbPoster + hasTmdbId + yearScore + ratingScore
-            }
-        val downloadedFirst = if (isOfflineMode) pool.filter { it.id in downloadedIds } else emptyList()
-        (downloadedFirst + trendingTmdbMovies + pool)
-            .distinctBy { it.id }
-            .take(15)
+    val tasteProfile by com.example.data.NeliUserTasteEngine.tasteProfile.collectAsState()
+    val continueWatchingHistory by com.example.data.NeliWatchProgressManager.continueWatching.collectAsState()
+    val userInterests by MediaContentRepository.userInterests.collectAsState()
+    var selectedTasteBucketId by rememberSaveable { mutableStateOf<String?>(null) }
+    val selectedTasteBucket = remember(selectedTasteBucketId) {
+        selectedTasteBucketId?.let { com.example.data.TasteBucket.fromId(it) }
+    }
+
+    val recommendationBundle = remember(
+        mediaCatalog,
+        continueWatchingHistory,
+        downloads,
+        watchlist,
+        userInterests,
+        downloadedIds,
+        isOfflineMode,
+        tmdbSpotlight,
+        tasteProfile
+    ) {
+        com.example.data.NeliUserTasteEngine.buildDownloadsRecommendations(
+            mediaCatalog = mediaCatalog,
+            continueWatching = continueWatchingHistory,
+            downloads = downloads,
+            watchlist = watchlist,
+            selectedInterests = userInterests,
+            downloadedIds = downloadedIds,
+            isOfflineMode = isOfflineMode,
+            tmdbSpotlight = tmdbSpotlight
+        )
+    }
+
+    val expandedGenreItems = remember(
+        selectedTasteBucket,
+        mediaCatalog,
+        downloadedIds,
+        isOfflineMode,
+        tmdbSpotlight
+    ) {
+        val bucket = selectedTasteBucket ?: return@remember emptyList()
+        com.example.data.NeliUserTasteEngine.buildExpandedGenreItems(
+            bucket = bucket,
+            mediaCatalog = mediaCatalog,
+            downloadedIds = downloadedIds,
+            isOfflineMode = isOfflineMode,
+            tmdbSpotlight = tmdbSpotlight
+        )
     }
 
     Box(
@@ -3158,220 +3186,24 @@ fun DownloadTabContent(
                     }
                 }
 
-                // Adaptive Recommended New Trending TMDB Movies Grid with verified streaming links & Play/Download buttons
-                if (recommendedGridItems.isNotEmpty()) {
-                    val recCols = if (screenProfile.isTablet) 4 else 3
-                    val recRows = recommendedGridItems.chunked(recCols)
-                    item(key = "downloads_recommended_header") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "Recommended For You",
-                                color = NeliTextPrimary,
-                                fontSize = 15.5.sp,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                            Text(
-                                text = if (isOfflineMode) "Tap Play on saved items" else "Trending TMDB • Stream & Download",
-                                color = NeliTextSecondary,
-                                fontSize = 11.sp
-                            )
+                // Personalized Multi-Genre "Recommended For You" driven by NeliUserTasteEngine
+                downloadsPersonalizedRecommendationsSection(
+                    bundle = recommendationBundle,
+                    selectedBucket = selectedTasteBucket,
+                    expandedGenreItems = expandedGenreItems,
+                    downloadedIds = downloadedIds,
+                    downloadProgress = downloadProgress,
+                    isOfflineMode = isOfflineMode,
+                    screenProfile = screenProfile,
+                    onSelectBucket = { bucket ->
+                        selectedTasteBucketId = bucket?.id
+                        if (bucket != null) {
+                            com.example.data.NeliUserTasteEngine.recordGenreTap(context, bucket)
                         }
-                    }
-
-                    itemsIndexed(
-                        items = recRows,
-                        key = { idx, row -> "dl_rec_row_${idx}_${row.firstOrNull()?.id.orEmpty()}" }
-                    ) { _, rowItems ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            rowItems.forEach { rec ->
-                                val isRecDownloaded = rec.id in downloadedIds
-                                val recPct = downloadProgress[rec.id]
-                                val posterUrl = MediaContentRepository.resolveGuaranteedMediaImageUrl(
-                                    rec.posterUrl,
-                                    rec.backdropUrl,
-                                    rec.streamUrl
-                                )
-                                val canPlayNow = isRecDownloaded || (!isOfflineMode && rec.hasPlayableStream)
-                                val canDownloadRec = !isOfflineMode && !isRecDownloaded && rec.isDownloadPermitted
-                                Column(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(NeliSurface.copy(alpha = 0.65f))
-                                        .padding(4.dp)
-                                        .testTag("downloads_recommended_card_${rec.id}"),
-                                    verticalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .aspectRatio(2f / 3f)
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(NeliSurfaceVariant)
-                                            .clickable {
-                                                if (canPlayNow) {
-                                                    onPlayQuickMediaOffline(rec)
-                                                }
-                                            }
-                                    ) {
-                                        AsyncImage(
-                                            model = ImageRequest.Builder(context)
-                                                .data(posterUrl)
-                                                .size(220, 330)
-                                                .crossfade(false)
-                                                .build(),
-                                            contentDescription = rec.title,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                        if (isRecDownloaded) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .align(Alignment.TopStart)
-                                                    .padding(4.dp)
-                                                    .clip(RoundedCornerShape(4.dp))
-                                                    .background(NeliGenreCyan.copy(alpha = 0.9f))
-                                                    .padding(horizontal = 4.dp, vertical = 1.dp)
-                                            ) {
-                                                Text(
-                                                    text = "SAVED",
-                                                    color = Color.Black,
-                                                    fontSize = 8.sp,
-                                                    fontWeight = FontWeight.Black
-                                                )
-                                            }
-                                        }
-                                    }
-                                    Text(
-                                        text = rec.title,
-                                        color = NeliTextPrimary,
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    // Explicit Play & Download buttons on every recommended card
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .height(28.dp)
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .background(
-                                                    if (canPlayNow) NeliGenreCyan.copy(alpha = 0.18f)
-                                                    else Color.White.copy(alpha = 0.06f)
-                                                )
-                                                .border(
-                                                    0.7.dp,
-                                                    if (canPlayNow) NeliGenreCyan.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.12f),
-                                                    RoundedCornerShape(6.dp)
-                                                )
-                                                .clickable(enabled = canPlayNow) {
-                                                    onPlayQuickMediaOffline(rec)
-                                                }
-                                                .testTag("downloads_recommended_play_${rec.id}"),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(2.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.PlayArrow,
-                                                    contentDescription = "Play ${rec.title}",
-                                                    tint = if (canPlayNow) NeliGenreCyan else NeliTextSecondary,
-                                                    modifier = Modifier.size(13.dp)
-                                                )
-                                                Text(
-                                                    text = "Play",
-                                                    color = if (canPlayNow) NeliGenreCyan else NeliTextSecondary,
-                                                    fontSize = 9.5.sp,
-                                                    fontWeight = FontWeight.Bold
-                                                )
-                                            }
-                                        }
-
-                                        Box(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .height(28.dp)
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .background(
-                                                    when {
-                                                        isRecDownloaded -> Color(0xFF10B981).copy(alpha = 0.18f)
-                                                        canDownloadRec -> NeliMagenta.copy(alpha = 0.22f)
-                                                        else -> Color.White.copy(alpha = 0.06f)
-                                                    }
-                                                )
-                                                .border(
-                                                    0.7.dp,
-                                                    when {
-                                                        isRecDownloaded -> Color(0xFF10B981).copy(alpha = 0.55f)
-                                                        canDownloadRec -> NeliMagenta.copy(alpha = 0.7f)
-                                                        else -> Color.White.copy(alpha = 0.12f)
-                                                    },
-                                                    RoundedCornerShape(6.dp)
-                                                )
-                                                .clickable(enabled = canDownloadRec && recPct == null) {
-                                                    onStartQuickDownload(rec)
-                                                }
-                                                .testTag("downloads_recommended_dl_${rec.id}"),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            when {
-                                                recPct != null && recPct in 0..99 -> Text(
-                                                    text = "$recPct%",
-                                                    color = Color.White,
-                                                    fontSize = 9.sp,
-                                                    fontWeight = FontWeight.Black
-                                                )
-                                                isRecDownloaded -> Text(
-                                                    text = "Saved",
-                                                    color = Color(0xFF34D399),
-                                                    fontSize = 9.sp,
-                                                    fontWeight = FontWeight.Bold
-                                                )
-                                                else -> Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Default.Download,
-                                                        contentDescription = "Download ${rec.title}",
-                                                        tint = if (canDownloadRec) NeliMagenta else NeliTextSecondary,
-                                                        modifier = Modifier.size(12.dp)
-                                                    )
-                                                    Text(
-                                                        text = "Save",
-                                                        color = if (canDownloadRec) NeliMagenta else NeliTextSecondary,
-                                                        fontSize = 9.5.sp,
-                                                        fontWeight = FontWeight.Bold
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            repeat(3 - rowItems.size) {
-                                Spacer(modifier = Modifier.weight(1f))
-                            }
-                        }
-                    }
-                }
+                    },
+                    onPlayMedia = onPlayQuickMediaOffline,
+                    onDownloadMedia = onStartQuickDownload
+                )
 
                 // Ad Rule F: Optional Rewarded Ad Card ONLY when online, mobile, and non-VIP (never gates downloads)
                 item(key = "downloads_optional_rewarded_slot") {

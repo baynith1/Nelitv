@@ -318,6 +318,7 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
             registerConnectivityMonitor()
             MediaContentRepository.initializeAndPrewarmFromCache(appContext)
             MediaContentRepository.loadUserInterests(appContext)
+            com.example.data.NeliUserTasteEngine.initialize(appContext)
             viewModelScope.launch(Dispatchers.IO) {
                 MediaContentRepository.syncLocalJsonCatalogWithTmdb(appContext, forceRefresh = false)
             }
@@ -530,6 +531,11 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openMediaDetails(mediaId: String?) {
         _selectedMediaId.value = mediaId
+        if (!mediaId.isNullOrBlank()) {
+            MediaContentRepository.getMediaById(mediaId)?.let { media ->
+                com.example.data.NeliUserTasteEngine.recordDetailViewEvent(appContext, media)
+            }
+        }
     }
 
     fun navigateBackFromMediaDetails() {
@@ -610,6 +616,7 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
             downloadStatus = "DOWNLOADING",
             progressPercent = 1
         )
+        com.example.data.NeliUserTasteEngine.recordDownloadEvent(appContext, media)
         OfflineDownloadManager.enqueueBackgroundDownload(
             context = appContext,
             dao = dao,
@@ -651,6 +658,13 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
             fileSizeLabel = "Starting ${quality.resolutionBadge} download • 1%",
             downloadStatus = "DOWNLOADING",
             progressPercent = 1
+        )
+        com.example.data.NeliUserTasteEngine.recordDownloadSignalByMeta(
+            context = appContext,
+            id = episode.seriesId.ifBlank { episode.id },
+            title = seriesTitle,
+            genre = if (episode.narrated) "Series ${episode.narrationLanguage}" else "Series",
+            isSeries = true
         )
         OfflineDownloadManager.enqueueBackgroundDownload(
             context = appContext,
@@ -746,6 +760,7 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
             if (dao.isInWatchlist(media.id)) {
                 dao.deleteWatchlistById(media.id)
             } else {
+                com.example.data.NeliUserTasteEngine.recordWatchlistEvent(appContext, media)
                 dao.insertWatchlist(
                     WatchlistItemEntity(
                         id = media.id,
