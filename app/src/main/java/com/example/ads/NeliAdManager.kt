@@ -10,11 +10,14 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -25,13 +28,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import com.example.BuildConfig
 import com.example.data.NeliAdminManager
@@ -514,6 +515,13 @@ object NeliAdManager {
             lastErrorReason = "",
             isInventoryPaused = false,
             cooldownRemainingMs = 0L
+        )
+    }
+
+    fun recordBannerClicked(tag: String) {
+        Log.d(TAG, "Unity banner clicked: $tag")
+        _diagnosticsState.value = _diagnosticsState.value.copy(
+            lastBannerStatus = "Clicked ($tag)"
         )
     }
 
@@ -1195,7 +1203,8 @@ fun NeliUnityBannerAd(
 
     val activity = remember(context) { NeliAdManager.findActivity(context) } ?: return
     val bannerHolder = remember(adTag, retryAttempt) { arrayOfNulls<BannerView>(1) }
-    val loadedFlag = remember(adTag, retryAttempt) { java.util.concurrent.atomic.AtomicBoolean(false) }
+    val loadedFlag = remember(adTag, retryAttempt) { AtomicBoolean(false) }
+    var bannerLayoutVersion by remember(adTag, retryAttempt) { mutableStateOf(0) }
 
     DisposableEffect(adTag, retryAttempt) {
         onDispose {
@@ -1211,27 +1220,21 @@ fun NeliUnityBannerAd(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .layout { measurable, constraints ->
-                val bannerHeightPx = 50.dp.roundToPx()
-                val placeable = measurable.measure(
-                    constraints.copy(minHeight = bannerHeightPx, maxHeight = bannerHeightPx)
-                )
-                layout(placeable.width, bannerHeightPx) {
-                    placeable.placeRelative(0, 0)
-                }
-            }
+            .height(50.dp)
             .testTag("unity_banner_$adTag"),
         contentAlignment = Alignment.Center
     ) {
         androidx.compose.runtime.key(adTag, retryAttempt) {
             AndroidView(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp),
                 factory = { ctx ->
                     val density = ctx.resources.displayMetrics.density
                     val bannerWidthPx = (320f * density).roundToInt()
                     val bannerHeightPx = (50f * density).roundToInt()
 
-                    val container = FrameLayout(ctx).apply {
+                    val container = BannerTouchFrameLayout(ctx).apply {
                         layoutParams = ViewGroup.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             bannerHeightPx
@@ -1243,51 +1246,74 @@ fun NeliUnityBannerAd(
                             activity,
                             NeliAdManager.PLACEMENT_BANNER,
                             UnityBannerSize(320, 50)
-                        )
-                        bannerView.visibility = View.VISIBLE
+                        ).apply {
+                            visibility = View.VISIBLE
+                            isEnabled = true
+                            isClickable = true
+                            isFocusable = true
+                            descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+                        }
                         bannerView.listener = object : BannerView.IListener {
                             override fun onBannerLoaded(bannerAdView: BannerView?) {
                                 loadedFlag.set(true)
-                                hasLoadedOnce = true
-                                isFailed = false
-                                NeliAdManager.clearInlineAdFailure(bannerKey)
+                                container.post {
+                                    hasLoadedOnce = true
+                                    isFailed = false
+                                    bannerLayoutVersion += 1
+                                    container.forceRelayoutBannerChildren()
+                                    NeliAdManager.clearInlineAdFailure(bannerKey)
+                                }
                                 // Allow brief window for Unity's internal show() to finish before next banner starts
                                 container.postDelayed({
+                                    container.forceRelayoutBannerChildren()
                                     NeliAdManager.releaseBannerLoadSlot(bannerKey)
-                                }, 900L)
+                                }, 600L)
                             }
 
                             override fun onBannerShown(bannerAdView: BannerView?) {
                                 loadedFlag.set(true)
-                                hasLoadedOnce = true
-                                isFailed = false
-                                NeliAdManager.releaseBannerLoadSlot(bannerKey)
+                                container.post {
+                                    hasLoadedOnce = true
+                                    isFailed = false
+                                    bannerLayoutVersion += 1
+                                    container.forceRelayoutBannerChildren()
+                                    NeliAdManager.releaseBannerLoadSlot(bannerKey)
+                                }
                             }
 
-                            override fun onBannerClick(bannerAdView: BannerView?) = Unit
+                            override fun onBannerClick(bannerAdView: BannerView?) {
+                                NeliAdManager.recordBannerClicked(bannerKey)
+                            }
 
                             override fun onBannerFailedToLoad(bannerAdView: BannerView?, errorInfo: BannerErrorInfo?) {
                                 NeliAdManager.releaseBannerLoadSlot(bannerKey)
                                 // CRITICAL: If this banner already loaded and is displaying on screen,
                                 // NEVER destroy or hide it on a later background auto-refresh no-fill!
                                 if (loadedFlag.get() || hasLoadedOnce) {
-                                    bannerView.visibility = View.VISIBLE
+                                    container.post {
+                                        bannerView.visibility = View.VISIBLE
+                                        container.forceRelayoutBannerChildren()
+                                    }
                                     return
                                 }
-                                isFailed = true
-                                runCatching { bannerAdView?.destroy() }
-                                bannerHolder[0] = null
-                                val reason = listOfNotNull(
-                                    errorInfo?.errorCode?.name,
-                                    errorInfo?.errorMessage
-                                ).joinToString(": ").ifBlank { "NO_FILL" }
-                                NeliAdManager.recordInlineAdFailure(
-                                    tag = bannerKey,
-                                    reason = reason
-                                )
+                                container.post {
+                                    isFailed = true
+                                    runCatching { bannerAdView?.destroy() }
+                                    bannerHolder[0] = null
+                                    val reason = listOfNotNull(
+                                        errorInfo?.errorCode?.name,
+                                        errorInfo?.errorMessage
+                                    ).joinToString(": ").ifBlank { "NO_FILL" }
+                                    NeliAdManager.recordInlineAdFailure(
+                                        tag = bannerKey,
+                                        reason = reason
+                                    )
+                                }
                             }
 
-                            override fun onBannerLeftApplication(bannerView: BannerView?) = Unit
+                            override fun onBannerLeftApplication(bannerView: BannerView?) {
+                                NeliAdManager.recordBannerClicked(bannerKey)
+                            }
                         }
                         bannerHolder[0] = bannerView
                         val lp = FrameLayout.LayoutParams(
@@ -1354,8 +1380,91 @@ fun NeliUnityBannerAd(
                         }
                     }
                     container
+                },
+                update = { container ->
+                    // Re-measure & lay out Unity's dynamically added WebView whenever load/show completes
+                    // so Compose's AndroidViewHolder never leaves the WebView with 0x0 or stale touch bounds.
+                    if (bannerLayoutVersion > 0 || hasLoadedOnce) {
+                        container.post { container.forceRelayoutBannerChildren() }
+                    }
+                },
+                onRelease = { container ->
+                    NeliAdManager.releaseBannerLoadSlot(bannerKey)
+                    runCatching { bannerHolder[0]?.destroy() }
+                    bannerHolder[0] = null
+                    runCatching { container.removeAllViews() }
                 }
             )
+        }
+    }
+}
+
+/**
+ * Custom FrameLayout host for Unity Ads [BannerView] inside Jetpack Compose scrollable containers
+ * (`LazyColumn`, `PullToRefreshBox`, `VerticalPager`).
+ *
+ * - Prevents parent Compose scrollables from swallowing taps on the embedded Unity WebView while
+ *   releasing interception once a vertical scroll drag exceeds `scaledTouchSlop`.
+ * - Forces a synchronous Android measure+layout pass on dynamically added Unity WebView children
+ *   after async `onBannerLoaded` / `onBannerShown` callbacks so hit-testing bounds stay accurate.
+ */
+private class BannerTouchFrameLayout(context: Context) : FrameLayout(context) {
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    private var downX = 0f
+    private var downY = 0f
+
+    init {
+        isClickable = false
+        isFocusable = false
+        descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = ev.x
+                downY = ev.y
+                parent?.requestDisallowInterceptTouchEvent(true)
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val dx = abs(ev.x - downX)
+                val dy = abs(ev.y - downY)
+                if (dy > touchSlop && dy > dx) {
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                }
+            }
+        }
+        val handled = super.dispatchTouchEvent(ev)
+        if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+            parent?.requestDisallowInterceptTouchEvent(false)
+        }
+        return handled
+    }
+
+    fun forceRelayoutBannerChildren() {
+        if (!isAttachedToWindow) return
+        val w = width
+        val h = height
+        if (w > 0 && h > 0) {
+            measure(
+                MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY)
+            )
+            layout(left, top, right, bottom)
+        }
+        enableInteractiveDescendants(this)
+        requestLayout()
+        invalidate()
+    }
+
+    private fun enableInteractiveDescendants(view: View) {
+        if (view !== this && !view.isEnabled) {
+            view.isEnabled = true
+        }
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                enableInteractiveDescendants(view.getChildAt(i))
+            }
         }
     }
 }

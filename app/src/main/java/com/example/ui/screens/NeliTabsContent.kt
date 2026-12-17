@@ -2701,44 +2701,64 @@ fun DownloadTabContent(
         selectedTasteBucketId?.let { com.example.data.TasteBucket.fromId(it) }
     }
 
-    val recommendationBundle = remember(
-        mediaCatalog,
-        continueWatchingHistory,
-        downloads,
-        watchlist,
-        userInterests,
-        downloadedIds,
-        isOfflineMode,
-        tmdbSpotlight,
-        tasteProfile
-    ) {
-        com.example.data.NeliUserTasteEngine.buildDownloadsRecommendations(
-            mediaCatalog = mediaCatalog,
-            continueWatching = continueWatchingHistory,
-            downloads = downloads,
-            watchlist = watchlist,
-            selectedInterests = userInterests,
-            downloadedIds = downloadedIds,
-            isOfflineMode = isOfflineMode,
-            tmdbSpotlight = tmdbSpotlight
+    val recommendationBundle by androidx.compose.runtime.produceState(
+        initialValue = com.example.data.DownloadsRecommendationBundle(
+            detectedTasteSummary = "",
+            hasPersonalHistory = false,
+            topDetectedBuckets = emptyList(),
+            availableChipBuckets = emptyList(),
+            shelves = emptyList()
+        ),
+        keys = arrayOf(
+            mediaCatalog,
+            continueWatchingHistory,
+            downloads,
+            watchlist,
+            userInterests,
+            downloadedIds,
+            isOfflineMode,
+            tmdbSpotlight,
+            tasteProfile
         )
+    ) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            com.example.data.NeliUserTasteEngine.buildDownloadsRecommendations(
+                mediaCatalog = mediaCatalog,
+                continueWatching = continueWatchingHistory,
+                downloads = downloads,
+                watchlist = watchlist,
+                selectedInterests = userInterests,
+                downloadedIds = downloadedIds,
+                isOfflineMode = isOfflineMode,
+                tmdbSpotlight = tmdbSpotlight
+            )
+        }
     }
 
-    val expandedGenreItems = remember(
-        selectedTasteBucket,
-        mediaCatalog,
-        downloadedIds,
-        isOfflineMode,
-        tmdbSpotlight
-    ) {
-        val bucket = selectedTasteBucket ?: return@remember emptyList()
-        com.example.data.NeliUserTasteEngine.buildExpandedGenreItems(
-            bucket = bucket,
-            mediaCatalog = mediaCatalog,
-            downloadedIds = downloadedIds,
-            isOfflineMode = isOfflineMode,
-            tmdbSpotlight = tmdbSpotlight
+    val expandedGenreItems by androidx.compose.runtime.produceState(
+        initialValue = emptyList<MediaContent>(),
+        keys = arrayOf(
+            selectedTasteBucket,
+            mediaCatalog,
+            downloadedIds,
+            isOfflineMode,
+            tmdbSpotlight
         )
+    ) {
+        val bucket = selectedTasteBucket
+        if (bucket == null) {
+            value = emptyList()
+            return@produceState
+        }
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            com.example.data.NeliUserTasteEngine.buildExpandedGenreItems(
+                bucket = bucket,
+                mediaCatalog = mediaCatalog,
+                downloadedIds = downloadedIds,
+                isOfflineMode = isOfflineMode,
+                tmdbSpotlight = tmdbSpotlight
+            )
+        }
     }
 
     Box(

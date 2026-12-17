@@ -57,11 +57,16 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -208,15 +213,19 @@ fun NeliplayInstagramDiscoveryScreen(
     var searchTriggerTick by remember { mutableStateOf(0) }
     var isQueryCommitted by remember { mutableStateOf(false) }
     var isSearchingRemote by remember { mutableStateOf(false) }
+    var completedRemoteQuery by remember { mutableStateOf("") }
     var remoteSearchResults by remember { mutableStateOf<List<MediaContent>>(emptyList()) }
     var tmdbSearchBridge by remember { mutableStateOf(com.example.data.TmdbSearchBridgeResult()) }
 
-    // Trigger TMDB bilingual alias/ID lookup + remote Hongniu + NeliPlay web search in parallel
+    // Trigger TMDB bilingual alias/ID lookup + remote Hongniu search in parallel with fast 180ms typing debounce
     LaunchedEffect(cleanQuery, searchTriggerTick) {
         if (cleanQuery.length >= 2) {
             isSearchingRemote = true
             try {
-                kotlinx.coroutines.delay(90L)
+                val debounceMs = if (searchTriggerTick > 0 && isQueryCommitted) 0L else 180L
+                if (debounceMs > 0L) {
+                    kotlinx.coroutines.delay(debounceMs)
+                }
                 kotlinx.coroutines.coroutineScope {
                     val tmdbJob = launch {
                         tmdbSearchBridge = runCatching {
@@ -235,11 +244,13 @@ fun NeliplayInstagramDiscoveryScreen(
                     tmdbJob.join()
                     remoteJob.join()
                 }
+                completedRemoteQuery = cleanQuery
             } finally {
                 isSearchingRemote = false
             }
         } else {
             isSearchingRemote = false
+            completedRemoteQuery = cleanQuery
             remoteSearchResults = emptyList()
             tmdbSearchBridge = com.example.data.TmdbSearchBridgeResult()
         }
@@ -249,47 +260,54 @@ fun NeliplayInstagramDiscoveryScreen(
         remoteSearchResults.map { it.id }.toSet()
     }
 
-    val combinedSearchPool = remember(safeCatalog, remoteSearchResults) {
-        if (remoteSearchResults.isEmpty()) {
-            safeCatalog
-        } else {
-            (safeCatalog + remoteSearchResults).distinctBy { it.id }
-        }
-    }
+    val combinedSearchPool by produceState(
+        initialValue = safeCatalog,
+        key1 = safeCatalog,
+        key2 = remoteSearchResults,
+        key3 = tmdbSearchBridge.discoveryItems
+    ) {
+        value = withContext(Dispatchers.Default) {
+            val discoveryItems = tmdbSearchBridge.discoveryItems
+            if (remoteSearchResults.isEmpty() && discoveryItems.isEmpty()) {
+                safeCatalog
+            } else {
+                // Prioritize playable catalog & remote stream items over metadata-only TMDB discovery items
+                val merged = LinkedHashMap<String, MediaContent>(
+                    safeCatalog.size + remoteSearchResults.size + discoveryItems.size
+                )
+                val seenTmdbIds = HashSet<Long>()
+                val seenNormalizedTitles = HashSet<String>()
 
-    // Precompute compact lowercase searchable corpus per catalog item synchronously so search responds in <5ms
-    val indexedMedia = remember(combinedSearchPool) {
-        combinedSearchPool.map { media ->
-            val categoryKeywords = buildString {
-                if (media.isMovie && !media.isSeries) append("movie film cinema ")
-                if (media.isSeries) append("series tv drama episodes ")
-                if (media.isShortDrama || media.isVerticalShortDrama) append("short mini vertical reel ")
-                if (media.isAnime) append("anime animation cartoon ")
-                if (media.isKids) append("kids family children ")
-                if (media.isAdult) append("midnight 18+ mature adult erotic ")
-                if (media.narrated || media.originalLanguage.contains("swahili", true)) append("swahili tanzania east africa ")
-                append(media.categoryId).append(' ')
-                append(media.contentTypeTag).append(' ')
+                fun register(item: MediaContent) {
+                    val existing = merged[item.id]
+                    if (existing == null || (!existing.hasPlayableStream && item.hasPlayableStream)) {
+                        merged[item.id] = item
+                    }
+                    if (item.tmdbId > 0L) seenTmdbIds.add(item.tmdbId)
+                    val normTitle = item.title.lowercase().replace(Regex("[^a-z0-9]+"), "")
+                    if (normTitle.length >= 3) seenNormalizedTitles.add(normTitle)
+                }
+
+                // Remote search hits first (already stamped with TMDB titles/posters) so fresher metadata wins
+                remoteSearchResults.forEach { register(it) }
+                safeCatalog.forEach { item ->
+                    if (!merged.containsKey(item.id)) {
+                        register(item)
+                    }
+                }
+                // Append deduplicated TMDB discovery hits so searches like "hexed", "spider",
+                // or "spiderman brand new day" ALWAYS surface official TMDB titles & thumbnails
+                discoveryItems.forEach { disc ->
+                    val normTitle = disc.title.lowercase().replace(Regex("[^a-z0-9]+"), "")
+                    val alreadyCovered = merged.containsKey(disc.id) ||
+                        (disc.tmdbId > 0L && disc.tmdbId in seenTmdbIds) ||
+                        (normTitle.length >= 3 && normTitle in seenNormalizedTitles)
+                    if (!alreadyCovered) {
+                        register(disc)
+                    }
+                }
+                merged.values.toList()
             }
-            val searchable = buildString(220) {
-                append(media.title).append(' ')
-                append(media.originalTitle).append(' ')
-                append(media.alternativeTitle).append(' ')
-                append(media.genre).append(' ')
-                append(media.primaryGenre).append(' ')
-                media.subGenres.forEach { append(it).append(' ') }
-                append(categoryKeywords)
-                append(media.releaseYear).append(' ')
-                append(media.releaseDate).append(' ')
-                append(media.originalLanguage).append(' ')
-                append(media.production).append(' ')
-                media.productionCountries.forEach { append(it).append(' ') }
-                append(media.director).append(' ')
-                media.cast.forEach { append(it.name).append(' ').append(it.role).append(' ') }
-                append(media.remarks).append(' ')
-                append(media.synopsis).append(' ')
-            }.lowercase()
-            media to searchable
         }
     }
 
@@ -308,21 +326,28 @@ fun NeliplayInstagramDiscoveryScreen(
             queryLower.contains("erotic")
     }
 
-    val searchResultsMedia = remember(
-        combinedSearchPool,
-        cleanQuery,
-        resultFilterTab,
-        allowMatureSearch,
-        isFamilyMode,
-        tmdbSearchBridge,
-        remoteDirectHitIds
+    // Offload fuzzy scoring & sorting to Dispatchers.Default and tag results with cleanQuery so UI never flashes stale empty state
+    val scoredSearchState by produceState(
+        initialValue = "" to emptyList<MediaContent>(),
+        keys = arrayOf(
+            combinedSearchPool,
+            cleanQuery,
+            resultFilterTab,
+            allowMatureSearch,
+            isFamilyMode,
+            tmdbSearchBridge,
+            remoteDirectHitIds
+        )
     ) {
         if (cleanQuery.isBlank()) {
-            emptyList()
-        } else {
+            value = "" to emptyList()
+            return@produceState
+        }
+        val computed = withContext(Dispatchers.Default) {
             val aliasQueries = (tmdbSearchBridge.englishTitles + tmdbSearchBridge.chineseTitles)
                 .filter { it.length >= 2 && !it.equals(cleanQuery, ignoreCase = true) }
                 .distinct()
+                .take(10)
             combinedSearchPool.mapNotNull { media ->
                 val isMatureItem = media.isAdult ||
                     media.classification == com.example.model.ContentClassification.MIDNIGHT ||
@@ -351,28 +376,39 @@ fun NeliplayInstagramDiscoveryScreen(
                     260
                 } else 0
 
-                val finalScore = maxOf(directScore, tmdbIdScore, aliasScore, remoteMatchScore)
-                if (finalScore <= 0) return@mapNotNull null
+                val baseScore = maxOf(directScore, tmdbIdScore, aliasScore, remoteMatchScore)
+                if (baseScore <= 0) return@mapNotNull null
+
+                // Keep playable streams strictly above metadata-only TMDB discovery entries of similar relevance
+                val finalScore = if (media.hasPlayableStream) baseScore + 120 else baseScore
 
                 // When Family Mode is off, allow explicit direct title/TMDB matches for Midnight/18+ items,
                 // while still keeping Midnight out of loose/generic keyword matches.
-                if (isMatureItem && !allowMatureSearch && finalScore < 500) {
+                if (isMatureItem && !allowMatureSearch && baseScore < 500) {
                     return@mapNotNull null
                 }
                 media to finalScore
             }
                 .sortedByDescending { it.second }
+                .take(40)
                 .map { it.first }
         }
+        value = cleanQuery to computed
     }
+    val scoredQuery = scoredSearchState.first
+    val searchResultsMedia = scoredSearchState.second
+    val isSearchPending = cleanQuery.isNotBlank() && (
+        isSearchingRemote ||
+            (cleanQuery.length >= 2 && completedRemoteQuery != cleanQuery) ||
+            scoredQuery != cleanQuery
+        )
 
-    // Immediately enrich top visible search results with official TMDB title, poster, rating, year, country & tags
-    // so Search rows always match the real TMDB metadata shown on the Details/Player screen.
+    // Enrich top 6 visible un-enriched search results in parallel and commit in ONE single catalog emission
     val unenrichedSearchKey = remember(searchResultsMedia) {
         searchResultsMedia
-            .take(12)
+            .take(6)
             .filter {
-                !it.isAdult && (
+                !it.isAdult && !it.id.startsWith("tmdb_disc_") && (
                     it.tmdbMatchStatus != com.example.model.TmdbMatchStatus.MATCHED ||
                         !it.posterUrl.contains("image.tmdb.org", ignoreCase = true)
                     )
@@ -382,46 +418,59 @@ fun NeliplayInstagramDiscoveryScreen(
     LaunchedEffect(unenrichedSearchKey) {
         if (unenrichedSearchKey.isBlank() || !TmdbRepository.isTmdbAvailable()) return@LaunchedEffect
         val toEnrich = searchResultsMedia
-            .take(12)
+            .take(6)
             .filter {
-                !it.isAdult && (
+                !it.isAdult && !it.id.startsWith("tmdb_disc_") && (
                     it.tmdbMatchStatus != com.example.model.TmdbMatchStatus.MATCHED ||
                         !it.posterUrl.contains("image.tmdb.org", ignoreCase = true)
                     )
             }
-        kotlinx.coroutines.coroutineScope {
-            toEnrich.chunked(4).forEach { batch ->
-                batch.map { item ->
-                    launch(kotlinx.coroutines.Dispatchers.IO) {
-                        val enriched = runCatching {
-                            TmdbRepository.enrichMediaContent(item, translateSynopsis = true)
-                        }.getOrNull() ?: return@launch
-                        if (enriched.tmdbId > 0L ||
-                            enriched.title != item.title ||
-                            enriched.posterUrl != item.posterUrl
-                        ) {
-                            MediaContentRepository.updateSingleEnrichedMedia(enriched)
-                            if (remoteSearchResults.any { it.id == enriched.id }) {
-                                remoteSearchResults = remoteSearchResults.map {
-                                    if (it.id == enriched.id) enriched else it
-                                }
-                            }
-                        }
-                    }
-                }.forEach { it.join() }
+        if (toEnrich.isEmpty()) return@LaunchedEffect
+
+        val enrichedBatch = kotlinx.coroutines.coroutineScope {
+            toEnrich.map { item ->
+                async(Dispatchers.IO) {
+                    val enriched = runCatching {
+                        TmdbRepository.enrichMediaContent(item, translateSynopsis = false)
+                    }.getOrNull() ?: return@async null
+                    if (enriched.tmdbId > 0L ||
+                        enriched.title != item.title ||
+                        enriched.posterUrl != item.posterUrl
+                    ) {
+                        enriched
+                    } else null
+                }
+            }.awaitAll().filterNotNull()
+        }
+        if (enrichedBatch.isNotEmpty()) {
+            MediaContentRepository.updateEnrichedMediaBatch(enrichedBatch)
+            val byId = enrichedBatch.associateBy { it.id }
+            if (remoteSearchResults.any { it.id in byId }) {
+                remoteSearchResults = remoteSearchResults.map { byId[it.id] ?: it }
             }
         }
     }
 
-    // YouTube-style live clickable autocomplete & "did you mean" search recommendations
-    val youtubeStyleSuggestions = remember(combinedSearchPool, cleanQuery, recentSearches) {
-        com.example.data.NeliFuzzySearchMatcher.buildSuggestions(
-            rawQuery = cleanQuery,
-            catalog = combinedSearchPool,
-            recentSearches = recentSearches,
-            allowMature = false,
-            limit = 6
-        )
+    // YouTube-style live clickable autocomplete & "did you mean" search recommendations (off main thread)
+    val youtubeStyleSuggestions by produceState(
+        initialValue = emptyList<String>(),
+        key1 = combinedSearchPool,
+        key2 = cleanQuery,
+        key3 = recentSearches
+    ) {
+        if (cleanQuery.isBlank()) {
+            value = emptyList()
+            return@produceState
+        }
+        value = withContext(Dispatchers.Default) {
+            com.example.data.NeliFuzzySearchMatcher.buildSuggestions(
+                rawQuery = cleanQuery,
+                catalog = combinedSearchPool,
+                recentSearches = recentSearches,
+                allowMature = false,
+                limit = 6
+            )
+        }
     }
 
     val matchingCastProfiles = remember(safeCatalog, queryLower, queryTokens) {
@@ -492,27 +541,25 @@ fun NeliplayInstagramDiscoveryScreen(
             .take(12)
     }
 
-    // Related fallback: whenever exact results are empty or sparse (< 3), surface partial-token,
-    // genre, year, or cast-adjacent titles so users always discover relevant playable movies fast.
-    val relatedMediaItems = remember(indexedMedia, searchResultsMedia, queryLower, queryTokens, resultFilterTab, recommendedFallback) {
-        if (queryLower.isBlank() || resultFilterTab == "Live TV" || searchResultsMedia.size >= 3) {
-            emptyList()
-        } else {
-            val existingIds = searchResultsMedia.map { it.id }.toSet()
-            val seedGenres = searchResultsMedia.flatMap { listOf(it.primaryGenre) + it.subGenres }
-                .map { it.trim().lowercase() }
-                .filter { it.isNotBlank() }
-                .toSet()
-
-            val scoredRelated = indexedMedia.mapNotNull { (media, searchable) ->
-                if (media.id in existingIds) return@mapNotNull null
-                if (media.isAdult ||
-                    media.classification == com.example.model.ContentClassification.MIDNIGHT ||
-                    media.contentTypeTag == "mature_romance" ||
-                    media.rating.equals("18+", ignoreCase = true)
-                ) {
-                    return@mapNotNull null
-                }
+    // Related fallback ONLY when truly 0 search results matched after search completes (never drown real matches!)
+    val relatedMediaItems by produceState(
+        initialValue = emptyList<MediaContent>(),
+        keys = arrayOf(
+            nonMidnightCatalog,
+            searchResultsMedia,
+            queryLower,
+            queryTokens,
+            resultFilterTab,
+            recommendedFallback,
+            isSearchPending
+        )
+    ) {
+        if (queryLower.isBlank() || resultFilterTab == "Live TV" || isSearchPending || searchResultsMedia.isNotEmpty()) {
+            value = emptyList()
+            return@produceState
+        }
+        value = withContext(Dispatchers.Default) {
+            val scoredRelated = nonMidnightCatalog.mapNotNull { media ->
                 val tabOk = when (resultFilterTab) {
                     "Movie" -> media.isMovie && !media.isSeries
                     "Series" -> media.isSeries
@@ -522,11 +569,18 @@ fun NeliplayInstagramDiscoveryScreen(
 
                 var score = 0
                 queryTokens.forEach { tok ->
-                    if (searchable.contains(tok)) score += 30
-                }
-                val itemGenres = (listOf(media.primaryGenre) + media.subGenres).map { it.lowercase() }
-                if (seedGenres.isNotEmpty() && itemGenres.any { g -> g in seedGenres }) {
-                    score += 25
+                    if (tok.length >= 2 && (
+                            media.title.contains(tok, ignoreCase = true) ||
+                                media.originalTitle.contains(tok, ignoreCase = true) ||
+                                media.alternativeTitle.contains(tok, ignoreCase = true) ||
+                                media.genre.contains(tok, ignoreCase = true) ||
+                                media.primaryGenre.contains(tok, ignoreCase = true) ||
+                                media.subGenres.any { it.contains(tok, ignoreCase = true) } ||
+                                media.cast.any { it.name.contains(tok, ignoreCase = true) }
+                            )
+                    ) {
+                        score += 30
+                    }
                 }
                 if (queryLower.length == 4 && queryLower.all { it.isDigit() }) {
                     val targetYr = queryLower.toIntOrNull() ?: 0
@@ -541,12 +595,12 @@ fun NeliplayInstagramDiscoveryScreen(
             }
                 .sortedByDescending { it.second }
                 .map { it.first }
-                .take(12)
+                .take(4)
 
             if (scoredRelated.isNotEmpty()) {
                 scoredRelated
             } else {
-                recommendedFallback.filterNot { it.id in existingIds }.take(10)
+                recommendedFallback.take(4)
             }
         }
     }
@@ -1142,7 +1196,12 @@ fun NeliplayInstagramDiscoveryScreen(
                                     media = media,
                                     onClick = {
                                         recentSearches = saveRecentSearch(context, cleanQuery)
-                                        onMediaSelected(media)
+                                        val resolvedMedia = if (media.id.startsWith("tmdb_disc_") || media.id in remoteDirectHitIds) {
+                                            MediaContentRepository.ensureMediaInCatalog(media)
+                                        } else {
+                                            media
+                                        }
+                                        onMediaSelected(resolvedMedia)
                                     }
                                 )
                                 if (!isTvDevice && idx == 4) {
@@ -1154,23 +1213,27 @@ fun NeliplayInstagramDiscoveryScreen(
                             }
                         }
 
-                        if (isSearchingRemote && searchResultsMedia.isEmpty() && searchResultsLive.isEmpty()) {
+                        if (isSearchPending) {
                             item(key = "search_remote_loading") {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(vertical = 22.dp),
+                                        .padding(vertical = if (searchResultsMedia.isEmpty()) 26.dp else 10.dp),
                                     horizontalArrangement = Arrangement.Center,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     androidx.compose.material3.CircularProgressIndicator(
                                         color = NeliMagenta,
                                         strokeWidth = 2.5.dp,
-                                        modifier = Modifier.size(20.dp)
+                                        modifier = Modifier.size(if (searchResultsMedia.isEmpty()) 20.dp else 15.dp)
                                     )
                                     Spacer(modifier = Modifier.width(10.dp))
                                     Text(
-                                        text = "Searching NeliPlay catalog for \"$cleanQuery\"...",
+                                        text = if (searchResultsMedia.isEmpty() && searchResultsLive.isEmpty()) {
+                                            "Searching for \"$cleanQuery\"..."
+                                        } else {
+                                            "Checking for more matches..."
+                                        },
                                         color = NeliTextSecondary,
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Medium
@@ -1179,23 +1242,19 @@ fun NeliplayInstagramDiscoveryScreen(
                             }
                         }
 
-                        // Related & Similar Fallback Titles when exact matches are empty or sparse (< 3)
-                        if (!isSearchingRemote && relatedMediaItems.isNotEmpty() && (searchResultsMedia.isEmpty() && searchResultsLive.isEmpty() || searchResultsMedia.size < 3)) {
+                        // Show compact fallback suggestions ONLY when search completely finished with 0 exact results
+                        if (!isSearchPending && searchResultsMedia.isEmpty() && searchResultsLive.isEmpty() && relatedMediaItems.isNotEmpty()) {
                             item(key = "search_related_notice") {
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(top = if (searchResultsMedia.isEmpty()) 12.dp else 8.dp, bottom = 4.dp),
+                                        .padding(top = 12.dp, bottom = 4.dp),
                                     verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Text(
-                                        text = if (searchResultsMedia.isEmpty() && searchResultsLive.isEmpty()) {
-                                            "No exact match for \"$cleanQuery\" — Related & Recommended:"
-                                        } else {
-                                            "Related Titles You Might Like"
-                                        },
+                                        text = "No exact match for \"$cleanQuery\" — Suggested:",
                                         color = NeliGenreCyan,
-                                        fontSize = 14.5.sp,
+                                        fontSize = 14.sp,
                                         fontWeight = FontWeight.ExtraBold
                                     )
                                 }

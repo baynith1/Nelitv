@@ -102,13 +102,16 @@ object HongniuApiService {
     )
 
     private const val MIN_REQUEST_INTERVAL_MS = 1_050L
+    private const val SEARCH_REQUEST_INTERVAL_MS = 280L
     private const val PAGE_CACHE_TTL_MS = 5 * 60 * 1_000L
     private const val CATEGORY_CACHE_TTL_MS = 30 * 60 * 1_000L
     const val DEFAULT_FAILOVER_THRESHOLD = 3
 
     private val rateLimitMutex = Mutex()
+    private val searchRateLimitMutex = Mutex()
     private val failoverMutex = Mutex()
     private var lastOutboundRequestAtMs = 0L
+    private var lastSearchRequestAtMs = 0L
 
     private data class CachedPageEntry(val page: HongniuCatalogPage, val cachedAtMs: Long)
     private val pageCache = ConcurrentHashMap<String, CachedPageEntry>()
@@ -159,7 +162,18 @@ object HongniuApiService {
         }
     }
 
-    private suspend fun awaitRateLimitSlot() {
+    private suspend fun awaitRateLimitSlot(isInteractiveSearch: Boolean = false) {
+        if (isInteractiveSearch) {
+            searchRateLimitMutex.withLock {
+                val now = System.currentTimeMillis()
+                val elapsed = now - lastSearchRequestAtMs
+                if (lastSearchRequestAtMs > 0L && elapsed < SEARCH_REQUEST_INTERVAL_MS) {
+                    delay(SEARCH_REQUEST_INTERVAL_MS - elapsed)
+                }
+                lastSearchRequestAtMs = System.currentTimeMillis()
+            }
+            return
+        }
         rateLimitMutex.withLock {
             val now = System.currentTimeMillis()
             val elapsed = now - lastOutboundRequestAtMs
@@ -197,8 +211,11 @@ object HongniuApiService {
         return "http://" + trimmed.substring("https://".length)
     }
 
-    private suspend fun executeSingleGet(url: String): RawHttpOutcome {
-        awaitRateLimitSlot()
+    private suspend fun executeSingleGet(
+        url: String,
+        isInteractiveSearch: Boolean = false
+    ): RawHttpOutcome {
+        awaitRateLimitSlot(isInteractiveSearch = isInteractiveSearch)
         val start = System.currentTimeMillis()
         return try {
             val request = Request.Builder()
@@ -224,17 +241,20 @@ object HongniuApiService {
         }
     }
 
-    private suspend fun executeRateLimitedGet(url: String): RawHttpOutcome = withContext(Dispatchers.IO) {
+    private suspend fun executeRateLimitedGet(
+        url: String,
+        isInteractiveSearch: Boolean = false
+    ): RawHttpOutcome = withContext(Dispatchers.IO) {
         if (!isSafeHttpUrl(url)) {
             return@withContext RawHttpOutcome(false, 0, "", 0L, "Invalid URL scheme")
         }
-        val primaryOutcome = executeSingleGet(url)
+        val primaryOutcome = executeSingleGet(url, isInteractiveSearch = isInteractiveSearch)
         if (primaryOutcome.success) return@withContext primaryOutcome
 
         // Provider-documented fallback: retry Hongniu hosts over http:// ("remove the 's'") when HTTPS fails
         val httpFallbackUrl = buildHttpDowngradeUrl(url)
         if (httpFallbackUrl != null) {
-            val fallbackOutcome = executeSingleGet(httpFallbackUrl)
+            val fallbackOutcome = executeSingleGet(httpFallbackUrl, isInteractiveSearch = isInteractiveSearch)
             if (fallbackOutcome.success) return@withContext fallbackOutcome
         }
         primaryOutcome
@@ -418,7 +438,7 @@ object HongniuApiService {
         if (!searchKeyword.isNullOrBlank()) params["wd"] = searchKeyword.trim()
 
         val cacheKey = "videolist_t${typeId ?: 0}_p${safePage}_s${safeSize}_h${hoursRecent ?: 0}_w${searchKeyword.orEmpty().lowercase()}"
-        fetchWithFailover(params, cacheKey, forceRefresh)
+        fetchWithFailover(params, cacheKey, forceRefresh, isInteractiveSearch = !searchKeyword.isNullOrBlank())
     }
 
     /**
@@ -521,7 +541,8 @@ object HongniuApiService {
     private suspend fun fetchWithFailover(
         queryParams: Map<String, String>,
         cacheKey: String,
-        forceRefresh: Boolean
+        forceRefresh: Boolean,
+        isInteractiveSearch: Boolean = false
     ): HongniuCatalogPage {
         val activeUrlSnapshot = _failoverState.value.activeUrl
         val scopedCacheKey = "$activeUrlSnapshot|$cacheKey"
@@ -539,9 +560,10 @@ object HongniuApiService {
 
         // Try active domain (with 1 quick retry on transient timeout before counting as a failure)
         var lastErr = "Provider request failed"
-        for (attempt in 1..2) {
+        val maxAttempts = if (isInteractiveSearch) 1 else 2
+        for (attempt in 1..maxAttempts) {
             val fullUrl = buildQueryUrl(activeSpec.url, queryParams)
-            val outcome = executeRateLimitedGet(fullUrl)
+            val outcome = executeRateLimitedGet(fullUrl, isInteractiveSearch = isInteractiveSearch)
             if (outcome.success) {
                 val parsed = parseResponseBody(outcome.body, activeSpec.label)
                 if (parsed.errorMessage.isBlank()) {
@@ -597,7 +619,7 @@ object HongniuApiService {
                         failedDomainLogs = (listOf("Auto-switched to ${candidate.label}") + _failoverState.value.failedDomainLogs).take(20)
                     )
                     val retryUrl = buildQueryUrl(candidate.url, queryParams)
-                    val backupOutcome = executeRateLimitedGet(retryUrl)
+                    val backupOutcome = executeRateLimitedGet(retryUrl, isInteractiveSearch = isInteractiveSearch)
                     if (backupOutcome.success) {
                         val parsed = parseResponseBody(backupOutcome.body, candidate.label)
                         if (parsed.errorMessage.isBlank()) {

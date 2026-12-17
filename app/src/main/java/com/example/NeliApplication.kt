@@ -8,6 +8,8 @@ import coil.memory.MemoryCache
 import coil.request.CachePolicy
 import com.example.player.NativeLogSuppressor
 import com.example.ui.theme.NeliThemeManager
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
@@ -84,9 +86,15 @@ class NeliApplication : Application(), ImageLoaderFactory {
     }
 
     override fun newImageLoader(): ImageLoader {
+        val imageDispatcher = Dispatcher().apply {
+            maxRequests = 32
+            maxRequestsPerHost = 8
+        }
         val imageHttpClient = OkHttpClient.Builder()
-            .connectTimeout(12, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
+            .dispatcher(imageDispatcher)
+            .connectionPool(ConnectionPool(12, 3, TimeUnit.MINUTES))
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .addInterceptor { chain ->
@@ -116,17 +124,18 @@ class NeliApplication : Application(), ImageLoaderFactory {
             .memoryCachePolicy(CachePolicy.ENABLED)
             .memoryCache {
                 MemoryCache.Builder(this)
-                    .maxSizePercent(0.20)
+                    .maxSizePercent(0.15)
                     .build()
             }
             .diskCachePolicy(CachePolicy.ENABLED)
             .diskCache {
                 DiskCache.Builder()
                     .directory(cacheDir.resolve("neli_image_cache"))
-                    .maxSizeBytes(120L * 1024L * 1024L) // 120 MB disk cache
+                    .maxSizeBytes(75L * 1024L * 1024L) // 75 MB lightweight disk cache
                     .build()
             }
             .allowHardware(true)
+            .allowRgb565(true)
             .respectCacheHeaders(false)
             .crossfade(false)
             .build()

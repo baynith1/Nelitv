@@ -946,10 +946,10 @@ object MediaContentRepository {
                 webCatalogJob.await()
                 tmdbTrendingJob.await()
 
-                // Auto-translate non-Midnight CJK titles to English, then enrich top visible items immediately + ALL remaining catalog items progressively in background with real TMDB posters
+                // Auto-translate non-Midnight CJK titles to English, then enrich top visible items immediately + gentle capped background TMDB sync
                 translateCatalogCjkTitlesToEnglish(context = context)
                 if (TmdbRepository.isTmdbProxyConfigured()) {
-                    enrichAllCatalogItemsWithTmdb(maxItems = 60)
+                    enrichAllCatalogItemsWithTmdb(maxItems = 24, contextToPersist = context)
                     launchProgressiveFullCatalogTmdbPosterSync(context)
                 }
 
@@ -1182,7 +1182,8 @@ object MediaContentRepository {
         if (appCtx != null) loadPersistedProviderSyncStates(appCtx)
         autoPullScope.launch {
             while (true) {
-                kotlinx.coroutines.delay(90_000L)
+                // Poll gently every 10 minutes so background sync never drains CPU/battery or causes UI jank
+                kotlinx.coroutines.delay(10 * 60 * 1_000L)
                 try {
                     val res = syncHongniuRecentUpdates(hours = 2)
                     recordProviderSyncResult(
@@ -1506,42 +1507,57 @@ object MediaContentRepository {
             return@withContext cached.second
         }
 
-        val variants = NeliFuzzySearchMatcher.buildRemoteQueryVariants(cleanKeyword)
-        val primaryVariants = variants.take(2)
-
+        // 1. Fetch TMDB bilingual bridge (~250ms) and NeliPlay web search concurrently with strict timeouts
+        //    so an unreachable/slow web endpoint NEVER stalls search results for 10-20 seconds.
         val tmdbBridgeDeferred = async {
-            runCatching { TmdbRepository.searchTmdbAliasesAndIds(cleanKeyword) }
-                .getOrDefault(TmdbSearchBridgeResult())
-        }
-        val directJobs = primaryVariants.map { variant ->
-            async {
-                HongniuApiService.searchProvider(keyword = variant, page = page, pageSize = 40)
-            }
+            kotlinx.coroutines.withTimeoutOrNull(2_500L) {
+                runCatching { TmdbRepository.searchTmdbAliasesAndIds(cleanKeyword) }.getOrNull()
+            } ?: TmdbSearchBridgeResult()
         }
         val webCatalogDeferred = async {
-            runCatching { NeliDeepLinkManager.searchWebCatalog(cleanKeyword) }.getOrDefault(emptyList())
-        }
-        val zhDeferred = async {
-            if (!TitleTranslationService.containsCjk(cleanKeyword) && cleanKeyword.length >= 2) {
-                val zhQuery = TitleTranslationService.translateEnglishQueryToChinese(cleanKeyword)
-                if (!zhQuery.isNullOrBlank() && zhQuery != cleanKeyword) {
-                    HongniuApiService.searchProvider(keyword = zhQuery, page = 1, pageSize = 40)
-                } else null
-            } else null
+            kotlinx.coroutines.withTimeoutOrNull(1_400L) {
+                runCatching { NeliDeepLinkManager.searchWebCatalog(cleanKeyword) }.getOrNull()
+            }.orEmpty()
         }
 
         val tmdbBridge = tmdbBridgeDeferred.await()
-        // Query Hongniu with TMDB's exact official zh-CN titles too (e.g. English movie -> official Chinese title on Hongniu)
-        val tmdbZhJobs = tmdbBridge.chineseTitles.take(3).map { zhTitle ->
+
+        // 2. Build up to 2 high-precision Hongniu queries (prioritizing TMDB official Chinese title/franchise root + clean English query)
+        val hongniuQueries = buildList {
+            if (TitleTranslationService.containsCjk(cleanKeyword)) {
+                add(cleanKeyword)
+            }
+            tmdbBridge.chineseTitles.forEach { zh ->
+                val trimmed = zh.trim()
+                if (trimmed.length >= 2 && none { it.equals(trimmed, ignoreCase = true) }) {
+                    add(trimmed)
+                }
+            }
+            if (isEmpty() && !TitleTranslationService.containsCjk(cleanKeyword) && cleanKeyword.length >= 2) {
+                val zhQuery = kotlinx.coroutines.withTimeoutOrNull(1_200L) {
+                    runCatching { TitleTranslationService.translateEnglishQueryToChinese(cleanKeyword) }.getOrNull()
+                }
+                if (!zhQuery.isNullOrBlank() && zhQuery != cleanKeyword) {
+                    add(zhQuery.trim())
+                }
+            }
+            if (cleanKeyword.length >= 2 && none { it.equals(cleanKeyword, ignoreCase = true) }) {
+                add(cleanKeyword)
+            }
+        }.take(2)
+
+        val hongniuJobs = hongniuQueries.map { qTerm ->
             async {
-                HongniuApiService.searchProvider(keyword = zhTitle, page = 1, pageSize = 30)
+                kotlinx.coroutines.withTimeoutOrNull(3_500L) {
+                    runCatching {
+                        HongniuApiService.searchProvider(keyword = qTerm, page = page, pageSize = 30)
+                    }.getOrNull()
+                }
             }
         }
 
-        val directResults = directJobs.map { it.await() }
         val webCatalogHits = webCatalogDeferred.await()
-        val zhRes = zhDeferred.await()
-        val tmdbZhResults = tmdbZhJobs.map { it.await() }
+        val hongniuResults = hongniuJobs.mapNotNull { it.await() }
 
         val collectedItems = mutableListOf<MediaContent>()
         val combinedEpisodes = linkedMapOf<String, List<EpisodeItem>>()
@@ -1551,88 +1567,80 @@ object MediaContentRepository {
                 combinedEpisodes[resolved.media.id] = resolved.episodes
             }
         }
-        directResults.forEach { res ->
-            collectedItems.addAll(res.items)
-            combinedEpisodes.putAll(res.episodesBySeriesId)
-        }
-        tmdbZhResults.forEach { res ->
-            collectedItems.addAll(res.items)
-            combinedEpisodes.putAll(res.episodesBySeriesId)
-        }
-        zhRes?.let { res ->
+        hongniuResults.forEach { res ->
             collectedItems.addAll(res.items)
             combinedEpisodes.putAll(res.episodesBySeriesId)
         }
 
-        // If full phrase query (e.g., "spider man brand new day" or "spidman 2026") returned < 3 hits,
-        // automatically retry remaining core-keyword & Chinese-translated fallback variants!
-        if (collectedItems.size < 3 && variants.size > 2) {
-            val extraVariants = variants.drop(2)
-            val fallbackJobs = extraVariants.map { fallbackTerm ->
-                async {
-                    val enHit = HongniuApiService.searchProvider(keyword = fallbackTerm, page = 1, pageSize = 30)
-                    val zhTerm = if (!TitleTranslationService.containsCjk(fallbackTerm)) {
-                        TitleTranslationService.translateEnglishQueryToChinese(fallbackTerm)
-                    } else null
-                    val zhHit = if (!zhTerm.isNullOrBlank() && zhTerm != fallbackTerm) {
-                        HongniuApiService.searchProvider(keyword = zhTerm, page = 1, pageSize = 30)
-                    } else null
-                    listOfNotNull(enHit, zhHit)
-                }
-            }
-            fallbackJobs.flatMap { it.await() }.forEach { res ->
-                collectedItems.addAll(res.items)
-                combinedEpisodes.putAll(res.episodesBySeriesId)
-            }
-        }
-
-        val directRes = directResults.firstOrNull() ?: com.example.model.HongniuCatalogPage(items = emptyList())
+        val directRes = hongniuResults.firstOrNull() ?: com.example.model.HongniuCatalogPage(items = emptyList())
         val combinedRaw = collectedItems.distinctBy { it.providerId.ifBlank { it.id } }
 
-        if (combinedRaw.isNotEmpty()) {
-            val translatedItems = translateItemListTitlesToEnglish(combinedRaw)
-            // Enrich top 20 returned search results with full official TMDB metadata (poster, synopsis, cast, rating, genres)
-            val tmdbEnrichedItems = if (TmdbRepository.isTmdbProxyConfigured()) {
-                val topToEnrich = translatedItems.take(20)
-                val enrichedTop = topToEnrich.map { item ->
-                    async {
-                        if (!item.isAdult && (item.tmdbMatchStatus != com.example.model.TmdbMatchStatus.MATCHED ||
-                                !item.posterUrl.contains("image.tmdb.org", ignoreCase = true) ||
-                                item.cast.none { it.avatarUrl.contains("image.tmdb.org", ignoreCase = true) })
-                        ) {
-                            runCatching { TmdbRepository.enrichMediaContent(item, translateSynopsis = true) }.getOrDefault(item)
-                        } else item
-                    }
-                }.map { it.await() }
-                enrichedTop + translatedItems.drop(20)
-            } else {
-                translatedItems
-            }
+        // 3. Apply TMDB bridge metadata in 0ms (no blocking on separate /movie/{id} network calls!)
+        //    so "蜘蛛侠：崭新之日普通话版" -> "Spider-Man: Brand New Day" and "魔法秘境" -> "Hexed" instantly!
+        val bridgeStamped = combinedRaw.map { item ->
+            TmdbRepository.applyTmdbBridgeMetadataToItem(item, tmdbBridge)
+        }
 
-            val counts = mergeProviderRecordsSafely(tmdbEnrichedItems, combinedEpisodes)
+        // Only translate at most the top 6 remaining CJK-only titles with a 1.5s hard timeout so search never stalls
+        val cjkSubset = bridgeStamped.filter { TitleTranslationService.containsCjk(it.title) }.take(6)
+        val resolvedPlayable = if (cjkSubset.isNotEmpty()) {
+            val translatedMap = kotlinx.coroutines.withTimeoutOrNull(1_500L) {
+                runCatching { translateItemListTitlesToEnglish(cjkSubset) }.getOrNull()
+            }?.associateBy { it.id }.orEmpty()
+            if (translatedMap.isEmpty()) bridgeStamped else bridgeStamped.map { translatedMap[it.id] ?: it }
+        } else {
+            bridgeStamped
+        }
+
+        val canonicalPlayable = if (resolvedPlayable.isNotEmpty()) {
+            val counts = mergeProviderRecordsSafely(resolvedPlayable, combinedEpisodes)
             val mergedResult = directRes.copy(
-                items = tmdbEnrichedItems,
+                items = resolvedPlayable,
                 episodesBySeriesId = combinedEpisodes
             )
             recordPageMetricsLocked(mergedResult, counts, syncMode = "search")
-            // Resolve canonical items from _mediaCatalog so every returned ID is guaranteed clickable and deduplicated
+
             val currentCatalog = _mediaCatalog.value
             val byProv = currentCatalog.filter { it.providerId.isNotBlank() }
                 .associateBy { "${it.providerName}:${it.providerId}" }
             val byId = currentCatalog.associateBy { it.id }
             val byTmdb = currentCatalog.filter { it.tmdbId > 0L }
                 .associateBy { "${it.tmdbId}_${it.isSeries}" }
-            val canonicalItems = tmdbEnrichedItems.map { item ->
+
+            resolvedPlayable.map { item ->
                 val provKey = if (item.providerId.isNotBlank()) "${item.providerName}:${item.providerId}" else ""
                 val tmdbKey = if (item.tmdbId > 0L) "${item.tmdbId}_${item.isSeries}" else ""
-                byProv[provKey] ?: byTmdb[tmdbKey] ?: byId[item.id] ?: ensureMediaInCatalog(item)
+                val existing = byProv[provKey] ?: byTmdb[tmdbKey] ?: byId[item.id] ?: item
+                if (item.tmdbId > 0L && (existing.tmdbId <= 0L || !existing.posterUrl.contains("image.tmdb.org", ignoreCase = true))) {
+                    TmdbRepository.applyTmdbBridgeMetadataToItem(existing, tmdbBridge)
+                } else {
+                    existing
+                }
             }.distinctBy { it.id }
-            val finalPage = mergedResult.copy(items = canonicalItems)
+        } else {
+            emptyList()
+        }
+
+        // 4. Append deduplicated TMDB discovery items WITHOUT looping ensureMediaInCatalog 8x (which spammed StateFlow emissions)
+        val existingTmdbIds = canonicalPlayable.mapNotNull { it.tmdbId.takeIf { id -> id > 0L } }.toSet()
+        val existingNormTitles = canonicalPlayable.map { normalizeDedupTitleKey(it.title) }.toSet()
+        val tmdbExtras = tmdbBridge.discoveryItems
+            .filter { disc ->
+                disc.tmdbId !in existingTmdbIds &&
+                    normalizeDedupTitleKey(disc.title) !in existingNormTitles
+            }
+            .take(6)
+
+        val finalItems = (canonicalPlayable + tmdbExtras).distinctBy { it.id }
+        val finalPage = directRes.copy(
+            items = finalItems,
+            episodesBySeriesId = combinedEpisodes
+        )
+        if (finalItems.isNotEmpty()) {
             if (remoteSearchCache.size > 40) remoteSearchCache.clear()
             remoteSearchCache[cacheKey] = System.currentTimeMillis() to finalPage
-            return@withContext finalPage
         }
-        directRes
+        finalPage
     }
 
     /**
@@ -2653,23 +2661,39 @@ object MediaContentRepository {
     }
 
     fun updateSingleEnrichedMedia(enriched: MediaContent) {
+        updateEnrichedMediaBatch(listOf(enriched))
+    }
+
+    /**
+     * Applies a batch of TMDB-enriched items into `_mediaCatalog` in ONE single StateFlow emission,
+     * eliminating hundreds of per-item list copies and full-screen Compose recompositions.
+     */
+    fun updateEnrichedMediaBatch(enrichedItems: List<MediaContent>) {
+        if (enrichedItems.isEmpty()) return
+        val byId = enrichedItems.associateBy { it.id }
         val current = _mediaCatalog.value
-        val idx = current.indexOfFirst { it.id == enriched.id }
-        if (idx >= 0) {
-            val mutable = current.toMutableList()
-            mutable[idx] = enriched
-            val hasConflict = mutable.any { other ->
-                other.id != enriched.id &&
-                    other.isSeries == enriched.isSeries &&
-                    other.isAdult == enriched.isAdult &&
-                    ((enriched.tmdbId > 0L && other.tmdbId == enriched.tmdbId) ||
-                        (normalizeDedupTitleKey(other.title).let { t ->
-                            t.length >= 4 && t == normalizeDedupTitleKey(enriched.title) &&
-                                areReleaseYearsCompatible(other.releaseYear, enriched.releaseYear)
-                        }))
+        var changed = false
+        var needsDedup = false
+        val seenTmdbKeys = HashSet<String>(current.size)
+        val mutable = current.map { existing ->
+            val replacement = byId[existing.id]
+            val item = if (replacement != null && replacement != existing) {
+                changed = true
+                replacement
+            } else {
+                existing
             }
+            if (item.tmdbId > 0L) {
+                val key = "${item.tmdbId}_${item.isSeries}_${item.isAdult}"
+                if (!seenTmdbKeys.add(key)) {
+                    needsDedup = true
+                }
+            }
+            item
+        }
+        if (changed) {
             _mediaCatalog.value = mutable
-            if (hasConflict) {
+            if (needsDedup) {
                 deduplicateCatalogSafely()
             }
         }
@@ -3292,44 +3316,42 @@ object MediaContentRepository {
         try {
             if (context != null) TitleTranslationService.initPersistentCache(context)
             // 1. Immediately apply already-persisted English titles & synopses from disk cache
-            val withDiskCache = _mediaCatalog.value.map { applyCachedEnglishFields(it) }
-            _mediaCatalog.value = withDiskCache
+            val beforeCache = _mediaCatalog.value
+            val withDiskCache = beforeCache.map { applyCachedEnglishFields(it) }
+            if (withDiskCache != beforeCache) {
+                _mediaCatalog.value = withDiskCache
+            }
 
             val snapshot = withDiskCache.filter { item ->
                 (targetIds == null || item.id in targetIds) && TitleTranslationService.containsCjk(item.title)
             }
-            for (group in snapshot.chunked(36)) {
-                val jobs = group.chunked(12).map { subBatch ->
+            // Accumulate title translations across larger batches (80 items) so UI doesn't recompose every 12 titles
+            val accumulatedTitles = linkedMapOf<String, String>()
+            for (group in snapshot.chunked(48)) {
+                val jobs = group.chunked(16).map { subBatch ->
                     async(Dispatchers.IO) {
                         val rawTitles = subBatch.map { it.title }.distinct()
                         TitleTranslationService.translateTitlesBatchToEnglish(rawTitles, context)
                     }
                 }
-                val mergedMap = linkedMapOf<String, String>()
-                jobs.forEach { mergedMap.putAll(it.await()) }
-                if (mergedMap.isNotEmpty()) {
-                    val updatedList = _mediaCatalog.value.map { item ->
-                        val eng = mergedMap[item.title.trim()]
-                        if (!eng.isNullOrBlank() && !TitleTranslationService.containsCjk(eng)) {
-                            item.copy(
-                                title = eng,
-                                originalTitle = item.originalTitle.ifBlank { item.title }
-                            )
-                        } else {
-                            item
-                        }
-                    }
-                    _mediaCatalog.value = updatedList
+                jobs.forEach { accumulatedTitles.putAll(it.await()) }
+                if (accumulatedTitles.size >= 80) {
+                    applyTranslatedTitlesMap(accumulatedTitles)
+                    accumulatedTitles.clear()
                 }
             }
+            if (accumulatedTitles.isNotEmpty()) {
+                applyTranslatedTitlesMap(accumulatedTitles)
+            }
 
-            // 2. Translate CJK synopses in background batches and persist them so reopening stays English
+            // 2. Translate top 20 CJK synopses and apply in ONE single emission (instead of 9 separate full-catalog emissions)
             val synopsisCandidates = _mediaCatalog.value.filter { item ->
                 (targetIds == null || item.id in targetIds) &&
                     item.synopsis.isNotBlank() &&
                     TitleTranslationService.containsCjk(item.synopsis)
-            }.take(45)
+            }.take(20)
 
+            val translatedSynById = linkedMapOf<String, String>()
             for (batch in synopsisCandidates.chunked(5)) {
                 val synJobs = batch.map { item ->
                     async(Dispatchers.IO) {
@@ -3339,12 +3361,14 @@ object MediaContentRepository {
                         } else null
                     }
                 }
-                val translatedById = synJobs.mapNotNull { it.await() }.toMap()
-                if (translatedById.isNotEmpty()) {
-                    _mediaCatalog.value = _mediaCatalog.value.map { item ->
-                        val engSyn = translatedById[item.id]
-                        if (engSyn != null) item.copy(synopsis = engSyn) else item
-                    }
+                synJobs.mapNotNull { it.await() }.forEach { (id, syn) ->
+                    translatedSynById[id] = syn
+                }
+            }
+            if (translatedSynById.isNotEmpty()) {
+                _mediaCatalog.value = _mediaCatalog.value.map { item ->
+                    val engSyn = translatedSynById[item.id]
+                    if (engSyn != null) item.copy(synopsis = engSyn) else item
                 }
             }
             deduplicateCatalogSafely()
@@ -3352,12 +3376,32 @@ object MediaContentRepository {
         }
     }
 
+    private fun applyTranslatedTitlesMap(mergedMap: Map<String, String>) {
+        if (mergedMap.isEmpty()) return
+        var anyChanged = false
+        val updatedList = _mediaCatalog.value.map { item ->
+            val eng = mergedMap[item.title.trim()]
+            if (!eng.isNullOrBlank() && !TitleTranslationService.containsCjk(eng)) {
+                anyChanged = true
+                item.copy(
+                    title = eng,
+                    originalTitle = item.originalTitle.ifBlank { item.title }
+                )
+            } else {
+                item
+            }
+        }
+        if (anyChanged) {
+            _mediaCatalog.value = updatedList
+        }
+    }
+
     private val isProgressiveTmdbEnriching = java.util.concurrent.atomic.AtomicBoolean(false)
 
     /**
-     * Continuously enriches ALL non-adult catalog items missing an official `image.tmdb.org` poster
-     * in smooth background batches once connected, persisting enriched posters to local cache so
-     * every movie & series displays real TMDB artwork without ever lagging the UI.
+     * Gently enriches top visible non-adult catalog items missing an official `image.tmdb.org` poster
+     * in batched background steps (capped at 60 items, 1 UI update per batch, no eager unopened-series
+     * episode scraping) so the app stays fast, lightweight, and 60fps on every Android device.
      */
     fun launchProgressiveFullCatalogTmdbPosterSync(context: Context?) {
         if (!TmdbRepository.isTmdbProxyConfigured()) return
@@ -3365,7 +3409,7 @@ object MediaContentRepository {
         val appCtx = context?.applicationContext
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO).launch {
             try {
-                enrichAllCatalogItemsWithTmdb(maxItems = Int.MAX_VALUE, gentleBatchDelayMs = 120L, contextToPersist = appCtx)
+                enrichAllCatalogItemsWithTmdb(maxItems = 60, gentleBatchDelayMs = 600L, contextToPersist = appCtx)
             } finally {
                 isProgressiveTmdbEnriching.set(false)
             }
@@ -3374,37 +3418,32 @@ object MediaContentRepository {
 
     private fun persistTmdbPosterCache(context: Context) {
         runCatching {
-            val prefs = context.applicationContext.getSharedPreferences("neli_tmdb_poster_cache", Context.MODE_PRIVATE)
-            val editor = prefs.edit()
+            val prefs = context.applicationContext.getSharedPreferences("neli_tmdb_poster_cache_v2", Context.MODE_PRIVATE)
+            val json = org.json.JSONObject()
             _mediaCatalog.value
                 .filter { it.posterUrl.contains("image.tmdb.org", ignoreCase = true) }
-                .take(1200)
+                .take(400)
                 .forEach { item ->
                     val key = item.providerId.ifBlank { item.id }
-                    editor.putString(key, "${item.posterUrl}|${item.backdropUrl}|${item.tmdbId}")
+                    json.put(key, "${item.posterUrl}|${item.backdropUrl}|${item.tmdbId}")
                 }
-            editor.apply()
+            prefs.edit().putString("posters_blob", json.toString()).apply()
         }
     }
 
     private suspend fun enrichAllCatalogItemsWithTmdb(
-        maxItems: Int = 80,
+        maxItems: Int = 24,
         gentleBatchDelayMs: Long = 0L,
         contextToPersist: Context? = null
     ) = coroutineScope {
         try {
             if (!TmdbRepository.isTmdbProxyConfigured()) return@coroutineScope
-            // Enrich EVERY non-adult published movie & series missing complete official TMDB metadata
-            // (poster, TMDB ID, verified match status, cast photos, or clean English synopsis)
             val candidates = _mediaCatalog.value
                 .filter { item ->
                     !item.isAdult && item.published && (
                         item.tmdbMatchStatus != com.example.model.TmdbMatchStatus.MATCHED ||
                             item.tmdbId <= 0L ||
-                            !item.posterUrl.contains("image.tmdb.org", ignoreCase = true) ||
-                            item.cast.none { it.avatarUrl.contains("image.tmdb.org", ignoreCase = true) } ||
-                            item.synopsis.isBlank() ||
-                            TitleTranslationService.containsCjk(item.synopsis)
+                            !item.posterUrl.contains("image.tmdb.org", ignoreCase = true)
                         )
                 }
                 .sortedWith(
@@ -3412,41 +3451,30 @@ object MediaContentRepository {
                         .thenByDescending { it.hasPlayableStream }
                         .thenByDescending { it.isMovie && !it.isSeries }
                         .thenByDescending { it.releaseYear.take(4).toIntOrNull() ?: 0 }
-                        .thenBy { it.tmdbMatchStatus == com.example.model.TmdbMatchStatus.MATCHED }
                 )
-                .let { list -> if (maxItems == Int.MAX_VALUE) list else list.take(maxItems) }
+                .take(maxItems.coerceAtMost(80))
 
-            var updatedSinceSave = 0
-            for (batch in candidates.chunked(8)) {
+            var totalUpdated = 0
+            for (batch in candidates.chunked(6)) {
                 val jobs = batch.map { item ->
                     async(Dispatchers.IO) {
                         val enriched = runCatching {
-                            TmdbRepository.enrichMediaContent(item, translateSynopsis = true)
+                            TmdbRepository.enrichMediaContent(item, translateSynopsis = false)
                         }.getOrDefault(item)
-                        if (enriched != item) {
-                            updateSingleEnrichedMedia(enriched)
-                            updatedSinceSave++
-                        }
-                        if (enriched.isSeries && enriched.tmdbId > 0L) {
-                            val seriesEps = getEpisodesForSeries(enriched.id)
-                            if (seriesEps.isNotEmpty()) {
-                                val enrichedEps = runCatching { TmdbRepository.enrichSeriesEpisodes(enriched, seriesEps) }.getOrDefault(seriesEps)
-                                updateSeriesEpisodes(enriched.id, enrichedEps)
-                            }
-                        }
+                        if (enriched != item) enriched else null
                     }
                 }
-                jobs.forEach { it.await() }
-                if (contextToPersist != null && updatedSinceSave >= 24) {
-                    updatedSinceSave = 0
-                    persistTmdbPosterCache(contextToPersist)
+                val batchUpdated = jobs.mapNotNull { it.await() }
+                if (batchUpdated.isNotEmpty()) {
+                    // Single batched StateFlow emission per 6 items (eliminates UI recomposition storms!)
+                    updateEnrichedMediaBatch(batchUpdated)
+                    totalUpdated += batchUpdated.size
                 }
                 if (gentleBatchDelayMs > 0L) {
                     kotlinx.coroutines.delay(gentleBatchDelayMs)
                 }
             }
-            deduplicateCatalogSafely()
-            if (contextToPersist != null && updatedSinceSave > 0) {
+            if (contextToPersist != null && totalUpdated > 0) {
                 persistTmdbPosterCache(contextToPersist)
             }
         } catch (_: Exception) {
