@@ -1112,36 +1112,51 @@ fun NeliUnityBannerAd(
         NeliAdManager.isEmailExemptFromAdsAndLimits(signedInEmail) ||
         isAdminSession
 
+    val bannerKey = "banner_$adTag"
+    var hasLoadedOnce by remember(adTag) { mutableStateOf(false) }
+    var isFailed by remember(adTag) { mutableStateOf(false) }
+    var slotTurnGranted by remember(adTag) { mutableStateOf(false) }
+    var retryAttempt by remember(adTag) { mutableStateOf(0) }
+
     if (!isEnabledByConfig ||
         isVipAdFree ||
-        isCatalogBlocked ||
+        isMidnightActive ||
         NeliTvDetector.isTelevision(context) ||
         !NeliAdManager.isAdsAllowed(context) ||
-        !NeliAdManager.isDeviceOnline(context) ||
-        NeliAdManager.isRunningInRobolectricTest()
+        NeliAdManager.isRunningInRobolectricTest() ||
+        (!hasLoadedOnce && (isCatalogBlocked || !NeliAdManager.isDeviceOnline(context)))
     ) {
         return
     }
 
-    val bannerKey = "banner_$adTag"
-    var isAdLoaded by remember(adTag) { mutableStateOf(false) }
-    var isFailed by remember(adTag) { mutableStateOf(!NeliAdManager.canRequestInlineAd(bannerKey)) }
-    var slotTurnGranted by remember(adTag) { mutableStateOf(false) }
+    // Automatically retry initial load if it failed transiently (never affects an already-loaded visible banner)
+    LaunchedEffect(adTag, isFailed, hasLoadedOnce, isInventoryPaused, retryAttempt) {
+        if (!hasLoadedOnce && isFailed && !isInventoryPaused && retryAttempt < 6) {
+            val backoffMs = (12_000L + retryAttempt * 8_000L).coerceAtMost(35_000L)
+            delay(backoffMs)
+            if (!hasLoadedOnce && isFailed) {
+                NeliAdManager.clearInlineAdFailure(bannerKey)
+                slotTurnGranted = false
+                isFailed = false
+                retryAttempt += 1
+            }
+        }
+    }
 
-    LaunchedEffect(adTag, isSdkReady, isInventoryPaused) {
+    LaunchedEffect(adTag, isSdkReady, isInventoryPaused, retryAttempt) {
         NeliAdManager.initialize(context.applicationContext)
-        if (isSdkReady && !isInventoryPaused && NeliAdManager.canRequestInlineAd(bannerKey) && !slotTurnGranted) {
+        if (!hasLoadedOnce && isSdkReady && !isInventoryPaused && !slotTurnGranted && !isFailed) {
             // Brief settle delay so fast-scrolling past banners in LazyColumn doesn't spawn colliding loads
-            delay(450L)
+            delay(350L)
             val waitMs = NeliAdManager.reserveInlineRequestDelayMs()
             if (waitMs > 0L) delay(waitMs)
-            // Strictly serialize BP_Banner_Android load+show so Unity Ads never hits concurrent show timeouts
+            // Strictly serialize BP_Banner_Android initial load+show so Unity Ads never hits concurrent show timeouts
             var attempts = 0
             while (!NeliAdManager.tryAcquireBannerLoadSlot(bannerKey) && attempts < 36) {
                 delay(450L)
                 attempts++
             }
-            if (NeliAdManager.canRequestInlineAd(bannerKey) && NeliAdManager.tryAcquireBannerLoadSlot(bannerKey)) {
+            if (NeliAdManager.tryAcquireBannerLoadSlot(bannerKey)) {
                 slotTurnGranted = true
             } else {
                 NeliAdManager.releaseBannerLoadSlot(bannerKey)
@@ -1150,14 +1165,15 @@ fun NeliUnityBannerAd(
         }
     }
 
-    if (!isSdkReady || !slotTurnGranted || isFailed || (!isAdLoaded && (isInventoryPaused || !NeliAdManager.canRequestInlineAd(bannerKey)))) {
+    if (!hasLoadedOnce && (!isSdkReady || !slotTurnGranted || isFailed || isInventoryPaused)) {
         return
     }
 
     val activity = remember(context) { NeliAdManager.findActivity(context) } ?: return
-    val bannerHolder = remember(adTag) { arrayOfNulls<BannerView>(1) }
+    val bannerHolder = remember(adTag, retryAttempt) { arrayOfNulls<BannerView>(1) }
+    val loadedFlag = remember(adTag, retryAttempt) { java.util.concurrent.atomic.AtomicBoolean(false) }
 
-    DisposableEffect(adTag) {
+    DisposableEffect(adTag, retryAttempt) {
         onDispose {
             NeliAdManager.releaseBannerLoadSlot(bannerKey)
             runCatching { bannerHolder[0]?.destroy() }
@@ -1166,8 +1182,8 @@ fun NeliUnityBannerAd(
     }
 
     // Unity Ads 4.22.0 requires BannerView to have a real visible non-zero height and alpha = 1f
-    // during load()+show(); clipping to 0px or alpha=0f prevents WebView rendering and causes
-    // "[UnityAds] Timeout while trying to show BP_Banner_Android". On error/no-fill, isFailed collapses to 0dp.
+    // during load()+show(); once loaded (`hasLoadedOnce = true`), the BannerView stays mounted
+    // permanently and is never torn down by subsequent Unity background auto-refresh hiccups.
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -1183,113 +1199,125 @@ fun NeliUnityBannerAd(
             .testTag("unity_banner_$adTag"),
         contentAlignment = Alignment.Center
     ) {
-        AndroidView(
-            modifier = Modifier.fillMaxWidth(),
-            factory = { ctx ->
-                val density = ctx.resources.displayMetrics.density
-                val bannerHeightPx = (50f * density).roundToInt()
+        androidx.compose.runtime.key(adTag, retryAttempt) {
+            AndroidView(
+                modifier = Modifier.fillMaxWidth(),
+                factory = { ctx ->
+                    val density = ctx.resources.displayMetrics.density
+                    val bannerWidthPx = (320f * density).roundToInt()
+                    val bannerHeightPx = (50f * density).roundToInt()
 
-                val container = FrameLayout(ctx).apply {
-                    layoutParams = ViewGroup.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        bannerHeightPx
-                    )
-                    visibility = View.VISIBLE
-                }
-                try {
-                    val bannerView = BannerView(
-                        activity,
-                        NeliAdManager.PLACEMENT_BANNER,
-                        UnityBannerSize(320, 50)
-                    )
-                    bannerView.visibility = View.VISIBLE
-                    bannerView.listener = object : BannerView.IListener {
-                        override fun onBannerLoaded(bannerAdView: BannerView?) {
-                            isAdLoaded = true
-                            isFailed = false
-                            NeliAdManager.clearInlineAdFailure(bannerKey)
-                            // Allow brief window for Unity's internal show() to finish before next banner starts
-                            container.postDelayed({
-                                NeliAdManager.releaseBannerLoadSlot(bannerKey)
-                            }, 900L)
-                        }
-
-                        override fun onBannerShown(bannerAdView: BannerView?) {
-                            NeliAdManager.releaseBannerLoadSlot(bannerKey)
-                            isAdLoaded = true
-                            isFailed = false
-                        }
-
-                        override fun onBannerClick(bannerAdView: BannerView?) = Unit
-
-                        override fun onBannerFailedToLoad(bannerAdView: BannerView?, errorInfo: BannerErrorInfo?) {
-                            NeliAdManager.releaseBannerLoadSlot(bannerKey)
-                            isAdLoaded = false
-                            isFailed = true
-                            runCatching { bannerAdView?.destroy() }
-                            bannerHolder[0] = null
-                            NeliAdManager.recordInlineAdFailure(
-                                tag = bannerKey,
-                                reason = errorInfo?.errorMessage ?: "NO_FILL"
-                            )
-                        }
-
-                        override fun onBannerLeftApplication(bannerView: BannerView?) = Unit
+                    val container = FrameLayout(ctx).apply {
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            bannerHeightPx
+                        )
+                        visibility = View.VISIBLE
                     }
-                    bannerHolder[0] = bannerView
-                    val lp = FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                        Gravity.CENTER
-                    )
-                    container.addView(bannerView, lp)
+                    try {
+                        val bannerView = BannerView(
+                            activity,
+                            NeliAdManager.PLACEMENT_BANNER,
+                            UnityBannerSize(320, 50)
+                        )
+                        bannerView.visibility = View.VISIBLE
+                        bannerView.listener = object : BannerView.IListener {
+                            override fun onBannerLoaded(bannerAdView: BannerView?) {
+                                loadedFlag.set(true)
+                                hasLoadedOnce = true
+                                isFailed = false
+                                NeliAdManager.clearInlineAdFailure(bannerKey)
+                                // Allow brief window for Unity's internal show() to finish before next banner starts
+                                container.postDelayed({
+                                    NeliAdManager.releaseBannerLoadSlot(bannerKey)
+                                }, 900L)
+                            }
 
-                    // Trigger Unity BannerView.load() only once attached, laid out with real size, and visible
-                    var loadDispatched = false
-                    val triggerLoad = {
-                        if (!loadDispatched &&
-                            !activity.isFinishing &&
-                            !activity.isDestroyed &&
-                            bannerHolder[0] === bannerView &&
-                            container.isAttachedToWindow &&
-                            container.width > 0 &&
-                            container.height > 0
-                        ) {
-                            loadDispatched = true
-                            runCatching { bannerView.load() }.onFailure { err ->
+                            override fun onBannerShown(bannerAdView: BannerView?) {
+                                loadedFlag.set(true)
+                                hasLoadedOnce = true
+                                isFailed = false
                                 NeliAdManager.releaseBannerLoadSlot(bannerKey)
-                                isAdLoaded = false
+                            }
+
+                            override fun onBannerClick(bannerAdView: BannerView?) = Unit
+
+                            override fun onBannerFailedToLoad(bannerAdView: BannerView?, errorInfo: BannerErrorInfo?) {
+                                NeliAdManager.releaseBannerLoadSlot(bannerKey)
+                                // CRITICAL: If this banner already loaded and is displaying on screen,
+                                // NEVER destroy or hide it on a later background auto-refresh no-fill!
+                                if (loadedFlag.get() || hasLoadedOnce) {
+                                    bannerView.visibility = View.VISIBLE
+                                    return
+                                }
                                 isFailed = true
-                                NeliAdManager.recordInlineAdFailure(bannerKey, err.message ?: "LOAD_EXCEPTION")
+                                runCatching { bannerAdView?.destroy() }
+                                bannerHolder[0] = null
+                                NeliAdManager.recordInlineAdFailure(
+                                    tag = bannerKey,
+                                    reason = errorInfo?.errorMessage ?: "NO_FILL"
+                                )
+                            }
+
+                            override fun onBannerLeftApplication(bannerView: BannerView?) = Unit
+                        }
+                        bannerHolder[0] = bannerView
+                        val lp = FrameLayout.LayoutParams(
+                            bannerWidthPx,
+                            bannerHeightPx,
+                            Gravity.CENTER
+                        )
+                        container.addView(bannerView, lp)
+
+                        // Trigger Unity BannerView.load() only once attached, laid out with real size, and visible
+                        var loadDispatched = false
+                        val triggerLoad = {
+                            if (!loadDispatched &&
+                                !activity.isFinishing &&
+                                !activity.isDestroyed &&
+                                bannerHolder[0] === bannerView &&
+                                container.isAttachedToWindow &&
+                                container.width > 0 &&
+                                container.height > 0
+                            ) {
+                                loadDispatched = true
+                                runCatching { bannerView.load() }.onFailure { err ->
+                                    NeliAdManager.releaseBannerLoadSlot(bannerKey)
+                                    if (!loadedFlag.get() && !hasLoadedOnce) {
+                                        isFailed = true
+                                        NeliAdManager.recordInlineAdFailure(bannerKey, err.message ?: "LOAD_EXCEPTION")
+                                    }
+                                }
                             }
                         }
-                    }
 
-                    container.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-                        if (!loadDispatched && container.width > 0 && container.height > 0) {
+                        container.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                            if (!loadDispatched && container.width > 0 && container.height > 0) {
+                                container.post { triggerLoad() }
+                            }
+                        }
+                        if (container.isAttachedToWindow) {
                             container.post { triggerLoad() }
+                        } else {
+                            container.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                                override fun onViewAttachedToWindow(v: View) {
+                                    v.removeOnAttachStateChangeListener(this)
+                                    v.post { triggerLoad() }
+                                }
+
+                                override fun onViewDetachedFromWindow(v: View) = Unit
+                            })
+                        }
+                    } catch (e: Throwable) {
+                        NeliAdManager.releaseBannerLoadSlot(bannerKey)
+                        if (!loadedFlag.get() && !hasLoadedOnce) {
+                            isFailed = true
+                            NeliAdManager.recordInlineAdFailure(bannerKey, e.message ?: "LOAD_EXCEPTION")
                         }
                     }
-                    if (container.isAttachedToWindow) {
-                        container.post { triggerLoad() }
-                    } else {
-                        container.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-                            override fun onViewAttachedToWindow(v: View) {
-                                v.removeOnAttachStateChangeListener(this)
-                                v.post { triggerLoad() }
-                            }
-
-                            override fun onViewDetachedFromWindow(v: View) = Unit
-                        })
-                    }
-                } catch (e: Throwable) {
-                    NeliAdManager.releaseBannerLoadSlot(bannerKey)
-                    isAdLoaded = false
-                    isFailed = true
-                    NeliAdManager.recordInlineAdFailure(bannerKey, e.message ?: "LOAD_EXCEPTION")
+                    container
                 }
-                container
-            }
-        )
+            )
+        }
     }
 }

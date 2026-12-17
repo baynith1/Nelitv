@@ -64,8 +64,6 @@ import com.example.ui.theme.NeliTextSecondary
 
 enum class AccountInfoPageType(val title: String) {
     ABOUT_NELIPLAY("About NeliPlay"),
-    ABOUT_BAYNITH_ALEX("About Baynith Alex"),
-    ABOUT_NELSON_BETRAM("About Nelson Betram"),
     HELP_FAQ("Help Center & FAQ"),
     PRIVACY_TERMS("Privacy Policy & Terms")
 }
@@ -73,8 +71,6 @@ enum class AccountInfoPageType(val title: String) {
 const val APP_BRAND_NAME = "NeliPlay"
 const val NELIPLAY_WEB_URL = "https://neliplay.ai.studio"
 const val NELIPLAY_GITHUB_URL = "https://github.com/baynith1/Nelitv"
-const val BAYNITH_GITHUB_URL = "https://github.com/baynith1"
-const val BAYNITH_EMAIL = "alexbaineth@gmail.com"
 
 private fun openExternalUrl(context: Context, url: String) {
     try {
@@ -138,24 +134,6 @@ fun NeliAccountSupportAndPagesSection(
                 subtitle = "Streaming Movies, Series, Short TV & Live TV",
                 testTag = "about_neliplay_page_button",
                 onClick = { onOpenPage(AccountInfoPageType.ABOUT_NELIPLAY) }
-            )
-
-            AccountPageLinkRow(
-                icon = Icons.Default.Code,
-                iconTint = NeliGenreCyan,
-                title = "About Baynith Alex",
-                subtitle = "Co-Founder & Lead Developer • Profile & Links",
-                testTag = "about_baynith_alex_page_button",
-                onClick = { onOpenPage(AccountInfoPageType.ABOUT_BAYNITH_ALEX) }
-            )
-
-            AccountPageLinkRow(
-                icon = Icons.Default.Person,
-                iconTint = Color(0xFFA855F7),
-                title = "About Nelson Betram",
-                subtitle = "Co-Founder & Director • Profile & Links",
-                testTag = "about_nelson_betram_page_button",
-                onClick = { onOpenPage(AccountInfoPageType.ABOUT_NELSON_BETRAM) }
             )
 
             AccountPageLinkRow(
@@ -342,98 +320,6 @@ fun AccountInfoDetailScreen(
                     }
                 }
 
-                AccountInfoPageType.ABOUT_BAYNITH_ALEX -> {
-                    item {
-                        ProfileHeroHeaderCard(
-                            badge = "CO-FOUNDER & LEAD DEVELOPER",
-                            title = "Baynith Alex",
-                            subtitle = "Creator & Chief Architect of NeliPlay",
-                            icon = Icons.Default.Code,
-                            accentColor = NeliGenreCyan
-                        )
-                    }
-                    item {
-                        InfoCardBlock(
-                            badge = "PROFILE",
-                            title = "Building Modern Media Experiences",
-                            body = "Baynith Alex is the Co-Founder and Lead Developer behind NeliPlay, specializing in high-performance Android streaming architecture, adaptive video players, cloud catalog synchronization, and responsive user interfaces."
-                        )
-                    }
-                    item {
-                        ExternalLinkActionCard(
-                            heading = "Connect with Baynith Alex",
-                            links = listOf(
-                                ExternalLinkItem(
-                                    label = "GitHub Profile",
-                                    sublabel = BAYNITH_GITHUB_URL,
-                                    icon = Icons.Default.Code,
-                                    primary = true,
-                                    testTag = "baynith_github_button",
-                                    onClick = { openExternalUrl(context, BAYNITH_GITHUB_URL) }
-                                ),
-                                ExternalLinkItem(
-                                    label = "NeliPlay Platform",
-                                    sublabel = NELIPLAY_WEB_URL,
-                                    icon = Icons.Default.Language,
-                                    primary = false,
-                                    testTag = "baynith_web_button",
-                                    onClick = { openExternalUrl(context, NELIPLAY_WEB_URL) }
-                                ),
-                                ExternalLinkItem(
-                                    label = "Email Baynith Alex",
-                                    sublabel = BAYNITH_EMAIL,
-                                    icon = Icons.Default.Email,
-                                    primary = false,
-                                    testTag = "baynith_email_button",
-                                    onClick = { openEmailIntent(context, BAYNITH_EMAIL, "Hello from NeliPlay") }
-                                )
-                            )
-                        )
-                    }
-                }
-
-                AccountInfoPageType.ABOUT_NELSON_BETRAM -> {
-                    item {
-                        ProfileHeroHeaderCard(
-                            badge = "CO-FOUNDER & DIRECTOR",
-                            title = "Nelson Betram",
-                            subtitle = "Co-Founder, Strategy & Content Operations at NeliPlay",
-                            icon = Icons.Default.Person,
-                            accentColor = Color(0xFFA855F7)
-                        )
-                    }
-                    item {
-                        InfoCardBlock(
-                            badge = "PROFILE",
-                            title = "Vision, Content & Community Growth",
-                            body = "Nelson Betram is Co-Founder and Director at NeliPlay, driving platform vision, curated cinema & series programming, user experience direction, and community partnerships to make quality entertainment accessible everywhere."
-                        )
-                    }
-                    item {
-                        ExternalLinkActionCard(
-                            heading = "Connect & Official Links",
-                            links = listOf(
-                                ExternalLinkItem(
-                                    label = "NeliPlay Official Website",
-                                    sublabel = NELIPLAY_WEB_URL,
-                                    icon = Icons.Default.Language,
-                                    primary = true,
-                                    testTag = "nelson_web_button",
-                                    onClick = { openExternalUrl(context, NELIPLAY_WEB_URL) }
-                                ),
-                                ExternalLinkItem(
-                                    label = "NeliPlay Official Project",
-                                    sublabel = NELIPLAY_GITHUB_URL,
-                                    icon = Icons.AutoMirrored.Filled.OpenInNew,
-                                    primary = false,
-                                    testTag = "nelson_project_button",
-                                    onClick = { openExternalUrl(context, NELIPLAY_GITHUB_URL) }
-                                )
-                            )
-                        )
-                    }
-                }
-
                 AccountInfoPageType.HELP_FAQ -> {
                     item {
                         InfoCardBlock(
@@ -446,21 +332,21 @@ fun AccountInfoDetailScreen(
                         InfoCardBlock(
                             badge = "FAQ #2 • WHATSAPP DEEP LINKS",
                             title = "How do shared links open directly inside NeliPlay?",
-                            body = "When someone shares a movie or series link on WhatsApp, tapping it opens the title directly inside NeliPlay instead of a browser. If your phone asks which app to use, go to Me -> Share NeliPlay -> Enable Direct In-App Links and allow supported links."
+                            body = "When someone shares a movie or series link on WhatsApp, tapping it opens the title directly inside NeliPlay instead of a browser. If your phone asks which app to use, go to Me -> Share NeliPlay APK & QR -> Enable Direct In-App Links and allow supported links."
                         )
                     }
                     item {
                         InfoCardBlock(
-                            badge = "FAQ #3 • LOW BANDO SAVER",
-                            title = "How does Low Bando Saver save mobile data?",
-                            body = "In Me -> Auto Quality & Mobile Data, select 'Low Bando'. The player automatically optimizes video bitrate so you can watch full movies, series, and matches smoothly using minimal mobile data."
+                            badge = "FAQ #3 • AUTOMATIC STREAMING QUALITY",
+                            title = "How does adaptive video & audio quality work?",
+                            body = "NeliPlay automatically adjusts streaming quality, audio tracks, and mobile data optimization based on your internet speed so Movies, Short TV, and Live TV play smoothly on Wi-Fi or mobile data without manual setup."
                         )
                     }
                     item {
                         InfoCardBlock(
-                            badge = "FAQ #4 • PICTURE-IN-PICTURE (PiP)",
+                            badge = "FAQ #4 • AUTOMATIC PICTURE-IN-PICTURE (PiP)",
                             title = "How does Picture-in-Picture work?",
-                            body = "PiP works when you leave the app while watching a movie or live stream. Pressing the Back button from fullscreen landscape cleanly returns you to the portrait player page."
+                            body = "Picture-in-Picture is automatic for Movies, Live TV, and 9:16 Short TV whenever you leave the app while watching. Tap Pause/Play or Next directly inside the floating PiP window, tap X to close, or tap fullscreen to return to NeliPlay."
                         )
                     }
                 }

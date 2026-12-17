@@ -81,8 +81,10 @@ class MainActivity : FragmentActivity() {
     companion object {
         const val EXTRA_LAUNCH_CHANNEL_ID = "extra_launch_channel_id"
         const val EXTRA_LAUNCH_MEDIA_ID = "extra_launch_media_id"
+        const val EXTRA_DOWNLOAD_MEDIA_ID = "extra_download_media_id"
         const val EXTRA_LAUNCH_TAB = "extra_launch_tab"
         const val ACTION_PIP_TOGGLE_PLAY_PAUSE = "com.nelitv.app.ACTION_PIP_TOGGLE_PLAY_PAUSE"
+        const val ACTION_PIP_NEXT_EPISODE = "com.nelitv.app.ACTION_PIP_NEXT_EPISODE"
     }
 
     init {
@@ -92,9 +94,11 @@ class MainActivity : FragmentActivity() {
     private var isSystemInPipMode by mutableStateOf(false)
     private var hasActivePlaybackForPip by mutableStateOf(false)
     private var isPlaybackPlayingForPip by mutableStateOf(true)
+    private var isVerticalShortForPip by mutableStateOf(false)
     private var wasInBackground by mutableStateOf(false)
     private var pendingLaunchChannelId by mutableStateOf<String?>(null)
     private var pendingLaunchMovieId by mutableStateOf<String?>(null)
+    private var pendingDownloadMovieId by mutableStateOf<String?>(null)
     private var pendingLaunchTab by mutableStateOf<String?>(null)
     private var pendingDeepLinkUri by mutableStateOf<String?>(null)
     private var pendingExternalLocalVideoUris by mutableStateOf<List<android.net.Uri>>(emptyList())
@@ -107,11 +111,14 @@ class MainActivity : FragmentActivity() {
 
     @Volatile
     private var activePipPlayPauseCallback: (() -> Unit)? = null
+    @Volatile
+    private var activePipNextEpisodeCallback: (() -> Unit)? = null
     private var isPipReceiverRegistered: Boolean = false
     private val pipActionReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: android.content.Context?, intent: Intent?) {
-            if (intent?.action == ACTION_PIP_TOGGLE_PLAY_PAUSE) {
-                activePipPlayPauseCallback?.invoke()
+            when (intent?.action) {
+                ACTION_PIP_TOGGLE_PLAY_PAUSE -> activePipPlayPauseCallback?.invoke()
+                ACTION_PIP_NEXT_EPISODE -> activePipNextEpisodeCallback?.invoke()
             }
         }
     }
@@ -190,10 +197,14 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         if (!isPipReceiverRegistered) {
             try {
+                val pipFilter = android.content.IntentFilter().apply {
+                    addAction(ACTION_PIP_TOGGLE_PLAY_PAUSE)
+                    addAction(ACTION_PIP_NEXT_EPISODE)
+                }
                 ContextCompat.registerReceiver(
                     this,
                     pipActionReceiver,
-                    android.content.IntentFilter(ACTION_PIP_TOGGLE_PLAY_PAUSE),
+                    pipFilter,
                     ContextCompat.RECEIVER_NOT_EXPORTED
                 )
                 isPipReceiverRegistered = true
@@ -356,6 +367,7 @@ class MainActivity : FragmentActivity() {
                             isSystemInPipMode = isSystemInPipMode,
                             pendingChannelId = pendingLaunchChannelId,
                             pendingMovieId = pendingLaunchMovieId,
+                            pendingDownloadMovieId = pendingDownloadMovieId,
                             pendingTab = pendingLaunchTab,
                             pendingDeepLinkUri = pendingDeepLinkUri,
                             onConsumeWebDeepLink = {
@@ -371,20 +383,25 @@ class MainActivity : FragmentActivity() {
                             onConsumeDeepLink = {
                                 pendingLaunchChannelId = null
                                 pendingLaunchMovieId = null
+                                pendingDownloadMovieId = null
                                 pendingLaunchTab = null
                             },
-                            onActivePlaybackChanged = { isActive ->
+                            onActivePlaybackChanged = { isActive, isVerticalShort ->
                                 hasActivePlaybackForPip = isActive
-                                updateSystemPipParams(isActive, isPlaybackPlayingForPip)
+                                isVerticalShortForPip = isVerticalShort
+                                updateSystemPipParams(isActive, isPlaybackPlayingForPip, isVerticalShort)
                             },
                             onPlaybackPlayingStateChanged = { isPlayingNow ->
                                 isPlaybackPlayingForPip = isPlayingNow
                                 if (hasActivePlaybackForPip && !isYoutubeEmbedActive) {
-                                    updateSystemPipParams(true, isPlayingNow)
+                                    updateSystemPipParams(true, isPlayingNow, isVerticalShortForPip)
                                 }
                             },
                             onRegisterPipPlayPauseToggle = { callback ->
                                 activePipPlayPauseCallback = callback
+                            },
+                            onRegisterPipNextEpisode = { callback ->
+                                activePipNextEpisodeCallback = callback
                             },
                             onFullScreenPlayerStateChanged = { inPlayer ->
                                 val wasInPlayer = isFullScreenPlayerActive
@@ -494,6 +511,7 @@ class MainActivity : FragmentActivity() {
         hasActivePlaybackForPip = false
         lastExitedPipAtRealtimeMs = 0L
         activePipPlayPauseCallback = null
+        activePipNextEpisodeCallback = null
         if (isPipReceiverRegistered) {
             try {
                 unregisterReceiver(pipActionReceiver)
@@ -557,11 +575,14 @@ class MainActivity : FragmentActivity() {
         val movieId = intent.getStringExtra(EXTRA_LAUNCH_MEDIA_ID)
             ?.takeIf { it.isNotBlank() }
             ?: overlayMovieList?.firstOrNull()?.takeIf { it.isNotBlank() }
+        val downloadMovieId = intent.getStringExtra(EXTRA_DOWNLOAD_MEDIA_ID)
+            ?.takeIf { it.isNotBlank() }
         val tab = intent.getStringExtra(EXTRA_LAUNCH_TAB)
             ?.takeIf { it.isNotBlank() }
 
         if (channelId != null) pendingLaunchChannelId = channelId
         if (movieId != null) pendingLaunchMovieId = movieId
+        if (downloadMovieId != null) pendingDownloadMovieId = downloadMovieId
         if (tab != null) pendingLaunchTab = tab
         if (com.example.ai.NeliAiFeatureFlags.IS_AI_ENABLED &&
             intent.getBooleanExtra(com.example.ai.NeliAiAssistActivity.EXTRA_START_NELI_AI_VOICE, false)
@@ -607,10 +628,15 @@ class MainActivity : FragmentActivity() {
         return super.onKeyDown(keyCode, event)
     }
 
-    private fun buildPipActions(isPlaying: Boolean): List<android.app.RemoteAction> {
+    private fun buildPipActions(
+        isPlaying: Boolean,
+        isVerticalShort: Boolean = isVerticalShortForPip
+    ): List<android.app.RemoteAction> {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return emptyList()
+        val actions = mutableListOf<android.app.RemoteAction>()
+
         val toggleIntent = Intent(ACTION_PIP_TOGGLE_PLAY_PAUSE).setPackage(packageName)
-        val pendingIntent = android.app.PendingIntent.getBroadcast(
+        val togglePendingIntent = android.app.PendingIntent.getBroadcast(
             this,
             1001,
             toggleIntent,
@@ -623,17 +649,48 @@ class MainActivity : FragmentActivity() {
         }
         val label = if (isPlaying) "Pause" else "Play"
         val description = if (isPlaying) "Pause playback" else "Resume playback"
-        val icon = android.graphics.drawable.Icon.createWithResource(this, iconRes)
-        return listOf(android.app.RemoteAction(icon, label, description, pendingIntent))
+        actions.add(
+            android.app.RemoteAction(
+                android.graphics.drawable.Icon.createWithResource(this, iconRes),
+                label,
+                description,
+                togglePendingIntent
+            )
+        )
+
+        if (isVerticalShort) {
+            val nextIntent = Intent(ACTION_PIP_NEXT_EPISODE).setPackage(packageName)
+            val nextPendingIntent = android.app.PendingIntent.getBroadcast(
+                this,
+                1002,
+                nextIntent,
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+            )
+            actions.add(
+                android.app.RemoteAction(
+                    android.graphics.drawable.Icon.createWithResource(this, android.R.drawable.ic_media_next),
+                    "Next",
+                    "Play next short episode",
+                    nextPendingIntent
+                )
+            )
+        }
+        return actions
     }
 
-    private fun updateSystemPipParams(isActive: Boolean, isPlaying: Boolean = isPlaybackPlayingForPip) {
+    private fun updateSystemPipParams(
+        isActive: Boolean,
+        isPlaying: Boolean = isPlaybackPlayingForPip,
+        isVerticalShort: Boolean = isVerticalShortForPip
+    ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             try {
-                val allowAutoPip = isActive && NeliThemeManager.isPipModeAllowed
-                val actions = if (isActive && !isYoutubeEmbedActive) buildPipActions(isPlaying) else emptyList()
+                // PiP is automatic across Movies, Live TV, and 9:16 Short TV whenever video is playing
+                val allowAutoPip = isActive && !isYoutubeEmbedActive
+                val actions = if (allowAutoPip) buildPipActions(isPlaying, isVerticalShort) else emptyList()
+                val aspectRatio = if (isVerticalShort) Rational(9, 16) else Rational(16, 9)
                 val builder = PictureInPictureParams.Builder()
-                    .setAspectRatio(Rational(16, 9))
+                    .setAspectRatio(aspectRatio)
                     .setActions(actions)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     builder.setAutoEnterEnabled(allowAutoPip)
@@ -646,12 +703,13 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun enterSystemPipIfSupported(): Boolean {
-        if (!NeliThemeManager.isPipModeAllowed) return false
+        if (isYoutubeEmbedActive) return false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             return try {
-                val actions = if (!isYoutubeEmbedActive) buildPipActions(isPlaybackPlayingForPip) else emptyList()
+                val actions = buildPipActions(isPlaybackPlayingForPip, isVerticalShortForPip)
+                val aspectRatio = if (isVerticalShortForPip) Rational(9, 16) else Rational(16, 9)
                 val builder = PictureInPictureParams.Builder()
-                    .setAspectRatio(Rational(16, 9))
+                    .setAspectRatio(aspectRatio)
                     .setActions(actions)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     builder.setAutoEnterEnabled(true)
@@ -667,9 +725,9 @@ class MainActivity : FragmentActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        // Automatically enter OS Picture-in-Picture mode in the background when user leaves the app via Home
-        // or switches to another app, EXCEPT for YouTube-embedded movies (no PiP; they auto-pause instead).
-        if (!isYoutubeEmbedActive && hasActivePlaybackForPip && NeliThemeManager.isPipModeAllowed && !isInPictureInPictureMode && !isFinishing) {
+        // Automatically enter OS Picture-in-Picture (16:9 for Movies/Live TV, 9:16 for Short TV)
+        // whenever user leaves the app via Home or switches to another app (except YouTube embeds).
+        if (!isYoutubeEmbedActive && hasActivePlaybackForPip && !isInPictureInPictureMode && !isFinishing) {
             enterSystemPipIfSupported()
         }
     }
@@ -722,6 +780,7 @@ fun NeliApp(
     isSystemInPipMode: Boolean = false,
     pendingChannelId: String? = null,
     pendingMovieId: String? = null,
+    pendingDownloadMovieId: String? = null,
     pendingTab: String? = null,
     pendingDeepLinkUri: String? = null,
     onConsumeWebDeepLink: () -> Unit = {},
@@ -731,9 +790,10 @@ fun NeliApp(
     tvRemoteVoiceSearchTick: Int = 0,
     recommendedOverlayTriggerTick: Int = 1,
     onConsumeDeepLink: () -> Unit = {},
-    onActivePlaybackChanged: (Boolean) -> Unit = {},
+    onActivePlaybackChanged: (Boolean, Boolean) -> Unit = { _, _ -> },
     onPlaybackPlayingStateChanged: (Boolean) -> Unit = {},
     onRegisterPipPlayPauseToggle: ((() -> Unit)?) -> Unit = {},
+    onRegisterPipNextEpisode: ((() -> Unit)?) -> Unit = {},
     onFullScreenPlayerStateChanged: (Boolean) -> Unit = {},
     onYoutubeEmbedStateChanged: (Boolean) -> Unit = {},
     onRequestSystemPipOutsideApp: () -> Unit = {},
@@ -803,34 +863,82 @@ fun NeliApp(
         }
     }
 
-    val isPipAllowed = NeliThemeManager.isPipModeAllowed
     val sharedControllerChan = sharedPlayerController?.currentChannel?.collectAsState()?.value
     val sharedPlaybackInfo = sharedPlayerController?.playbackInfo?.collectAsState()?.value
-    LaunchedEffect(activeChannel, sharedPlayerController, sharedControllerChan, isPipAllowed) {
+    val activePipMedia = remember(activeChannel?.seriesId, activeChannel?.id, sharedControllerChan?.seriesId, sharedControllerChan?.id) {
+        val current = activeChannel ?: sharedControllerChan
+        val lookup = current?.seriesId?.takeIf { it.isNotBlank() }
+            ?: current?.id?.removePrefix("ep_")?.removePrefix("dl_").orEmpty()
+        if (lookup.isNotBlank()) MediaContentRepository.getMediaById(lookup) else null
+    }
+    val isCurrentPipVerticalShort = remember(activeChannel, sharedControllerChan, activePipMedia) {
+        val current = activeChannel ?: sharedControllerChan
+        current != null && (current.isShortDramaChannel || activePipMedia?.isVerticalShortDrama == true)
+    }
+
+    val advanceShortDramaEpisodeInPip: () -> Unit = {
+        val ctrl = sharedPlayerController
+        val cur = ctrl?.currentChannel?.value ?: activeChannel
+        if (ctrl != null && cur != null) {
+            val seriesLookupId = cur.seriesId.ifBlank { cur.id.removePrefix("ep_").removePrefix("dl_") }
+            val media = MediaContentRepository.getMediaById(seriesLookupId)
+            val allEps = MediaContentRepository.getEpisodesForSeries(seriesLookupId)
+                .sortedWith(compareBy<com.example.model.EpisodeItem> { it.seasonNumber }.thenBy { it.episodeNumber })
+            val curEpId = cur.episodeId.ifBlank { cur.id.removePrefix("ep_") }
+            val curIdx = allEps.indexOfFirst { it.id == curEpId }
+            val nextEp = when {
+                curIdx in 0 until allEps.lastIndex -> allEps[curIdx + 1]
+                curIdx < 0 && allEps.size > 1 -> allEps[1]
+                else -> null
+            }
+            if (nextEp != null) {
+                val nextChannel = nextEp.toPlayableChannel(media?.title ?: cur.name.substringBefore(" •"))
+                ctrl.switchChannel(nextChannel)
+                activeChannel = nextChannel
+            } else {
+                // Switch to another Short TV drama if current short series finished in PiP
+                val otherShort = MediaContentRepository.mediaCatalog.value.firstOrNull {
+                    it.published && !it.isAdultContent && it.isVerticalShortDrama && it.id != seriesLookupId && it.hasPlayableStream
+                }
+                if (otherShort != null) {
+                    val nextChannel = otherShort.toPlayableChannel()
+                    ctrl.switchChannel(nextChannel)
+                    activeChannel = nextChannel
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(activeChannel, sharedPlayerController, sharedControllerChan, isCurrentPipVerticalShort) {
         val current = activeChannel ?: sharedControllerChan
         val isYtEmbedNow = current != null && (current.isYoutubeEmbedded || !current.isPipAllowedForChannel)
         onYoutubeEmbedStateChanged(isYtEmbedNow)
         val hasActiveStream = current != null &&
             current.isPipAllowedForChannel &&
             (sharedPlayerController != null || current.isEmbedded)
-        onActivePlaybackChanged(hasActiveStream && isPipAllowed && !isYtEmbedNow)
+        onActivePlaybackChanged(hasActiveStream && !isYtEmbedNow, isCurrentPipVerticalShort)
     }
 
     LaunchedEffect(sharedPlaybackInfo?.isPlaying) {
         onPlaybackPlayingStateChanged(sharedPlaybackInfo?.isPlaying == true)
     }
 
-    DisposableEffect(sharedPlayerController) {
+    DisposableEffect(sharedPlayerController, isCurrentPipVerticalShort) {
         val ctrl = sharedPlayerController
         if (ctrl != null) {
             onRegisterPipPlayPauseToggle {
                 ctrl.togglePlayPause()
             }
+            onRegisterPipNextEpisode(
+                if (isCurrentPipVerticalShort) advanceShortDramaEpisodeInPip else null
+            )
         } else {
             onRegisterPipPlayPauseToggle(null)
+            onRegisterPipNextEpisode(null)
         }
         onDispose {
             onRegisterPipPlayPauseToggle(null)
+            onRegisterPipNextEpisode(null)
         }
     }
 
@@ -940,7 +1048,7 @@ fun NeliApp(
         // Flip back to portrait immediately BEFORE releasing ExoPlayer so returning to Home has zero rotation lag
         restoreBrowseOrientationImmediately()
         // Immediately disable system PiP auto-enter before closing so Back navigation never triggers PiP
-        onActivePlaybackChanged(false)
+        onActivePlaybackChanged(false, false)
         val controllerToRelease = sharedPlayerController
         sharedPlayerController = null
         activeChannel = null
@@ -973,8 +1081,8 @@ fun NeliApp(
         }
     }
 
-    // Handle deep links from Home Screen Widget or Daily Notification taps
-    LaunchedEffect(pendingChannelId, pendingMovieId, pendingTab) {
+    // Handle deep links from Home Screen Widget or Daily Notification taps (Play or Background Download)
+    LaunchedEffect(pendingChannelId, pendingMovieId, pendingDownloadMovieId, pendingTab) {
         if (!pendingTab.isNullOrBlank()) {
             val matchedTab = BottomNavTab.entries.find {
                 it.name.equals(pendingTab, ignoreCase = true) ||
@@ -983,11 +1091,30 @@ fun NeliApp(
             if (matchedTab != null) {
                 neliViewModel.selectTab(matchedTab)
             }
-            if (pendingChannelId.isNullOrBlank() && pendingMovieId.isNullOrBlank()) {
+            if (pendingChannelId.isNullOrBlank() && pendingMovieId.isNullOrBlank() && pendingDownloadMovieId.isNullOrBlank()) {
                 onConsumeDeepLink()
             }
         }
-        if (!pendingChannelId.isNullOrBlank()) {
+        if (!pendingDownloadMovieId.isNullOrBlank()) {
+            val targetMovie = MediaContentRepository.getMediaById(pendingDownloadMovieId)
+                ?: MediaContentRepository.getLatest2026NonAdultMovies(3).firstOrNull()
+            onConsumeDeepLink()
+            if (targetMovie != null) {
+                neliViewModel.selectTab(BottomNavTab.LIBRARY)
+                Toast.makeText(
+                    context,
+                    "Downloading ${targetMovie.title} in background...",
+                    Toast.LENGTH_SHORT
+                ).show()
+                NeliAdManager.requestDownloadWithQuotaGate(
+                    context = context,
+                    contentTitle = targetMovie.title,
+                    isSeries = targetMovie.isSeries
+                ) {
+                    neliViewModel.addDownload(targetMovie)
+                }
+            }
+        } else if (!pendingChannelId.isNullOrBlank()) {
             val matchedChannel = ChannelRepository.getChannelById(pendingChannelId)
                 ?: ChannelRepository.liveChannelsFlow.value.firstOrNull { ch ->
                     ch.id.equals(pendingChannelId, ignoreCase = true) ||
@@ -1147,7 +1274,9 @@ fun NeliApp(
             com.example.ui.components.SystemPipPlayerView(
                 playerController = controller,
                 onExpandToFullScreen = {},
-                onClosePip = closePipAndFinishApp
+                onClosePip = closePipAndFinishApp,
+                isVerticalShortPip = isCurrentPipVerticalShort,
+                onAutoNextEpisode = if (isCurrentPipVerticalShort) advanceShortDramaEpisodeInPip else null
             )
             return
         }
@@ -1256,7 +1385,7 @@ fun NeliApp(
                                 // Seamless 0ms Fullscreen -> Portrait handoff: keep the exact same ExoPlayer
                                 // running at the exact timestamp without reloading or restarting!
                                 restoreBrowseOrientationImmediately()
-                                onActivePlaybackChanged(false)
+                                onActivePlaybackChanged(false, false)
                                 activeChannel = null
                             } else {
                                 // Live TV, Short Drama, Embedded player, or direct catalog exit: cleanly stop & release playback.
@@ -1539,7 +1668,7 @@ fun NeliApp(
             )
         }
 
-        // Transparent Recommended Movie Overlay with prominent X close button
+        // In-App Recommended Movie Popup with Play + Background Download (with rewarded ad gate) + X close
         val overlayMovie = activeRecommendedOverlayMovie
         if (overlayMovie != null && !needsMandatorySignIn && !showFirstTimeWelcome && !showFullPlayer) {
             com.example.ui.components.NeliRecommendedEntryOverlay(
@@ -1548,6 +1677,21 @@ fun NeliApp(
                 onWatchNow = { chosen ->
                     activeRecommendedOverlayMovie = null
                     startOrSwitchChannel(chosen.toPlayableChannel())
+                },
+                onDownloadNow = { chosen ->
+                    activeRecommendedOverlayMovie = null
+                    Toast.makeText(
+                        context,
+                        "Downloading ${chosen.title} in background...",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    NeliAdManager.requestDownloadWithQuotaGate(
+                        context = context,
+                        contentTitle = chosen.title,
+                        isSeries = chosen.isSeries
+                    ) {
+                        neliViewModel.addDownload(chosen)
+                    }
                 },
                 onOpenDetails = { chosen ->
                     activeRecommendedOverlayMovie = null

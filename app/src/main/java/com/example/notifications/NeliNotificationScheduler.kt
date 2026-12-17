@@ -306,7 +306,8 @@ object NeliNotificationScheduler {
                 DAILY_NOTIFICATION_CHANNEL_NAME,
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "Daily movie posters and Live TV alerts with notification sound and vibration"
+                description = "Daily movie posters, lockscreen showcases and Live TV alerts with notification sound and vibration"
+                lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
                 enableVibration(true)
                 vibrationPattern = longArrayOf(0L, 220L, 120L, 220L)
                 enableLights(true)
@@ -327,7 +328,8 @@ object NeliNotificationScheduler {
                     ONGOING_SPOTLIGHT_CHANNEL_NAME,
                     NotificationManager.IMPORTANCE_LOW
                 ).apply {
-                    description = "Pinned non-dismissible NeliPlay movie bar that rotates automatically even offline"
+                    description = "Pinned NeliPlay movie spotlight bar that rotates automatically"
+                    lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
                     setSound(null, null)
                     enableVibration(false)
                     setShowBadge(false)
@@ -406,23 +408,34 @@ object NeliNotificationScheduler {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
+            val downloadIntent = Intent(appContext, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(MainActivity.EXTRA_DOWNLOAD_MEDIA_ID, pick.id)
+            }
+            val downloadPendingIntent = PendingIntent.getActivity(
+                appContext,
+                NOTIFICATION_ID_ONGOING_SPOTLIGHT + 2,
+                downloadIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
             val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
             val posterBitmap = loadAppLogoBitmap(appContext)
 
             fun postOngoing(artBmp: Bitmap?) {
                 val safeBmp = artBmp ?: posterBitmap
                 val builder = NotificationCompat.Builder(appContext, ONGOING_SPOTLIGHT_CHANNEL_ID)
-                    .setSmallIcon(android.R.drawable.ic_media_play)
-                    .setContentTitle("NeliPlay Spotlight: ${pick.title}")
+                    .setSmallIcon(R.mipmap.ic_launcher)
+                    .setContentTitle("NeliPlay • ${pick.title}")
                     .setContentText(
                         buildString {
                             append(pick.primaryGenre.ifBlank { "Movie" })
                             if (pick.releaseYear.isNotBlank()) append(" • ${pick.releaseYear.take(4)}")
                             if (pick.rating.isNotBlank()) append(" • ★ ${pick.rating}")
-                            append(" • Tap to Watch")
+                            append(" • Play or Download")
                         }
                     )
-                    .setSubText("Pinned Spotlight")
+                    .setSubText("Free Movie & Hot TV Series")
                     .setLargeIcon(safeBmp)
                     .setOngoing(true)
                     .setAutoCancel(false)
@@ -432,8 +445,9 @@ object NeliNotificationScheduler {
                     .setCategory(NotificationCompat.CATEGORY_STATUS)
                     .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                     .setContentIntent(watchPendingIntent)
-                    .addAction(android.R.drawable.ic_media_play, "Watch", watchPendingIntent)
-                    .addAction(android.R.drawable.ic_media_next, "Next Movie", nextPendingIntent)
+                    .addAction(android.R.drawable.ic_media_play, "Play", watchPendingIntent)
+                    .addAction(android.R.drawable.stat_sys_download, "Download", downloadPendingIntent)
+                    .addAction(android.R.drawable.ic_media_next, "Next", nextPendingIntent)
 
                 nm.notify(NOTIFICATION_ID_ONGOING_SPOTLIGHT, builder.build())
             }
@@ -1172,8 +1186,11 @@ object NeliNotificationScheduler {
         )
     }
 
+    const val NOTIFICATION_ID_POSTER_GRID_SHOWCASE = 330
+
     /**
-     * Triggers an immediate notification preview and ensures all daily EAT alarms are scheduled.
+     * Triggers an immediate notification preview (MovieBox-style 2x5 TMDB poster grid showcase + featured movie alert)
+     * and ensures all daily EAT alarms are scheduled.
      */
     fun triggerInstantPreviewNotification(context: Context) {
         val appContext = context.applicationContext
@@ -1182,46 +1199,240 @@ object NeliNotificationScheduler {
         if (activeAdminSms != null && activeAdminSms.message.isNotBlank()) {
             sendAdminBroadcastNotification(appContext, activeAdminSms.message)
         }
+        postMovieBoxPosterGridNotification(appContext)
         dispatchNotificationForSlot(appContext, SLOT_MORNING_MOVIE)
     }
 
     /**
-     * Drawable resource ID of the official Nelitv app logo used for Admin notifications.
+     * Renders and posts a MovieBox-style Lock Screen & Notification Bar 2x5 TMDB Poster Showcase Grid
+     * ("Free Movie & Hot TV Series" + 10 movie posters + "More >" overlay on the 10th card + Real App Logo + Play/Download buttons).
      */
-    val adminNotificationAppLogoResId: Int = R.drawable.img_nelitv_app_logo_1790873809763
+    fun postMovieBoxPosterGridNotification(context: Context) {
+        try {
+            val appContext = context.applicationContext
+            ensureNotificationChannel(appContext)
+            NeliWatchProgressManager.initialize(appContext)
+            if (!NeliWatchProgressManager.preferences.value.dailyMovieNotificationsEnabled) return
+            if (MediaContentRepository.mediaCatalog.value.isEmpty()) {
+                MediaContentRepository.initializeAndPrewarmFromCache(appContext)
+            }
+            val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            val spotlight = TmdbRepository.tmdbTrendingSpotlight.value
+            val candidates = MediaContentRepository.mediaCatalog.value
+                .filter {
+                    it.published && !it.isAdultContent && !it.isAdult && !it.isSportsCategory &&
+                        (it.posterUrl.startsWith("http", true) || it.backdropUrl.startsWith("http", true))
+                }
+                .sortedByDescending { item -> TmdbRepository.tmdbLatestAndTrendingBoost(item, spotlight) }
+                .distinctBy { it.id }
+                .take(10)
+            if (candidates.isEmpty()) return
+
+            val featured = candidates.first()
+            val playIntent = Intent(appContext, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(MainActivity.EXTRA_LAUNCH_MEDIA_ID, featured.id)
+            }
+            val playPendingIntent = PendingIntent.getActivity(
+                appContext,
+                NOTIFICATION_ID_POSTER_GRID_SHOWCASE,
+                playIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val downloadIntent = Intent(appContext, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(MainActivity.EXTRA_DOWNLOAD_MEDIA_ID, featured.id)
+            }
+            val downloadPendingIntent = PendingIntent.getActivity(
+                appContext,
+                NOTIFICATION_ID_POSTER_GRID_SHOWCASE + 1,
+                downloadIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            notificationScope.launch {
+                val downloadedPosters = mutableListOf<Bitmap?>()
+                if (com.example.ads.NeliAdManager.isDeviceOnline(appContext)) {
+                    for (item in candidates.take(10)) {
+                        val url = item.posterUrl.ifBlank { item.backdropUrl }
+                        val bmp = if (url.startsWith("http", true)) {
+                            runCatching { downloadBitmap(url) }.getOrNull()
+                        } else null
+                        downloadedPosters.add(bmp)
+                    }
+                }
+                val appLogo = loadAppLogoBitmap(appContext)
+                val gridBanner = renderPosterShowcaseGridBitmap(
+                    posters = downloadedPosters,
+                    titles = candidates.map { it.title },
+                    fallbackLogo = appLogo
+                )
+                val soundEnabled = NeliWatchProgressManager.preferences.value.notificationSoundEnabled
+                val defaultSoundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+
+                val builder = NotificationCompat.Builder(appContext, DAILY_NOTIFICATION_CHANNEL_ID)
+                    .setSmallIcon(R.mipmap.ic_launcher)
+                    .setLargeIcon(appLogo)
+                    .setContentTitle("Free Movie & Hot TV Series")
+                    .setContentText("Trending now: ${featured.title} & more — tap Play or Download")
+                    .setStyle(
+                        NotificationCompat.BigPictureStyle()
+                            .bigPicture(gridBanner)
+                            .bigLargeIcon(appLogo)
+                            .setBigContentTitle("Free Movie & Hot TV Series")
+                            .setSummaryText("Tap Play to watch ${featured.title} or Download in background")
+                    )
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setCategory(NotificationCompat.CATEGORY_RECOMMENDATION)
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .setAutoCancel(true)
+                    .setContentIntent(playPendingIntent)
+                    .addAction(android.R.drawable.ic_media_play, "Play", playPendingIntent)
+                    .addAction(android.R.drawable.stat_sys_download, "Download", downloadPendingIntent)
+
+                if (soundEnabled) {
+                    builder
+                        .setDefaults(NotificationCompat.DEFAULT_ALL)
+                        .setSound(defaultSoundUri)
+                } else {
+                    builder.setSilent(true)
+                }
+
+                nm.notify(NOTIFICATION_ID_POSTER_GRID_SHOWCASE, builder.build())
+            }
+        } catch (_: Throwable) {
+        }
+    }
 
     /**
-     * Loads the official Nelitv app logo bitmap (blue/cyan 3D ribbon 'N' on black) for Admin notifications.
+     * Renders a crisp MovieBox-style 2x5 poster showcase grid (1000x520) with rounded poster cards
+     * and a dark "More >" overlay on the 10th poster tile.
+     */
+    private fun renderPosterShowcaseGridBitmap(
+        posters: List<Bitmap?>,
+        titles: List<String>,
+        fallbackLogo: Bitmap
+    ): Bitmap {
+        val width = 1000
+        val height = 520
+        val out = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        canvas.drawColor(Color.rgb(16, 17, 24))
+
+        val cols = 5
+        val rows = 2
+        val outerPad = 18f
+        val gap = 12f
+        val tileW = (width - outerPad * 2 - gap * (cols - 1)) / cols
+        val tileH = (height - outerPad * 2 - gap * (rows - 1)) / rows
+        val radius = 16f
+
+        val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        val cardBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(28, 30, 42) }
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 1.5f
+            color = Color.argb(45, 255, 255, 255)
+        }
+
+        for (i in 0 until 10) {
+            val row = i / cols
+            val col = i % cols
+            val left = outerPad + col * (tileW + gap)
+            val top = outerPad + row * (tileH + gap)
+            val right = left + tileW
+            val bottom = top + tileH
+            val tileRect = RectF(left, top, right, bottom)
+
+            canvas.save()
+            val clipPath = android.graphics.Path().apply {
+                addRoundRect(tileRect, radius, radius, android.graphics.Path.Direction.CW)
+            }
+            canvas.clipPath(clipPath)
+            canvas.drawRect(tileRect, cardBgPaint)
+
+            val bmp = posters.getOrNull(i) ?: fallbackLogo
+            val dst = computeCenterFitRect(
+                srcW = bmp.width,
+                srcH = bmp.height,
+                boxLeft = left.toInt(),
+                boxTop = top.toInt(),
+                boxRight = right.toInt(),
+                boxBottom = bottom.toInt(),
+                crop = posters.getOrNull(i) != null
+            )
+            canvas.drawBitmap(bmp, null, dst, bmpPaint)
+
+            if (i == 9) {
+                // "More >" overlay on the 10th poster tile (matching the reference screenshot)
+                val moreScrim = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(175, 8, 9, 14) }
+                canvas.drawRect(tileRect, moreScrim)
+                val moreTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.WHITE
+                    textSize = 30f
+                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                    textAlign = Paint.Align.CENTER
+                }
+                canvas.drawText("More >", left + tileW / 2f, top + tileH / 2f + 10f, moreTextPaint)
+            } else if (posters.getOrNull(i) == null) {
+                val labelScrim = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(165, 8, 9, 14) }
+                canvas.drawRect(RectF(left, bottom - 48f, right, bottom), labelScrim)
+                val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.WHITE
+                    textSize = 18f
+                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                    textAlign = Paint.Align.CENTER
+                }
+                canvas.drawText(
+                    titles.getOrNull(i)?.take(12).orEmpty(),
+                    left + tileW / 2f,
+                    bottom - 18f,
+                    titlePaint
+                )
+            }
+            canvas.restore()
+            canvas.drawRoundRect(tileRect, radius, radius, borderPaint)
+        }
+        return out
+    }
+
+    /**
+     * Drawable resource ID of the official NeliPlay app logo used for notifications.
+     */
+    val adminNotificationAppLogoResId: Int = R.mipmap.ic_launcher
+
+    /**
+     * Loads the real NeliPlay launcher app logo bitmap (`R.mipmap.ic_launcher`, falling back to `R.drawable.neli_logo`)
+     * so every notification header and large icon matches the exact installed app icon.
      */
     fun loadAppLogoBitmap(context: Context): Bitmap {
+        val drawable = try {
+            androidx.core.content.ContextCompat.getDrawable(context, R.mipmap.ic_launcher)
+                ?: androidx.core.content.ContextCompat.getDrawable(context, R.drawable.neli_logo)
+        } catch (_: Throwable) {
+            null
+        }
+        if (drawable != null) {
+            val size = 192
+            val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            drawable.setBounds(0, 0, size, size)
+            drawable.draw(canvas)
+            return bmp
+        }
         val decoded = try {
-            BitmapFactory.decodeResource(context.resources, adminNotificationAppLogoResId)
+            BitmapFactory.decodeResource(context.resources, R.drawable.neli_logo)
+                ?: BitmapFactory.decodeResource(context.resources, R.drawable.img_nelitv_app_logo_1790873809763)
         } catch (_: Exception) {
             null
         }
         if (decoded != null && decoded.width > 0 && decoded.height > 0) {
             return decoded
         }
-        // Fallback high-contrast rendering of the cyan/blue ribbon 'N' logo on #000000 black
-        val size = 256
+        val size = 192
         val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
         canvas.drawColor(Color.BLACK)
-        val nPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = LinearGradient(
-                48f, 44f, 208f, 212f,
-                intArrayOf(0xFF00F0FF.toInt(), 0xFF0088FF.toInt(), 0xFF0044FF.toInt()),
-                null,
-                Shader.TileMode.CLAMP
-            )
-            style = Paint.Style.STROKE
-            strokeWidth = 38f
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
-        }
-        canvas.drawLine(68f, 196f, 68f, 60f, nPaint)
-        canvas.drawLine(68f, 60f, 188f, 196f, nPaint)
-        canvas.drawLine(188f, 196f, 188f, 60f, nPaint)
         return bmp
     }
 
@@ -1294,6 +1505,19 @@ object NeliNotificationScheduler {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
+            val downloadPendingIntent = if (!launchMediaId.isNullOrBlank()) {
+                val dlIntent = Intent(context, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    putExtra(MainActivity.EXTRA_DOWNLOAD_MEDIA_ID, launchMediaId)
+                }
+                PendingIntent.getActivity(
+                    context,
+                    notificationId + 10_000,
+                    dlIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            } else null
+
             fun emitNotification(primaryBmp: Bitmap?, backdropBmp: Bitmap?) {
                 val safePrimary = primaryBmp ?: localLogoBitmap ?: loadAppLogoBitmap(context)
                 val safeBackdrop = backdropBmp ?: safePrimary
@@ -1319,7 +1543,7 @@ object NeliNotificationScheduler {
                 )
 
                 val builder = NotificationCompat.Builder(context, DAILY_NOTIFICATION_CHANNEL_ID)
-                    .setSmallIcon(android.R.drawable.ic_media_play)
+                    .setSmallIcon(R.mipmap.ic_launcher)
                     .setContentTitle(title)
                     .setContentText(message)
                     .setSubText(badgeLabel)
@@ -1334,7 +1558,12 @@ object NeliNotificationScheduler {
                     .setPriority(NotificationCompat.PRIORITY_HIGH)
                     .setCategory(NotificationCompat.CATEGORY_RECOMMENDATION)
                     .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-                    .addAction(android.R.drawable.ic_media_play, "Watch ▶", pendingIntent)
+                    .addAction(android.R.drawable.ic_media_play, "Play", pendingIntent)
+                    .apply {
+                        if (downloadPendingIntent != null) {
+                            addAction(android.R.drawable.stat_sys_download, "Download", downloadPendingIntent)
+                        }
+                    }
                     .setAutoCancel(true)
                     .setContentIntent(pendingIntent)
 
@@ -1404,16 +1633,6 @@ object NeliNotificationScheduler {
                     emitNotification(resolvedPrimaryBmp, resolvedBackdropBmp)
                 }
             }
-
-            // Trigger floating banner across apps if permitted
-            NeliFloatingOverlayService.showFloatingBannerIfPermitted(
-                context = context,
-                channelId = launchChannelId ?: "R17JUvbCEzu2eTbjnE74",
-                channelName = "Azam TV",
-                title = title.ifBlank { "Azam TV Live Now!" },
-                subtitle = message.ifBlank { "Sports, Movies & More" },
-                mediaId = launchMediaId
-            )
         } catch (_: Exception) {
         }
     }

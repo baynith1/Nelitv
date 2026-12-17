@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.animation.slideInVertically
@@ -247,6 +248,7 @@ fun VerticalDramaPlayerOverlay(
     onDownloadWholeSeries: () -> Unit,
     onDownloadSelectedEpisodes: (List<EpisodeItem>) -> Unit = { _ -> onDownloadWholeSeries() },
     onOpenEpisodesDrawer: () -> Unit,
+    onEnterPipMode: () -> Unit = {},
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -328,6 +330,17 @@ fun VerticalDramaPlayerOverlay(
         if (showPlayPausePulse) {
             delay(650L)
             showPlayPausePulse = false
+        }
+    }
+
+    // Keep vertical pager synced if episode auto-advanced or Next was tapped while in 9:16 PiP mode
+    LaunchedEffect(cleanEpId, slots) {
+        val targetIndex = slots.indexOfFirst { it is VerticalDramaSlot.EpisodeSlot && it.episode.id == cleanEpId }
+        if (targetIndex >= 0 && targetIndex != pagerState.currentPage) {
+            if (cleanEpId !in unlockedShortEpisodeIds) {
+                unlockedShortEpisodeIds.add(cleanEpId)
+            }
+            pagerState.scrollToPage(targetIndex)
         }
     }
 
@@ -851,28 +864,57 @@ fun VerticalDramaPlayerOverlay(
                         }
                     }
 
-                    // Auto-Next Pill
                     Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(if (autoNextEnabled) NeliMagenta.copy(alpha = 0.85f) else Color(0x73000000))
-                            .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(16.dp))
-                            .clickable {
-                                autoNextEnabled = !autoNextEnabled
-                                feedbackToast = if (autoNextEnabled) "Auto-Next enabled" else "Auto-Next paused"
-                            }
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
-                            .testTag("vertical_autonext_btn"),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(Icons.Default.Autorenew, contentDescription = "Auto Next", tint = Color.White, modifier = Modifier.size(14.dp))
-                        Text(
-                            text = if (autoNextEnabled) "Auto" else "Manual",
-                            color = Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
+                        // 9:16 Vertical PiP Button (also enters automatically when leaving app)
+                        if (!isTvDevice) {
+                            IconButton(
+                                onClick = onEnterPipMode,
+                                modifier = Modifier.testTag("vertical_pip_btn")
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0x73000000))
+                                        .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.PictureInPictureAlt,
+                                        contentDescription = "Picture in Picture",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        // Auto-Next Pill
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(if (autoNextEnabled) NeliMagenta.copy(alpha = 0.85f) else Color(0x73000000))
+                                .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(16.dp))
+                                .clickable {
+                                    autoNextEnabled = !autoNextEnabled
+                                    feedbackToast = if (autoNextEnabled) "Auto-Next enabled" else "Auto-Next paused"
+                                }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                .testTag("vertical_autonext_btn"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(Icons.Default.Autorenew, contentDescription = "Auto Next", tint = Color.White, modifier = Modifier.size(14.dp))
+                            Text(
+                                text = if (autoNextEnabled) "Auto" else "Manual",
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
 

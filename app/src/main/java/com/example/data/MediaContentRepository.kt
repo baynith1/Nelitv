@@ -909,7 +909,7 @@ object MediaContentRepository {
                 }
 
                 val tmdbTrendingJob = async {
-                    if (TmdbRepository.resolveTmdbApiKey().isNotBlank()) {
+                    if (TmdbRepository.isTmdbProxyConfigured()) {
                         runCatching { TmdbRepository.refreshTmdbTrendingAndLatest(force = forceRefresh) }
                     }
                 }
@@ -948,7 +948,7 @@ object MediaContentRepository {
 
                 // Auto-translate non-Midnight CJK titles to English, then enrich top visible items immediately + ALL remaining catalog items progressively in background with real TMDB posters
                 translateCatalogCjkTitlesToEnglish(context = context)
-                if (TmdbRepository.resolveTmdbApiKey().isNotBlank()) {
+                if (TmdbRepository.isTmdbProxyConfigured()) {
                     enrichAllCatalogItemsWithTmdb(maxItems = 60)
                     launchProgressiveFullCatalogTmdbPosterSync(context)
                 }
@@ -1231,7 +1231,7 @@ object MediaContentRepository {
                 }
                 hasSyncedInitialCatalog = _mediaCatalog.value.any { it.providerName == HongniuApiService.PROVIDER_NAME }
                 translateCatalogCjkTitlesToEnglish()
-                if (TmdbRepository.resolveTmdbApiKey().isNotBlank()) {
+                if (TmdbRepository.isTmdbProxyConfigured()) {
                     runCatching { TmdbRepository.refreshTmdbTrendingAndLatest(force = forceRefresh) }
                     enrichAllCatalogItemsWithTmdb(maxItems = 80)
                     launchProgressiveFullCatalogTmdbPosterSync(null)
@@ -1509,6 +1509,10 @@ object MediaContentRepository {
         val variants = NeliFuzzySearchMatcher.buildRemoteQueryVariants(cleanKeyword)
         val primaryVariants = variants.take(2)
 
+        val tmdbBridgeDeferred = async {
+            runCatching { TmdbRepository.searchTmdbAliasesAndIds(cleanKeyword) }
+                .getOrDefault(TmdbSearchBridgeResult())
+        }
         val directJobs = primaryVariants.map { variant ->
             async {
                 HongniuApiService.searchProvider(keyword = variant, page = page, pageSize = 40)
@@ -1526,9 +1530,18 @@ object MediaContentRepository {
             } else null
         }
 
+        val tmdbBridge = tmdbBridgeDeferred.await()
+        // Query Hongniu with TMDB's exact official zh-CN titles too (e.g. English movie -> official Chinese title on Hongniu)
+        val tmdbZhJobs = tmdbBridge.chineseTitles.take(3).map { zhTitle ->
+            async {
+                HongniuApiService.searchProvider(keyword = zhTitle, page = 1, pageSize = 30)
+            }
+        }
+
         val directResults = directJobs.map { it.await() }
         val webCatalogHits = webCatalogDeferred.await()
         val zhRes = zhDeferred.await()
+        val tmdbZhResults = tmdbZhJobs.map { it.await() }
 
         val collectedItems = mutableListOf<MediaContent>()
         val combinedEpisodes = linkedMapOf<String, List<EpisodeItem>>()
@@ -1539,6 +1552,10 @@ object MediaContentRepository {
             }
         }
         directResults.forEach { res ->
+            collectedItems.addAll(res.items)
+            combinedEpisodes.putAll(res.episodesBySeriesId)
+        }
+        tmdbZhResults.forEach { res ->
             collectedItems.addAll(res.items)
             combinedEpisodes.putAll(res.episodesBySeriesId)
         }
@@ -1574,13 +1591,16 @@ object MediaContentRepository {
 
         if (combinedRaw.isNotEmpty()) {
             val translatedItems = translateItemListTitlesToEnglish(combinedRaw)
-            // Enrich top 20 returned search results with real TMDB w500 posters immediately when missing
-            val tmdbEnrichedItems = if (TmdbRepository.resolveTmdbApiKey().isNotBlank()) {
+            // Enrich top 20 returned search results with full official TMDB metadata (poster, synopsis, cast, rating, genres)
+            val tmdbEnrichedItems = if (TmdbRepository.isTmdbProxyConfigured()) {
                 val topToEnrich = translatedItems.take(20)
                 val enrichedTop = topToEnrich.map { item ->
                     async {
-                        if (!item.isAdult && !item.posterUrl.contains("image.tmdb.org", ignoreCase = true)) {
-                            runCatching { TmdbRepository.enrichMediaContent(item) }.getOrDefault(item)
+                        if (!item.isAdult && (item.tmdbMatchStatus != com.example.model.TmdbMatchStatus.MATCHED ||
+                                !item.posterUrl.contains("image.tmdb.org", ignoreCase = true) ||
+                                item.cast.none { it.avatarUrl.contains("image.tmdb.org", ignoreCase = true) })
+                        ) {
+                            runCatching { TmdbRepository.enrichMediaContent(item, translateSynopsis = true) }.getOrDefault(item)
                         } else item
                     }
                 }.map { it.await() }
@@ -2154,25 +2174,67 @@ object MediaContentRepository {
                 val hasVerifiedStream = promotedStreamUrl.isNotBlank() ||
                     mergedSources.any { it.isAuthorized && it.streamUrl.isNotBlank() && !it.availabilityStatus.equals("unavailable", ignoreCase = true) }
 
+                val oldIsTmdbVerified = old.tmdbMatchStatus == com.example.model.TmdbMatchStatus.MATCHED && old.tmdbId > 0L
+                val incomingIsTmdbVerified = item.tmdbMatchStatus == com.example.model.TmdbMatchStatus.MATCHED && item.tmdbId > 0L
+                val promoteIncomingTmdb = incomingIsTmdbVerified && !oldIsTmdbVerified
+
+                val resolvedUnifiedTitle = when {
+                    promoteIncomingTmdb && item.title.isNotBlank() && !TitleTranslationService.containsCjk(item.title) ->
+                        item.title.trim()
+                    else ->
+                        choosePreferredUnifiedTitle(old.title, item.title, old.tmdbMatchStatus, mergedSources)
+                }
+
+                val mergedAltTitle = buildList {
+                    old.alternativeTitle.split("/").map { it.trim() }.filter { it.isNotBlank() }.forEach { add(it) }
+                    item.alternativeTitle.split("/").map { it.trim() }.filter { it.isNotBlank() }.forEach { add(it) }
+                    if (old.title.isNotBlank() && !old.title.equals(resolvedUnifiedTitle, ignoreCase = true)) {
+                        add(old.title.trim())
+                    }
+                    if (item.title.isNotBlank() && !item.title.equals(resolvedUnifiedTitle, ignoreCase = true)) {
+                        add(item.title.trim())
+                    }
+                }.distinctBy { it.lowercase() }.take(5).joinToString(" / ")
+
                 val keepOldEnglishSynopsis = old.synopsis.isNotBlank() &&
                     !TitleTranslationService.containsCjk(old.synopsis) &&
-                    (item.synopsis.isBlank() || TitleTranslationService.containsCjk(item.synopsis) || old.tmdbMatchStatus == com.example.model.TmdbMatchStatus.MATCHED)
+                    (item.synopsis.isBlank() || TitleTranslationService.containsCjk(item.synopsis) || (oldIsTmdbVerified && !promoteIncomingTmdb))
+
+                val oldHasTmdbPoster = old.posterUrl.contains("image.tmdb.org", ignoreCase = true)
+                val itemHasTmdbPoster = item.posterUrl.contains("image.tmdb.org", ignoreCase = true)
+                val resolvedPosterUrl = when {
+                    oldHasTmdbPoster -> old.posterUrl
+                    itemHasTmdbPoster -> item.posterUrl
+                    else -> old.posterUrl.ifBlank { item.posterUrl }
+                }
+                val oldHasTmdbBackdrop = old.backdropUrl.contains("image.tmdb.org", ignoreCase = true)
+                val itemHasTmdbBackdrop = item.backdropUrl.contains("image.tmdb.org", ignoreCase = true)
+                val resolvedBackdropUrl = when {
+                    oldHasTmdbBackdrop -> old.backdropUrl
+                    itemHasTmdbBackdrop -> item.backdropUrl
+                    else -> old.backdropUrl.ifBlank { item.backdropUrl }
+                }
 
                 val mergedItem = old.copy(
-                    title = choosePreferredUnifiedTitle(old.title, item.title, old.tmdbMatchStatus, mergedSources),
+                    title = resolvedUnifiedTitle,
                     originalTitle = old.originalTitle.ifBlank { item.originalTitle.ifBlank { item.title } },
-                    alternativeTitle = old.alternativeTitle.ifBlank { item.alternativeTitle },
+                    alternativeTitle = mergedAltTitle.ifBlank { old.alternativeTitle.ifBlank { item.alternativeTitle } },
                     synopsis = if (keepOldEnglishSynopsis) old.synopsis else item.synopsis.ifBlank { old.synopsis },
-                    subGenres = (old.subGenres + item.subGenres).distinct(),
+                    rating = if (promoteIncomingTmdb && item.rating.isNotBlank()) item.rating else old.rating.ifBlank { item.rating },
+                    voteCount = maxOf(old.voteCount, item.voteCount),
+                    genre = if (promoteIncomingTmdb && item.genre.isNotBlank()) item.genre else old.genre.ifBlank { item.genre },
+                    subGenres = (if (promoteIncomingTmdb) (item.subGenres + old.subGenres) else (old.subGenres + item.subGenres)).distinct(),
+                    duration = if (promoteIncomingTmdb && !old.isSeries && item.duration.isNotBlank()) item.duration else old.duration.ifBlank { item.duration },
+                    runtimeMinutes = if (promoteIncomingTmdb && item.runtimeMinutes > 0) item.runtimeMinutes else maxOf(old.runtimeMinutes, item.runtimeMinutes),
                     tmdbId = if (old.tmdbId > 0L) old.tmdbId else item.tmdbId,
                     tmdbUrl = old.tmdbUrl.ifBlank { item.tmdbUrl },
-                    tmdbMatchStatus = if (old.tmdbMatchStatus == com.example.model.TmdbMatchStatus.MATCHED) {
+                    tmdbMatchStatus = if (oldIsTmdbVerified) {
                         old.tmdbMatchStatus
                     } else item.tmdbMatchStatus,
-                    posterUrl = if (old.tmdbId > 0L && old.posterUrl.contains("tmdb.org")) old.posterUrl else old.posterUrl.ifBlank { item.posterUrl },
-                    backdropUrl = if (old.tmdbId > 0L && old.backdropUrl.contains("tmdb.org")) old.backdropUrl else old.backdropUrl.ifBlank { item.backdropUrl },
-                    releaseYear = old.releaseYear.ifBlank { item.releaseYear },
-                    releaseDate = old.releaseDate.ifBlank { item.releaseDate },
+                    posterUrl = resolvedPosterUrl,
+                    backdropUrl = resolvedBackdropUrl,
+                    releaseYear = if (promoteIncomingTmdb && item.releaseYear.isNotBlank()) item.releaseYear else old.releaseYear.ifBlank { item.releaseYear },
+                    releaseDate = if (promoteIncomingTmdb && item.releaseDate.isNotBlank()) item.releaseDate else old.releaseDate.ifBlank { item.releaseDate },
                     numberOfSeasons = maxOf(old.numberOfSeasons, item.numberOfSeasons),
                     numberOfEpisodes = maxOf(old.numberOfEpisodes, item.numberOfEpisodes),
                     remarks = if (item.numberOfEpisodes > old.numberOfEpisodes && item.remarks.isNotBlank()) {
@@ -2181,9 +2243,10 @@ object MediaContentRepository {
                         old.remarks.ifBlank { item.remarks }
                     },
                     cast = preferRicherCast(old.cast, item.cast),
-                    productionCountries = old.productionCountries.ifEmpty { item.productionCountries },
-                    production = if (old.productionCountries.isNotEmpty()) old.production.ifBlank { item.production } else item.production.ifBlank { old.production },
-                    director = old.director.ifBlank { item.director },
+                    productionCountries = if (promoteIncomingTmdb && item.productionCountries.isNotEmpty()) item.productionCountries else old.productionCountries.ifEmpty { item.productionCountries },
+                    production = if (promoteIncomingTmdb && item.production.isNotBlank()) item.production else if (old.productionCountries.isNotEmpty()) old.production.ifBlank { item.production } else item.production.ifBlank { old.production },
+                    director = if (promoteIncomingTmdb && item.director.isNotBlank()) item.director else old.director.ifBlank { item.director },
+                    screenplay = if (promoteIncomingTmdb && item.screenplay.isNotBlank()) item.screenplay else old.screenplay.ifBlank { item.screenplay },
                     providerId = old.providerId.ifBlank { item.providerId },
                     providerName = if (old.isTmdbDiscoveryOnly && !item.isTmdbDiscoveryOnly && item.providerName.isNotBlank()) {
                         item.providerName
@@ -3297,7 +3360,7 @@ object MediaContentRepository {
      * every movie & series displays real TMDB artwork without ever lagging the UI.
      */
     fun launchProgressiveFullCatalogTmdbPosterSync(context: Context?) {
-        if (TmdbRepository.resolveTmdbApiKey().isBlank()) return
+        if (!TmdbRepository.isTmdbProxyConfigured()) return
         if (!isProgressiveTmdbEnriching.compareAndSet(false, true)) return
         val appCtx = context?.applicationContext
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO).launch {
@@ -3330,12 +3393,23 @@ object MediaContentRepository {
         contextToPersist: Context? = null
     ) = coroutineScope {
         try {
-            if (TmdbRepository.resolveTmdbApiKey().isBlank()) return@coroutineScope
-            // Prioritize items missing official TMDB posters first, then latest playable movies/series
+            if (!TmdbRepository.isTmdbProxyConfigured()) return@coroutineScope
+            // Enrich EVERY non-adult published movie & series missing complete official TMDB metadata
+            // (poster, TMDB ID, verified match status, cast photos, or clean English synopsis)
             val candidates = _mediaCatalog.value
-                .filter { !it.isAdult && it.published && !it.posterUrl.contains("image.tmdb.org", ignoreCase = true) }
+                .filter { item ->
+                    !item.isAdult && item.published && (
+                        item.tmdbMatchStatus != com.example.model.TmdbMatchStatus.MATCHED ||
+                            item.tmdbId <= 0L ||
+                            !item.posterUrl.contains("image.tmdb.org", ignoreCase = true) ||
+                            item.cast.none { it.avatarUrl.contains("image.tmdb.org", ignoreCase = true) } ||
+                            item.synopsis.isBlank() ||
+                            TitleTranslationService.containsCjk(item.synopsis)
+                        )
+                }
                 .sortedWith(
-                    compareByDescending<MediaContent> { it.hasPlayableStream }
+                    compareByDescending<MediaContent> { !it.posterUrl.contains("image.tmdb.org", ignoreCase = true) }
+                        .thenByDescending { it.hasPlayableStream }
                         .thenByDescending { it.isMovie && !it.isSeries }
                         .thenByDescending { it.releaseYear.take(4).toIntOrNull() ?: 0 }
                         .thenBy { it.tmdbMatchStatus == com.example.model.TmdbMatchStatus.MATCHED }
@@ -3346,7 +3420,9 @@ object MediaContentRepository {
             for (batch in candidates.chunked(8)) {
                 val jobs = batch.map { item ->
                     async(Dispatchers.IO) {
-                        val enriched = runCatching { TmdbRepository.enrichMediaContent(item) }.getOrDefault(item)
+                        val enriched = runCatching {
+                            TmdbRepository.enrichMediaContent(item, translateSynopsis = true)
+                        }.getOrDefault(item)
                         if (enriched != item) {
                             updateSingleEnrichedMedia(enriched)
                             updatedSinceSave++

@@ -20,6 +20,8 @@ android {
     versionCode = 210
     versionName = "3.0"
 
+    buildConfigField("String", "TMDB_PROXY_BASE_URL", "\"https://nelitv.online/api/v1/tmdb\"")
+
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
@@ -107,6 +109,7 @@ secrets {
   propertiesFileName = if (rootProject.file(".env").exists()) ".env" else ".env.example"
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
+  ignoreList.remove("TMDB_API_KEY")
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }

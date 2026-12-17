@@ -21,6 +21,7 @@
 
 const http = require("http");
 const crypto = require("crypto");
+const { handleNeliTmdbProxy } = require("./nelitv_tmdb_proxy");
 
 const CONFIG = {
   providerName: "hongniu",
@@ -992,6 +993,11 @@ async function handleApiRequest(req, res) {
   const allItems = Array.from(store.itemsById.values());
 
   try {
+    // Production TMDB v3 proxy (keeps TMDB_API_KEY exclusively on the server)
+    if (req.method === "GET" && path.startsWith("/api/v1/tmdb/")) {
+      return await handleNeliTmdbProxy(req, res);
+    }
+
     // GET /api/v1/home
     if (req.method === "GET" && path === "/api/v1/home") {
       const sections = [

@@ -199,7 +199,7 @@ fun NeliplayInstagramDiscoveryScreen(
 
     var selectedCastTarget by remember { mutableStateOf<SelectedCastTarget?>(null) }
 
-    val cleanQuery = query.trim()
+    val cleanQuery = query.trim().trimStart('#').trim()
     val queryLower = cleanQuery.lowercase()
     val queryTokens = remember(cleanQuery) {
         com.example.data.NeliFuzzySearchMatcher.tokenize(cleanQuery).filter { it.length >= 2 }
@@ -209,27 +209,44 @@ fun NeliplayInstagramDiscoveryScreen(
     var isQueryCommitted by remember { mutableStateOf(false) }
     var isSearchingRemote by remember { mutableStateOf(false) }
     var remoteSearchResults by remember { mutableStateOf<List<MediaContent>>(emptyList()) }
+    var tmdbSearchBridge by remember { mutableStateOf(com.example.data.TmdbSearchBridgeResult()) }
 
-    // Trigger remote Hongniu + NeliPlay web search and capture results directly so tapping Recent chips always populates matches
+    // Trigger TMDB bilingual alias/ID lookup + remote Hongniu + NeliPlay web search in parallel
     LaunchedEffect(cleanQuery, searchTriggerTick) {
         if (cleanQuery.length >= 2) {
             isSearchingRemote = true
             try {
                 kotlinx.coroutines.delay(90L)
-                val remotePage = runCatching {
-                    MediaContentRepository.searchHongniuRemote(cleanQuery)
-                }.getOrNull()
-                remoteSearchResults = remotePage?.items?.filter {
-                    !it.isSportsCategory &&
-                        (!isFamilyMode || (!it.isAdult && it.contentTypeTag != "mature_romance" && !it.rating.equals("18+", true)))
-                }.orEmpty()
+                kotlinx.coroutines.coroutineScope {
+                    val tmdbJob = launch {
+                        tmdbSearchBridge = runCatching {
+                            TmdbRepository.searchTmdbAliasesAndIds(cleanQuery)
+                        }.getOrDefault(com.example.data.TmdbSearchBridgeResult())
+                    }
+                    val remoteJob = launch {
+                        val remotePage = runCatching {
+                            MediaContentRepository.searchHongniuRemote(cleanQuery)
+                        }.getOrNull()
+                        remoteSearchResults = remotePage?.items?.filter {
+                            !it.isSportsCategory &&
+                                (!isFamilyMode || (!it.isAdult && it.contentTypeTag != "mature_romance" && !it.rating.equals("18+", true)))
+                        }.orEmpty()
+                    }
+                    tmdbJob.join()
+                    remoteJob.join()
+                }
             } finally {
                 isSearchingRemote = false
             }
         } else {
             isSearchingRemote = false
             remoteSearchResults = emptyList()
+            tmdbSearchBridge = com.example.data.TmdbSearchBridgeResult()
         }
+    }
+
+    val remoteDirectHitIds = remember(remoteSearchResults) {
+        remoteSearchResults.map { it.id }.toSet()
     }
 
     val combinedSearchPool = remember(safeCatalog, remoteSearchResults) {
@@ -291,18 +308,27 @@ fun NeliplayInstagramDiscoveryScreen(
             queryLower.contains("erotic")
     }
 
-    val searchResultsMedia = remember(combinedSearchPool, cleanQuery, resultFilterTab, allowMatureSearch) {
+    val searchResultsMedia = remember(
+        combinedSearchPool,
+        cleanQuery,
+        resultFilterTab,
+        allowMatureSearch,
+        isFamilyMode,
+        tmdbSearchBridge,
+        remoteDirectHitIds
+    ) {
         if (cleanQuery.isBlank()) {
             emptyList()
         } else {
+            val aliasQueries = (tmdbSearchBridge.englishTitles + tmdbSearchBridge.chineseTitles)
+                .filter { it.length >= 2 && !it.equals(cleanQuery, ignoreCase = true) }
+                .distinct()
             combinedSearchPool.mapNotNull { media ->
-                if (!allowMatureSearch && (
-                        media.isAdult ||
-                            media.classification == com.example.model.ContentClassification.MIDNIGHT ||
-                            media.contentTypeTag == "mature_romance" ||
-                            media.rating.equals("18+", ignoreCase = true)
-                        )
-                ) {
+                val isMatureItem = media.isAdult ||
+                    media.classification == com.example.model.ContentClassification.MIDNIGHT ||
+                    media.contentTypeTag == "mature_romance" ||
+                    media.rating.equals("18+", ignoreCase = true)
+                if (isFamilyMode && isMatureItem) {
                     return@mapNotNull null
                 }
                 val matchesTab = when (resultFilterTab) {
@@ -313,12 +339,77 @@ fun NeliplayInstagramDiscoveryScreen(
                 }
                 if (!matchesTab) return@mapNotNull null
 
-                val score = com.example.data.NeliFuzzySearchMatcher.scoreMedia(media, cleanQuery)
-                if (score <= 0) return@mapNotNull null
-                media to score
+                val directScore = com.example.data.NeliFuzzySearchMatcher.scoreMedia(media, cleanQuery)
+                val tmdbIdScore = if (media.tmdbId > 0L && media.tmdbId in tmdbSearchBridge.tmdbIds) 980 else 0
+                val aliasScore = if (directScore < 700 && aliasQueries.isNotEmpty()) {
+                    val bestAlias = aliasQueries.maxOfOrNull { alias ->
+                        com.example.data.NeliFuzzySearchMatcher.scoreMedia(media, alias)
+                    } ?: 0
+                    (bestAlias * 9) / 10
+                } else 0
+                val remoteMatchScore = if (media.id in remoteDirectHitIds && directScore == 0 && tmdbIdScore == 0 && aliasScore == 0) {
+                    260
+                } else 0
+
+                val finalScore = maxOf(directScore, tmdbIdScore, aliasScore, remoteMatchScore)
+                if (finalScore <= 0) return@mapNotNull null
+
+                // When Family Mode is off, allow explicit direct title/TMDB matches for Midnight/18+ items,
+                // while still keeping Midnight out of loose/generic keyword matches.
+                if (isMatureItem && !allowMatureSearch && finalScore < 500) {
+                    return@mapNotNull null
+                }
+                media to finalScore
             }
                 .sortedByDescending { it.second }
                 .map { it.first }
+        }
+    }
+
+    // Immediately enrich top visible search results with official TMDB title, poster, rating, year, country & tags
+    // so Search rows always match the real TMDB metadata shown on the Details/Player screen.
+    val unenrichedSearchKey = remember(searchResultsMedia) {
+        searchResultsMedia
+            .take(12)
+            .filter {
+                !it.isAdult && (
+                    it.tmdbMatchStatus != com.example.model.TmdbMatchStatus.MATCHED ||
+                        !it.posterUrl.contains("image.tmdb.org", ignoreCase = true)
+                    )
+            }
+            .joinToString("|") { it.id }
+    }
+    LaunchedEffect(unenrichedSearchKey) {
+        if (unenrichedSearchKey.isBlank() || !TmdbRepository.isTmdbAvailable()) return@LaunchedEffect
+        val toEnrich = searchResultsMedia
+            .take(12)
+            .filter {
+                !it.isAdult && (
+                    it.tmdbMatchStatus != com.example.model.TmdbMatchStatus.MATCHED ||
+                        !it.posterUrl.contains("image.tmdb.org", ignoreCase = true)
+                    )
+            }
+        kotlinx.coroutines.coroutineScope {
+            toEnrich.chunked(4).forEach { batch ->
+                batch.map { item ->
+                    launch(kotlinx.coroutines.Dispatchers.IO) {
+                        val enriched = runCatching {
+                            TmdbRepository.enrichMediaContent(item, translateSynopsis = true)
+                        }.getOrNull() ?: return@launch
+                        if (enriched.tmdbId > 0L ||
+                            enriched.title != item.title ||
+                            enriched.posterUrl != item.posterUrl
+                        ) {
+                            MediaContentRepository.updateSingleEnrichedMedia(enriched)
+                            if (remoteSearchResults.any { it.id == enriched.id }) {
+                                remoteSearchResults = remoteSearchResults.map {
+                                    if (it.id == enriched.id) enriched else it
+                                }
+                            }
+                        }
+                    }
+                }.forEach { it.join() }
+            }
         }
     }
 
@@ -415,6 +506,13 @@ fun NeliplayInstagramDiscoveryScreen(
 
             val scoredRelated = indexedMedia.mapNotNull { (media, searchable) ->
                 if (media.id in existingIds) return@mapNotNull null
+                if (media.isAdult ||
+                    media.classification == com.example.model.ContentClassification.MIDNIGHT ||
+                    media.contentTypeTag == "mature_romance" ||
+                    media.rating.equals("18+", ignoreCase = true)
+                ) {
+                    return@mapNotNull null
+                }
                 val tabOk = when (resultFilterTab) {
                     "Movie" -> media.isMovie && !media.isSeries
                     "Series" -> media.isSeries
@@ -524,7 +622,7 @@ fun NeliplayInstagramDiscoveryScreen(
                 ) {
                     if (query.isEmpty()) {
                         Text(
-                            text = "Search Movie / Series / Genre / Cast",
+                            text = "Search Movie / Series / Tag / Cast",
                             color = NeliTextSecondary,
                             fontSize = 13.5.sp,
                             maxLines = 1,

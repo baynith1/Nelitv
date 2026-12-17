@@ -32,7 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Button
@@ -230,6 +230,7 @@ fun NeliRecommendedEntryOverlay(
     visible: Boolean,
     onDismiss: () -> Unit,
     onWatchNow: (MediaContent) -> Unit,
+    onDownloadNow: (MediaContent) -> Unit = {},
     onOpenDetails: (MediaContent) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -357,24 +358,29 @@ fun NeliRecommendedEntryOverlay(
                             )
                         }
 
-                        // Prominent Top-Right X Close Button
+                        // Prominent Top-Right X Close Button (48dp accessible touch target)
                         IconButton(
                             onClick = onDismiss,
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
-                                .padding(12.dp)
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xCC060916))
-                                .border(1.2.dp, Color.White.copy(alpha = 0.4f), CircleShape)
+                                .padding(6.dp)
                                 .testTag("recommended_overlay_close_button")
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "Close Recommendation",
-                                tint = Color.White,
-                                modifier = Modifier.size(20.dp)
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xCC060916))
+                                    .border(1.2.dp, Color.White.copy(alpha = 0.4f), CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Close Recommendation",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
 
                         // Movie Title + Metadata sitting cleanly over the bottom fade
@@ -488,23 +494,23 @@ fun NeliRecommendedEntryOverlay(
                             }
 
                             OutlinedButton(
-                                onClick = { onOpenDetails(targetMovie) },
+                                onClick = { onDownloadNow(targetMovie) },
                                 shape = RoundedCornerShape(14.dp),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                 modifier = Modifier
-                                    .weight(0.95f)
+                                    .weight(1.05f)
                                     .heightIn(min = 48.dp)
-                                    .testTag("recommended_overlay_details_button")
+                                    .testTag("recommended_overlay_download_button")
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.Info,
+                                    imageVector = Icons.Default.Download,
                                     contentDescription = null,
                                     tint = NeliGenreCyan,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(17.dp)
                                 )
                                 Spacer(modifier = Modifier.width(5.dp))
                                 Text(
-                                    text = "Details",
+                                    text = "Download",
                                     color = Color.White,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold,

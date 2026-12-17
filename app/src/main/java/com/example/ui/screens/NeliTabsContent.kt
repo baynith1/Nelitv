@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -46,11 +47,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
@@ -60,6 +64,8 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.HighQuality
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Lock
@@ -73,8 +79,10 @@ import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Policy
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Tv
 import com.example.ui.tv.tvGeminiFocusable
 import androidx.compose.material.icons.filled.Search
@@ -82,6 +90,7 @@ import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -3976,6 +3985,7 @@ fun AccountTabContent(
     onUpdateUsername: (String) -> Unit = {},
     onClearUsernameUpdateMessage: () -> Unit = {},
     onOpenNeliAi: () -> Unit = {},
+    onOpenLibrarySection: (LibrarySectionTab) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var activeInfoPage by rememberSaveable { mutableStateOf<AccountInfoPageType?>(null) }
@@ -4323,493 +4333,410 @@ fun AccountTabContent(
     val cutoutTop = WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val safeAccountTop = maxOf(cutoutTop, statusTop, 16.dp) + 8.dp
+    val continueWatchingAll by com.example.data.NeliWatchProgressManager.continueWatching.collectAsState()
+    val watchedCount = remember(continueWatchingAll) {
+        continueWatchingAll.count { !it.isLiveBroadcast }
+    }
+    val releaseInfo by com.example.data.NeliAppUpdateManager.releaseInfo.collectAsState()
+    val meCoroutineScope = rememberCoroutineScope()
+    var showHeaderQrDialog by rememberSaveable { mutableStateOf(false) }
+    var showShareApkExpanded by rememberSaveable { mutableStateOf(false) }
+    var showLoginPanelExpanded by rememberSaveable { mutableStateOf(false) }
+    var expandEmailSectionSignal by remember { mutableStateOf(0) }
+    var expandEmailSignUpMode by rememberSaveable { mutableStateOf(false) }
+    var isCheckingUpdate by remember { mutableStateOf(false) }
 
-    LazyColumn(
+    val deviceDisplayId = remember(accountContext, currentUser?.uid) {
+        val raw = currentUser?.uid?.takeIf { it.isNotBlank() } ?: runCatching {
+            android.provider.Settings.Secure.getString(
+                accountContext.contentResolver,
+                android.provider.Settings.Secure.ANDROID_ID
+            )
+        }.getOrNull().orEmpty()
+        val positiveHash = (raw.hashCode() and 0x3FFFFFFF) % 899_999_999 + 100_000_000
+        positiveHash.toString()
+    }
+
+    if (showHeaderQrDialog) {
+        NeliFullscreenApkQrDialog(
+            apkDownloadUrl = releaseInfo.apkDownloadUrl,
+            versionTag = releaseInfo.versionTag,
+            onDismiss = { showHeaderQrDialog = false }
+        )
+    }
+
+    // Edit Username Dialog
+    if (showEditUsernameDialog && currentUser != null) {
+        val editFocus = LocalFocusManager.current
+        val editKb = LocalSoftwareKeyboardController.current
+        val dismissEditUsername = {
+            editFocus.clearFocus(force = true)
+            editKb?.hide()
+            showEditUsernameDialog = false
+        }
+        AlertDialog(
+            onDismissRequest = dismissEditUsername,
+            containerColor = Color(0xFF15161E),
+            titleContentColor = Color.White,
+            textContentColor = Color(0xFFA1A5B7),
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Edit,
+                        contentDescription = null,
+                        tint = NeliMagenta,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = "Edit Profile Name",
+                        color = Color.White,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = editUsernameDraft,
+                        onValueChange = { editUsernameDraft = it },
+                        label = { Text("Display Name") },
+                        placeholder = { Text("Enter new name") },
+                        leadingIcon = {
+                            Icon(Icons.Default.Person, contentDescription = null, tint = NeliGenreCyan)
+                        },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("edit_username_input"),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = NeliMagenta,
+                            unfocusedBorderColor = Color(0x33FFFFFF),
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White
+                        )
+                    )
+                    if (!authError.isNullOrBlank()) {
+                        Text(
+                            text = authError,
+                            color = Color(0xFFFCA5A5),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val clean = editUsernameDraft.trim()
+                        if (clean.length >= 2) {
+                            onUpdateUsername(clean)
+                            dismissEditUsername()
+                        }
+                    },
+                    enabled = !isAuthLoading && editUsernameDraft.trim().length >= 2,
+                    colors = ButtonDefaults.buttonColors(containerColor = NeliMagenta),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.testTag("save_username_button")
+                ) {
+                    Text(text = "Save", color = Color.White, fontWeight = FontWeight.ExtraBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = dismissEditUsername) {
+                    Text(text = "Cancel", color = Color(0xFFA1A5B7), fontWeight = FontWeight.Bold)
+                }
+            }
+        )
+    }
+
+    val meCardBg = Color(0xFF15161E)
+    val meCardBorder = Color.White.copy(alpha = 0.06f)
+    val meDivider = Color.White.copy(alpha = 0.06f)
+
+    Box(
         modifier = modifier
             .fillMaxSize()
-            .imePadding()
-            .padding(horizontal = screenProfile.horizontalPadding)
-            .testTag("account_tab_screen"),
-        verticalArrangement = Arrangement.spacedBy(screenProfile.cardSpacing),
-        contentPadding = PaddingValues(top = safeAccountTop, bottom = 36.dp)
+            .background(Color(0xFF0B0C10)),
+        contentAlignment = Alignment.TopCenter
     ) {
-        if (currentUser != null) {
-            // Logged-in User Profile Card
-            item {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .tvCardGrow(shape = RoundedCornerShape(22.dp))
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(
-                            Brush.linearGradient(
-                                colors = listOf(Color(0xFF391473), Color(0xFF1F0940))
-                            )
-                        )
-                        .border(1.dp, NeliMagenta.copy(alpha = 0.6f), RoundedCornerShape(22.dp))
-                        .padding(if (screenProfile.isSmallPhone) 14.dp else 18.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 680.dp)
+                .imePadding()
+                .padding(horizontal = 16.dp)
+                .testTag("account_tab_screen"),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            contentPadding = PaddingValues(top = safeAccountTop, bottom = 104.dp)
+        ) {
+            // ── Top Bar: QR Scan / Share Icon (Right-aligned like MovieBox Me screen) ──
+            item(key = "me_top_actions") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    Text(
+                        text = "Me",
+                        color = Color.White.copy(alpha = 0.72f),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    IconButton(
+                        onClick = { showHeaderQrDialog = true },
+                        modifier = Modifier.testTag("me_header_qr_button")
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(if (screenProfile.isSmallPhone) 52.dp else 60.dp)
-                                .clip(CircleShape)
-                                .background(NeliMagenta),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = currentUser.realName.trim().take(1).uppercase().ifEmpty { "N" },
-                                color = Color.White,
-                                fontSize = if (screenProfile.isSmallPhone) 20.sp else 24.sp,
-                                fontWeight = FontWeight.Black
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Default.QrCodeScanner,
+                            contentDescription = "Share NeliPlay QR Code",
+                            tint = Color.White,
+                            modifier = Modifier.size(23.dp)
+                        )
+                    }
+                }
+            }
 
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            // ── Profile / Sign-In Header Row ──
+            item(key = "me_profile_header") {
+                if (currentUser != null) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(56.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        Brush.linearGradient(listOf(NeliMagenta, Color(0xFF7C3AED)))
+                                    ),
+                                contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = currentUser.realName,
+                                    text = currentUser.realName.trim().take(1).uppercase().ifEmpty { "N" },
                                     color = Color.White,
-                                    fontSize = if (screenProfile.isSmallPhone) 16.sp else 19.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false)
-                                )
-                                Icon(
-                                    imageVector = if (isVerifiedPremiumMember) Icons.Default.Verified else Icons.Default.CheckCircle,
-                                    contentDescription = if (isVerifiedPremiumMember) "Verified Pink Tick" else "Active Member",
-                                    tint = Color(0xFFFF2E7E),
-                                    modifier = Modifier
-                                        .size(19.dp)
-                                        .testTag("account_pink_verification_tick")
+                                    fontSize = 22.sp,
+                                    fontWeight = FontWeight.Black
                                 )
                             }
-                            if (isVerifiedPremiumMember) {
+
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
                                 Row(
-                                    modifier = Modifier
-                                        .padding(top = 4.dp, bottom = 2.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(Color(0x33FF2E7E))
-                                        .border(1.dp, Color(0xFFFF4DA6), RoundedCornerShape(8.dp))
-                                        .padding(horizontal = 8.dp, vertical = 3.dp)
-                                        .testTag("account_premium_verified_badge"),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Verified,
-                                        contentDescription = "Verified Pink Tick",
-                                        tint = Color(0xFFFF4DA6),
-                                        modifier = Modifier.size(14.dp)
-                                    )
                                     Text(
-                                        text = when {
-                                            isSpecialAdFreeUser -> "VIP Ad-Free ✓ (No Ads)"
-                                            isFreeForeverVipUser -> "Free VIP Ad-Free ✓ (No Ads)"
-                                            else -> "Premium Member ✓ (${subState.planTitle.ifBlank { "VIP" }})"
-                                        },
-                                        color = Color(0xFFFFB3D9),
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Black,
+                                        text = currentUser.realName,
+                                        color = Color.White,
+                                        fontSize = 20.sp,
+                                        fontWeight = FontWeight.ExtraBold,
                                         maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    Icon(
+                                        imageVector = if (isVerifiedPremiumMember) Icons.Default.Verified else Icons.Default.CheckCircle,
+                                        contentDescription = "Verified",
+                                        tint = Color(0xFF10E598),
+                                        modifier = Modifier
+                                            .size(18.dp)
+                                            .testTag("account_pink_verification_tick")
                                     )
                                 }
-                            }
-                            val cwEntries by com.example.data.NeliWatchProgressManager.continueWatching.collectAsState()
-                            val loyaltyPoints = remember(cwEntries.size, watchlist.size, downloadsCount, isVerifiedPremiumMember) {
-                                com.example.data.NeliWatchProgressManager.computeLoyaltyPoints(
-                                    continueWatchingCount = cwEntries.size,
-                                    watchlistCount = watchlist.size,
-                                    downloadsCount = downloadsCount,
-                                    isPremium = isVerifiedPremiumMember
-                                )
-                            }
-                            val loyaltyTier = remember(loyaltyPoints, isVerifiedPremiumMember) {
-                                com.example.data.NeliWatchProgressManager.resolveLoyaltyTierLabel(loyaltyPoints, isVerifiedPremiumMember)
-                            }
-                            val displayIdentifier = remember(currentUser.email) {
-                                if (currentUser.email.endsWith("@nelitv.phone", ignoreCase = true)) {
-                                    "Phone • ${currentUser.email.substringBefore("@")}"
-                                } else {
-                                    currentUser.email
-                                }
-                            }
-                            Text(
-                                text = displayIdentifier,
-                                color = NeliGenreCyan,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "$loyaltyTier • $loyaltyPoints pts",
-                                color = Color(0xFFFBBF24),
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.testTag("account_loyalty_points_label")
-                            )
-                            Text(
-                                text = when {
-                                    isSpecialAdFreeUser -> "Special VIP Ad-Free Account (Bila Matangazo)"
-                                    isFreeForeverVipUser -> "Free Forever VIP • No Ads (Max 2 Devices)"
-                                    isVerifiedPremiumMember -> "Muda Uliobaki: ${subState.formatLiveCountdown(accountCurrentTimeMs)}"
-                                    else -> "Free Streaming Member • Account Synced"
-                                },
-                                color = if (isVerifiedPremiumMember) Color(0xFFFF4DA6) else NeliTextSecondary,
-                                fontSize = 11.sp,
-                                fontWeight = if (isVerifiedPremiumMember) FontWeight.Bold else FontWeight.Normal,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
 
-                        // Quick Edit Username Icon Button
-                        IconButton(
-                            onClick = {
-                                editUsernameDraft = currentUser.realName
-                                onClearUsernameUpdateMessage()
-                                onClearAuthError()
-                                showEditUsernameDialog = true
-                            },
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(Color(0x26FF2E7E))
-                                .border(1.dp, Color(0x66FF4DA6), CircleShape)
-                                .testTag("edit_username_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Edit,
-                                contentDescription = "Edit Username",
-                                tint = Color(0xFFFF4DA6),
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-
-                    // Inline confirmation banner when username is saved & synced
-                    if (!usernameUpdateMessage.isNullOrBlank()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(Color(0x26FF2E7E))
-                                .border(1.dp, Color(0xFFFF4DA6), RoundedCornerShape(10.dp))
-                                .clickable { onClearUsernameUpdateMessage() }
-                                .padding(horizontal = 12.dp, vertical = 8.dp)
-                                .testTag("username_updated_banner"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Verified,
-                                contentDescription = null,
-                                tint = Color(0xFFFF4DA6),
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = usernameUpdateMessage,
-                                color = Color.White,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-
-                    // Edit Username Dialog
-                    if (showEditUsernameDialog) {
-                        val editFocus = LocalFocusManager.current
-                        val editKb = LocalSoftwareKeyboardController.current
-                        val dismissEditUsername = {
-                            editFocus.clearFocus(force = true)
-                            editKb?.hide()
-                            showEditUsernameDialog = false
-                        }
-                        AlertDialog(
-                            onDismissRequest = dismissEditUsername,
-                            containerColor = NeliSurface,
-                            titleContentColor = NeliTextPrimary,
-                            textContentColor = NeliTextSecondary,
-                            title = {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Edit,
-                                        contentDescription = null,
-                                        tint = Color(0xFFFF4DA6),
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    Text(
-                                        text = "Edit Username",
-                                        color = NeliTextPrimary,
-                                        fontSize = 17.sp,
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
-                                }
-                            },
-                            text = {
-                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Text(
-                                        text = "Change your display username. You can also use this username to log in anytime.",
-                                        color = NeliTextSecondary,
-                                        fontSize = 12.sp
-                                    )
-                                    OutlinedTextField(
-                                        value = editUsernameDraft,
-                                        onValueChange = { editUsernameDraft = it },
-                                        label = { Text("Username") },
-                                        placeholder = { Text("Enter new username") },
-                                        leadingIcon = {
-                                            Icon(
-                                                imageVector = Icons.Default.Person,
-                                                contentDescription = null,
-                                                tint = NeliGenreCyan
-                                            )
-                                        },
-                                        singleLine = true,
+                                    Box(
                                         modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("edit_username_input"),
-                                        shape = RoundedCornerShape(12.dp),
-                                        colors = OutlinedTextFieldDefaults.colors(
-                                            focusedBorderColor = NeliMagenta,
-                                            unfocusedBorderColor = Color(0x44A855F7),
-                                            focusedTextColor = NeliTextPrimary,
-                                            unfocusedTextColor = NeliTextPrimary
-                                        )
-                                    )
-                                    if (!authError.isNullOrBlank()) {
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(Color(0xFF1E202B))
+                                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                                    ) {
                                         Text(
-                                            text = authError,
-                                            color = Color(0xFFFCA5A5),
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold
+                                            text = "ID: $deviceDisplayId",
+                                            color = Color(0xFF9EA4B8),
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Medium
                                         )
                                     }
-                                }
-                            },
-                            confirmButton = {
-                                Button(
-                                    onClick = {
-                                        val clean = editUsernameDraft.trim()
-                                        if (clean.length >= 2) {
-                                            onUpdateUsername(clean)
-                                            dismissEditUsername()
+                                    if (isVerifiedPremiumMember) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(Color(0x2910E598))
+                                                .border(0.8.dp, Color(0xFF10E598), RoundedCornerShape(6.dp))
+                                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                                .testTag("account_premium_verified_badge")
+                                        ) {
+                                            Text(
+                                                text = if (isSpecialAdFreeUser || isFreeForeverVipUser) "VIP Ad-Free" else "VIP",
+                                                color = Color(0xFF34F5B2),
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.ExtraBold
+                                            )
                                         }
-                                    },
-                                    enabled = !isAuthLoading && editUsernameDraft.trim().length >= 2,
-                                    colors = ButtonDefaults.buttonColors(containerColor = NeliMagenta),
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier.testTag("save_username_button")
-                                ) {
-                                    Text(
-                                        text = "Save",
-                                        color = Color.White,
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
-                                }
-                            },
-                            dismissButton = {
-                                TextButton(onClick = dismissEditUsername) {
-                                    Text(
-                                        text = "Cancel",
-                                        color = NeliTextSecondary,
-                                        fontWeight = FontWeight.Bold
-                                    )
+                                    }
                                 }
                             }
-                        )
-                    }
 
-                    // Admin-Only Full Real-Time Admin Panel & Mini Admin Panel Buttons (Strictly visible ONLY when logged in with Admin@login.com)
-                    if (isCurrentUserAdmin) {
-                        Button(
-                            onClick = { isFullAdminDashboardOpen = true },
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("open_full_admin_panel_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Verified,
-                                contentDescription = "Real-Time Admin Panel",
-                                tint = Color.White,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "Open Real-Time Admin Panel (Live Data)",
-                                color = Color.White,
-                                fontWeight = FontWeight.Black
-                            )
-                        }
-
-                        Button(
-                            onClick = { isAdminPanelOpen = true },
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD97706)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("open_admin_panel_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.CheckCircle,
-                                contentDescription = "Mini Admin Panel",
-                                tint = Color.White,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "Open Mini Admin Panel (Admin Only)",
-                                color = Color.White,
-                                fontWeight = FontWeight.Black
-                            )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = {
-                                onSignInWithGoogle()
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 46.dp)
-                                .testTag("switch_account_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Person,
-                                contentDescription = null,
-                                tint = NeliGenreCyan,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text(
-                                text = "Switch Account",
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-
-                        OutlinedButton(
-                            onClick = {
-                                isAdminPanelOpen = false
-                                isFullAdminDashboardOpen = false
-                                onSignOut()
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 46.dp)
-                                .testTag("sign_out_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.Logout,
-                                contentDescription = null,
-                                tint = NeliMagenta,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text(
-                                text = "Sign Out",
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-            }
-        } else {
-            // MovieBox-Inspired "Me" Header + Welcome to NeliPlay Sign-In Panel (Google + Email & Password only)
-            item {
-                var showHeaderQrDialog by rememberSaveable { mutableStateOf(false) }
-                var expandEmailSectionSignal by remember { mutableStateOf(0) }
-                var expandEmailSignUpMode by rememberSaveable { mutableStateOf(false) }
-                val releaseInfo by com.example.data.NeliAppUpdateManager.releaseInfo.collectAsState()
-                val guestIdNumeric = remember(accountContext) {
-                    val androidId = runCatching {
-                        android.provider.Settings.Secure.getString(
-                            accountContext.contentResolver,
-                            android.provider.Settings.Secure.ANDROID_ID
-                        )
-                    }.getOrNull().orEmpty()
-                    val positiveHash = (androidId.hashCode() and 0x3FFFFFFF) % 899_999_999 + 100_000_000
-                    positiveHash.toString()
-                }
-
-                if (showHeaderQrDialog) {
-                    NeliFullscreenApkQrDialog(
-                        apkDownloadUrl = releaseInfo.apkDownloadUrl,
-                        versionTag = releaseInfo.versionTag,
-                        onDismiss = { showHeaderQrDialog = false }
-                    )
-                }
-
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    // Top-Right QR Scanner Icon + "Log in to your account" + "ID: ..." + "Log in" pill
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 2.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End
-                        ) {
                             IconButton(
-                                onClick = { showHeaderQrDialog = true },
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(CircleShape)
-                                    .background(NeliSurface.copy(alpha = 0.7f))
-                                    .testTag("me_header_qr_button")
+                                onClick = {
+                                    editUsernameDraft = currentUser.realName
+                                    onClearUsernameUpdateMessage()
+                                    onClearAuthError()
+                                    showEditUsernameDialog = true
+                                },
+                                modifier = Modifier.testTag("edit_username_button")
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.QrCodeScanner,
-                                    contentDescription = "Share APK QR Code",
-                                    tint = NeliTextPrimary,
-                                    modifier = Modifier.size(22.dp)
+                                    imageVector = Icons.Default.Edit,
+                                    contentDescription = "Edit Name",
+                                    tint = Color(0xFF9EA4B8),
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
                         }
 
+                        if (!usernameUpdateMessage.isNullOrBlank()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color(0x2610E598))
+                                    .border(1.dp, Color(0xFF10E598), RoundedCornerShape(10.dp))
+                                    .clickable { onClearUsernameUpdateMessage() }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                                    .testTag("username_updated_banner"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Verified,
+                                    contentDescription = null,
+                                    tint = Color(0xFF10E598),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = usernameUpdateMessage,
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+
+                        // Compact Switch Account & Sign Out Pills
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(meCardBg)
+                                    .border(1.dp, meCardBorder, RoundedCornerShape(12.dp))
+                                    .clickable { onSignInWithGoogle() }
+                                    .testTag("switch_account_button"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "Switch Account",
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(meCardBg)
+                                    .border(1.dp, meCardBorder, RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        isAdminPanelOpen = false
+                                        isFullAdminDashboardOpen = false
+                                        onSignOut()
+                                    }
+                                    .testTag("sign_out_button"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "Sign Out",
+                                    color = Color(0xFFFF6B8B),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+
+                        // Admin-Only Controls (strictly visible ONLY when logged in with Admin account)
+                        if (isCurrentUserAdmin) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Button(
+                                    onClick = { isFullAdminDashboardOpen = true },
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7)),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("open_full_admin_panel_button")
+                                ) {
+                                    Text(
+                                        text = "Admin Dashboard",
+                                        color = Color.White,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        maxLines = 1
+                                    )
+                                }
+                                Button(
+                                    onClick = { isAdminPanelOpen = true },
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD97706)),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("open_admin_panel_button")
+                                ) {
+                                    Text(
+                                        text = "Mini Admin",
+                                        color = Color.White,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -4821,7 +4748,7 @@ fun AccountTabContent(
                             ) {
                                 Text(
                                     text = "Log in to your account",
-                                    color = NeliTextPrimary,
+                                    color = Color.White,
                                     fontSize = if (screenProfile.isSmallPhone) 19.sp else 21.sp,
                                     fontWeight = FontWeight.ExtraBold,
                                     maxLines = 1,
@@ -4829,561 +4756,320 @@ fun AccountTabContent(
                                 )
                                 Box(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(NeliSurfaceVariant)
-                                        .border(0.6.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(8.dp))
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(Color(0xFF1E202B))
                                         .padding(horizontal = 9.dp, vertical = 4.dp)
                                 ) {
                                     Text(
-                                        text = "ID: $guestIdNumeric",
-                                        color = NeliTextSecondary,
+                                        text = "ID: $deviceDisplayId",
+                                        color = Color(0xFF9EA4B8),
                                         fontSize = 11.5.sp,
                                         fontWeight = FontWeight.Medium
                                     )
                                 }
                             }
 
-                            Spacer(modifier = Modifier.width(10.dp))
+                            Spacer(modifier = Modifier.width(12.dp))
 
                             Box(
                                 modifier = Modifier
-                                    .height(48.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(NeliLogoButtonBrush)
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            listOf(Color(0xFF00D6FF), Color(0xFF10E598))
+                                        )
+                                    )
                                     .clickable {
-                                        expandEmailSignUpMode = false
-                                        expandEmailSectionSignal++
+                                        showLoginPanelExpanded = !showLoginPanelExpanded
+                                        if (showLoginPanelExpanded) {
+                                            expandEmailSignUpMode = false
+                                            expandEmailSectionSignal++
+                                        }
                                     }
-                                    .padding(horizontal = 20.dp)
+                                    .padding(horizontal = 20.dp, vertical = 10.dp)
                                     .testTag("me_header_login_button"),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     text = "Log in",
-                                    color = Color.White,
+                                    color = Color(0xFF07111A),
                                     fontSize = 14.sp,
-                                    fontWeight = FontWeight.ExtraBold
+                                    fontWeight = FontWeight.Black
                                 )
                             }
                         }
-                    }
 
-                    NeliGoogleAccountAuthSection(
-                        authError = authError,
-                        isAuthLoading = isAuthLoading,
-                        savedGoogleAccounts = savedGoogleAccounts,
-                        externalEmailExpandSignal = expandEmailSectionSignal,
-                        externalEmailIsSignUp = expandEmailSignUpMode,
-                        onSignInWithGoogle = onSignInWithGoogle,
-                        onChooseGoogleAccount = onChooseGoogleAccount,
-                        onCompleteGoogleSignIn = onCompleteGoogleSignIn,
-                        onSignInByEmail = onSignIn,
-                        onSignUpByEmail = onSignUp,
-                        onOpenPrivacyTerms = { activeInfoPage = AccountInfoPageType.PRIVACY_TERMS },
-                        onClearAuthError = onClearAuthError
-                    )
-                }
-            }
-        }
-
-        // 1. Share APK (Display QR Code for Share APK, Direct APK Share & Auto-Update)
-        item {
-            NeliShareApkAndAutoUpdateSection()
-        }
-
-        // Theme Colour Changer Card (Black Mode <-> White Mode)
-        item {
-            val context = LocalContext.current
-            val isLightWhiteMode = NeliThemeManager.isLightMode
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(NeliSurface)
-                    .border(1.dp, Color(0x44A855F7), RoundedCornerShape(20.dp))
-                    .padding(16.dp)
-                    .testTag("account_theme_changer_card"),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            imageVector = if (isLightWhiteMode) Icons.Default.LightMode else Icons.Default.DarkMode,
-                            contentDescription = null,
-                            tint = NeliMagenta
-                        )
-                        Column {
-                            Text(
-                                text = "Appearance",
-                                color = NeliTextPrimary,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = NeliThemeManager.currentThemeLabel,
-                                color = NeliTextSecondary,
-                                fontSize = 12.sp
+                        androidx.compose.animation.AnimatedVisibility(visible = showLoginPanelExpanded || !authError.isNullOrBlank()) {
+                            NeliGoogleAccountAuthSection(
+                                authError = authError,
+                                isAuthLoading = isAuthLoading,
+                                savedGoogleAccounts = savedGoogleAccounts,
+                                externalEmailExpandSignal = expandEmailSectionSignal,
+                                externalEmailIsSignUp = expandEmailSignUpMode,
+                                onSignInWithGoogle = onSignInWithGoogle,
+                                onChooseGoogleAccount = onChooseGoogleAccount,
+                                onCompleteGoogleSignIn = onCompleteGoogleSignIn,
+                                onSignInByEmail = onSignIn,
+                                onSignUpByEmail = onSignUp,
+                                onOpenPrivacyTerms = { activeInfoPage = AccountInfoPageType.PRIVACY_TERMS },
+                                onClearAuthError = onClearAuthError
                             )
                         }
                     }
+                }
+            }
 
-                    Switch(
-                        checked = isLightWhiteMode,
-                        onCheckedChange = { whiteMode ->
-                            NeliThemeManager.setThemeMode(context, whiteMode)
+            // ── Group 1: Watch History, My List, Downloads (MovieBox-style grouped dark card) ──
+            item(key = "me_group_library") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(meCardBg)
+                        .border(1.dp, meCardBorder, RoundedCornerShape(18.dp))
+                ) {
+                    StreamingMeMenuRow(
+                        icon = Icons.Default.History,
+                        title = "Watch History",
+                        trailingCount = watchedCount.takeIf { it > 0 }?.toString(),
+                        testTag = "me_row_watch_history",
+                        onClick = { onOpenLibrarySection(LibrarySectionTab.WATCHED) }
+                    )
+                    HorizontalDivider(color = meDivider, modifier = Modifier.padding(horizontal = 16.dp))
+                    StreamingMeMenuRow(
+                        icon = Icons.Default.BookmarkBorder,
+                        title = "My List",
+                        trailingCount = watchlist.size.toString(),
+                        testTag = "me_row_my_list",
+                        onClick = { onOpenLibrarySection(LibrarySectionTab.MY_LIST) }
+                    )
+                    HorizontalDivider(color = meDivider, modifier = Modifier.padding(horizontal = 16.dp))
+                    StreamingMeMenuRow(
+                        icon = Icons.Default.Download,
+                        title = "Offline Downloads",
+                        trailingCount = downloadsCount.toString(),
+                        testTag = "me_row_downloads",
+                        onClick = { onOpenLibrarySection(LibrarySectionTab.DOWNLOADS) }
+                    )
+                }
+            }
+
+            // ── Group 2: Share APK & QR + Check for Update ──
+            item(key = "me_group_app_tools") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(meCardBg)
+                        .border(1.dp, meCardBorder, RoundedCornerShape(18.dp))
+                ) {
+                    StreamingMeMenuRow(
+                        icon = Icons.Default.Share,
+                        title = "Share NeliPlay APK & QR",
+                        badgeText = "SHARE",
+                        badgeColor = Color(0xFFE11D48),
+                        testTag = "me_row_share_apk",
+                        onClick = { showShareApkExpanded = !showShareApkExpanded }
+                    )
+                    androidx.compose.animation.AnimatedVisibility(visible = showShareApkExpanded) {
+                        Box(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                            NeliShareApkAndAutoUpdateSection()
+                        }
+                    }
+                    HorizontalDivider(color = meDivider, modifier = Modifier.padding(horizontal = 16.dp))
+                    StreamingMeMenuRow(
+                        icon = Icons.Default.CloudSync,
+                        title = "Check for Update",
+                        trailingCount = when {
+                            isCheckingUpdate -> "Checking..."
+                            releaseInfo.isNewUpdateAvailable -> "New"
+                            else -> "Latest"
                         },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = NeliMagenta
-                        ),
-                        modifier = Modifier.testTag("account_theme_switch")
+                        highlightTrailing = releaseInfo.isNewUpdateAvailable,
+                        testTag = "me_row_check_update",
+                        onClick = {
+                            if (releaseInfo.isNewUpdateAvailable) {
+                                com.example.data.NeliAppUpdateManager.openInAppUpdatePopupFromHeader()
+                            } else if (!isCheckingUpdate) {
+                                isCheckingUpdate = true
+                                meCoroutineScope.launch {
+                                    runCatching {
+                                        com.example.data.NeliAppUpdateManager.checkForUpdates(
+                                            accountContext,
+                                            triggeredByUser = true
+                                        )
+                                    }
+                                    isCheckingUpdate = false
+                                    if (com.example.data.NeliAppUpdateManager.releaseInfo.value.isNewUpdateAvailable) {
+                                        com.example.data.NeliAppUpdateManager.openInAppUpdatePopupFromHeader()
+                                    } else {
+                                        android.widget.Toast.makeText(
+                                            accountContext,
+                                            "NeliPlay is up to date",
+                                            android.widget.Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                }
+                            }
+                        }
                     )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (!isLightWhiteMode) NeliMagenta else NeliSurfaceVariant)
-                            .border(
-                                1.dp,
-                                if (!isLightWhiteMode) NeliMagenta else Color(0x44A855F7),
-                                RoundedCornerShape(12.dp)
-                            )
-                            .clickable {
-                                NeliThemeManager.setThemeMode(context, false)
-                            }
-                            .padding(vertical = 10.dp)
-                            .testTag("theme_black_mode_button"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.DarkMode,
-                                contentDescription = null,
-                                tint = if (!isLightWhiteMode) Color.White else NeliTextPrimary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = "Black Theme",
-                                color = if (!isLightWhiteMode) Color.White else NeliTextPrimary,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                        }
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (isLightWhiteMode) NeliMagenta else NeliSurfaceVariant)
-                            .border(
-                                1.dp,
-                                if (isLightWhiteMode) NeliMagenta else Color(0x44A855F7),
-                                RoundedCornerShape(12.dp)
-                            )
-                            .clickable {
-                                NeliThemeManager.setThemeMode(context, true)
-                            }
-                            .padding(vertical = 10.dp)
-                            .testTag("theme_white_mode_button"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.LightMode,
-                                contentDescription = null,
-                                tint = if (isLightWhiteMode) Color.White else NeliTextPrimary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = "White Theme",
-                                color = if (isLightWhiteMode) Color.White else NeliTextPrimary,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                        }
-                    }
                 }
             }
-        }
 
-        // Picture-in-Picture (PiP) Background Mode Allow / Disallow Card
-        item {
-            val context = LocalContext.current
-            val isPipAllowed = NeliThemeManager.isPipModeAllowed
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(NeliSurface)
-                    .border(1.dp, Color(0x44A855F7), RoundedCornerShape(20.dp))
-                    .padding(16.dp)
-                    .testTag("account_pip_mode_card"),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+            // ── Group 3: About NeliPlay, Help Center & FAQ, Privacy Policy & Terms ──
+            item(key = "me_group_support") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(meCardBg)
+                        .border(1.dp, meCardBorder, RoundedCornerShape(18.dp))
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.PictureInPictureAlt,
-                            contentDescription = null,
-                            tint = NeliGenreCyan
-                        )
-                        Column {
-                            Text(
-                                text = "Picture-in-Picture (PiP) Mode",
-                                color = NeliTextPrimary,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = NeliThemeManager.currentPipStatusLabel,
-                                color = NeliTextSecondary,
-                                fontSize = 12.sp
-                            )
-                        }
-                    }
-
-                    Switch(
-                        checked = isPipAllowed,
-                        onCheckedChange = { allowed ->
-                            NeliThemeManager.setPipModeAllowed(context, allowed)
-                        },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = NeliMagenta
-                        ),
-                        modifier = Modifier.testTag("account_pip_switch")
+                    StreamingMeMenuRow(
+                        icon = Icons.Default.Info,
+                        title = "About NeliPlay",
+                        testTag = "about_neliplay_page_button",
+                        onClick = { activeInfoPage = AccountInfoPageType.ABOUT_NELIPLAY }
                     )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (isPipAllowed) NeliMagenta else NeliSurfaceVariant)
-                            .border(
-                                1.dp,
-                                if (isPipAllowed) NeliMagenta else Color(0x44A855F7),
-                                RoundedCornerShape(12.dp)
-                            )
-                            .clickable {
-                                NeliThemeManager.setPipModeAllowed(context, true)
-                            }
-                            .padding(vertical = 10.dp)
-                            .testTag("pip_allow_button"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.CheckCircle,
-                                contentDescription = null,
-                                tint = if (isPipAllowed) Color.White else NeliTextPrimary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = "Allow PiP Mode",
-                                color = if (isPipAllowed) Color.White else NeliTextPrimary,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                        }
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (!isPipAllowed) NeliMagenta else NeliSurfaceVariant)
-                            .border(
-                                1.dp,
-                                if (!isPipAllowed) NeliMagenta else Color(0x44A855F7),
-                                RoundedCornerShape(12.dp)
-                            )
-                            .clickable {
-                                NeliThemeManager.setPipModeAllowed(context, false)
-                            }
-                            .padding(vertical = 10.dp)
-                            .testTag("pip_disallow_button"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.VisibilityOff,
-                                contentDescription = null,
-                                tint = if (!isPipAllowed) Color.White else NeliTextPrimary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = "Disallow PiP Mode",
-                                color = if (!isPipAllowed) Color.White else NeliTextPrimary,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                        }
-                    }
+                    HorizontalDivider(color = meDivider, modifier = Modifier.padding(horizontal = 16.dp))
+                    StreamingMeMenuRow(
+                        icon = Icons.AutoMirrored.Filled.HelpOutline,
+                        title = "Help Center & FAQ",
+                        testTag = "faq_page_button",
+                        onClick = { activeInfoPage = AccountInfoPageType.HELP_FAQ }
+                    )
+                    HorizontalDivider(color = meDivider, modifier = Modifier.padding(horizontal = 16.dp))
+                    StreamingMeMenuRow(
+                        icon = Icons.Default.Policy,
+                        title = "Privacy Policy & Terms",
+                        testTag = "privacy_terms_page_button",
+                        onClick = { activeInfoPage = AccountInfoPageType.PRIVACY_TERMS }
+                    )
                 }
             }
-        }
 
-        // Auto Quality Control & Mobile Data Streaming Card
-        item {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(NeliSurface)
-                    .border(1.dp, Color(0x44A855F7), RoundedCornerShape(20.dp))
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
+            // ── Official Website Footer + Copy Link (MovieBox streaming footer style) ──
+            item(key = "me_official_footer") {
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp, bottom = 12.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.HighQuality,
-                        contentDescription = null,
-                        tint = NeliGenreCyan
+                    Text(
+                        text = "Official website: neliplay.ai.studio",
+                        color = Color(0xFF8C92A4),
+                        fontSize = 12.5.sp
                     )
-                    Column {
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Box(
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                val clipboard = accountContext.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                                    as? android.content.ClipboardManager
+                                clipboard?.setPrimaryClip(
+                                    android.content.ClipData.newPlainText("NeliPlay Website", NELIPLAY_WEB_URL)
+                                )
+                                android.widget.Toast.makeText(
+                                    accountContext,
+                                    "Link copied: $NELIPLAY_WEB_URL",
+                                    android.widget.Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                            .padding(horizontal = 6.dp)
+                            .testTag("me_copy_official_link_btn"),
+                        contentAlignment = Alignment.Center
+                    ) {
                         Text(
-                            text = "Auto Quality & Mobile Data Control",
-                            color = NeliTextPrimary,
-                            fontSize = 16.sp,
+                            text = "Copy link",
+                            color = Color(0xFF10E598),
+                            fontSize = 12.5.sp,
                             fontWeight = FontWeight.Bold
                         )
-                        Text(
-                            text = "Automatically adjusts video resolution according to your internet speed",
-                            color = NeliTextSecondary,
-                            fontSize = 12.sp
-                        )
                     }
                 }
+            }
+        }
+    }
+}
 
-                // Quality options row (including Low Bando Saver)
-                val qualityModes = listOf(
-                    "AUTO_ADAPTIVE" to "Auto",
-                    "ULTRA_LOW_BANDO_SAVER" to "Low Bando",
-                    "LOW_DATA" to "360p Saver",
-                    "HIGH_HD" to "Full HD"
-                )
+@Composable
+private fun StreamingMeMenuRow(
+    icon: ImageVector,
+    title: String,
+    trailingCount: String? = null,
+    highlightTrailing: Boolean = false,
+    badgeText: String? = null,
+    badgeColor: Color = Color(0xFFE11D48),
+    testTag: String,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 56.dp)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = Color.White.copy(alpha = 0.88f),
+            modifier = Modifier.size(22.dp)
+        )
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = title,
+                color = Color.White,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!badgeText.isNullOrBlank()) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(badgeColor)
+                        .padding(horizontal = 5.dp, vertical = 1.dp)
                 ) {
-                    qualityModes.forEach { (key, label) ->
-                        val isSelected = selectedQualityMode == key
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (isSelected) NeliMagenta else NeliSurfaceVariant)
-                                .border(
-                                    1.dp,
-                                    if (isSelected) NeliMagenta else Color(0x44A855F7),
-                                    RoundedCornerShape(12.dp)
-                                )
-                                .clickable {
-                                    selectedQualityMode = key
-                                    onUpdateNetworkPreferences(key, allowMobileData)
-                                }
-                                .padding(vertical = 10.dp, horizontal = 6.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = label,
-                                color = if (isSelected) Color.White else NeliTextPrimary,
-                                fontSize = 11.sp,
-                                fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-
-                // Mobile Data Toggle
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.NetworkCell,
-                            contentDescription = null,
-                            tint = NeliMagenta
-                        )
-                        Column {
-                            Text(
-                                text = "Stream Live TV on Mobile Data",
-                                color = NeliTextPrimary,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "Watch Azam TV live channels smoothly on 3G/4G/5G mobile data and Wi-Fi",
-                                color = NeliTextSecondary,
-                                fontSize = 11.sp
-                            )
-                        }
-                    }
-
-                    Switch(
-                        checked = allowMobileData,
-                        onCheckedChange = { enabled ->
-                            allowMobileData = enabled
-                            onUpdateNetworkPreferences(selectedQualityMode, enabled)
-                        },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = NeliMagenta
-                        )
+                    Text(
+                        text = badgeText,
+                        color = Color.White,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Black
                     )
                 }
-
-                HorizontalDivider(color = Color(0x22FFFFFF))
-
-                // Audio Quality & Language Track Preference
-                NeliAccountAudioPreferenceRow()
             }
         }
 
-        // Account & Security: Credentials, Connected Device/Session & Notification Toggles
-        item {
-            NeliAccountSecurityAndNotificationsSection(currentUser = currentUser)
-        }
-
-        // About NeliPlay, Founders, Help & Privacy Pages
-        item {
-            NeliAccountSupportAndPagesSection(
-                onOpenPage = { pageType -> activeInfoPage = pageType }
+        if (!trailingCount.isNullOrBlank()) {
+            Text(
+                text = trailingCount,
+                color = if (highlightTrailing) Color(0xFF10E598) else Color(0xFF8C92A4),
+                fontSize = 13.sp,
+                fontWeight = if (highlightTrailing) FontWeight.Bold else FontWeight.Medium
             )
         }
 
-        // NeliTv AI Assistant Setup & Permissions Card — hidden when IS_AI_ENABLED == false
-        if (com.example.ai.NeliAiFeatureFlags.IS_AI_ENABLED) {
-            item {
-                val isHandsFreeOn by com.example.ai.NeliAiMemoryStore.isHandsFreeEnabled.collectAsState()
-                val isOverlayOn by com.example.ai.NeliAiMemoryStore.isOverlayBallEnabled.collectAsState()
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(Color(0xFF0E1426))
-                        .border(
-                            width = 1.2.dp,
-                            brush = Brush.horizontalGradient(
-                                listOf(Color(0xFF00D4FF), Color(0xFFA855F7), Color(0xFFFF2E93))
-                            ),
-                            shape = RoundedCornerShape(22.dp)
-                        )
-                        .clickable { onOpenNeliAi() }
-                        .testTag("account_neli_ai_card")
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
-                        com.example.ai.NeliAiParticleMeshOrb(
-                            voiceState = if (isHandsFreeOn) {
-                                com.example.ai.NeliAiVoiceState.Listening(rmsDb = 4f)
-                            } else {
-                                com.example.ai.NeliAiVoiceState.Idle
-                            },
-                            size = 54.dp
-                        )
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(
-                                    text = "NeliTv AI",
-                                    color = Color.White,
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.ExtraBold
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(if (isHandsFreeOn || isOverlayOn) Color(0x2834D399) else Color(0x2800D4FF))
-                                ) {
-                                    Text(
-                                        text = if (isHandsFreeOn || isOverlayOn) "ACTIVE" else "SETUP",
-                                        color = if (isHandsFreeOn || isOverlayOn) Color(0xFF34D399) else Color(0xFF38BDF8),
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                    )
-                                }
-                            }
-                            Text(
-                                text = "Hands-Free \"Hey Neli\", Microphone, Overlay, Lock Screen & Assistant Settings",
-                                color = Color(0xFF94A3B8),
-                                fontSize = 12.sp,
-                                lineHeight = 16.sp
-                            )
-                        }
-                        Icon(
-                            imageVector = androidx.compose.material.icons.Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                            contentDescription = "Open NeliTv AI Settings",
-                            tint = Color(0xFF38BDF8),
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
-                }
-            }
-        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = Color(0xFF6B7280),
+            modifier = Modifier.size(20.dp)
+        )
     }
 }
 

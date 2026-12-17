@@ -370,9 +370,19 @@ fun SystemPipPlayerView(
     playerController: LivePlayerController,
     onExpandToFullScreen: () -> Unit,
     onClosePip: () -> Unit,
+    isVerticalShortPip: Boolean = false,
+    onAutoNextEpisode: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val activeExoPlayer = remember(playerController) { playerController.initializePlayer() }
+
+    LaunchedEffect(playerController, isVerticalShortPip, onAutoNextEpisode) {
+        if (isVerticalShortPip && onAutoNextEpisode != null) {
+            playerController.onVodPlaybackCompletedNaturally = {
+                onAutoNextEpisode()
+            }
+        }
+    }
 
     Box(
         modifier = modifier
@@ -392,7 +402,11 @@ fun SystemPipPlayerView(
                     useController = false
                     keepScreenOn = true
                     setShutterBackgroundColor(android.graphics.Color.BLACK)
-                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    resizeMode = if (isVerticalShortPip) {
+                        AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                    } else {
+                        AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    }
                     layoutParams = ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT
@@ -401,6 +415,14 @@ fun SystemPipPlayerView(
                 }
             },
             update = { playerView ->
+                val targetResize = if (isVerticalShortPip) {
+                    AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                } else {
+                    AspectRatioFrameLayout.RESIZE_MODE_FIT
+                }
+                if (playerView.resizeMode != targetResize) {
+                    playerView.resizeMode = targetResize
+                }
                 if (playerView.player != activeExoPlayer) {
                     playerView.player = activeExoPlayer
                 }

@@ -247,28 +247,62 @@ object NeliFuzzySearchMatcher {
             }
         }
 
-        // Metadata fallback (cast, director, genre, countries, year) — strict whole-phrase or all-token match
+        // Metadata & Tag matching (cast, director, genres, TMDB keywords/tags, quality/format tags, countries, studio, year)
         if (score == 0) {
+            val cleanTagQ = normQ.trimStart('#').trim()
+            val cleanTagTokens = queryTokens.map { it.trimStart('#') }.filter { it.isNotBlank() }
+
             val castCorpus = (item.cast.map { it.name } + item.director).joinToString(" ").let(::normalize)
+            val derivedTags = buildList {
+                if (item.isMovie && !item.isSeries) add("movie film cinema")
+                if (item.isSeries) add("series tv show drama episodes")
+                if (item.isShortDrama || item.isVerticalShortDrama) add("short shorttv short drama vertical mini reel")
+                if (item.isAnime) add("anime animation cartoon")
+                if (item.isKids) add("kids family children")
+                if (item.narrated || item.isSwahiliNarratedMovie || item.originalLanguage.contains("swahili", true)) {
+                    add("swahili dj narrated bongo tanzania")
+                }
+                if (item.isTrending) add("trending hot popular")
+                if (item.releaseYear.startsWith("2026") || item.releaseYear.startsWith("2025")) add("new latest")
+            }
             val metaCorpus = listOf(
                 item.genre,
                 item.primaryGenre,
                 item.subGenres.joinToString(" "),
+                item.contentTypeTag,
+                item.categoryId,
+                item.remarks,
                 item.releaseYear,
                 item.production,
                 item.productionCountries.joinToString(" "),
-                item.originalLanguage
+                item.originalLanguage,
+                item.narrationLanguage,
+                derivedTags.joinToString(" ")
             ).joinToString(" ").let(::normalize)
             val castTokens = castCorpus.split(" ").filter { it.isNotBlank() }
             val metaTokens = metaCorpus.split(" ").filter { it.isNotBlank() }
 
-            val castHit = (normQ.length >= 4 && castCorpus.contains(normQ)) ||
-                (queryTokens.isNotEmpty() && queryTokens.all { tokenMatchesCorpus(it, castTokens, castCorpus) > 0 })
-            val metaHit = (normQ.length >= 4 && metaCorpus.contains(normQ)) ||
-                (queryTokens.size >= 2 && queryTokens.all { tok -> metaTokens.any { it == tok } })
+            val castHit = (cleanTagQ.length >= 4 && castCorpus.contains(cleanTagQ)) ||
+                (cleanTagTokens.isNotEmpty() && cleanTagTokens.all { tokenMatchesCorpus(it, castTokens, castCorpus) > 0 })
+            val exactSingleTagHit = cleanTagQ.length >= 2 && metaTokens.any { it == cleanTagQ }
+            val multiTagHit = cleanTagTokens.isNotEmpty() && cleanTagTokens.all { tok ->
+                metaTokens.any { it == tok || (tok.length >= 4 && it.startsWith(tok)) }
+            }
+            val phraseTagHit = cleanTagQ.length >= 4 && metaCorpus.contains(cleanTagQ)
 
-            if (castHit) score = 280
-            else if (metaHit) score = 190
+            if (castHit) {
+                score = 280
+            } else if (exactSingleTagHit || multiTagHit) {
+                score = 240
+            } else if (phraseTagHit) {
+                score = 200
+            } else if (cleanTagQ.length >= 4 && item.synopsis.isNotBlank()) {
+                val synNorm = normalize(item.synopsis)
+                val synTokens = synNorm.split(" ").filter { it.isNotBlank() }
+                if (synTokens.any { it == cleanTagQ } || (cleanTagTokens.size >= 2 && cleanTagTokens.all { tok -> synTokens.any { it == tok } })) {
+                    score = 145
+                }
+            }
         }
 
         if (score > 0) {
@@ -467,15 +501,18 @@ class NeliSearchCoordinator(
                 if (debounceMs > 0L) delay(debounceMs)
                 if (sequenceCounter.get() != requestSeq) return@launch
 
-                val remoteItems = withContext(ioDispatcher) {
-                    remoteSearchProvider(clean)
+                val (remoteItems, tmdbBridge) = withContext(ioDispatcher) {
+                    val items = remoteSearchProvider(clean)
+                    val bridge = runCatching { TmdbRepository.searchTmdbAliasesAndIds(clean) }
+                        .getOrDefault(TmdbSearchBridgeResult())
+                    items to bridge
                 }
                 if (sequenceCounter.get() != requestSeq) return@launch
 
                 synchronized(lruLock) {
                     cache[cacheKey] = remoteItems
                 }
-                val merged = mergeAndScore(clean, localScored, remoteItems, allowMature)
+                val merged = mergeAndScore(clean, localCatalog, remoteItems, allowMature, tmdbBridge)
                 val updatedSuggestions = NeliFuzzySearchMatcher.buildSuggestions(
                     rawQuery = clean,
                     catalog = (localCatalog + remoteItems).distinctBy { it.id },
@@ -540,17 +577,20 @@ class NeliSearchCoordinator(
         query: String,
         local: List<MediaContent>,
         remote: List<MediaContent>,
-        allowMature: Boolean
+        allowMature: Boolean,
+        tmdbBridge: TmdbSearchBridgeResult = TmdbSearchBridgeResult()
     ): List<MediaContent> {
         val seen = HashSet<String>(local.size + remote.size)
         val combined = ArrayList<MediaContent>(local.size + remote.size)
         for (item in local) {
             if (seen.add(item.id)) combined.add(item)
         }
+        val remoteIds = HashSet<String>(remote.size)
         for (item in remote) {
+            remoteIds.add(item.id)
             if (seen.add(item.id)) combined.add(item)
         }
-        return scoreAndFilterMedia(query, combined, allowMature)
+        return scoreAndFilterMedia(query, combined, allowMature, tmdbBridge, remoteIds)
     }
 
     private fun filterChannels(query: String, channels: List<LiveChannel>): List<LiveChannel> {
@@ -569,14 +609,25 @@ class NeliSearchCoordinator(
     private fun scoreAndFilterMedia(
         query: String,
         catalog: List<MediaContent>,
-        allowMature: Boolean
+        allowMature: Boolean,
+        tmdbBridge: TmdbSearchBridgeResult = TmdbSearchBridgeResult(),
+        remoteIds: Set<String> = emptySet()
     ): List<MediaContent> {
+        val aliasQueries = (tmdbBridge.englishTitles + tmdbBridge.chineseTitles)
+            .filter { it.length >= 2 && !it.equals(query, ignoreCase = true) }
+            .distinct()
         return catalog.asSequence()
             .filter { item ->
                 allowMature || !item.isAdultContent
             }
             .mapNotNull { item ->
-                val score = NeliFuzzySearchMatcher.scoreMedia(item, query)
+                val direct = NeliFuzzySearchMatcher.scoreMedia(item, query)
+                val tmdbIdBoost = if (item.tmdbId > 0L && item.tmdbId in tmdbBridge.tmdbIds) 980 else 0
+                val aliasScore = if (direct < 700 && aliasQueries.isNotEmpty()) {
+                    ((aliasQueries.maxOfOrNull { NeliFuzzySearchMatcher.scoreMedia(item, it) } ?: 0) * 9) / 10
+                } else 0
+                val remoteBoost = if (item.id in remoteIds && direct == 0 && tmdbIdBoost == 0 && aliasScore == 0) 260 else 0
+                val score = maxOf(direct, tmdbIdBoost, aliasScore, remoteBoost)
                 if (score > 0) item to score else null
             }
             .sortedByDescending { it.second }

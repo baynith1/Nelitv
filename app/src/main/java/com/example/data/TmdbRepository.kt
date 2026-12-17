@@ -21,21 +21,35 @@ import java.util.concurrent.TimeUnit
 data class TmdbEnrichmentResult(
     val tmdbId: Int,
     val englishTitle: String = "",
+    val originalTitle: String = "",
+    val originalLanguage: String = "",
     val posterUrl: String,
     val backdropUrl: String,
     val cast: List<CastMember>,
     val overview: String = "",
     val rating: String = "",
+    val voteCount: Long = 0L,
     val releaseYear: String = "",
     val releaseDate: String = "",
     val durationLabel: String = "",
     val runtimeMinutes: Int = 0,
     val primaryGenre: String = "",
     val genres: List<String> = emptyList(),
+    val keywords: List<String> = emptyList(),
     val productionCountries: List<String> = emptyList(),
+    val productionCompanies: List<String> = emptyList(),
     val director: String = "",
+    val screenplay: String = "",
     val seasons: List<SeriesSeason> = emptyList(),
+    val resolvedMediaType: String = "",
+    val matchedByCjkOriginal: Boolean = false,
     val matchStatus: TmdbMatchStatus = TmdbMatchStatus.MATCHED
+)
+
+data class TmdbSearchBridgeResult(
+    val tmdbIds: Set<Long> = emptySet(),
+    val chineseTitles: List<String> = emptyList(),
+    val englishTitles: List<String> = emptyList()
 )
 
 data class CastFilmographyCredit(
@@ -69,12 +83,16 @@ data class TmdbSeasonEpisodeMeta(
 )
 
 /**
- * Integrates The Movie Database (TMDB) v3 API (`BuildConfig.TMDB_API_KEY`) for automatic enrichment of
- * `movie.json` and `series.json`:
+ * Integrates The Movie Database (TMDB) v3 metadata via the production backend proxy
+ * (`/api/v1/tmdb/{path}`, powered by `backend/nelitv_tmdb_proxy.js` / `backend/hongniu_api_service.js`)
+ * so NO TMDB API key is ever stored in or compiled into the Android APK.
+ *
  * - Fetches official Movie/TV posters, high-res backdrops, synopses, ratings, release years, runtimes,
  *   genres, countries, cast & crew photos, season posters, and per-season episode titles & still images.
  */
 object TmdbRepository {
+
+    const val DEFAULT_TMDB_PROXY_BASE_URL = "https://nelitv.online/api/v1/tmdb"
 
     const val TMDB_IMAGE_W500 = "https://image.tmdb.org/t/p/w500"
     const val TMDB_IMAGE_W780 = "https://image.tmdb.org/t/p/w780"
@@ -85,6 +103,7 @@ object TmdbRepository {
     private val seasonEpisodesCache = ConcurrentHashMap<String, Map<Int, TmdbSeasonEpisodeMeta>>()
     private val personFilmographyCache = ConcurrentHashMap<String, CastFilmographyResult>()
     private val personAvatarCache = ConcurrentHashMap<String, String>()
+    private val searchBridgeCache = ConcurrentHashMap<String, Pair<Long, TmdbSearchBridgeResult>>()
 
     private val httpClient: OkHttpClient by lazy {
         val dispatcher = Dispatcher().apply {
@@ -99,6 +118,10 @@ object TmdbRepository {
             .build()
     }
 
+    /**
+     * Resolves the in-app TMDB v3 API key / v4 read token from `BuildConfig.TMDB_API_KEY`
+     * (injected from the AI Studio Secrets panel).
+     */
     fun resolveTmdbApiKey(): String {
         val fromBuildConfig = try {
             BuildConfig.TMDB_API_KEY.trim()
@@ -114,6 +137,46 @@ object TmdbRepository {
             ""
         }
     }
+
+    /**
+     * Returns the custom backend TMDB proxy URL ONLY when the owner explicitly configured
+     * `NELIPLAY_CATALOG_API_BASE` to their deployed Node.js backend.
+     */
+    fun resolveCustomTmdbProxyBaseUrl(): String {
+        val customBackend = HongniuApiService.neliplayBackendBaseUrl.trim().trimEnd('/')
+        if (customBackend.startsWith("https://", ignoreCase = true) ||
+            customBackend.startsWith("http://", ignoreCase = true)
+        ) {
+            return if (customBackend.endsWith("/api/v1/tmdb", ignoreCase = true)) {
+                customBackend
+            } else {
+                "$customBackend/api/v1/tmdb"
+            }
+        }
+        return ""
+    }
+
+    fun resolveTmdbProxyBaseUrl(): String {
+        val custom = resolveCustomTmdbProxyBaseUrl()
+        if (custom.isNotBlank()) return custom
+        val configured = try {
+            BuildConfig.TMDB_PROXY_BASE_URL.trim().trimEnd('/')
+        } catch (_: Exception) {
+            ""
+        }
+        return if (configured.startsWith("https://", ignoreCase = true) ||
+            configured.startsWith("http://", ignoreCase = true)
+        ) {
+            configured
+        } else {
+            DEFAULT_TMDB_PROXY_BASE_URL
+        }
+    }
+
+    fun isTmdbAvailable(): Boolean =
+        resolveCustomTmdbProxyBaseUrl().isNotBlank() || resolveTmdbApiKey().isNotBlank()
+
+    fun isTmdbProxyConfigured(): Boolean = isTmdbAvailable()
 
     fun parseTmdbCreditsJson(creditsJson: String, maxCast: Int = 16): List<CastMember> {
         if (creditsJson.isBlank()) return emptyList()
@@ -172,17 +235,17 @@ object TmdbRepository {
      */
     suspend fun enrichMediaWithTmdb(
         media: MediaContent,
-        explicitApiKey: String = resolveTmdbApiKey(),
         translatedEnglishHint: String = ""
     ): TmdbEnrichmentResult? = withContext(Dispatchers.IO) {
         enrichmentCache[media.id]?.let { cached ->
-            if (cached.tmdbId > 0) return@withContext cached
-            if (translatedEnglishHint.isBlank() && TitleTranslationService.containsCjk(media.title)) return@withContext cached
+            if (cached.tmdbId > 0 && cached.matchStatus == TmdbMatchStatus.MATCHED) {
+                return@withContext cached
+            }
         }
-        if (explicitApiKey.isBlank()) return@withContext null
+        if (!isTmdbProxyConfigured()) return@withContext null
 
         try {
-            val mediaType = when {
+            var mediaType = when {
                 media.tmdbUrl.contains("/tv/", ignoreCase = true) -> "tv"
                 media.tmdbUrl.contains("/movie/", ignoreCase = true) -> "movie"
                 media.isSeries -> "tv"
@@ -190,46 +253,72 @@ object TmdbRepository {
             }
             var tmdbId = media.tmdbId.toInt()
             var matchStatus = if (tmdbId > 0) TmdbMatchStatus.MATCHED else TmdbMatchStatus.UNMATCHED
+            var matchedViaCjkOriginal = false
             if (tmdbId <= 0 && media.tmdbUrl.isNotBlank()) {
                 tmdbId = CatalogJsonLoader.extractTmdbIdFromUrl(media.tmdbUrl).toInt()
                 if (tmdbId > 0) matchStatus = TmdbMatchStatus.MATCHED
             }
 
-            // If no explicit TMDB ID, run confidence-scored bilingual search (original Chinese + English hint)
+            // If no explicit TMDB ID, run confidence-scored bilingual search (original Chinese + English hint),
+            // falling back to the alternate mediaType (movie <-> tv) if misclassified by upstream provider.
             if (tmdbId <= 0) {
-                val (candidateId, confidenceStatus) = searchTmdbIdWithConfidence(
+                val primaryMatch = searchTmdbIdWithConfidenceDetailed(
                     media = media,
                     mediaType = mediaType,
-                    apiKey = explicitApiKey,
                     translatedEnglishHint = translatedEnglishHint
                 )
-                matchStatus = confidenceStatus
-                if (confidenceStatus == TmdbMatchStatus.MATCHED && candidateId > 0) {
-                    tmdbId = candidateId
+                if (primaryMatch.status == TmdbMatchStatus.MATCHED && primaryMatch.tmdbId > 0) {
+                    tmdbId = primaryMatch.tmdbId
+                    matchStatus = primaryMatch.status
+                    matchedViaCjkOriginal = primaryMatch.matchedViaCjkOriginal
                 } else {
-                    val reviewOnly = TmdbEnrichmentResult(
-                        tmdbId = 0,
-                        posterUrl = media.posterUrl,
-                        backdropUrl = media.backdropUrl,
-                        cast = media.cast,
-                        matchStatus = confidenceStatus
+                    val altType = if (mediaType == "tv") "movie" else "tv"
+                    val altMatch = searchTmdbIdWithConfidenceDetailed(
+                        media = media,
+                        mediaType = altType,
+                        translatedEnglishHint = translatedEnglishHint
                     )
-                    enrichmentCache[media.id] = reviewOnly
-                    return@withContext reviewOnly
+                    if (altMatch.status == TmdbMatchStatus.MATCHED && altMatch.tmdbId > 0) {
+                        tmdbId = altMatch.tmdbId
+                        mediaType = altType
+                        matchStatus = altMatch.status
+                        matchedViaCjkOriginal = altMatch.matchedViaCjkOriginal
+                    } else {
+                        return@withContext TmdbEnrichmentResult(
+                            tmdbId = 0,
+                            posterUrl = media.posterUrl,
+                            backdropUrl = media.backdropUrl,
+                            cast = media.cast,
+                            matchStatus = primaryMatch.status
+                        )
+                    }
                 }
             }
 
             var detailsJson: JSONObject? = null
             if (tmdbId > 0) {
-                detailsJson = fetchTmdbDetailsJson(mediaType, tmdbId, explicitApiKey)
+                detailsJson = fetchTmdbDetailsJson(mediaType, tmdbId)
             }
 
-            // If direct TMDB ID returned 404 (e.g. placeholder ID), fall back to confidence-scored title search
+            // If direct TMDB ID returned 404 (e.g. placeholder ID or wrong mediaType), try alternate mediaType then title search
+            if (detailsJson == null && tmdbId > 0) {
+                val altType = if (mediaType == "tv") "movie" else "tv"
+                val altDetails = fetchTmdbDetailsJson(altType, tmdbId)
+                if (altDetails != null) {
+                    mediaType = altType
+                    detailsJson = altDetails
+                }
+            }
             if (detailsJson == null) {
-                val (searchedId, fallbackStatus) = searchTmdbIdWithConfidence(media, mediaType, explicitApiKey)
-                if (fallbackStatus == TmdbMatchStatus.MATCHED && searchedId > 0 && searchedId != tmdbId) {
-                    tmdbId = searchedId
-                    detailsJson = fetchTmdbDetailsJson(mediaType, tmdbId, explicitApiKey)
+                val fallbackMatch = searchTmdbIdWithConfidenceDetailed(
+                    media = media,
+                    mediaType = mediaType,
+                    translatedEnglishHint = translatedEnglishHint
+                )
+                if (fallbackMatch.status == TmdbMatchStatus.MATCHED && fallbackMatch.tmdbId > 0 && fallbackMatch.tmdbId != tmdbId) {
+                    tmdbId = fallbackMatch.tmdbId
+                    matchedViaCjkOriginal = fallbackMatch.matchedViaCjkOriginal
+                    detailsJson = fetchTmdbDetailsJson(mediaType, tmdbId)
                 }
             }
 
@@ -241,21 +330,23 @@ object TmdbRepository {
             val backdropUrl = if (bPath.startsWith("/")) "$TMDB_IMAGE_W780$bPath" else media.backdropUrl
             val overview = json.optString("overview", "").trim()
             val voteAvg = json.optDouble("vote_average", 0.0)
+            val voteCount = json.optLong("vote_count", 0L)
             val ratingStr = if (voteAvg > 0.1) String.format(Locale.US, "%.1f", voteAvg) else ""
+            val originalLang = json.optString("original_language", "").trim()
 
-            val rawDate = if (media.isSeries) {
+            val rawDate = if (mediaType == "tv") {
                 json.optString("first_air_date", "")
             } else {
                 json.optString("release_date", "")
             }.trim()
             val releaseYear = rawDate.take(4).takeIf { it.length == 4 && it.all(Char::isDigit) }.orEmpty()
 
-            val runtimeMinutes = if (!media.isSeries) {
+            val runtimeMinutes = if (mediaType != "tv") {
                 json.optInt("runtime", 0)
             } else {
                 json.optJSONArray("episode_run_time")?.optInt(0, 0) ?: 0
             }
-            val durationLabel = if (!media.isSeries) {
+            val durationLabel = if (mediaType != "tv") {
                 formatRuntimeMinutes(runtimeMinutes)
             } else {
                 ""
@@ -279,8 +370,18 @@ object TmdbRepository {
                 }
             }
 
+            val companies = mutableListOf<String>()
+            val companiesArr = json.optJSONArray("production_companies")
+            if (companiesArr != null) {
+                for (i in 0 until minOf(companiesArr.length(), 4)) {
+                    val compName = companiesArr.optJSONObject(i)?.optString("name", "")?.trim().orEmpty()
+                    if (compName.isNotBlank()) companies.add(compName)
+                }
+            }
+
             var castList = emptyList<CastMember>()
             var directorName = ""
+            var screenplayName = ""
             json.optJSONObject("credits")?.let { creditsObj ->
                 castList = parseTmdbCreditsJson(creditsObj.toString())
                 val crewArr = creditsObj.optJSONArray("crew")
@@ -288,11 +389,23 @@ object TmdbRepository {
                     for (i in 0 until crewArr.length()) {
                         val crew = crewArr.optJSONObject(i) ?: continue
                         val job = crew.optString("job", "")
-                        if (job.equals("Director", true) || job.equals("Executive Producer", true)) {
-                            directorName = crew.optString("name", "").trim()
-                            if (job.equals("Director", true)) break
+                        val cName = crew.optString("name", "").trim()
+                        if (cName.isBlank()) continue
+                        if (job.equals("Director", true)) {
+                            directorName = cName
+                        } else if (directorName.isBlank() && job.equals("Executive Producer", true)) {
+                            directorName = cName
+                        }
+                        if (screenplayName.isBlank() && (job.equals("Screenplay", true) || job.equals("Writer", true) || job.equals("Story", true))) {
+                            screenplayName = cName
                         }
                     }
+                }
+            }
+            if (directorName.isBlank() && mediaType == "tv") {
+                val createdBy = json.optJSONArray("created_by")
+                if (createdBy != null && createdBy.length() > 0) {
+                    directorName = createdBy.optJSONObject(0)?.optString("name", "")?.trim().orEmpty()
                 }
             }
             // For TV series where standard credits are empty or sparse, merge real cast from TMDB aggregate_credits
@@ -307,7 +420,7 @@ object TmdbRepository {
 
             // Parse TMDB seasons for TV series
             val tmdbSeasons = mutableListOf<SeriesSeason>()
-            if (media.isSeries) {
+            if (media.isSeries || mediaType == "tv") {
                 val seasonsArr = json.optJSONArray("seasons")
                 if (seasonsArr != null) {
                     for (i in 0 until seasonsArr.length()) {
@@ -329,29 +442,55 @@ object TmdbRepository {
                 }
             }
 
-            val englishTitle = if (media.isSeries) {
+            val englishTitle = if (mediaType == "tv") {
                 json.optString("name", "").trim()
             } else {
                 json.optString("title", "").trim()
+            }
+            val tmdbOriginalTitle = if (mediaType == "tv") {
+                json.optString("original_name", "").trim()
+            } else {
+                json.optString("original_title", "").trim()
+            }
+
+            val tmdbKeywords = mutableListOf<String>()
+            val kwContainer = json.optJSONObject("keywords")
+            val kwArr = kwContainer?.optJSONArray("keywords") ?: kwContainer?.optJSONArray("results")
+            if (kwArr != null) {
+                for (i in 0 until minOf(kwArr.length(), 10)) {
+                    val kwName = kwArr.optJSONObject(i)?.optString("name", "")?.trim().orEmpty()
+                    if (kwName.length in 2..32 && !TitleTranslationService.containsCjk(kwName)) {
+                        tmdbKeywords.add(kwName)
+                    }
+                }
             }
 
             val enriched = TmdbEnrichmentResult(
                 tmdbId = tmdbId.coerceAtLeast(0),
                 englishTitle = englishTitle,
+                originalTitle = tmdbOriginalTitle,
+                originalLanguage = originalLang,
                 posterUrl = posterUrl.ifBlank { media.posterUrl },
                 backdropUrl = backdropUrl.ifBlank { media.backdropUrl },
                 cast = castList.ifEmpty { media.cast },
                 overview = overview,
                 rating = ratingStr,
+                voteCount = voteCount,
                 releaseYear = releaseYear,
                 releaseDate = rawDate,
                 durationLabel = durationLabel,
                 runtimeMinutes = runtimeMinutes,
                 primaryGenre = genres.firstOrNull().orEmpty(),
                 genres = genres,
+                keywords = tmdbKeywords.distinct().take(8),
                 productionCountries = countries,
+                productionCompanies = companies,
                 director = directorName,
-                seasons = tmdbSeasons
+                screenplay = screenplayName,
+                seasons = tmdbSeasons,
+                resolvedMediaType = mediaType,
+                matchedByCjkOriginal = matchedViaCjkOriginal,
+                matchStatus = TmdbMatchStatus.MATCHED
             )
             if (!isTmdbResultCompatibleWithMedia(media, enriched)) {
                 return@withContext null
@@ -365,15 +504,26 @@ object TmdbRepository {
 
     /**
      * Guards against applying a mismatched TMDB title/poster onto a Hongniu/catalog stream.
-     * Note: Never rejects a playable stream just because its TMDB release date is in the future.
+     * Note: Never rejects a playable stream just because its TMDB release date is in the future,
+     * and trusts verified CJK `originalTitle` matches even when machine-translated English differed.
      */
     fun isTmdbResultCompatibleWithMedia(
         media: MediaContent,
         tmdb: TmdbEnrichmentResult
     ): Boolean {
         if (media.tmdbId > 0L && tmdb.tmdbId.toLong() == media.tmdbId) return true
-        val tmdbTitleNorm = tmdb.englishTitle.lowercase(Locale.US).replace(Regex("[^a-z0-9\\s]"), " ").trim()
-        if (tmdbTitleNorm.isBlank()) return true
+        val mediaYear = media.releaseYear.trim().take(4).toIntOrNull()
+        val tmdbYear = tmdb.releaseYear.trim().take(4).toIntOrNull()
+        if (mediaYear != null && tmdbYear != null && kotlin.math.abs(mediaYear - tmdbYear) > 3) {
+            return false
+        }
+        // If TMDB matched directly on the upstream Chinese/CJK original title, trust TMDB's official English title
+        if (tmdb.matchedByCjkOriginal) return true
+
+        val tmdbTitleVariants = listOf(tmdb.englishTitle, tmdb.originalTitle)
+            .map { it.lowercase(Locale.US).replace(Regex("[^a-z0-9\\s]"), " ").trim() }
+            .filter { it.isNotBlank() }
+        if (tmdbTitleVariants.isEmpty()) return true
 
         val candidateTitles = listOf(media.title, media.alternativeTitle, media.originalTitle)
             .map { it.lowercase(Locale.US).replace(Regex("[^a-z0-9\\s]"), " ").trim() }
@@ -384,56 +534,74 @@ object TmdbRepository {
         val titleMatches = if (!hasLatinCandidate) {
             true
         } else {
-            val tmdbTokens = tmdbTitleNorm.split(Regex("\\s+")).filter { it.length >= 2 }.toSet()
-            candidateTitles.any { cand ->
-                cand == tmdbTitleNorm ||
-                    cand.contains(tmdbTitleNorm) ||
-                    tmdbTitleNorm.contains(cand) ||
-                    run {
-                        val candTokens = cand.split(Regex("\\s+")).filter { it.length >= 2 }.toSet()
-                        if (candTokens.isEmpty() || tmdbTokens.isEmpty()) false
-                        else {
-                            val overlap = candTokens.intersect(tmdbTokens).size
-                            val ratio = overlap.toDouble() / minOf(candTokens.size, tmdbTokens.size).toDouble()
-                            overlap >= 1 && ratio >= 0.5
+            tmdbTitleVariants.any { tmdbTitleNorm ->
+                val tmdbTokens = tmdbTitleNorm.split(Regex("\\s+")).filter { it.length >= 2 }.toSet()
+                candidateTitles.any { cand ->
+                    cand == tmdbTitleNorm ||
+                        cand.contains(tmdbTitleNorm) ||
+                        tmdbTitleNorm.contains(cand) ||
+                        run {
+                            val candTokens = cand.split(Regex("\\s+")).filter { it.length >= 2 }.toSet()
+                            if (candTokens.isEmpty() || tmdbTokens.isEmpty()) false
+                            else {
+                                val overlap = candTokens.intersect(tmdbTokens).size
+                                val ratio = overlap.toDouble() / minOf(candTokens.size, tmdbTokens.size).toDouble()
+                                overlap >= 1 && ratio >= 0.5
+                            }
                         }
-                    }
+                }
             }
         }
-        if (!titleMatches) return false
-
-        val mediaYear = media.releaseYear.trim().take(4).toIntOrNull()
-        val tmdbYear = tmdb.releaseYear.trim().take(4).toIntOrNull()
-        if (mediaYear != null && tmdbYear != null && kotlin.math.abs(mediaYear - tmdbYear) > 3) {
-            return false
-        }
-        return true
+        return titleMatches
     }
 
-    private fun buildTmdbRequest(pathAndQuery: String, apiKey: String): Request {
-        val cleanKey = apiKey.trim()
-        val isBearerV4 = cleanKey.length > 45 && cleanKey.contains(".")
-        val baseUrl = "https://api.themoviedb.org/3/$pathAndQuery"
+    /**
+     * Builds an HTTP GET request for TMDB v3:
+     * 1. If a custom self-hosted backend (`NELIPLAY_CATALOG_API_BASE`) is configured, routes via `/api/v1/tmdb/{path}`.
+     * 2. Otherwise uses `BuildConfig.TMDB_API_KEY` directly against `https://api.themoviedb.org/3/{path}`.
+     */
+    internal fun buildTmdbProxyRequest(pathAndQuery: String): Request? {
+        val cleanPath = pathAndQuery.trim().trimStart('/')
+        if (cleanPath.isBlank()) return null
+
+        val customProxyBase = resolveCustomTmdbProxyBaseUrl()
+        if (customProxyBase.isNotBlank()) {
+            val builder = Request.Builder()
+                .url("$customProxyBase/$cleanPath")
+                .get()
+            NeliTvRepository.buildApiHeaders().forEach { (k, v) ->
+                builder.header(k, v)
+            }
+            builder.header("Accept", "application/json")
+            return builder.build()
+        }
+
+        val apiKey = resolveTmdbApiKey()
+        if (apiKey.isBlank()) return null
+
+        val isBearerV4 = apiKey.length > 45 && apiKey.contains(".")
+        val baseUrl = "https://api.themoviedb.org/3/$cleanPath"
         val finalUrl = if (isBearerV4) {
             baseUrl
         } else {
             val sep = if (baseUrl.contains("?")) "&" else "?"
-            "$baseUrl${sep}api_key=$cleanKey"
+            "$baseUrl${sep}api_key=$apiKey"
         }
         val builder = Request.Builder()
             .url(finalUrl)
             .header("Accept", "application/json")
             .get()
         if (isBearerV4) {
-            builder.header("Authorization", "Bearer $cleanKey")
+            builder.header("Authorization", "Bearer $apiKey")
         }
         return builder.build()
     }
 
-    private fun fetchTmdbDetailsJson(mediaType: String, tmdbId: Int, apiKey: String): JSONObject? {
+    private fun fetchTmdbDetailsJson(mediaType: String, tmdbId: Int): JSONObject? {
         return try {
-            val appendParam = if (mediaType == "tv") "credits,aggregate_credits" else "credits"
-            val req = buildTmdbRequest("$mediaType/$tmdbId?language=en-US&append_to_response=$appendParam", apiKey)
+            val appendParam = if (mediaType == "tv") "credits,aggregate_credits,keywords" else "credits,keywords"
+            val req = buildTmdbProxyRequest("$mediaType/$tmdbId?language=en-US&append_to_response=$appendParam")
+                ?: return null
             httpClient.newCall(req).execute().use { resp ->
                 if (resp.isSuccessful) {
                     val body = resp.body?.string().orEmpty()
@@ -447,26 +615,38 @@ object TmdbRepository {
         }
     }
 
-    private fun searchTmdbIdWithConfidence(
+    private data class TmdbConfidenceMatch(
+        val tmdbId: Int,
+        val status: TmdbMatchStatus,
+        val matchedViaCjkOriginal: Boolean = false
+    )
+
+    private fun searchTmdbIdWithConfidenceDetailed(
         media: MediaContent,
         mediaType: String,
-        apiKey: String,
         translatedEnglishHint: String = ""
-    ): Pair<Int, TmdbMatchStatus> {
-        val qualitySuffixRegex = Regex("\\b(HD|CAM|TS|TC|4K|1080P|720P|480P|HDTV|WEBRIP|WEB-DL|BLURAY|BDRIP|DVDRIP|SUB|DUB)\\b", RegexOption.IGNORE_CASE)
-        val rawCleaned = listOf(
-            translatedEnglishHint,
-            media.title,
-            media.originalTitle,
-            media.alternativeTitle.substringBefore("/").trim()
+    ): TmdbConfidenceMatch {
+        val qualitySuffixRegex = Regex(
+            "\\b(HD|CAM|TS|TC|4K|1080P|720P|480P|HDTV|WEBRIP|WEB-DL|BLURAY|BDRIP|DVDRIP|SUB|DUB|TRAILER|TEASER|OFFICIAL|FULL\\s+MOVIE|NEW\\s+VERSION)\\b",
+            RegexOption.IGNORE_CASE
         )
+        // Prioritize original CJK title when present so TMDB zh-CN lookup nails the exact movie even if Google Translate picked a synonym
+        val rawInputs = buildList {
+            if (TitleTranslationService.containsCjk(media.originalTitle)) add(media.originalTitle)
+            add(translatedEnglishHint)
+            add(media.title)
+            if (!TitleTranslationService.containsCjk(media.originalTitle)) add(media.originalTitle)
+            media.alternativeTitle.split("/", "|").map { it.trim() }.filter { it.length >= 2 }.forEach { add(it) }
+        }
+        val rawCleaned = rawInputs
             .map {
                 it.replace(Regex("\\(.*?\\)"), "")
                     .replace(Regex("《|》|【|】|\\[.*?]"), "")
                     .replace(qualitySuffixRegex, "")
+                    .replace(Regex("\\b(19|20)\\d{2}\\b"), "")
                     .substringBefore(" - ")
                     .replace(Regex("\\s+"), " ")
-                    .trim()
+                    .trim(' ', '-', ':', '·', '/')
             }
             .filter { it.length >= 2 }
 
@@ -486,6 +666,7 @@ object TmdbRepository {
 
         var bestId = 0
         var bestScore = 0
+        var bestWasCjk = false
 
         for (queryTitle in candidateTitles) {
             val isCjkQuery = TitleTranslationService.containsCjk(queryTitle)
@@ -502,10 +683,9 @@ object TmdbRepository {
                     val yearParam = if (yearFilter != null) {
                         if (mediaType == "tv") "&first_air_date_year=$yearFilter" else "&year=$yearFilter"
                     } else ""
-                    val searchReq = buildTmdbRequest(
-                        "search/$mediaType?language=$lang&query=$encodedQuery&include_adult=false$yearParam",
-                        apiKey
-                    )
+                    val searchReq = buildTmdbProxyRequest(
+                        "search/$mediaType?language=$lang&query=$encodedQuery&include_adult=false$yearParam"
+                    ) ?: continue
                     httpClient.newCall(searchReq).execute().use { resp ->
                         if (!resp.isSuccessful) return@use
                         val body = resp.body?.string().orEmpty()
@@ -573,6 +753,7 @@ object TmdbRepository {
                             if (score > bestScore) {
                                 bestScore = score
                                 bestId = id
+                                bestWasCjk = isCjkQuery && score >= 60
                             }
                         }
                     }
@@ -584,10 +765,71 @@ object TmdbRepository {
         }
 
         return when {
-            bestId > 0 && bestScore >= 60 -> bestId to TmdbMatchStatus.MATCHED
-            bestId > 0 && bestScore >= 40 -> 0 to TmdbMatchStatus.MANUAL_REVIEW
-            else -> 0 to TmdbMatchStatus.UNMATCHED
+            bestId > 0 && bestScore >= 60 -> TmdbConfidenceMatch(bestId, TmdbMatchStatus.MATCHED, bestWasCjk)
+            bestId > 0 && bestScore >= 40 -> TmdbConfidenceMatch(0, TmdbMatchStatus.MANUAL_REVIEW, false)
+            else -> TmdbConfidenceMatch(0, TmdbMatchStatus.UNMATCHED, false)
         }
+    }
+
+    /**
+     * Queries TMDB `/3/search/multi` in both `en-US` and `zh-CN` for a user search query (e.g. `"hexed"`).
+     * Returns matched TMDB IDs plus official Chinese & English titles so in-app search and Hongniu lookup
+     * always connect English queries to the exact movie regardless of localized provider titles.
+     */
+    suspend fun searchTmdbAliasesAndIds(
+        rawQuery: String
+    ): TmdbSearchBridgeResult = withContext(Dispatchers.IO) {
+        val clean = rawQuery.trim()
+        if (clean.length < 2 || !isTmdbProxyConfigured()) return@withContext TmdbSearchBridgeResult()
+        val cacheKey = clean.lowercase(Locale.US)
+        val cached = searchBridgeCache[cacheKey]
+        if (cached != null && (System.currentTimeMillis() - cached.first) < 600_000L) {
+            return@withContext cached.second
+        }
+
+        val ids = linkedSetOf<Long>()
+        val zhTitles = linkedSetOf<String>()
+        val enTitles = linkedSetOf<String>()
+
+        try {
+            val encoded = URLEncoder.encode(clean, "UTF-8")
+            listOf("en-US", "zh-CN").forEach { lang ->
+                val req = buildTmdbProxyRequest("search/multi?language=$lang&query=$encoded&include_adult=false&page=1")
+                    ?: return@forEach
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use
+                    val body = resp.body?.string().orEmpty()
+                    val results = JSONObject(body).optJSONArray("results") ?: return@use
+                    val limit = minOf(results.length(), 10)
+                    for (i in 0 until limit) {
+                        val obj = results.optJSONObject(i) ?: continue
+                        val mType = obj.optString("media_type", "")
+                        if (mType != "movie" && mType != "tv") continue
+                        val id = obj.optLong("id", 0L)
+                        if (id > 0L) ids.add(id)
+                        val title = obj.optString("title", "").ifBlank { obj.optString("name", "") }.trim()
+                        val orig = obj.optString("original_title", "").ifBlank { obj.optString("original_name", "") }.trim()
+                        if (lang == "zh-CN") {
+                            if (title.isNotBlank() && TitleTranslationService.containsCjk(title)) zhTitles.add(title)
+                            if (orig.isNotBlank() && TitleTranslationService.containsCjk(orig)) zhTitles.add(orig)
+                        } else {
+                            if (title.isNotBlank()) enTitles.add(title)
+                            if (orig.isNotBlank()) enTitles.add(orig)
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+
+        val result = TmdbSearchBridgeResult(
+            tmdbIds = ids,
+            chineseTitles = zhTitles.take(4),
+            englishTitles = enTitles.take(6)
+        )
+        if (searchBridgeCache.size > 60) searchBridgeCache.clear()
+        searchBridgeCache[cacheKey] = System.currentTimeMillis() to result
+        result
     }
 
     private fun normalizeForCompare(raw: String): String {
@@ -600,16 +842,15 @@ object TmdbRepository {
      */
     suspend fun fetchSeasonEpisodesMetadata(
         tmdbTvId: Long,
-        seasonNumber: Int,
-        explicitApiKey: String = resolveTmdbApiKey()
+        seasonNumber: Int
     ): Map<Int, TmdbSeasonEpisodeMeta> = withContext(Dispatchers.IO) {
-        if (tmdbTvId <= 0L || seasonNumber <= 0 || explicitApiKey.isBlank()) return@withContext emptyMap()
+        if (tmdbTvId <= 0L || seasonNumber <= 0 || !isTmdbProxyConfigured()) return@withContext emptyMap()
         val cacheKey = "${tmdbTvId}_s$seasonNumber"
         seasonEpisodesCache[cacheKey]?.let { return@withContext it }
 
         try {
-            val url = "https://api.themoviedb.org/3/tv/$tmdbTvId/season/$seasonNumber?api_key=$explicitApiKey"
-            val req = Request.Builder().url(url).get().build()
+            val req = buildTmdbProxyRequest("tv/$tmdbTvId/season/$seasonNumber?language=en-US")
+                ?: return@withContext emptyMap()
             val map = mutableMapOf<Int, TmdbSeasonEpisodeMeta>()
             httpClient.newCall(req).execute().use { resp ->
                 if (resp.isSuccessful) {
@@ -696,8 +937,9 @@ object TmdbRepository {
         }
 
         val mergedSubGenres = buildList {
-            addAll(media.subGenres)
             addAll(res.genres)
+            addAll(media.subGenres)
+            addAll(res.keywords)
         }.distinct()
 
         // Prefer verified TMDB English title; if TMDB title is still CJK, fall back to auto-translated English
@@ -717,15 +959,39 @@ object TmdbRepository {
             rawSynopsis
         }
 
-        val approvedMediaType = if (media.isSeries) "tv" else "movie"
-        val approvedTmdbUrl = media.tmdbUrl.ifBlank {
-            "https://www.themoviedb.org/$approvedMediaType/${res.tmdbId}"
+        val approvedMediaType = res.resolvedMediaType.ifBlank { if (media.isSeries) "tv" else "movie" }
+        val approvedTmdbUrl = "https://www.themoviedb.org/$approvedMediaType/${res.tmdbId}"
+
+        // Preserve all distinct title aliases (previous translated title + TMDB original title) so Search always finds the title
+        val combinedAltTitle = buildList {
+            media.alternativeTitle.split("/").map { it.trim() }.filter { it.isNotBlank() }.forEach { add(it) }
+            if (media.title.isNotBlank() && !media.title.equals(resolvedTitle, ignoreCase = true)) add(media.title.trim())
+            if (res.originalTitle.isNotBlank() && !res.originalTitle.equals(resolvedTitle, ignoreCase = true)) add(res.originalTitle.trim())
+        }.distinctBy { it.lowercase(Locale.US) }.take(4).joinToString(" / ")
+
+        val resolvedProduction = when {
+            res.productionCompanies.isNotEmpty() -> res.productionCompanies.take(2).joinToString(" • ")
+            res.productionCountries.isNotEmpty() -> res.productionCountries.take(2).joinToString(" • ")
+            else -> media.production
+        }
+        val resolvedScreenplay = when {
+            media.narrated || media.isSwahiliNarratedMovie -> media.screenplay.ifBlank { "Swahili Narrated" }
+            res.screenplay.isNotBlank() -> res.screenplay
+            else -> media.screenplay
+        }
+        val genericGenres = setOf("", "movie", "movies", "series", "plot", "trailers", "trailer", "general", "other", "video")
+        val resolvedPrimaryGenre = when {
+            res.primaryGenre.isNotBlank() && (media.genre.trim().lowercase(Locale.US) in genericGenres || res.genres.isNotEmpty()) ->
+                res.primaryGenre
+            else -> media.genre
         }
 
         val keepPlayableFromProvider = media.hasPlayableStream
         return media.copy(
             title = resolvedTitle,
-            originalTitle = originalSourceTitle,
+            originalTitle = originalSourceTitle.ifBlank { res.originalTitle },
+            alternativeTitle = combinedAltTitle.ifBlank { media.alternativeTitle },
+            originalLanguage = res.originalLanguage.ifBlank { media.originalLanguage },
             tmdbId = res.tmdbId.toLong(),
             tmdbUrl = approvedTmdbUrl,
             tmdbMatchStatus = TmdbMatchStatus.MATCHED,
@@ -734,15 +1000,17 @@ object TmdbRepository {
             cast = if (res.cast.isNotEmpty()) res.cast else media.cast,
             synopsis = resolvedSynopsis,
             rating = res.rating.ifBlank { media.rating },
+            voteCount = if (res.voteCount > 0L) res.voteCount else media.voteCount,
             releaseYear = res.releaseYear.ifBlank { media.releaseYear },
             releaseDate = res.releaseDate.ifBlank { media.releaseDate },
             duration = if (!media.isSeries && res.durationLabel.isNotBlank()) res.durationLabel else media.duration,
             runtimeMinutes = if (res.runtimeMinutes > 0) res.runtimeMinutes else media.runtimeMinutes,
-            genre = if (media.genre.isBlank() && res.primaryGenre.isNotBlank()) res.primaryGenre else media.genre,
+            genre = resolvedPrimaryGenre,
             subGenres = mergedSubGenres,
             productionCountries = res.productionCountries.ifEmpty { media.productionCountries },
-            production = res.productionCountries.joinToString(" • ").ifBlank { media.production },
+            production = resolvedProduction,
             director = res.director.ifBlank { media.director },
+            screenplay = resolvedScreenplay,
             seasons = mergedSeasons,
             isComingSoon = if (keepPlayableFromProvider) false else media.isComingSoon,
             isTmdbDiscoveryOnly = if (keepPlayableFromProvider) false else media.isTmdbDiscoveryOnly,
@@ -812,23 +1080,22 @@ object TmdbRepository {
         ) {
             return@withContext
         }
-        val apiKey = resolveTmdbApiKey()
-        if (apiKey.isBlank()) return@withContext
+        if (!isTmdbProxyConfigured()) return@withContext
 
         val trendingIds = linkedSetOf<Long>()
         val trendingTitles = linkedSetOf<String>()
         val topRatedIds = linkedSetOf<Long>()
 
         val endpoints = listOf(
-            "https://api.themoviedb.org/3/trending/movie/week?api_key=$apiKey&language=en-US" to false,
-            "https://api.themoviedb.org/3/movie/now_playing?api_key=$apiKey&language=en-US&page=1" to false,
-            "https://api.themoviedb.org/3/trending/tv/week?api_key=$apiKey&language=en-US" to false,
-            "https://api.themoviedb.org/3/movie/top_rated?api_key=$apiKey&language=en-US&page=1" to true
+            "trending/movie/week?language=en-US" to false,
+            "movie/now_playing?language=en-US&page=1" to false,
+            "trending/tv/week?language=en-US" to false,
+            "movie/top_rated?language=en-US&page=1" to true
         )
 
-        for ((url, isTopRated) in endpoints) {
+        for ((path, isTopRated) in endpoints) {
             try {
-                val req = Request.Builder().url(url).get().build()
+                val req = buildTmdbProxyRequest(path) ?: continue
                 httpClient.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) return@use
                     val body = resp.body?.string().orEmpty()
@@ -925,27 +1192,26 @@ object TmdbRepository {
         if (!forceRefresh && cachedDiscoveryItems.isNotEmpty() && (nowMs - cachedDiscoveryAtMs) < 6 * 60 * 60 * 1000L) {
             return@withContext cachedDiscoveryItems
         }
-        val apiKey = resolveTmdbApiKey()
-        if (apiKey.isBlank()) return@withContext emptyList()
+        if (!isTmdbProxyConfigured()) return@withContext emptyList()
 
         data class DiscoveryFeed(
-            val url: String,
+            val path: String,
             val isTv: Boolean,
             val isUpcomingFeed: Boolean = false,
             val isAnimeFeed: Boolean = false
         )
 
         val feeds = buildList {
-            add(DiscoveryFeed("https://api.themoviedb.org/3/trending/movie/week?api_key=$apiKey&language=en-US&include_adult=false", isTv = false))
-            add(DiscoveryFeed("https://api.themoviedb.org/3/movie/now_playing?api_key=$apiKey&language=en-US&page=1&include_adult=false", isTv = false))
-            add(DiscoveryFeed("https://api.themoviedb.org/3/movie/upcoming?api_key=$apiKey&language=en-US&page=1&include_adult=false", isTv = false, isUpcomingFeed = true))
-            add(DiscoveryFeed("https://api.themoviedb.org/3/movie/popular?api_key=$apiKey&language=en-US&page=1&include_adult=false", isTv = false))
-            add(DiscoveryFeed("https://api.themoviedb.org/3/movie/top_rated?api_key=$apiKey&language=en-US&page=1&include_adult=false", isTv = false))
-            add(DiscoveryFeed("https://api.themoviedb.org/3/trending/tv/week?api_key=$apiKey&language=en-US&include_adult=false", isTv = true))
-            add(DiscoveryFeed("https://api.themoviedb.org/3/tv/popular?api_key=$apiKey&language=en-US&page=1&include_adult=false", isTv = true))
+            add(DiscoveryFeed("trending/movie/week?language=en-US&include_adult=false", isTv = false))
+            add(DiscoveryFeed("movie/now_playing?language=en-US&page=1&include_adult=false", isTv = false))
+            add(DiscoveryFeed("movie/upcoming?language=en-US&page=1&include_adult=false", isTv = false, isUpcomingFeed = true))
+            add(DiscoveryFeed("movie/popular?language=en-US&page=1&include_adult=false", isTv = false))
+            add(DiscoveryFeed("movie/top_rated?language=en-US&page=1&include_adult=false", isTv = false))
+            add(DiscoveryFeed("trending/tv/week?language=en-US&include_adult=false", isTv = true))
+            add(DiscoveryFeed("tv/popular?language=en-US&page=1&include_adult=false", isTv = true))
             if (includeAnime) {
-                add(DiscoveryFeed("https://api.themoviedb.org/3/discover/tv?api_key=$apiKey&language=en-US&with_genres=16&with_original_language=ja&sort_by=popularity.desc&include_adult=false", isTv = true, isAnimeFeed = true))
-                add(DiscoveryFeed("https://api.themoviedb.org/3/discover/movie?api_key=$apiKey&language=en-US&with_genres=16&with_original_language=ja&sort_by=popularity.desc&include_adult=false", isTv = false, isAnimeFeed = true))
+                add(DiscoveryFeed("discover/tv?language=en-US&with_genres=16&with_original_language=ja&sort_by=popularity.desc&include_adult=false", isTv = true, isAnimeFeed = true))
+                add(DiscoveryFeed("discover/movie?language=en-US&with_genres=16&with_original_language=ja&sort_by=popularity.desc&include_adult=false", isTv = false, isAnimeFeed = true))
             }
         }
 
@@ -954,7 +1220,7 @@ object TmdbRepository {
 
         for (feed in feeds) {
             try {
-                val req = Request.Builder().url(feed.url).get().build()
+                val req = buildTmdbProxyRequest(feed.path) ?: continue
                 httpClient.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) return@use
                     val body = resp.body?.string().orEmpty()
@@ -1063,14 +1329,13 @@ object TmdbRepository {
      */
     suspend fun fetchPersonFilmography(
         personName: String,
-        tmdbPersonIdHint: Int = 0,
-        explicitApiKey: String = resolveTmdbApiKey()
+        tmdbPersonIdHint: Int = 0
     ): CastFilmographyResult? = withContext(Dispatchers.IO) {
         val cleanName = personName.trim()
         if (cleanName.isBlank() && tmdbPersonIdHint <= 0) return@withContext null
         val cacheKey = if (tmdbPersonIdHint > 0) "id_$tmdbPersonIdHint" else cleanName.lowercase(Locale.US)
         personFilmographyCache[cacheKey]?.let { return@withContext it }
-        if (explicitApiKey.isBlank()) return@withContext null
+        if (!isTmdbProxyConfigured()) return@withContext null
 
         try {
             var resolvedPersonId = tmdbPersonIdHint
@@ -1079,25 +1344,27 @@ object TmdbRepository {
 
             if (resolvedPersonId <= 0 && cleanName.isNotBlank()) {
                 val encoded = URLEncoder.encode(cleanName, "UTF-8")
-                val searchUrl = "https://api.themoviedb.org/3/search/person?api_key=$explicitApiKey&language=en-US&query=$encoded&include_adult=false"
-                httpClient.newCall(Request.Builder().url(searchUrl).get().build()).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val body = resp.body?.string().orEmpty()
-                        val arr = JSONObject(body).optJSONArray("results")
-                        if (arr != null && arr.length() > 0) {
-                            val exact = (0 until minOf(arr.length(), 6))
-                                .mapNotNull { arr.optJSONObject(it) }
-                                .maxByOrNull { obj ->
-                                    val rName = obj.optString("name", "")
-                                    val pop = obj.optDouble("popularity", 0.0)
-                                    val exactBonus = if (rName.equals(cleanName, ignoreCase = true)) 1000.0 else 0.0
-                                    exactBonus + pop
+                val searchReq = buildTmdbProxyRequest("search/person?language=en-US&query=$encoded&include_adult=false")
+                if (searchReq != null) {
+                    httpClient.newCall(searchReq).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            val body = resp.body?.string().orEmpty()
+                            val arr = JSONObject(body).optJSONArray("results")
+                            if (arr != null && arr.length() > 0) {
+                                val exact = (0 until minOf(arr.length(), 6))
+                                    .mapNotNull { arr.optJSONObject(it) }
+                                    .maxByOrNull { obj ->
+                                        val rName = obj.optString("name", "")
+                                        val pop = obj.optDouble("popularity", 0.0)
+                                        val exactBonus = if (rName.equals(cleanName, ignoreCase = true)) 1000.0 else 0.0
+                                        exactBonus + pop
+                                    }
+                                if (exact != null) {
+                                    resolvedPersonId = exact.optInt("id", 0)
+                                    fallbackName = exact.optString("name", cleanName).ifBlank { cleanName }
+                                    val pPath = exact.optString("profile_path", "").trim()
+                                    if (pPath.startsWith("/")) fallbackProfile = "$TMDB_IMAGE_W185$pPath"
                                 }
-                            if (exact != null) {
-                                resolvedPersonId = exact.optInt("id", 0)
-                                fallbackName = exact.optString("name", cleanName).ifBlank { cleanName }
-                                val pPath = exact.optString("profile_path", "").trim()
-                                if (pPath.startsWith("/")) fallbackProfile = "$TMDB_IMAGE_W185$pPath"
                             }
                         }
                     }
@@ -1106,8 +1373,9 @@ object TmdbRepository {
 
             if (resolvedPersonId <= 0) return@withContext null
 
-            val detailUrl = "https://api.themoviedb.org/3/person/$resolvedPersonId?api_key=$explicitApiKey&language=en-US&append_to_response=combined_credits"
-            httpClient.newCall(Request.Builder().url(detailUrl).get().build()).execute().use { resp ->
+            val detailReq = buildTmdbProxyRequest("person/$resolvedPersonId?language=en-US&append_to_response=combined_credits")
+                ?: return@withContext null
+            httpClient.newCall(detailReq).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
                 val body = resp.body?.string().orEmpty()
                 if (body.isBlank()) return@use null
@@ -1189,18 +1457,18 @@ object TmdbRepository {
     }
 
     suspend fun resolvePersonProfileAvatarUrl(
-        personName: String,
-        explicitApiKey: String = resolveTmdbApiKey()
+        personName: String
     ): String = withContext(Dispatchers.IO) {
         val clean = personName.trim()
         if (clean.isBlank()) return@withContext ""
         val key = clean.lowercase(Locale.US)
         personAvatarCache[key]?.let { return@withContext it }
-        if (explicitApiKey.isBlank()) return@withContext ""
+        if (!isTmdbProxyConfigured()) return@withContext ""
         try {
             val encoded = URLEncoder.encode(clean, "UTF-8")
-            val url = "https://api.themoviedb.org/3/search/person?api_key=$explicitApiKey&language=en-US&query=$encoded&include_adult=false"
-            httpClient.newCall(Request.Builder().url(url).get().build()).execute().use { resp ->
+            val req = buildTmdbProxyRequest("search/person?language=en-US&query=$encoded&include_adult=false")
+                ?: return@withContext ""
+            httpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use ""
                 val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("results") ?: return@use ""
                 for (i in 0 until minOf(arr.length(), 4)) {

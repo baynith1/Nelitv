@@ -1029,7 +1029,11 @@ fun HomeScreen(
                             onClearUsernameUpdateMessage = {
                                 neliViewModel.clearUsernameUpdateMessage()
                             },
-                            onOpenNeliAi = onOpenNeliAi
+                            onOpenNeliAi = onOpenNeliAi,
+                            onOpenLibrarySection = { targetSection ->
+                                activeLibrarySection = targetSection
+                                neliViewModel.selectTab(BottomNavTab.LIBRARY)
+                            }
                         )
                     }
                 }

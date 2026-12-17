@@ -55,7 +55,7 @@
 - **Local Persistence**: Room Database (`NeliDatabase`, `NeliMediaDao`) + `SharedPreferences` state synchronization
 - **Networking & APIs**:
   - HarakaPay REST API (`PaymentService` / `HarakaPayRepository`)
-  - TMDB v3 API (`TmdbApiClient`)
+  - TMDB v3 Metadata via Backend Proxy (`TmdbRepository` -> `/api/v1/tmdb/*`, `backend/nelitv_tmdb_proxy.js`)
   - Firebase Auth REST & Local Room Account Sync (`FirebaseAuthRepository`)
 - **Testing**: JUnit 4 + Robolectric (`ExampleRobolectricTest`)
 
@@ -63,13 +63,16 @@
 
 ## Configuration & Secrets
 
-API keys are injected into `BuildConfig` via the Secrets Gradle Plugin (`.env` / `.env.example`). Configure the following keys in the **Secrets** panel:
+Client-required keys are injected into `BuildConfig` via the Secrets Gradle Plugin (`.env` / `.env.example`). Configure client keys in the **Secrets** panel:
 
 ```env
 HARAKAPAY_API_KEY=YOUR_HARAKAPAY_API_KEY
 TMDB_API_KEY=YOUR_TMDB_API_KEY
 FIREBASE_API_KEY=YOUR_FIREBASE_API_KEY
+NELIPLAY_CATALOG_API_BASE=https://your-backend-host.example.com
 ```
+
+> **Optional Production Proxy:** When `NELIPLAY_CATALOG_API_BASE` is set to your deployed Node.js backend (`backend/nelitv_tmdb_proxy.js` / `backend/hongniu_api_service.js`), TMDB requests route through `GET /api/v1/tmdb/*` using server-side `process.env.TMDB_API_KEY`. Otherwise the app uses `BuildConfig.TMDB_API_KEY` configured in the AI Studio Secrets panel.
 
 ---
 

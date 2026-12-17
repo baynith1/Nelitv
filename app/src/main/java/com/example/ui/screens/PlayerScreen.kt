@@ -906,6 +906,7 @@ fun PlayerScreen(
                     }
                 },
                 onOpenEpisodesDrawer = { isEpisodeDrawerOpen = true },
+                onEnterPipMode = { onEnterPipMode?.invoke() },
                 onBack = handleExit,
                 modifier = Modifier.fillMaxSize()
             )
