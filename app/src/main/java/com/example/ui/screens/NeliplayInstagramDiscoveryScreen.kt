@@ -217,32 +217,39 @@ fun NeliplayInstagramDiscoveryScreen(
     var remoteSearchResults by remember { mutableStateOf<List<MediaContent>>(emptyList()) }
     var tmdbSearchBridge by remember { mutableStateOf(com.example.data.TmdbSearchBridgeResult()) }
 
-    // Trigger TMDB bilingual alias/ID lookup + remote Hongniu search in parallel with fast 180ms typing debounce
+    // Progressive, strictly bounded search pipeline:
+    // 1. Local catalog matches render at 0ms.
+    // 2. TMDB search runs first (dedicated fast cancellable client, <=3.5s) and immediately renders official titles & posters.
+    // 3. Hongniu remote search reuses the TMDB bridge (zero duplicate TMDB calls, <=4.0s) and merges playable streams to the top.
+    // 4. Hard 5.5s total cap guarantees the loading spinner can NEVER spin forever on any network.
     LaunchedEffect(cleanQuery, searchTriggerTick) {
         if (cleanQuery.length >= 2) {
             isSearchingRemote = true
             try {
-                val debounceMs = if (searchTriggerTick > 0 && isQueryCommitted) 0L else 180L
+                val debounceMs = if (searchTriggerTick > 0 && isQueryCommitted) 0L else 160L
                 if (debounceMs > 0L) {
                     kotlinx.coroutines.delay(debounceMs)
                 }
-                kotlinx.coroutines.coroutineScope {
-                    val tmdbJob = launch {
-                        tmdbSearchBridge = runCatching {
+                kotlinx.coroutines.withTimeoutOrNull(5_500L) {
+                    val bridge = kotlinx.coroutines.withTimeoutOrNull(3_500L) {
+                        runCatching {
                             TmdbRepository.searchTmdbAliasesAndIds(cleanQuery)
-                        }.getOrDefault(com.example.data.TmdbSearchBridgeResult())
-                    }
-                    val remoteJob = launch {
-                        val remotePage = runCatching {
-                            MediaContentRepository.searchHongniuRemote(cleanQuery)
                         }.getOrNull()
-                        remoteSearchResults = remotePage?.items?.filter {
-                            !it.isSportsCategory &&
-                                (!isFamilyMode || (!it.isAdult && it.contentTypeTag != "mature_romance" && !it.rating.equals("18+", true)))
-                        }.orEmpty()
+                    } ?: com.example.data.TmdbSearchBridgeResult()
+                    tmdbSearchBridge = bridge
+
+                    val remotePage = kotlinx.coroutines.withTimeoutOrNull(4_000L) {
+                        runCatching {
+                            MediaContentRepository.searchHongniuRemote(
+                                keyword = cleanQuery,
+                                prefetchedTmdbBridge = bridge
+                            )
+                        }.getOrNull()
                     }
-                    tmdbJob.join()
-                    remoteJob.join()
+                    remoteSearchResults = remotePage?.items?.filter {
+                        !it.isSportsCategory &&
+                            (!isFamilyMode || (!it.isAdult && it.contentTypeTag != "mature_romance" && !it.rating.equals("18+", true)))
+                    }.orEmpty()
                 }
                 completedRemoteQuery = cleanQuery
             } finally {
@@ -260,18 +267,44 @@ fun NeliplayInstagramDiscoveryScreen(
         remoteSearchResults.map { it.id }.toSet()
     }
 
-    val combinedSearchPool by produceState(
-        initialValue = safeCatalog,
-        key1 = safeCatalog,
-        key2 = remoteSearchResults,
-        key3 = tmdbSearchBridge.discoveryItems
+    // Scroll search results back to the top whenever the user enters/updates a query or switches filter tabs
+    LaunchedEffect(cleanQuery, resultFilterTab) {
+        if (cleanQuery.isNotBlank()) {
+            searchListState.scrollToItem(0)
+        }
+    }
+
+    val allowMatureSearch = remember(queryLower) {
+        queryLower.contains("midnight") ||
+            queryLower.contains("18+") ||
+            queryLower.contains("mature") ||
+            queryLower.contains("adult") ||
+            queryLower.contains("erotic")
+    }
+
+    // Single atomic background pass (merges catalog + remote streams + TMDB discovery items AND scores/sorts on Dispatchers.Default)
+    val scoredSearchState by produceState(
+        initialValue = "" to emptyList<MediaContent>(),
+        keys = arrayOf(
+            safeCatalog,
+            remoteSearchResults,
+            tmdbSearchBridge,
+            remoteDirectHitIds,
+            cleanQuery,
+            resultFilterTab,
+            allowMatureSearch,
+            isFamilyMode
+        )
     ) {
-        value = withContext(Dispatchers.Default) {
+        if (cleanQuery.isBlank()) {
+            value = "" to emptyList()
+            return@produceState
+        }
+        val computed = withContext(Dispatchers.Default) {
             val discoveryItems = tmdbSearchBridge.discoveryItems
-            if (remoteSearchResults.isEmpty() && discoveryItems.isEmpty()) {
+            val pool = if (remoteSearchResults.isEmpty() && discoveryItems.isEmpty()) {
                 safeCatalog
             } else {
-                // Prioritize playable catalog & remote stream items over metadata-only TMDB discovery items
                 val merged = LinkedHashMap<String, MediaContent>(
                     safeCatalog.size + remoteSearchResults.size + discoveryItems.size
                 )
@@ -288,15 +321,12 @@ fun NeliplayInstagramDiscoveryScreen(
                     if (normTitle.length >= 3) seenNormalizedTitles.add(normTitle)
                 }
 
-                // Remote search hits first (already stamped with TMDB titles/posters) so fresher metadata wins
                 remoteSearchResults.forEach { register(it) }
                 safeCatalog.forEach { item ->
                     if (!merged.containsKey(item.id)) {
                         register(item)
                     }
                 }
-                // Append deduplicated TMDB discovery hits so searches like "hexed", "spider",
-                // or "spiderman brand new day" ALWAYS surface official TMDB titles & thumbnails
                 discoveryItems.forEach { disc ->
                     val normTitle = disc.title.lowercase().replace(Regex("[^a-z0-9]+"), "")
                     val alreadyCovered = merged.containsKey(disc.id) ||
@@ -308,47 +338,13 @@ fun NeliplayInstagramDiscoveryScreen(
                 }
                 merged.values.toList()
             }
-        }
-    }
 
-    // Scroll search results back to the top whenever the user enters/updates a query or switches filter tabs
-    LaunchedEffect(cleanQuery, resultFilterTab) {
-        if (cleanQuery.isNotBlank()) {
-            searchListState.scrollToItem(0)
-        }
-    }
-
-    val allowMatureSearch = remember(queryLower) {
-        queryLower.contains("midnight") ||
-            queryLower.contains("18+") ||
-            queryLower.contains("mature") ||
-            queryLower.contains("adult") ||
-            queryLower.contains("erotic")
-    }
-
-    // Offload fuzzy scoring & sorting to Dispatchers.Default and tag results with cleanQuery so UI never flashes stale empty state
-    val scoredSearchState by produceState(
-        initialValue = "" to emptyList<MediaContent>(),
-        keys = arrayOf(
-            combinedSearchPool,
-            cleanQuery,
-            resultFilterTab,
-            allowMatureSearch,
-            isFamilyMode,
-            tmdbSearchBridge,
-            remoteDirectHitIds
-        )
-    ) {
-        if (cleanQuery.isBlank()) {
-            value = "" to emptyList()
-            return@produceState
-        }
-        val computed = withContext(Dispatchers.Default) {
             val aliasQueries = (tmdbSearchBridge.englishTitles + tmdbSearchBridge.chineseTitles)
                 .filter { it.length >= 2 && !it.equals(cleanQuery, ignoreCase = true) }
                 .distinct()
                 .take(10)
-            combinedSearchPool.mapNotNull { media ->
+
+            pool.mapNotNull { media ->
                 val isMatureItem = media.isAdult ||
                     media.classification == com.example.model.ContentClassification.MIDNIGHT ||
                     media.contentTypeTag == "mature_romance" ||
@@ -408,7 +404,7 @@ fun NeliplayInstagramDiscoveryScreen(
         searchResultsMedia
             .take(6)
             .filter {
-                !it.isAdult && !it.id.startsWith("tmdb_disc_") && (
+                !it.isAdult && !it.isTmdbDiscoveryOnly && !it.id.startsWith("tmdb_") && (
                     it.tmdbMatchStatus != com.example.model.TmdbMatchStatus.MATCHED ||
                         !it.posterUrl.contains("image.tmdb.org", ignoreCase = true)
                     )
@@ -420,7 +416,7 @@ fun NeliplayInstagramDiscoveryScreen(
         val toEnrich = searchResultsMedia
             .take(6)
             .filter {
-                !it.isAdult && !it.id.startsWith("tmdb_disc_") && (
+                !it.isAdult && !it.isTmdbDiscoveryOnly && !it.id.startsWith("tmdb_") && (
                     it.tmdbMatchStatus != com.example.model.TmdbMatchStatus.MATCHED ||
                         !it.posterUrl.contains("image.tmdb.org", ignoreCase = true)
                     )
@@ -451,21 +447,24 @@ fun NeliplayInstagramDiscoveryScreen(
         }
     }
 
-    // YouTube-style live clickable autocomplete & "did you mean" search recommendations (off main thread)
+    // YouTube-style live clickable autocomplete & "did you mean" search recommendations (off main thread, only while typing)
     val youtubeStyleSuggestions by produceState(
         initialValue = emptyList<String>(),
-        key1 = combinedSearchPool,
-        key2 = cleanQuery,
-        key3 = recentSearches
+        keys = arrayOf(safeCatalog, remoteSearchResults, tmdbSearchBridge.discoveryItems, cleanQuery, recentSearches, isQueryCommitted)
     ) {
-        if (cleanQuery.isBlank()) {
+        if (cleanQuery.isBlank() || isQueryCommitted) {
             value = emptyList()
             return@produceState
         }
         value = withContext(Dispatchers.Default) {
+            val suggestionPool = if (remoteSearchResults.isEmpty() && tmdbSearchBridge.discoveryItems.isEmpty()) {
+                safeCatalog
+            } else {
+                (remoteSearchResults + tmdbSearchBridge.discoveryItems + safeCatalog).distinctBy { it.id }
+            }
             com.example.data.NeliFuzzySearchMatcher.buildSuggestions(
                 rawQuery = cleanQuery,
-                catalog = combinedSearchPool,
+                catalog = suggestionPool,
                 recentSearches = recentSearches,
                 allowMature = false,
                 limit = 6
@@ -1196,7 +1195,7 @@ fun NeliplayInstagramDiscoveryScreen(
                                     media = media,
                                     onClick = {
                                         recentSearches = saveRecentSearch(context, cleanQuery)
-                                        val resolvedMedia = if (media.id.startsWith("tmdb_disc_") || media.id in remoteDirectHitIds) {
+                                        val resolvedMedia = if (media.isTmdbDiscoveryOnly || media.id.startsWith("tmdb_") || media.id in remoteDirectHitIds) {
                                             MediaContentRepository.ensureMediaInCatalog(media)
                                         } else {
                                             media
@@ -1243,27 +1242,57 @@ fun NeliplayInstagramDiscoveryScreen(
                         }
 
                         // Show compact fallback suggestions ONLY when search completely finished with 0 exact results
-                        if (!isSearchPending && searchResultsMedia.isEmpty() && searchResultsLive.isEmpty() && relatedMediaItems.isNotEmpty()) {
-                            item(key = "search_related_notice") {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 12.dp, bottom = 4.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Text(
-                                        text = "No exact match for \"$cleanQuery\" — Suggested:",
-                                        color = NeliGenreCyan,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.ExtraBold
+                        if (!isSearchPending && searchResultsMedia.isEmpty() && searchResultsLive.isEmpty()) {
+                            if (relatedMediaItems.isNotEmpty()) {
+                                item(key = "search_related_notice") {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 12.dp, bottom = 4.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = "No exact match for \"$cleanQuery\" — Suggested:",
+                                            color = NeliGenreCyan,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                    }
+                                }
+                                items(relatedMediaItems, key = { "related_fb_${it.id}" }) { media ->
+                                    MovieBoxSearchResultRow(
+                                        media = media,
+                                        onClick = { onMediaSelected(media) }
                                     )
                                 }
-                            }
-                            items(relatedMediaItems, key = { "related_fb_${it.id}" }) { media ->
-                                MovieBoxSearchResultRow(
-                                    media = media,
-                                    onClick = { onMediaSelected(media) }
-                                )
+                            } else {
+                                item(key = "search_empty_retry") {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 32.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Text(
+                                            text = "No results found for \"$cleanQuery\"",
+                                            color = NeliTextSecondary,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = "Retry Search",
+                                            color = NeliMagenta,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable { searchTriggerTick++ }
+                                                .padding(horizontal = 16.dp, vertical = 10.dp)
+                                                .testTag("search_retry_button")
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

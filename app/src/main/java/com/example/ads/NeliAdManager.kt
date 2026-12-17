@@ -128,8 +128,8 @@ object NeliAdManager {
     const val FREE_SERIES_PER_DAY: Int = 5
     const val MAX_EXTRA_DOWNLOAD_TOKENS_PER_DAY: Int = 50 // Unlimited extra downloads via 1 rewarded ad each
 
-    private const val NO_FILL_COOLDOWN_MS: Long = 120_000L // 2-minute base cooldown on NO_FILL
-    private const val MAX_NO_FILL_COOLDOWN_MS: Long = 10 * 60_000L // 10-minute max exponential backoff
+    private const val NO_FILL_COOLDOWN_MS: Long = 180_000L // 3-minute base cooldown on NO_FILL
+    private const val MAX_NO_FILL_COOLDOWN_MS: Long = 15 * 60_000L // 15-minute max exponential backoff
     private const val INLINE_SERIAL_GAP_MS: Long = 800L
     private const val PREFS_NAME = "neli_unity_ads_quota_prefs"
 
@@ -531,7 +531,7 @@ object NeliAdManager {
     @Volatile
     private var activeBannerLoadStartedAtMs: Long = 0L
 
-    private const val BANNER_LOAD_SLOT_TTL_MS: Long = 16_000L
+    private const val BANNER_LOAD_SLOT_TTL_MS: Long = 12_000L
 
     @Synchronized
     fun tryAcquireBannerLoadSlot(tag: String, nowMs: Long = System.currentTimeMillis()): Boolean {
@@ -1141,22 +1141,10 @@ fun NeliUnityBannerAd(
         return
     }
 
-    // Only retry an un-loaded banner AFTER the global NO_FILL inventory cooldown expires naturally.
-    // Never clear global backoff here and never tear down an already-loaded visible banner.
-    LaunchedEffect(adTag, isFailed, hasLoadedOnce, isInventoryPaused, retryAttempt) {
-        if (!hasLoadedOnce && isFailed && !isInventoryPaused && retryAttempt < 2) {
-            if (NeliAdManager.canRequestInlineAd(bannerKey)) {
-                delay(1_500L)
-                if (!hasLoadedOnce && isFailed && !NeliAdManager.isInventoryPaused.value &&
-                    NeliAdManager.canRequestInlineAd(bannerKey)
-                ) {
-                    slotTurnGranted = false
-                    isFailed = false
-                    retryAttempt += 1
-                }
-            }
-        }
-    }
+    val isPriorityBanner = adTag.contains("shorts_player", ignoreCase = true) ||
+        adTag.contains("shorts_below", ignoreCase = true) ||
+        adTag.contains("shorts_above", ignoreCase = true) ||
+        adTag.contains("player_portrait", ignoreCase = true)
 
     LaunchedEffect(adTag, isSdkReady, isInventoryPaused, retryAttempt) {
         NeliAdManager.initialize(context.applicationContext)
@@ -1165,8 +1153,10 @@ fun NeliUnityBannerAd(
                 isFailed = true
                 return@LaunchedEffect
             }
-            // Brief settle delay so fast-scrolling past banners in LazyColumn doesn't spawn colliding loads
-            delay(450L)
+            // Priority docked banners (Short TV player, Short TV tab, Movie player) skip LazyColumn scroll delay
+            if (!isPriorityBanner) {
+                delay(450L)
+            }
             if (NeliAdManager.isInventoryPaused.value || !NeliAdManager.canRequestInlineAd(bannerKey)) {
                 isFailed = true
                 return@LaunchedEffect
@@ -1175,7 +1165,7 @@ fun NeliUnityBannerAd(
             if (waitMs > 0L) delay(waitMs)
             // Strictly serialize BP_Banner_Android initial load+show and abort immediately if global NO_FILL triggers
             var attempts = 0
-            while (!NeliAdManager.tryAcquireBannerLoadSlot(bannerKey) && attempts < 36) {
+            while (!NeliAdManager.tryAcquireBannerLoadSlot(bannerKey) && attempts < 24) {
                 if (NeliAdManager.isInventoryPaused.value || !NeliAdManager.canRequestInlineAd(bannerKey)) {
                     isFailed = true
                     return@LaunchedEffect
@@ -1286,28 +1276,31 @@ fun NeliUnityBannerAd(
                             }
 
                             override fun onBannerFailedToLoad(bannerAdView: BannerView?, errorInfo: BannerErrorInfo?) {
-                                NeliAdManager.releaseBannerLoadSlot(bannerKey)
                                 // CRITICAL: If this banner already loaded and is displaying on screen,
                                 // NEVER destroy or hide it on a later background auto-refresh no-fill!
                                 if (loadedFlag.get() || hasLoadedOnce) {
+                                    NeliAdManager.releaseBannerLoadSlot(bannerKey)
                                     container.post {
                                         bannerView.visibility = View.VISIBLE
                                         container.forceRelayoutBannerChildren()
                                     }
                                     return
                                 }
+                                val reason = listOfNotNull(
+                                    errorInfo?.errorCode?.name,
+                                    errorInfo?.errorMessage
+                                ).joinToString(": ").ifBlank { "NO_FILL" }
+                                // Record global NO_FILL pause SYNCHRONOUSLY BEFORE releasing the slot
+                                // so queued banners never slip through and trigger back-to-back NO_FILL errors.
+                                NeliAdManager.recordInlineAdFailure(
+                                    tag = bannerKey,
+                                    reason = reason
+                                )
+                                NeliAdManager.releaseBannerLoadSlot(bannerKey)
                                 container.post {
                                     isFailed = true
                                     runCatching { bannerAdView?.destroy() }
                                     bannerHolder[0] = null
-                                    val reason = listOfNotNull(
-                                        errorInfo?.errorCode?.name,
-                                        errorInfo?.errorMessage
-                                    ).joinToString(": ").ifBlank { "NO_FILL" }
-                                    NeliAdManager.recordInlineAdFailure(
-                                        tag = bannerKey,
-                                        reason = reason
-                                    )
                                 }
                             }
 

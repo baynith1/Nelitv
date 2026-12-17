@@ -1,6 +1,7 @@
 package com.example.data
 
 import android.content.Context
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.ConnectionPool
@@ -47,8 +48,9 @@ object TitleTranslationService {
         OkHttpClient.Builder()
             .dispatcher(dispatcher)
             .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
-            .connectTimeout(6, TimeUnit.SECONDS)
-            .readTimeout(8, TimeUnit.SECONDS)
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .readTimeout(4, TimeUnit.SECONDS)
+            .callTimeout(5, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .build()
     }
@@ -330,7 +332,7 @@ object TitleTranslationService {
         }
     }
 
-    private fun translateBatchViaGoogleGtx(items: List<String>): List<String> {
+    private suspend fun translateBatchViaGoogleGtx(items: List<String>): List<String> {
         if (items.isEmpty()) return emptyList()
         val sanitizedInputs = items.map { it.replace("\n", " ").replace("\r", " ").trim() }
         val payload = sanitizedInputs.joinToString(BATCH_DELIMITER)
@@ -339,10 +341,10 @@ object TitleTranslationService {
         return if (lines.size == items.size) lines else emptyList()
     }
 
-    private fun translateSingleViaGoogleGtx(text: String): String? =
+    private suspend fun translateSingleViaGoogleGtx(text: String): String? =
         translateViaGoogleGtx(text = text, sourceLang = "auto", targetLang = "en")
 
-    private fun translateViaGoogleGtx(text: String, sourceLang: String, targetLang: String): String? {
+    private suspend fun translateViaGoogleGtx(text: String, sourceLang: String, targetLang: String): String? {
         return try {
             val encoded = URLEncoder.encode(text, "UTF-8")
             val url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=$sourceLang&tl=$targetLang&dt=t&q=$encoded"
@@ -351,12 +353,14 @@ object TitleTranslationService {
                 .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36")
                 .get()
                 .build()
-            httpClient.newCall(req).execute().use { resp ->
+            httpClient.executeCancellable(req).use { resp ->
                 if (!resp.isSuccessful) return null
                 val body = resp.body?.string().orEmpty()
                 if (body.isBlank()) return null
                 parseGoogleGtxResponse(body)
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Exception) {
             null
         }
@@ -383,7 +387,7 @@ object TitleTranslationService {
         }
     }
 
-    private fun translateSingleViaMyMemory(text: String): String? {
+    private suspend fun translateSingleViaMyMemory(text: String): String? {
         return try {
             val encoded = URLEncoder.encode(text.take(450), "UTF-8")
             val url = "https://api.mymemory.translated.net/get?q=$encoded&langpair=zh-CN|en"
@@ -392,7 +396,7 @@ object TitleTranslationService {
                 .header("User-Agent", "NeliPlay/1.0 Android")
                 .get()
                 .build()
-            httpClient.newCall(req).execute().use { resp ->
+            httpClient.executeCancellable(req).use { resp ->
                 if (!resp.isSuccessful) return null
                 val body = resp.body?.string().orEmpty()
                 if (body.isBlank()) return null
@@ -407,6 +411,8 @@ object TitleTranslationService {
                     translated
                 }
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Exception) {
             null
         }

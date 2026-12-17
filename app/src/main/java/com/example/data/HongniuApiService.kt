@@ -14,6 +14,7 @@ import com.example.model.MediaContent
 import com.example.model.PlaybackSourceOption
 import com.example.model.SeriesSeason
 import com.example.model.TmdbMatchStatus
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -152,6 +153,17 @@ object HongniuApiService {
             .build()
     }
 
+    // Dedicated fast client for interactive search so slow/unreachable hosts cancel within seconds
+    private val searchHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectionPool(ConnectionPool(8, 2, TimeUnit.MINUTES))
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .readTimeout(4, TimeUnit.SECONDS)
+            .callTimeout(4500, TimeUnit.MILLISECONDS)
+            .followRedirects(true)
+            .build()
+    }
+
     private fun readBuildConfigUrl(fieldName: String, fallback: String): String {
         return try {
             val field = BuildConfig::class.java.getDeclaredField(fieldName)
@@ -217,6 +229,7 @@ object HongniuApiService {
     ): RawHttpOutcome {
         awaitRateLimitSlot(isInteractiveSearch = isInteractiveSearch)
         val start = System.currentTimeMillis()
+        val client = if (isInteractiveSearch) searchHttpClient else httpClient
         return try {
             val request = Request.Builder()
                 .url(url)
@@ -224,7 +237,7 @@ object HongniuApiService {
                 .header("Accept", "application/json, application/xml, text/xml, */*")
                 .get()
                 .build()
-            httpClient.newCall(request).execute().use { response ->
+            client.executeCancellable(request).use { response ->
                 val body = response.body?.string().orEmpty()
                 val elapsed = System.currentTimeMillis() - start
                 if (!response.isSuccessful) {
@@ -235,6 +248,8 @@ object HongniuApiService {
                     RawHttpOutcome(true, response.code, body, elapsed)
                 }
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             val elapsed = System.currentTimeMillis() - start
             RawHttpOutcome(false, 0, "", elapsed, e.localizedMessage ?: e.javaClass.simpleName)
@@ -600,8 +615,10 @@ object HongniuApiService {
             failedDomainLogs = (listOf(logLine) + cur.failedDomainLogs).take(20)
         )
 
-        // Only auto-switch to a verified backup once consecutive failures reach threshold (>= 3)
-        if (evaluateFailoverThresholdReached(cur.consecutiveFailures, cur.failureThreshold, cur.autoFailoverEnabled)) {
+        // Never block interactive typing search with a slow 7-endpoint failover health probe loop
+        if (!isInteractiveSearch &&
+            evaluateFailoverThresholdReached(cur.consecutiveFailures, cur.failureThreshold, cur.autoFailoverEnabled)
+        ) {
             for (candidate in verifiedFailoverPool()) {
                 if (candidate.url == activeSpec.url) continue
                 val health = checkSingleEndpointHealth(candidate)

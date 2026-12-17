@@ -1498,7 +1498,8 @@ object MediaContentRepository {
 
     suspend fun searchHongniuRemote(
         keyword: String,
-        page: Int = 1
+        page: Int = 1,
+        prefetchedTmdbBridge: TmdbSearchBridgeResult? = null
     ): com.example.model.HongniuCatalogPage = withContext(Dispatchers.IO) {
         val cleanKeyword = keyword.trim()
         val cacheKey = "${NeliFuzzySearchMatcher.normalize(cleanKeyword)}_$page"
@@ -1507,20 +1508,25 @@ object MediaContentRepository {
             return@withContext cached.second
         }
 
-        // 1. Fetch TMDB bilingual bridge (~250ms) and NeliPlay web search concurrently with strict timeouts
-        //    so an unreachable/slow web endpoint NEVER stalls search results for 10-20 seconds.
-        val tmdbBridgeDeferred = async {
-            kotlinx.coroutines.withTimeoutOrNull(2_500L) {
-                runCatching { TmdbRepository.searchTmdbAliasesAndIds(cleanKeyword) }.getOrNull()
-            } ?: TmdbSearchBridgeResult()
-        }
-        val webCatalogDeferred = async {
-            kotlinx.coroutines.withTimeoutOrNull(1_400L) {
-                runCatching { NeliDeepLinkManager.searchWebCatalog(cleanKeyword) }.getOrNull()
-            }.orEmpty()
-        }
+        // 1. Reuse already-fetched TMDB bridge when supplied by the UI to avoid duplicate TMDB network calls.
+        val tmdbBridge = prefetchedTmdbBridge ?: (kotlinx.coroutines.withTimeoutOrNull(3_200L) {
+            runCatching { TmdbRepository.searchTmdbAliasesAndIds(cleanKeyword) }.getOrNull()
+        } ?: TmdbSearchBridgeResult())
 
-        val tmdbBridge = tmdbBridgeDeferred.await()
+        // Only query the optional custom web catalog API when NELIPLAY_CATALOG_API_BASE is explicitly configured
+        // (calling the unconfigured default domain stalled search for 20-40s on blocking socket timeouts).
+        val configuredWebBase = HongniuApiService.neliplayBackendBaseUrl.trim()
+        val webCatalogDeferred = if (configuredWebBase.startsWith("http://", true) || configuredWebBase.startsWith("https://", true)) {
+            async {
+                kotlinx.coroutines.withTimeoutOrNull(1_800L) {
+                    runCatching {
+                        NeliDeepLinkManager.searchWebCatalog(cleanKeyword, webBaseUrl = configuredWebBase)
+                    }.getOrNull()
+                }.orEmpty()
+            }
+        } else {
+            null
+        }
 
         // 2. Build up to 2 high-precision Hongniu queries (prioritizing TMDB official Chinese title/franchise root + clean English query)
         val hongniuQueries = buildList {
@@ -1534,7 +1540,7 @@ object MediaContentRepository {
                 }
             }
             if (isEmpty() && !TitleTranslationService.containsCjk(cleanKeyword) && cleanKeyword.length >= 2) {
-                val zhQuery = kotlinx.coroutines.withTimeoutOrNull(1_200L) {
+                val zhQuery = kotlinx.coroutines.withTimeoutOrNull(1_100L) {
                     runCatching { TitleTranslationService.translateEnglishQueryToChinese(cleanKeyword) }.getOrNull()
                 }
                 if (!zhQuery.isNullOrBlank() && zhQuery != cleanKeyword) {
@@ -1548,7 +1554,7 @@ object MediaContentRepository {
 
         val hongniuJobs = hongniuQueries.map { qTerm ->
             async {
-                kotlinx.coroutines.withTimeoutOrNull(3_500L) {
+                kotlinx.coroutines.withTimeoutOrNull(3_600L) {
                     runCatching {
                         HongniuApiService.searchProvider(keyword = qTerm, page = page, pageSize = 30)
                     }.getOrNull()
@@ -1556,7 +1562,7 @@ object MediaContentRepository {
             }
         }
 
-        val webCatalogHits = webCatalogDeferred.await()
+        val webCatalogHits = webCatalogDeferred?.await().orEmpty()
         val hongniuResults = hongniuJobs.mapNotNull { it.await() }
 
         val collectedItems = mutableListOf<MediaContent>()

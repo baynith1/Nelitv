@@ -6,10 +6,13 @@ import com.example.model.EpisodeItem
 import com.example.model.MediaContent
 import com.example.model.SeriesSeason
 import com.example.model.TmdbMatchStatus
+import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
@@ -121,6 +124,21 @@ object TmdbRepository {
             .connectionPool(ConnectionPool(32, 5, TimeUnit.MINUTES))
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
+            .build()
+    }
+
+    // Dedicated fast client for interactive search so background catalog enrichment NEVER queues or starves user searches
+    private val searchHttpClient: OkHttpClient by lazy {
+        val dispatcher = Dispatcher().apply {
+            maxRequests = 16
+            maxRequestsPerHost = 8
+        }
+        OkHttpClient.Builder()
+            .dispatcher(dispatcher)
+            .connectionPool(ConnectionPool(8, 2, TimeUnit.MINUTES))
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(4, TimeUnit.SECONDS)
+            .callTimeout(5, TimeUnit.SECONDS)
             .build()
     }
 
@@ -829,22 +847,44 @@ object TmdbRepository {
             val encoded = URLEncoder.encode(clean, "UTF-8")
             val (enJson, zhJson) = coroutineScope {
                 val enDef = async {
-                    val req = buildTmdbProxyRequest("search/multi?language=en-US&query=$encoded&include_adult=false&page=1")
-                        ?: return@async null
-                    runCatching {
-                        httpClient.newCall(req).execute().use { resp ->
-                            if (resp.isSuccessful) resp.body?.string().orEmpty().takeIf { it.isNotBlank() }?.let(::JSONObject) else null
+                    withTimeoutOrNull(3_800L) {
+                        val req = buildTmdbProxyRequest("search/multi?language=en-US&query=$encoded&include_adult=false&page=1")
+                            ?: return@withTimeoutOrNull null
+                        try {
+                            searchHttpClient.executeCancellable(req).use { resp ->
+                                if (resp.isSuccessful) {
+                                    resp.body?.string().orEmpty().takeIf { it.isNotBlank() }?.let(::JSONObject)
+                                } else {
+                                    Log.w("TmdbRepository", "TMDB en-US search HTTP ${resp.code}")
+                                    null
+                                }
+                            }
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (e: Exception) {
+                            Log.w("TmdbRepository", "TMDB en-US search failed: ${e.javaClass.simpleName}")
+                            null
                         }
-                    }.getOrNull()
+                    }
                 }
                 val zhDef = async {
-                    val req = buildTmdbProxyRequest("search/multi?language=zh-CN&query=$encoded&include_adult=false&page=1")
-                        ?: return@async null
-                    runCatching {
-                        httpClient.newCall(req).execute().use { resp ->
-                            if (resp.isSuccessful) resp.body?.string().orEmpty().takeIf { it.isNotBlank() }?.let(::JSONObject) else null
+                    withTimeoutOrNull(2_600L) {
+                        val req = buildTmdbProxyRequest("search/multi?language=zh-CN&query=$encoded&include_adult=false&page=1")
+                            ?: return@withTimeoutOrNull null
+                        try {
+                            searchHttpClient.executeCancellable(req).use { resp ->
+                                if (resp.isSuccessful) {
+                                    resp.body?.string().orEmpty().takeIf { it.isNotBlank() }?.let(::JSONObject)
+                                } else {
+                                    null
+                                }
+                            }
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Exception) {
+                            null
                         }
-                    }.getOrNull()
+                    }
                 }
                 enDef.await() to zhDef.await()
             }
@@ -880,19 +920,25 @@ object TmdbRepository {
             }
 
             val nowMs = System.currentTimeMillis()
-            val enResults = enJson?.optJSONArray("results")
-            if (enResults != null) {
-                val limit = minOf(enResults.length(), 12)
+            // Prefer en-US results; fall back to zh-CN payload if en-US timed out so results still appear
+            val primaryResults = enJson?.optJSONArray("results") ?: zhResults
+            if (primaryResults != null) {
+                val limit = minOf(primaryResults.length(), 12)
                 for (i in 0 until limit) {
-                    val obj = enResults.optJSONObject(i) ?: continue
+                    val obj = primaryResults.optJSONObject(i) ?: continue
                     val mType = obj.optString("media_type", "")
                     if (mType != "movie" && mType != "tv") continue
                     if (obj.optBoolean("adult", false)) continue
                     val id = obj.optLong("id", 0L)
                     if (id <= 0L) continue
                     ids.add(id)
-                    val title = obj.optString("title", "").ifBlank { obj.optString("name", "") }.trim()
                     val orig = obj.optString("original_title", "").ifBlank { obj.optString("original_name", "") }.trim()
+                    val localizedTitle = obj.optString("title", "").ifBlank { obj.optString("name", "") }.trim()
+                    val title = if (enJson != null) {
+                        localizedTitle.ifBlank { orig }
+                    } else {
+                        orig.ifBlank { localizedTitle }
+                    }
                     if (title.isBlank()) continue
                     enTitles.add(title)
                     if (orig.isNotBlank()) enTitles.add(orig)
@@ -970,12 +1016,16 @@ object TmdbRepository {
                     if (zhTitleForId.isNotBlank()) {
                         zhMap[normalizeForCompare(cleanCjkEditionTitle(zhTitleForId))] = tmdbItem
                     }
-                    if (resolvedPoster.isNotBlank()) {
+                    // Include items with official TMDB poster first, and also keep upcoming titles (e.g. 2026 releases) with a title match
+                    if (resolvedPoster.isNotBlank() || releaseYear.isNotBlank() || discoveryList.size < 6) {
                         discoveryList.add(tmdbItem)
                     }
                 }
             }
-        } catch (_: Exception) {
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.w("TmdbRepository", "searchTmdbAliasesAndIds error: ${e.javaClass.simpleName}")
         }
 
         val result = TmdbSearchBridgeResult(
@@ -987,8 +1037,11 @@ object TmdbRepository {
             enTitleToTmdbItem = enMap,
             tmdbIdToItem = idMap
         )
-        if (searchBridgeCache.size > 60) searchBridgeCache.clear()
-        searchBridgeCache[cacheKey] = System.currentTimeMillis() to result
+        // NEVER cache an empty failure result for 10 minutes — only cache when TMDB returned actual matches
+        if (ids.isNotEmpty() || discoveryList.isNotEmpty() || zhTitles.isNotEmpty() || enTitles.isNotEmpty()) {
+            if (searchBridgeCache.size > 60) searchBridgeCache.clear()
+            searchBridgeCache[cacheKey] = System.currentTimeMillis() to result
+        }
         result
     }
 

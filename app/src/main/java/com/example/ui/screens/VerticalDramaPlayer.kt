@@ -1017,19 +1017,9 @@ fun VerticalDramaPlayerOverlay(
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
                             .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xD9000000))))
-                            .navigationBarsPadding()
-                            .padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 14.dp),
+                            .padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        // Responsive Unity Banner directly above the Episode label (0 ads on TV)
-                        if (!isTvDevice) {
-                            NeliUnityBannerAd(
-                                adTag = "shorts_player_above_episode",
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(bottom = 2.dp)
-                            )
-                        }
                         Text(
                             text = currentEpisodeSlot.episode.name.ifBlank { "Episode ${currentEpisodeSlot.episode.episodeNumber}" },
                             color = Color.White,
@@ -1062,6 +1052,23 @@ fun VerticalDramaPlayerOverlay(
                     }
                 }
                 }
+                }
+
+                // Docked Bottom Unity Banner Ad directly below the 9:16 video SurfaceView (0 ads on TV, zero video overlap)
+                if (!isTvDevice) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color(0xFF05060A))
+                            .navigationBarsPadding()
+                            .padding(vertical = 4.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        NeliUnityBannerAd(
+                            adTag = "shorts_player_bottom_docked",
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                 }
             }
         }
