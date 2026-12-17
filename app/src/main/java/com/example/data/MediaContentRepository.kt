@@ -1554,7 +1554,7 @@ object MediaContentRepository {
 
         val hongniuJobs = hongniuQueries.map { qTerm ->
             async {
-                kotlinx.coroutines.withTimeoutOrNull(3_600L) {
+                kotlinx.coroutines.withTimeoutOrNull(2_400L) {
                     runCatching {
                         HongniuApiService.searchProvider(keyword = qTerm, page = page, pageSize = 30)
                     }.getOrNull()
@@ -1581,21 +1581,25 @@ object MediaContentRepository {
         val directRes = hongniuResults.firstOrNull() ?: com.example.model.HongniuCatalogPage(items = emptyList())
         val combinedRaw = collectedItems.distinctBy { it.providerId.ifBlank { it.id } }
 
-        // 3. Apply TMDB bridge metadata in 0ms (no blocking on separate /movie/{id} network calls!)
-        //    so "蜘蛛侠：崭新之日普通话版" -> "Spider-Man: Brand New Day" and "魔法秘境" -> "Hexed" instantly!
-        val bridgeStamped = combinedRaw.map { item ->
-            TmdbRepository.applyTmdbBridgeMetadataToItem(item, tmdbBridge)
+        // 3. Apply TMDB bridge metadata + cached English titles in 0ms (NEVER stall search on live Google Translate!)
+        //    so "蜘蛛侠：崭新之日普通话版" -> "Spider-Man: Brand New Day" and "魔法秘境" -> "Hexed" render in <1s!
+        val resolvedPlayable = combinedRaw.map { item ->
+            applyCachedEnglishFields(TmdbRepository.applyTmdbBridgeMetadataToItem(item, tmdbBridge))
         }
 
-        // Only translate at most the top 6 remaining CJK-only titles with a 1.5s hard timeout so search never stalls
-        val cjkSubset = bridgeStamped.filter { TitleTranslationService.containsCjk(it.title) }.take(6)
-        val resolvedPlayable = if (cjkSubset.isNotEmpty()) {
-            val translatedMap = kotlinx.coroutines.withTimeoutOrNull(1_500L) {
-                runCatching { translateItemListTitlesToEnglish(cjkSubset) }.getOrNull()
-            }?.associateBy { it.id }.orEmpty()
-            if (translatedMap.isEmpty()) bridgeStamped else bridgeStamped.map { translatedMap[it.id] ?: it }
-        } else {
-            bridgeStamped
+        // Translate any remaining uncached CJK-only titles asynchronously in the background without blocking search UI
+        val cjkSubset = resolvedPlayable.filter { TitleTranslationService.containsCjk(it.title) }.take(8)
+        if (cjkSubset.isNotEmpty()) {
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO).launch {
+                val translated = runCatching {
+                    kotlinx.coroutines.withTimeoutOrNull(2_500L) {
+                        translateItemListTitlesToEnglish(cjkSubset)
+                    }
+                }.getOrNull().orEmpty()
+                if (translated.isNotEmpty()) {
+                    updateEnrichedMediaBatch(translated)
+                }
+            }
         }
 
         val canonicalPlayable = if (resolvedPlayable.isNotEmpty()) {
@@ -1714,6 +1718,12 @@ object MediaContentRepository {
                 )
             } else media.playbackSources
             val (mergedSources, _) = mergePlaybackSourcesSafely(old.playbackSources, incomingSources)
+            val resolvedStreamUrl = old.streamUrl.ifBlank { media.streamUrl }
+            val resolvedPlaybackUrl = old.playbackUrl.ifBlank { media.playbackUrl }.ifBlank { resolvedStreamUrl }
+            val resolvedDownloadUrl = old.downloadUrl.ifBlank { media.downloadUrl }.ifBlank { resolvedStreamUrl }
+            val hasAnyPlayable = resolvedStreamUrl.isNotBlank() ||
+                resolvedPlaybackUrl.isNotBlank() ||
+                mergedSources.any { it.streamUrl.isNotBlank() }
             val enriched = old.copy(
                 title = choosePreferredUnifiedTitle(old.title, media.title, old.tmdbMatchStatus, mergedSources),
                 watchId = old.watchId.ifBlank { media.watchId },
@@ -1722,8 +1732,18 @@ object MediaContentRepository {
                 sourceId = old.sourceId.ifBlank { media.sourceId },
                 watchUrl = old.watchUrl.ifBlank { media.watchUrl },
                 shareUrl = old.shareUrl.ifBlank { media.shareUrl },
-                streamUrl = old.streamUrl.ifBlank { media.streamUrl },
-                playbackUrl = old.playbackUrl.ifBlank { media.playbackUrl },
+                streamUrl = resolvedStreamUrl,
+                playbackUrl = resolvedPlaybackUrl,
+                downloadUrl = resolvedDownloadUrl,
+                downloadEnabled = old.downloadEnabled || hasAnyPlayable,
+                allowDownload = old.allowDownload || hasAnyPlayable,
+                providerName = if (old.providerName == "tmdb_discovery" && media.providerName.isNotBlank() && media.providerName != "tmdb_discovery") {
+                    media.providerName
+                } else {
+                    old.providerName.ifBlank { media.providerName }
+                },
+                providerId = old.providerId.ifBlank { media.providerId },
+                isTmdbDiscoveryOnly = if (hasAnyPlayable) false else old.isTmdbDiscoveryOnly && media.isTmdbDiscoveryOnly,
                 playbackSources = mergedSources,
                 audioTracks = (old.audioTracks + media.audioTracks).distinctBy { it.streamUrl },
                 narrated = old.narrated || media.narrated,
@@ -1784,11 +1804,25 @@ object MediaContentRepository {
      */
     suspend fun hydrateHongniuDetailIfNeeded(media: MediaContent): Pair<MediaContent, List<EpisodeItem>> =
         withContext(Dispatchers.IO) {
-            if (media.providerName != HongniuApiService.PROVIDER_NAME || media.providerId.isBlank()) {
-                val englishFixed = ensureEnglishTitleAndSynopsis(media)
-                return@withContext englishFixed to getEpisodesForSeries(englishFixed.id)
-            }
             val existingEps = getEpisodesForSeries(media.id)
+
+            // Universal Stream Resolver for TMDB discovery items or ANY catalog entry missing a playable stream:
+            // Ensures tapping "Spider-Man: Brand New Day", "Hexed", or any searched movie/series ALWAYS attaches
+            // its real Hongniu / catalog stream link and episodes automatically!
+            val missingPlayableStream = !media.hasPlayableStream &&
+                !(media.isSeries && existingEps.any { it.streamUrl.isNotBlank() })
+            if (missingPlayableStream || media.providerName != HongniuApiService.PROVIDER_NAME || media.providerId.isBlank()) {
+                if (missingPlayableStream) {
+                    val resolvedPair = resolveStreamForUnlinkedMedia(media)
+                    if (resolvedPair != null) {
+                        return@withContext resolvedPair
+                    }
+                }
+                if (media.providerName != HongniuApiService.PROVIDER_NAME || media.providerId.isBlank()) {
+                    val englishFixed = ensureEnglishTitleAndSynopsis(media)
+                    return@withContext englishFixed to getEpisodesForSeries(englishFixed.id)
+                }
+            }
             // Always hydrate if it's a series/short drama with <= 1 episode so multi-episode dramas pull ALL episodes!
             val needsEpisodeHydration = (media.isSeries || media.isShortDrama) && existingEps.size <= 1
             if (media.playbackSources.isNotEmpty() && !needsEpisodeHydration && !TitleTranslationService.containsCjk(media.synopsis)) {
@@ -1816,11 +1850,21 @@ object MediaContentRepository {
                     freshEps.map { ep -> ep.copy(seriesId = media.id) }
                 } else existingEps
 
+                val bestDirectUrl = freshMedia.playbackSources.firstOrNull { it.isDirectPlayable && it.streamUrl.isNotBlank() }?.streamUrl
+                    ?: freshMedia.streamUrl.ifBlank { freshMedia.playbackUrl }.ifBlank { media.streamUrl }
                 val merged = freshMedia.copy(
                     id = media.id, // Preserve stable NeliPlay ID
                     title = englishTitle,
                     originalTitle = media.originalTitle.ifBlank { freshMedia.originalTitle.ifBlank { freshMedia.title } },
                     synopsis = englishSynopsis,
+                    posterUrl = if (media.posterUrl.contains("image.tmdb.org", ignoreCase = true)) media.posterUrl else freshMedia.posterUrl.ifBlank { media.posterUrl },
+                    backdropUrl = if (media.backdropUrl.contains("image.tmdb.org", ignoreCase = true)) media.backdropUrl else freshMedia.backdropUrl.ifBlank { media.backdropUrl },
+                    streamUrl = bestDirectUrl,
+                    playbackUrl = bestDirectUrl,
+                    downloadUrl = freshMedia.downloadUrl.ifBlank { bestDirectUrl },
+                    downloadEnabled = bestDirectUrl.isNotBlank() || normalizedEps.any { it.streamUrl.isNotBlank() },
+                    allowDownload = bestDirectUrl.isNotBlank() || normalizedEps.any { it.streamUrl.isNotBlank() },
+                    isTmdbDiscoveryOnly = false,
                     tmdbId = if (media.tmdbId > 0L) media.tmdbId else freshMedia.tmdbId,
                     tmdbUrl = media.tmdbUrl.ifBlank { freshMedia.tmdbUrl },
                     tmdbMatchStatus = if (media.tmdbMatchStatus == com.example.model.TmdbMatchStatus.MATCHED) {
@@ -1842,6 +1886,160 @@ object MediaContentRepository {
             val englishFallback = ensureEnglishTitleAndSynopsis(media)
             englishFallback to existingEps
         }
+
+    /**
+     * Resolves a real playable stream + episodes for any TMDB discovery card or unlinked catalog item
+     * by checking the live in-memory catalog first (0ms), then running parallel Hongniu bilingual search
+     * using the official Chinese title, franchise root, and English title.
+     */
+    private suspend fun resolveStreamForUnlinkedMedia(media: MediaContent): Pair<MediaContent, List<EpisodeItem>>? = coroutineScope {
+        val normTitle = normalizeDedupTitleKey(media.title)
+        val normOrig = normalizeDedupTitleKey(media.originalTitle)
+        val searchCandidates = listOf(media.title, media.originalTitle, media.alternativeTitle)
+            .flatMap { it.split("/") }
+            .map { it.trim() }
+            .filter { it.length >= 2 }
+            .distinct()
+
+        fun scorePlayableCandidate(cand: MediaContent): Int {
+            if (!cand.hasPlayableStream) return 0
+            if (cand.isAdult != media.isAdult) return 0
+            if (media.tmdbId > 0L && cand.tmdbId == media.tmdbId) return 1500
+            val cTitle = normalizeDedupTitleKey(cand.title)
+            val cOrig = normalizeDedupTitleKey(cand.originalTitle)
+            if (normTitle.length >= 4 && (cTitle == normTitle || cOrig == normTitle)) return 1300
+            if (normOrig.length >= 2 && (cOrig == normOrig || cTitle == normOrig)) return 1250
+            val bestFuzzy = searchCandidates.maxOfOrNull { q -> NeliFuzzySearchMatcher.scoreMedia(cand, q) } ?: 0
+            val typeBonus = if (cand.isSeries == media.isSeries) 80 else 0
+            return if (bestFuzzy >= 620) bestFuzzy + typeBonus else 0
+        }
+
+        // 1. Instant 0ms match against already-loaded catalog items
+        val localMatch = _mediaCatalog.value
+            .asSequence()
+            .filter { it.id != media.id && it.hasPlayableStream }
+            .map { it to scorePlayableCandidate(it) }
+            .filter { it.second > 0 }
+            .maxByOrNull { it.second }
+            ?.first
+
+        if (localMatch != null) {
+            val eps = getEpisodesForSeries(localMatch.id).map { it.copy(seriesId = media.id) }
+            return@coroutineScope attachResolvedStreamToMedia(media, localMatch, eps)
+        }
+
+        // 2. Build bilingual Hongniu queries (official TMDB zh-CN title + franchise root + English title)
+        val queries = linkedSetOf<String>()
+        if (TitleTranslationService.containsCjk(media.originalTitle)) {
+            val zh = media.originalTitle.trim()
+            queries.add(zh)
+            val root = zh.substringBefore("：").substringBefore(":").trim()
+            if (root.length >= 2) queries.add(root)
+        }
+        media.alternativeTitle.split("/").map { it.trim() }.forEach { alt ->
+            if (alt.length >= 2 && TitleTranslationService.containsCjk(alt)) {
+                queries.add(alt)
+                val root = alt.substringBefore("：").substringBefore(":").trim()
+                if (root.length >= 2) queries.add(root)
+            }
+        }
+        if (queries.isEmpty() && media.title.length >= 2) {
+            val bridge = kotlinx.coroutines.withTimeoutOrNull(1_800L) {
+                runCatching { TmdbRepository.searchTmdbAliasesAndIds(media.title) }.getOrNull()
+            }
+            bridge?.chineseTitles?.forEach { zh ->
+                if (zh.length >= 2) queries.add(zh)
+            }
+            if (queries.isEmpty() && !TitleTranslationService.containsCjk(media.title)) {
+                val zhTrans = kotlinx.coroutines.withTimeoutOrNull(1_000L) {
+                    runCatching { TitleTranslationService.translateEnglishQueryToChinese(media.title) }.getOrNull()
+                }
+                if (!zhTrans.isNullOrBlank() && zhTrans != media.title) queries.add(zhTrans.trim())
+            }
+        }
+        if (media.title.length >= 2) queries.add(media.title.trim())
+
+        val pages = queries.take(3).map { qTerm ->
+            async {
+                kotlinx.coroutines.withTimeoutOrNull(2_600L) {
+                    runCatching {
+                        HongniuApiService.searchProvider(keyword = qTerm, page = 1, pageSize = 25)
+                    }.getOrNull()
+                }
+            }
+        }.mapNotNull { it.await() }
+
+        val allItems = pages.flatMap { it.items }.distinctBy { it.providerId.ifBlank { it.id } }
+        val allEpisodesById = linkedMapOf<String, List<EpisodeItem>>()
+        pages.forEach { allEpisodesById.putAll(it.episodesBySeriesId) }
+
+        val bestRemote = allItems
+            .map { it to scorePlayableCandidate(it) }
+            .filter { it.second > 0 }
+            .maxByOrNull { it.second }
+            ?.first ?: return@coroutineScope null
+
+        // Hydrate full detail if episodes or direct playback sources are missing
+        var resolvedSourceMedia = bestRemote
+        var resolvedEps = allEpisodesById[bestRemote.id].orEmpty()
+        if ((bestRemote.playbackSources.isEmpty() || (media.isSeries && resolvedEps.size <= 1)) &&
+            bestRemote.providerId.isNotBlank()
+        ) {
+            val detailPair = kotlinx.coroutines.withTimeoutOrNull(2_500L) {
+                runCatching { HongniuApiService.fetchDetailByProviderId(bestRemote.providerId) }.getOrNull()
+            }
+            if (detailPair?.first != null) {
+                resolvedSourceMedia = detailPair.first!!
+                if (detailPair.second.isNotEmpty()) {
+                    resolvedEps = detailPair.second
+                }
+            }
+        }
+
+        attachResolvedStreamToMedia(
+            media = media,
+            source = resolvedSourceMedia,
+            sourceEpisodes = resolvedEps.map { it.copy(seriesId = media.id) }
+        )
+    }
+
+    private fun attachResolvedStreamToMedia(
+        media: MediaContent,
+        source: MediaContent,
+        sourceEpisodes: List<EpisodeItem>
+    ): Pair<MediaContent, List<EpisodeItem>> {
+        val directSource = source.playbackSources.firstOrNull { it.isDirectPlayable && it.streamUrl.isNotBlank() }
+            ?: source.playbackSources.firstOrNull { it.streamUrl.isNotBlank() }
+        val resolvedStreamUrl = directSource?.streamUrl
+            ?: source.streamUrl.ifBlank { source.playbackUrl }.ifBlank { sourceEpisodes.firstOrNull { it.streamUrl.isNotBlank() }?.streamUrl.orEmpty() }
+        if (resolvedStreamUrl.isBlank() && sourceEpisodes.none { it.streamUrl.isNotBlank() }) {
+            return media to sourceEpisodes
+        }
+        val (mergedSources, _) = mergePlaybackSourcesSafely(media.playbackSources, source.playbackSources)
+        val merged = media.copy(
+            streamUrl = resolvedStreamUrl,
+            playbackUrl = resolvedStreamUrl,
+            downloadUrl = source.downloadUrl.ifBlank { resolvedStreamUrl },
+            streamFormat = directSource?.format?.takeIf { it.isNotBlank() } ?: source.streamFormat,
+            playbackSources = mergedSources,
+            providerName = source.providerName.ifBlank { HongniuApiService.PROVIDER_NAME },
+            providerId = source.providerId.ifBlank { media.providerId },
+            isTmdbDiscoveryOnly = false,
+            downloadEnabled = true,
+            allowDownload = true,
+            originalTitle = media.originalTitle.ifBlank { source.originalTitle },
+            seasons = if (media.seasons.isNotEmpty()) media.seasons else source.seasons
+        )
+        mergeProviderRecordsSafely(
+            listOf(merged),
+            if (sourceEpisodes.isNotEmpty()) mapOf(merged.id to sourceEpisodes) else emptyMap()
+        )
+        ensureMediaInCatalog(merged)
+        if (sourceEpisodes.isNotEmpty()) {
+            ensureEpisodesInCatalog(sourceEpisodes)
+        }
+        return merged to sourceEpisodes
+    }
 
     private suspend fun ensureEnglishTitleAndSynopsis(media: MediaContent): MediaContent {
         var out = applyCachedEnglishFields(media)

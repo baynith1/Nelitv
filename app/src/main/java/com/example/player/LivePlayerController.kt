@@ -1716,35 +1716,12 @@ class LivePlayerController(
 
         val isTvDevice = isSmartTvDevice()
 
-        // Use standard MediaCodecSelector.DEFAULT with decoder fallback; if hardware MediaCodec
-        // was reclaimed by Android's resource manager, prioritize software video decoders automatically.
-        val reliableCodecSelector = MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
-            try {
-                val defaultInfos = MediaCodecSelector.DEFAULT.getDecoderInfos(
-                    mimeType,
-                    requiresSecureDecoder,
-                    requiresTunnelingDecoder
-                ).ifEmpty {
-                    MediaCodecSelector.DEFAULT.getDecoderInfos(mimeType, false, false)
-                }
-                if (preferSoftwareVideoDecoder && mimeType.startsWith("video/", ignoreCase = true)) {
-                    defaultInfos.sortedBy { if (it.softwareOnly) 0 else 1 }
-                } else {
-                    defaultInfos
-                }
-            } catch (_: Throwable) {
-                try {
-                    MediaCodecSelector.DEFAULT.getDecoderInfos(mimeType, false, false)
-                } catch (_: Throwable) {
-                    emptyList()
-                }
-            }
-        }
-
-        val renderersFactory = DefaultRenderersFactory(context)
-            .setMediaCodecSelector(reliableCodecSelector)
-            .setEnableDecoderFallback(true)
-            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
+        // Use SafeMedia3RenderersFactory (synchronous codec adapter without buggy API 35 LoudnessCodecController
+        // and automatic software decoder preference on emulators or after hardware codec reclamation).
+        val renderersFactory = SafeMedia3RenderersFactory(
+            context = context,
+            preferSoftwareVideoProvider = { preferSoftwareVideoDecoder }
+        )
 
         val initialBitrate = detectInitialBitrateEstimate()
         latestEstimatedBandwidthBps = initialBitrate

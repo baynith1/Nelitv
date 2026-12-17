@@ -65,7 +65,8 @@ fun NeliTvPlayerPage(
     var lastInteractionMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
     val exoPlayer = remember(target.streamUrl) {
-        ExoPlayer.Builder(context).build().apply {
+        val renderersFactory = com.example.player.SafeMedia3RenderersFactory(context)
+        ExoPlayer.Builder(context, renderersFactory).build().apply {
             setMediaItem(MediaItem.fromUri(target.streamUrl))
             playWhenReady = true
             prepare()

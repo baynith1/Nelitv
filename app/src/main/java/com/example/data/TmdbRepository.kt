@@ -136,9 +136,9 @@ object TmdbRepository {
         OkHttpClient.Builder()
             .dispatcher(dispatcher)
             .connectionPool(ConnectionPool(8, 2, TimeUnit.MINUTES))
-            .connectTimeout(4, TimeUnit.SECONDS)
-            .readTimeout(4, TimeUnit.SECONDS)
-            .callTimeout(5, TimeUnit.SECONDS)
+            .connectTimeout(2500, TimeUnit.MILLISECONDS)
+            .readTimeout(2500, TimeUnit.MILLISECONDS)
+            .callTimeout(3200, TimeUnit.MILLISECONDS)
             .build()
     }
 
@@ -844,49 +844,59 @@ object TmdbRepository {
         val idMap = linkedMapOf<Long, MediaContent>()
 
         try {
-            val encoded = URLEncoder.encode(clean, "UTF-8")
-            val (enJson, zhJson) = coroutineScope {
-                val enDef = async {
-                    withTimeoutOrNull(3_800L) {
-                        val req = buildTmdbProxyRequest("search/multi?language=en-US&query=$encoded&include_adult=false&page=1")
-                            ?: return@withTimeoutOrNull null
-                        try {
-                            searchHttpClient.executeCancellable(req).use { resp ->
-                                if (resp.isSuccessful) {
-                                    resp.body?.string().orEmpty().takeIf { it.isNotBlank() }?.let(::JSONObject)
-                                } else {
-                                    Log.w("TmdbRepository", "TMDB en-US search HTTP ${resp.code}")
-                                    null
-                                }
+            // Normalize common user shorthands (e.g. "spider brand new day" -> "spider-man brand new day",
+            // "spiderman ..." -> "spider-man ...") so TMDB's literal tokenizer hits on the VERY FIRST request!
+            val normalizedQuery = normalizeUserSearchQueryForTmdb(clean)
+            val encoded = URLEncoder.encode(normalizedQuery, "UTF-8")
+
+            suspend fun fetchTmdbSearchJson(queryEncoded: String, lang: String, timeoutMs: Long): JSONObject? {
+                return withTimeoutOrNull(timeoutMs) {
+                    val req = buildTmdbProxyRequest("search/multi?language=$lang&query=$queryEncoded&include_adult=false&page=1")
+                        ?: return@withTimeoutOrNull null
+                    try {
+                        searchHttpClient.executeCancellable(req).use { resp ->
+                            if (resp.isSuccessful) {
+                                resp.body?.string().orEmpty().takeIf { it.isNotBlank() }?.let(::JSONObject)
+                            } else {
+                                if (lang == "en-US") Log.w("TmdbRepository", "TMDB en-US search HTTP ${resp.code}")
+                                null
                             }
-                        } catch (ce: CancellationException) {
-                            throw ce
-                        } catch (e: Exception) {
-                            Log.w("TmdbRepository", "TMDB en-US search failed: ${e.javaClass.simpleName}")
-                            null
                         }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (e: Exception) {
+                        if (lang == "en-US") Log.w("TmdbRepository", "TMDB en-US search failed: ${e.javaClass.simpleName}")
+                        null
                     }
                 }
-                val zhDef = async {
-                    withTimeoutOrNull(2_600L) {
-                        val req = buildTmdbProxyRequest("search/multi?language=zh-CN&query=$encoded&include_adult=false&page=1")
-                            ?: return@withTimeoutOrNull null
-                        try {
-                            searchHttpClient.executeCancellable(req).use { resp ->
-                                if (resp.isSuccessful) {
-                                    resp.body?.string().orEmpty().takeIf { it.isNotBlank() }?.let(::JSONObject)
-                                } else {
-                                    null
-                                }
-                            }
-                        } catch (ce: CancellationException) {
-                            throw ce
-                        } catch (_: Exception) {
-                            null
-                        }
-                    }
-                }
+            }
+
+            var (enJson, zhJson) = coroutineScope {
+                val enDef = async { fetchTmdbSearchJson(encoded, "en-US", 2_000L) }
+                val zhDef = async { fetchTmdbSearchJson(encoded, "zh-CN", 1_600L) }
                 enDef.await() to zhDef.await()
+            }
+
+            // If normalized multi-word query had 0 hits, try a fast core fallback (raw query or top 2 words)
+            val hasHits = (enJson?.optJSONArray("results")?.length() ?: 0) > 0 ||
+                (zhJson?.optJSONArray("results")?.length() ?: 0) > 0
+            if (!hasHits) {
+                val words = normalizedQuery.split(Regex("\\s+")).filter { it.length >= 2 }
+                val fallbackQuery = when {
+                    !normalizedQuery.equals(clean, ignoreCase = true) -> clean
+                    words.size >= 3 -> words.take(2).joinToString(" ")
+                    else -> ""
+                }
+                if (fallbackQuery.length >= 2) {
+                    val encFb = URLEncoder.encode(fallbackQuery, "UTF-8")
+                    val (fbEn, fbZh) = coroutineScope {
+                        val enDef = async { fetchTmdbSearchJson(encFb, "en-US", 1_500L) }
+                        val zhDef = async { fetchTmdbSearchJson(encFb, "zh-CN", 1_200L) }
+                        enDef.await() to zhDef.await()
+                    }
+                    if ((fbEn?.optJSONArray("results")?.length() ?: 0) > 0) enJson = fbEn
+                    if ((fbZh?.optJSONArray("results")?.length() ?: 0) > 0) zhJson = fbZh
+                }
             }
 
             // Index zh-CN localized titles by TMDB ID first
@@ -1043,6 +1053,21 @@ object TmdbRepository {
             searchBridgeCache[cacheKey] = System.currentTimeMillis() to result
         }
         result
+    }
+
+    private fun normalizeUserSearchQueryForTmdb(raw: String): String {
+        val trimmed = raw.trim().replace(Regex("\\s+"), " ")
+        val lower = trimmed.lowercase(Locale.US)
+        return when {
+            lower.startsWith("spiderman") -> "Spider-Man" + trimmed.substring("spiderman".length)
+            lower.startsWith("spider ") && !lower.startsWith("spider man") && !lower.startsWith("spider-man") ->
+                "Spider-Man " + trimmed.substring("spider ".length)
+            lower.startsWith("spider man") -> "Spider-Man" + trimmed.substring("spider man".length)
+            lower.startsWith("ironman") -> "Iron Man" + trimmed.substring("ironman".length)
+            lower.startsWith("antman") -> "Ant-Man" + trimmed.substring("antman".length)
+            lower.startsWith("xmen") -> "X-Men" + trimmed.substring("xmen".length)
+            else -> trimmed
+        }
     }
 
     /**

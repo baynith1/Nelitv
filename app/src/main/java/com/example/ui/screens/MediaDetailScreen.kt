@@ -207,28 +207,43 @@ fun MediaDetailScreen(
     var showAudioMenu by remember { mutableStateOf(false) }
     var showServerMenu by remember { mutableStateOf(false) }
 
-    var tmdbEnrichedMedia by remember(media) { mutableStateOf(media) }
+    var tmdbEnrichedMedia by remember(media.id) { mutableStateOf(media) }
     var tmdbEnrichedEpisodes by remember(media.id, episodes) { mutableStateOf(episodes) }
+    var isResolvingStream by remember(media.id) {
+        mutableStateOf(!media.hasPlayableStream && !(media.isSeries && episodes.any { it.streamUrl.isNotBlank() }))
+    }
+
+    LaunchedEffect(media) {
+        if (media.id == tmdbEnrichedMedia.id && media.hasPlayableStream && !tmdbEnrichedMedia.hasPlayableStream) {
+            tmdbEnrichedMedia = media
+            isResolvingStream = false
+        }
+    }
 
     LaunchedEffect(media.id) {
-        val (hydratedMedia, hydratedEpisodes) = MediaContentRepository.hydrateHongniuDetailIfNeeded(media)
-        if (hydratedMedia != media) tmdbEnrichedMedia = hydratedMedia
-        if (hydratedEpisodes.isNotEmpty() && hydratedEpisodes != episodes) {
-            tmdbEnrichedEpisodes = hydratedEpisodes
-        }
-        val workingMedia = hydratedMedia
-        val workingEpisodes = hydratedEpisodes.ifEmpty { episodes }
-        val enriched = TmdbRepository.enrichMediaContent(workingMedia, translateSynopsis = true)
-        if (enriched != workingMedia) {
-            tmdbEnrichedMedia = enriched
-            MediaContentRepository.updateSingleEnrichedMedia(enriched)
-        }
-        if (enriched.isSeries && workingEpisodes.isNotEmpty()) {
-            val enrichedEps = TmdbRepository.enrichSeriesEpisodes(enriched, workingEpisodes)
-            if (enrichedEps != workingEpisodes) {
-                tmdbEnrichedEpisodes = enrichedEps
-                MediaContentRepository.updateSeriesEpisodes(enriched.id, enrichedEps)
+        try {
+            val (hydratedMedia, hydratedEpisodes) = MediaContentRepository.hydrateHongniuDetailIfNeeded(tmdbEnrichedMedia)
+            if (hydratedMedia != tmdbEnrichedMedia) tmdbEnrichedMedia = hydratedMedia
+            if (hydratedEpisodes.isNotEmpty() && hydratedEpisodes != episodes) {
+                tmdbEnrichedEpisodes = hydratedEpisodes
             }
+            isResolvingStream = false
+            val workingMedia = hydratedMedia
+            val workingEpisodes = hydratedEpisodes.ifEmpty { episodes }
+            val enriched = TmdbRepository.enrichMediaContent(workingMedia, translateSynopsis = true)
+            if (enriched != workingMedia) {
+                tmdbEnrichedMedia = enriched
+                MediaContentRepository.updateSingleEnrichedMedia(enriched)
+            }
+            if (enriched.isSeries && workingEpisodes.isNotEmpty()) {
+                val enrichedEps = TmdbRepository.enrichSeriesEpisodes(enriched, workingEpisodes)
+                if (enrichedEps != workingEpisodes) {
+                    tmdbEnrichedEpisodes = enrichedEps
+                    MediaContentRepository.updateSeriesEpisodes(enriched.id, enrichedEps)
+                }
+            }
+        } finally {
+            isResolvingStream = false
         }
     }
 
@@ -361,7 +376,7 @@ fun MediaDetailScreen(
     val hasPlayableStream = activePlayableChannel.streamUrl.isNotBlank() ||
         (media.isSeries && episodes.any { it.streamUrl.isNotBlank() })
     val canDownloadNow = hasPlayableStream && media.isDownloadPermitted
-    val useInlinePortraitPlayer = !isTvDevice && !media.isVerticalShortDrama && hasPlayableStream
+    val useInlinePortraitPlayer = !isTvDevice && !media.isVerticalShortDrama && hasPlayableStream && !activePlayableChannel.isEmbedded
 
     val mediaDownloadingPct = if (media.isSeries && currentVodEpisode != null) {
         downloadProgress[currentVodEpisode.id] ?: downloadProgress[media.id]
@@ -396,13 +411,13 @@ fun MediaDetailScreen(
     val usesAppSharedPlayer = onAcquireInlinePlayer != null
     val inlinePlayerController: LivePlayerController? = if (useInlinePortraitPlayer) {
         if (usesAppSharedPlayer) {
-            remember(media.id, sharedInlinePlayerController) {
+            remember(media.id, activePlayableChannel.streamUrl, sharedInlinePlayerController) {
                 val existing = sharedInlinePlayerController
                 if (existing != null) {
                     val cur = existing.currentChannel.value
-                    val matchesSameItem = cur.id == activePlayableChannel.id ||
-                        (cur.streamUrl.isNotBlank() && cur.streamUrl == activePlayableChannel.streamUrl)
-                    if (matchesSameItem) {
+                    val matchesSameStream = cur.streamUrl.isNotBlank() &&
+                        cur.streamUrl == activePlayableChannel.streamUrl
+                    if (matchesSameStream) {
                         existing
                     } else {
                         onAcquireInlinePlayer!!(activePlayableChannel)
@@ -426,14 +441,14 @@ fun MediaDetailScreen(
         null
     }
 
-    // Switch channel ONLY when the user picks a different episode/audio/server source —
-    // never reload if the shared controller is already playing this exact stream!
+    // Switch channel whenever the actual streamUrl changes (hydration, episode change, audio/server switch) —
+    // never skip switchChannel just because media.id stayed identical!
     LaunchedEffect(inlinePlayerController, activePlayableChannel.id, activePlayableChannel.streamUrl) {
         val ctrl = inlinePlayerController ?: return@LaunchedEffect
         val cur = ctrl.currentChannel.value
-        val alreadyLoadedSame = cur.id == activePlayableChannel.id ||
-            (cur.streamUrl.isNotBlank() && cur.streamUrl == activePlayableChannel.streamUrl)
-        if (!alreadyLoadedSame) {
+        val alreadyLoadedSame = cur.streamUrl.isNotBlank() &&
+            cur.streamUrl == activePlayableChannel.streamUrl
+        if (!alreadyLoadedSame && activePlayableChannel.streamUrl.isNotBlank()) {
             ctrl.switchChannel(activePlayableChannel)
         }
     }
@@ -629,6 +644,30 @@ fun MediaDetailScreen(
                                 contentDescription = "Play",
                                 tint = Color.White,
                                 modifier = Modifier.size(34.dp)
+                            )
+                        }
+                    } else if (isResolvingStream) {
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .clip(RoundedCornerShape(24.dp))
+                                .background(Color(0xD8151520))
+                                .border(1.dp, NeliMagenta.copy(alpha = 0.45f), RoundedCornerShape(24.dp))
+                                .padding(horizontal = 16.dp, vertical = 10.dp)
+                                .testTag("detail_resolving_stream_badge"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                color = NeliMagenta,
+                                strokeWidth = 2.2.dp,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Finding stream...",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
                             )
                         }
                     } else {

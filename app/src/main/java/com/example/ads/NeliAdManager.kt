@@ -416,10 +416,14 @@ object NeliAdManager {
 
         mainHandler.post {
             try {
+                // Keep real physical devices strictly in production mode (IS_TEST_MODE_ENABLED = false),
+                // while allowing Android emulators to receive Unity test fill instead of guaranteed NO_FILL.
+                val effectiveTestMode = IS_TEST_MODE_ENABLED ||
+                    com.example.player.SafeMedia3RenderersFactory.isAndroidEmulator()
                 UnityAds.initialize(
                     appContext,
                     UNITY_GAME_ID,
-                    IS_TEST_MODE_ENABLED,
+                    effectiveTestMode,
                     object : IUnityAdsInitializationListener {
                         override fun onInitializationComplete() {
                             _isSdkReady.value = true

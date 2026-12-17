@@ -105,7 +105,17 @@ object NeliFuzzySearchMatcher {
     )
 
     private val FRANCHISE_ALIAS_GROUPS = listOf(
-        listOf("spider man brand new day", "spider man new day", "spider man 4", "spiderman 4", "蜘蛛侠 崭新之日", "蜘蛛侠4")
+        listOf(
+            "spider man brand new day",
+            "spider brand new day",
+            "spiderman brand new day",
+            "spider man new day",
+            "spider new day",
+            "spider man 4",
+            "spiderman 4",
+            "蜘蛛侠 崭新之日",
+            "蜘蛛侠4"
+        )
     )
 
     private fun tokenMatchesCorpus(queryToken: String, corpusTokens: List<String>, corpusCompact: String): Int {
