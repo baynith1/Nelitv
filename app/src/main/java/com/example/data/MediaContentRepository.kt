@@ -299,93 +299,6 @@ object MediaContentRepository {
             )
         ),
         MediaContent(
-            id = "mov_2026_shadow_protocol",
-            title = "Shadow Protocol",
-            originalTitle = "Shadow Protocol",
-            originalLanguage = "en",
-            type = "movie",
-            posterUrl = "https://image.tmdb.org/t/p/w500/ui5Ujx256vAI5JbXzeTGVwMkVhs.jpg",
-            backdropUrl = "https://image.tmdb.org/t/p/original/vuq5EfA9ED9vnxQgEV4zWEAFmKJ.jpg",
-            streamUrl = "https://vz-1bb50f2e-8ea.b-cdn.net/9d14eb59-d3a0-4b01-9010-ba9bc5492865/play_480p.mp4",
-            streamFormat = "mp4",
-            genre = "Action",
-            subGenres = listOf("Popular", "Action", "Thriller", "Movies", "Swahili"),
-            duration = "2h 04m",
-            rating = "8.7",
-            director = "Action Cinema",
-            screenplay = "Swahili Narrated",
-            production = "International Cinema",
-            synopsis = "An elite tactical unit uncovers a global cyber-syndicate operating across borders and races against the clock in a high-stakes 2026 action thriller.",
-            isTrending = true,
-            isComingSoon = false,
-            isKids = false,
-            releaseYear = "2026",
-            narrated = true,
-            narrationLanguage = "Swahili",
-            downloadEnabled = true,
-            featured = true,
-            published = true,
-            runtimeMinutes = 124
-        ),
-        MediaContent(
-            id = "mov_2026_crimson_horizon",
-            title = "Crimson Horizon",
-            originalTitle = "Crimson Horizon",
-            originalLanguage = "en",
-            type = "movie",
-            posterUrl = "https://image.tmdb.org/t/p/w500/3sUdP791SMnEQuJNIpRCT49pkxe.jpg",
-            backdropUrl = "https://image.tmdb.org/t/p/original/2meX1nMdScFOoV4370rqHWKmXhY.jpg",
-            streamUrl = "https://vz-1bb50f2e-8ea.b-cdn.net/9d14eb59-d3a0-4b01-9010-ba9bc5492865/play_480p.mp4",
-            streamFormat = "mp4",
-            genre = "Thriller",
-            subGenres = listOf("Popular", "Thriller", "Crime", "Movies", "Swahili"),
-            duration = "1h 58m",
-            rating = "8.4",
-            director = "Cinema Studios",
-            screenplay = "Swahili Narrated",
-            production = "Action Studios",
-            synopsis = "Stranded in a locked-down metropolis, a former operative must escort a key witness through relentless pursuit before dawn.",
-            isTrending = true,
-            isComingSoon = false,
-            isKids = false,
-            releaseYear = "2026",
-            narrated = true,
-            narrationLanguage = "Swahili",
-            downloadEnabled = true,
-            featured = true,
-            published = true,
-            runtimeMinutes = 118
-        ),
-        MediaContent(
-            id = "mov_2026_dar_express",
-            title = "Operation East Africa",
-            originalTitle = "Operation East Africa",
-            originalLanguage = "sw",
-            type = "movie",
-            posterUrl = "https://image.tmdb.org/t/p/w500/yEB6bMYgNu6qEQWoBvlkg6Ea5P.jpg",
-            backdropUrl = "https://image.tmdb.org/t/p/original/vuq5EfA9ED9vnxQgEV4zWEAFmKJ.jpg",
-            streamUrl = "https://vz-1bb50f2e-8ea.b-cdn.net/9d14eb59-d3a0-4b01-9010-ba9bc5492865/play_480p.mp4",
-            streamFormat = "mp4",
-            genre = "Crime",
-            subGenres = listOf("Popular", "Crime", "Action", "Movies", "Swahili"),
-            duration = "2h 10m",
-            rating = "8.9",
-            director = "East Africa Cinema",
-            screenplay = "Swahili Narrated",
-            production = "Tanzania • International",
-            synopsis = "A fast-paced 2026 crime action blockbuster following a special investigation team tracking a high-value diamond heist across the Indian Ocean coast.",
-            isTrending = true,
-            isComingSoon = false,
-            isKids = false,
-            releaseYear = "2026",
-            narrated = true,
-            narrationLanguage = "Swahili",
-            downloadEnabled = true,
-            featured = true,
-            published = true,
-            runtimeMinutes = 130
-        ),
-        MediaContent(
             id = "adult_midnight_desire_hd",
             title = "Midnight Velvet (18+)",
             originalTitle = "Midnight Velvet",
@@ -919,17 +832,20 @@ object MediaContentRepository {
             val rawPoster = o.optString("posterUrl", "").trim()
             val rawBackdrop = o.optString("backdropUrl", "").trim()
             if (id.startsWith("boot_") && rawPoster.isBlank()) continue
+            if (id == "mov_2026_shadow_protocol" || id == "mov_2026_crimson_horizon" || id == "mov_2026_dar_express") continue
             val isNeverAThief = title.equals("Never a Thief", ignoreCase = true) ||
                 o.optString("originalTitle", "").contains("缉盗")
             val rejectPosterArt: (String) -> Boolean = { candidate ->
+                val lowerCand = candidate.lowercase(Locale.US)
+                val isMalformedNullUrl = lowerCand.endsWith("null") || lowerCand.endsWith("/null")
                 val isStolenNeverAThiefArt = !isNeverAThief &&
-                    candidate.contains("ui5Ujx256vAI5JbXzeTGVwMkVhs.jpg", ignoreCase = true)
+                    lowerCand.contains("ui5ujx256vai5jbxzetgvwmkvhs.jpg")
                 val isMidnightMismatch = isAdult && (
                     id.startsWith("adult_") ||
                         isGenericFallbackCinemaArtUrl(candidate) ||
-                        (tmdbIdVal <= 0L && candidate.contains("image.tmdb.org", ignoreCase = true))
+                        (tmdbIdVal <= 0L && lowerCand.contains("image.tmdb.org"))
                     )
-                isStolenNeverAThiefArt || isMidnightMismatch
+                isMalformedNullUrl || isStolenNeverAThiefArt || isMidnightMismatch
             }
             val cleanPoster = if (rejectPosterArt(rawPoster)) "" else rawPoster
             val cleanBackdrop = if (rejectPosterArt(rawBackdrop)) "" else rawBackdrop
@@ -3466,7 +3382,7 @@ object MediaContentRepository {
             secondaryCandidate = secondary,
             streamUrl = if (isMidnight) "" else media.streamUrl,
             isBackdrop = isBackdrop,
-            allowGenericMovieFallback = false
+            allowGenericMovieFallback = !isMidnight
         )
     }
 
@@ -3475,17 +3391,26 @@ object MediaContentRepository {
      * Supports full HTTP/HTTPS URLs, relative TMDB paths (`/abc.jpg`), and BunnyCDN automatic `thumbnail.jpg`.
      * Never substitutes another movie's poster when a title lacks its own artwork — returns `""` so
      * the UI cleanly displays the NeliPlay app logo.
+     * When [allowGenericMovieFallback] is `false` (Midnight 18+ items), also strips known mainstream cinema art slugs.
      */
     fun resolveGuaranteedMediaImageUrl(
         primaryCandidate: String,
         secondaryCandidate: String = "",
         streamUrl: String = "",
         isBackdrop: Boolean = false,
-        allowGenericMovieFallback: Boolean = false
+        allowGenericMovieFallback: Boolean = true
     ): String {
         fun normalizeSingleUrl(raw: String): String {
             val trimmed = raw.trim().replace("\\/", "/")
             if (trimmed.isEmpty() || trimmed.equals("null", ignoreCase = true)) return ""
+            val lowerTrimmed = trimmed.lowercase(Locale.US)
+            if (lowerTrimmed.endsWith("w500null") ||
+                lowerTrimmed.endsWith("w780null") ||
+                lowerTrimmed.endsWith("originalnull") ||
+                lowerTrimmed.endsWith("/null")
+            ) {
+                return ""
+            }
             val normalized = when {
                 trimmed.startsWith("http://image.tmdb.org", ignoreCase = true) ->
                     "https://" + trimmed.substring("http://".length)

@@ -1246,6 +1246,124 @@ fun HomeScreen(
                 }
             }
 
+            // Optional Mobile In-App Always-On "Hey Neli" Voice AI (enabled via Me page toggle)
+            val mobileVoiceAiEnabled by com.example.ui.tv.NeliInAppVoiceSettings.mobileVoiceAiEnabled.collectAsState()
+            val mobileRegionInfo by com.example.data.UserLocationManager.regionInfo.collectAsState()
+            var mobileVoiceCaptionVisible by remember { mutableStateOf(false) }
+            var mobileVoiceCaption by remember { mutableStateOf("") }
+            var mobileVoiceMatchedTitle by remember { mutableStateOf("") }
+            LaunchedEffect(Unit) {
+                com.example.ui.tv.NeliInAppVoiceSettings.ensureLoaded(context)
+            }
+            val mobileVoiceController = remember(context) {
+                com.example.ai.NeliAiVoiceController(
+                    context = context,
+                    onWakeWordDetected = {
+                        mobileVoiceCaptionVisible = true
+                        mobileVoiceCaption = "Listening..."
+                        mobileVoiceMatchedTitle = ""
+                    },
+                    onRecognizedQuery = { spoken ->
+                        val prediction = com.example.ai.NeliMultilingualVoicePredictor.predict(
+                            rawTranscript = spoken,
+                            mediaCatalog = mediaCatalog,
+                            channels = liveChannels,
+                            countryCode = mobileRegionInfo.countryCode,
+                            isInPlayer = false
+                        )
+                        if (prediction.action == com.example.ai.NeliVoiceActionType.WAKE_ONLY) {
+                            mobileVoiceCaptionVisible = true
+                            mobileVoiceCaption = "Listening..."
+                        } else {
+                            mobileVoiceCaptionVisible = true
+                            mobileVoiceCaption = prediction.displayCaption.ifBlank { spoken }
+                            mobileVoiceMatchedTitle = prediction.matchedMedia?.title
+                                ?: prediction.matchedChannel?.name
+                                ?: ""
+                            when (prediction.action) {
+                                com.example.ai.NeliVoiceActionType.PLAY_MEDIA -> {
+                                    val target = prediction.matchedMedia
+                                    if (target != null) {
+                                        openMediaSafely(target)
+                                    } else if (prediction.normalizedQuery.isNotBlank()) {
+                                        neliViewModel.updateDiscoverySearchQuery(prediction.normalizedQuery)
+                                        neliViewModel.selectTab(BottomNavTab.DISCOVERY)
+                                    }
+                                }
+                                com.example.ai.NeliVoiceActionType.PLAY_CHANNEL -> {
+                                    val ch = prediction.matchedChannel
+                                    if (ch != null) {
+                                        handleChannelSelection(ch)
+                                    }
+                                }
+                                com.example.ai.NeliVoiceActionType.SEARCH_QUERY -> {
+                                    if (prediction.normalizedQuery.isNotBlank()) {
+                                        neliViewModel.updateDiscoverySearchQuery(prediction.normalizedQuery)
+                                        neliViewModel.selectTab(BottomNavTab.DISCOVERY)
+                                    }
+                                }
+                                com.example.ai.NeliVoiceActionType.OPEN_SECTION -> {
+                                    when (prediction.targetSection) {
+                                        "live_tv" -> neliViewModel.selectTab(BottomNavTab.LIVE_TV)
+                                        else -> neliViewModel.selectTab(BottomNavTab.HOME)
+                                    }
+                                }
+                                com.example.ai.NeliVoiceActionType.GO_HOME -> {
+                                    neliViewModel.selectTab(BottomNavTab.HOME)
+                                }
+                                else -> Unit
+                            }
+                        }
+                    },
+                    onCommandWindowExpired = {
+                        mobileVoiceCaptionVisible = false
+                    }
+                ).apply {
+                    voiceReplyEnabled = false
+                    voiceCancellationEnabled = true
+                    passiveWakeWordGateEnabled = true
+                }
+            }
+            val mobileVoiceState by mobileVoiceController.voiceState.collectAsState()
+            LaunchedEffect(mobileVoiceState) {
+                val st = mobileVoiceState
+                if (st is com.example.ai.NeliAiVoiceState.Listening && st.partialText.isNotBlank()) {
+                    mobileVoiceCaptionVisible = true
+                    mobileVoiceCaption = st.partialText
+                }
+            }
+            androidx.compose.runtime.DisposableEffect(mobileVoiceAiEnabled) {
+                val hasMic = androidx.core.content.ContextCompat.checkSelfPermission(
+                    context,
+                    android.Manifest.permission.RECORD_AUDIO
+                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                if (mobileVoiceAiEnabled && hasMic) {
+                    mobileVoiceController.startPassiveWakeListening()
+                } else {
+                    mobileVoiceController.handsFreeActive = false
+                    mobileVoiceController.stopListening()
+                }
+                onDispose {
+                    mobileVoiceController.release()
+                }
+            }
+            LaunchedEffect(mobileVoiceCaptionVisible, mobileVoiceCaption) {
+                if (mobileVoiceCaptionVisible && mobileVoiceCaption != "Listening...") {
+                    kotlinx.coroutines.delay(2_200L)
+                    mobileVoiceCaptionVisible = false
+                    mobileVoiceCaption = ""
+                    mobileVoiceMatchedTitle = ""
+                }
+            }
+            com.example.ui.tv.NeliInAppVoiceCaptionBar(
+                visible = mobileVoiceAiEnabled && mobileVoiceCaptionVisible,
+                captionText = mobileVoiceCaption,
+                matchedTitle = mobileVoiceMatchedTitle,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 86.dp)
+            )
+
             // Launch welcome / v2.5 update dialog with notification prompt
             NeliV25WelcomeUpdateDialog()
 
@@ -1707,9 +1825,9 @@ private fun LiveTvHomeTab(
                         )
                         Text(
                             text = if (isRefreshing) {
-                                "Inapakia chaneli za Live TV..."
+                                "Loading Live TV channels..."
                             } else {
-                                "Hakuna chaneli zilizoonekana kwa sasa. Hakikisha una mtandao kisha bonyeza Jaribu Tena."
+                                "No Live TV channels available right now. Check your internet connection and tap Retry."
                             },
                             color = Color.White,
                             fontSize = 14.sp,
@@ -1723,7 +1841,7 @@ private fun LiveTvHomeTab(
                             modifier = Modifier.testTag("empty_channels_retry_button")
                         ) {
                             Text(
-                                text = "Jaribu Tena",
+                                text = "Retry",
                                 color = Color.White,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold

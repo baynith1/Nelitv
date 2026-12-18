@@ -28,7 +28,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -78,6 +80,8 @@ private enum class TvSearchFilterTab(val label: String) {
 fun NeliTvSearchPage(
     channels: List<LiveChannel>,
     mediaCatalog: List<MediaContent>,
+    initialQuery: String = "",
+    onOpenVoicePopup: () -> Unit = {},
     onBack: () -> Unit,
     onSelectMedia: (MediaContent) -> Unit,
     onSelectChannel: (LiveChannel) -> Unit,
@@ -88,7 +92,7 @@ fun NeliTvSearchPage(
     val searchFieldFocusRequester = remember { FocusRequester() }
     val coordinator = remember(scope) { NeliSearchCoordinator(scope = scope, debounceMs = 110L) }
     val uiState by coordinator.state.collectAsState()
-    var query by rememberSaveable { mutableStateOf("") }
+    var query by rememberSaveable(initialQuery) { mutableStateOf(initialQuery) }
     var activeFilter by rememberSaveable { mutableStateOf(TvSearchFilterTab.ALL) }
     val gridState = rememberLazyGridState()
 
@@ -160,24 +164,12 @@ fun NeliTvSearchPage(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            var isBackFocused by remember { mutableStateOf(false) }
-            val backScale by animateFloatAsState(
-                targetValue = if (isBackFocused) 1.06f else 1f,
-                animationSpec = tween(150),
-                label = "tv_search_back_scale"
-            )
             Row(
                 modifier = Modifier
-                    .scale(backScale)
+                    .tvButtonGrow(shape = RoundedCornerShape(14.dp), focusScale = 1.07f, onClick = onBack)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(if (isBackFocused) NeliMagenta else Color(0xFF171A26))
-                    .border(
-                        width = if (isBackFocused) 2.dp else 1.dp,
-                        color = if (isBackFocused) Color.White else Color.White.copy(alpha = 0.2f),
-                        shape = RoundedCornerShape(14.dp)
-                    )
-                    .onFocusChanged { isBackFocused = it.isFocused }
-                    .focusable()
+                    .background(Color(0xFF171A26))
+                    .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(14.dp))
                     .clickable(onClick = onBack)
                     .padding(horizontal = 18.dp, vertical = 14.dp)
                     .testTag("tv_search_back_button"),
@@ -235,6 +227,25 @@ fun NeliTvSearchPage(
                     cursorColor = NeliGenreCyan
                 )
             )
+
+            // Voice Search Mic Button right beside Search Box
+            Box(
+                modifier = Modifier
+                    .size(52.dp)
+                    .tvButtonGrow(shape = CircleShape, focusScale = 1.12f, onClick = onOpenVoicePopup)
+                    .clip(CircleShape)
+                    .background(NeliMagenta)
+                    .clickable(onClick = onOpenVoicePopup)
+                    .testTag("tv_search_mic_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Mic,
+                    contentDescription = "Voice Search",
+                    tint = Color.White,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
         }
 
         // Filter Pills when query is active, OR Quick-Search D-Pad Chips when idle

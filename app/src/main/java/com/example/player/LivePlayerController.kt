@@ -1826,38 +1826,35 @@ class LivePlayerController(
                     .build()
             }
         } else if (channel.isShortDramaChannel) {
-            // Ultra-Fast Short Drama LoadControl: starts 9:16 vertical episodes near-instantly (~250ms buffer)
+            // Ultra-Fast Short TV LoadControl: instant start (~180ms) + 30s forward/back cache for zero-buffering scrolling
             DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
-                    /* minBufferMs = */ 2_500,
-                    /* maxBufferMs = */ 12_000,
-                    /* bufferForPlaybackMs = */ 250,
-                    /* bufferForPlaybackAfterRebufferMs = */ 600
+                    /* minBufferMs = */ 4_000,
+                    /* maxBufferMs = */ 30_000,
+                    /* bufferForPlaybackMs = */ 180,
+                    /* bufferForPlaybackAfterRebufferMs = */ 450
                 )
                 .setBackBuffer(
-                    /* backBufferDurationMs = */ 1_500,
-                    /* retainBackBufferFromKeyframe = */ false
+                    /* backBufferDurationMs = */ 30_000,
+                    /* retainBackBufferFromKeyframe = */ true
                 )
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .build()
         } else {
-            // Fast-Start VOD LoadControl tailored for Android TV (1GB–2GB TV boxes start movies in <1.5s without OOM/GC stalls)
+            // YouTube-style VOD LoadControl: fast start (<0.6s) + deep forward pre-cache (up to 150s)
+            // + offline Back-Seek RAM cache (retains up to 3 minutes of already-watched video for instant offline rewind!)
             DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
-                    /* minBufferMs = */ if (isTvDevice) 8_000 else 6_000,
-                    /* maxBufferMs = */ if (isTvDevice) 24_000 else 30_000,
-                    /* bufferForPlaybackMs = */ if (isTvDevice) 600 else 900,
-                    /* bufferForPlaybackAfterRebufferMs = */ if (isTvDevice) 1_500 else 2_000
+                    /* minBufferMs = */ 24_000,
+                    /* maxBufferMs = */ 150_000,
+                    /* bufferForPlaybackMs = */ if (isTvDevice) 550 else 700,
+                    /* bufferForPlaybackAfterRebufferMs = */ 1_500
                 )
                 .setBackBuffer(
-                    /* backBufferDurationMs = */ if (isTvDevice) 2_000 else 5_000,
-                    /* retainBackBufferFromKeyframe = */ !isTvDevice
+                    /* backBufferDurationMs = */ 180_000,
+                    /* retainBackBufferFromKeyframe = */ true
                 )
-                .apply {
-                    if (isTvDevice) {
-                        setTargetBufferBytes(24 * 1024 * 1024)
-                    }
-                }
+                .setTargetBufferBytes(if (isTvDevice) 64 * 1024 * 1024 else 48 * 1024 * 1024)
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .build()
         }

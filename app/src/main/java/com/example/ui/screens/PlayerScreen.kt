@@ -1003,6 +1003,8 @@ fun PlayerScreen(
         }
     }
 
+    var isFullscreenDirectOverlayActive by remember { mutableStateOf(false) }
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -1013,6 +1015,14 @@ fun PlayerScreen(
             .onPreviewKeyEvent { keyEvent ->
                 if (!isTvDevice) {
                     return@onPreviewKeyEvent false
+                }
+                // While the 5-second TV sponsor overlay is showing, make it 100% unclickable/non-interactive:
+                // only Back/Escape exits the player; OK/Enter/Play/Seek/D-pad do nothing until auto-skip completes.
+                if (isFullscreenDirectOverlayActive) {
+                    if (keyEvent.type == KeyEventType.KeyUp && (keyEvent.key == Key.Back || keyEvent.key == Key.Escape)) {
+                        handleExit()
+                    }
+                    return@onPreviewKeyEvent true
                 }
                 if (keyEvent.type == KeyEventType.KeyDown) {
                     val typedDigit = when (keyEvent.key) {
@@ -2689,6 +2699,63 @@ fun PlayerScreen(
                         isEpisodeDrawerOpen = false
                     },
                     onClose = { isEpisodeDrawerOpen = false }
+                )
+            }
+
+            // 5-Second Auto-Skip Tanzania Direct Sponsor Player Overlay (TV & Mobile, TZ ONLY, zero ads for VIP/Premium/Admin/Midnight)
+            val directSponsorAds by com.example.ads.NeliDirectAdsManager.ads.collectAsState()
+            val playerRegionInfo by com.example.data.UserLocationManager.regionInfo.collectAsState()
+            val isMidnightChannel = remember(activeChannel.id, activeChannel.categories, activeChannel.name) {
+                activeChannel.id.startsWith("adult_", ignoreCase = true) ||
+                    activeChannel.categories.any { it.contains("adult", true) || it.contains("18+", true) || it.contains("midnight", true) } ||
+                    activeChannel.name.contains("18+", true)
+            }
+            val playerOverlayDedupKey = remember(activeChannel.id, activeChannel.seriesId, activeChannel.streamUrl) {
+                activeChannel.seriesId.ifBlank { activeChannel.id.removePrefix("vod_").removePrefix("ep_") }
+                    .ifBlank { activeChannel.streamUrl }
+            }
+            val tzPlayerOverlayAd = remember(
+                directSponsorAds,
+                playerRegionInfo.countryCode,
+                isMidnightChannel,
+                isOfflineSavedPlayback
+            ) {
+                if (isMidnightChannel || isOfflineSavedPlayback) {
+                    null
+                } else {
+                    com.example.ads.NeliDirectAdsManager.getActiveAdsForPlacement(
+                        context = context,
+                        placement = com.example.ads.NeliDirectAdsManager.PLACEMENT_PLAYER_OVERLAY,
+                        countryCode = playerRegionInfo.countryCode,
+                        isMidnightContext = isMidnightChannel
+                    ).firstOrNull()
+                }
+            }
+            var overlayDismissedForChannel by remember(playerOverlayDedupKey) {
+                mutableStateOf(com.example.ads.NeliDirectAdsManager.hasRecentlyShownPlayerOverlay(playerOverlayDedupKey))
+            }
+            val showFullscreenDirectOverlay = tzPlayerOverlayAd != null &&
+                !overlayDismissedForChannel &&
+                !isAdCurrentlyDisplaying
+
+            LaunchedEffect(showFullscreenDirectOverlay, playerOverlayDedupKey) {
+                isFullscreenDirectOverlayActive = showFullscreenDirectOverlay
+                if (showFullscreenDirectOverlay) {
+                    com.example.ads.NeliDirectAdsManager.markPlayerOverlayShown(playerOverlayDedupKey)
+                    runCatching { playerController.pause() }
+                }
+            }
+
+            if (tzPlayerOverlayAd != null) {
+                com.example.ads.NeliDirectPlayerOverlayAd(
+                    ad = tzPlayerOverlayAd,
+                    visible = showFullscreenDirectOverlay,
+                    onDismiss = {
+                        overlayDismissedForChannel = true
+                        com.example.ads.NeliDirectAdsManager.markPlayerOverlayShown(playerOverlayDedupKey)
+                        runCatching { playerController.play() }
+                    },
+                    modifier = Modifier.fillMaxSize()
                 )
             }
         }

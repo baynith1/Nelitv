@@ -945,7 +945,7 @@ fun NeliShareApkAndAutoUpdateSection(
                     ) {
                         Text(
                             text = accountDownloadStage.ifBlank {
-                                if (accountDownloadComplete) "Upakuaji Umekamilika" else "Inapakua Ndani ya App..."
+                                if (accountDownloadComplete) "Download Complete" else "Downloading Update..."
                             },
                             color = Color.White,
                             fontSize = 12.sp,
@@ -1026,7 +1026,7 @@ fun NeliShareApkAndAutoUpdateSection(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "SANIKISHA SASISHO SASA (${releaseInfo.versionTag})",
+                        text = "UPDATE NOW (${releaseInfo.versionTag})",
                         color = Color.White,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Black

@@ -246,7 +246,7 @@ fun NeliplayMovieHomeTab(
     }
 
     val tzSliderAds = remember(directSponsorAds, regionInfo.countryCode, isTvDevice, selectedTopTab) {
-        if (isTvDevice || selectedTopTab == "Midnight") {
+        if (selectedTopTab == "Midnight") {
             emptyList()
         } else {
             com.example.ads.NeliDirectAdsManager.getActiveAdsForPlacement(

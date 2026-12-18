@@ -154,6 +154,18 @@ object NeliAdManager {
     private var globalNoFillPausedUntilMs: Long = 0L
 
     @Volatile
+    private var interstitialNoFillUntilMs: Long = 0L
+
+    @Volatile
+    private var interstitialConsecutiveNoFillCount: Int = 0
+
+    @Volatile
+    private var rewardedNoFillUntilMs: Long = 0L
+
+    @Volatile
+    private var rewardedConsecutiveNoFillCount: Int = 0
+
+    @Volatile
     private var consecutiveBannerNoFillCount: Int = 0
 
     @Volatile
@@ -409,7 +421,6 @@ object NeliAdManager {
         if (sdkInitialized.getAndSet(true)) {
             if (_isSdkReady.value) {
                 preloadInterstitialAd(appContext)
-                preloadRewardedVideoAd(appContext)
             }
             return
         }
@@ -431,7 +442,6 @@ object NeliAdManager {
                                 lastErrorReason = ""
                             )
                             preloadInterstitialAd(appContext)
-                            preloadRewardedVideoAd(appContext)
                         }
 
                         override fun onInitializationFailed(
@@ -461,6 +471,10 @@ object NeliAdManager {
         val appContext = context.applicationContext
         if (NeliTvDetector.isTelevision(appContext) || !isAdsAllowed(appContext)) return
         globalNoFillPausedUntilMs = 0L
+        interstitialNoFillUntilMs = 0L
+        interstitialConsecutiveNoFillCount = 0
+        rewardedNoFillUntilMs = 0L
+        rewardedConsecutiveNoFillCount = 0
         consecutiveBannerNoFillCount = 0
         lastBannerFailedAtMs = 0L
         inlineAdFailedAtByTag.clear()
@@ -469,7 +483,6 @@ object NeliAdManager {
             initialize(appContext)
         } else if (_isSdkReady.value) {
             preloadInterstitialAd(appContext)
-            preloadRewardedVideoAd(appContext)
         }
     }
 
@@ -575,6 +588,10 @@ object NeliAdManager {
         lastInterstitialShownAtMs = 0L
         dailyInterstitialCount = 0
         globalNoFillPausedUntilMs = 0L
+        interstitialNoFillUntilMs = 0L
+        interstitialConsecutiveNoFillCount = 0
+        rewardedNoFillUntilMs = 0L
+        rewardedConsecutiveNoFillCount = 0
         consecutiveBannerNoFillCount = 0
         lastBannerFailedAtMs = 0L
         _isInventoryPaused.value = false
@@ -741,8 +758,10 @@ object NeliAdManager {
 
     fun preloadInterstitialAd(context: Context) {
         val appContext = context.applicationContext
+        val nowMs = System.currentTimeMillis()
         if (!_isSdkReady.value || isInterstitialReady || !isAdsAllowed(appContext) || !isDeviceOnline(appContext)) return
         if (isRunningInRobolectricTest()) return
+        if (nowMs < interstitialNoFillUntilMs) return
         if (!isInterstitialLoading.compareAndSet(false, true)) return
 
         mainHandler.post {
@@ -753,6 +772,8 @@ object NeliAdManager {
                         override fun onUnityAdsAdLoaded(placementId: String?) {
                             isInterstitialLoading.set(false)
                             isInterstitialReady = true
+                            interstitialConsecutiveNoFillCount = 0
+                            interstitialNoFillUntilMs = 0L
                             _diagnosticsState.value = _diagnosticsState.value.copy(
                                 lastInterstitialStatus = "Ready ($PLACEMENT_INTERSTITIAL)"
                             )
@@ -765,8 +786,15 @@ object NeliAdManager {
                         ) {
                             isInterstitialLoading.set(false)
                             isInterstitialReady = false
+                            val isNoFill = error == UnityAds.UnityAdsLoadError.NO_FILL || isNoFillOrEmptyError(message)
+                            if (isNoFill) {
+                                interstitialConsecutiveNoFillCount = (interstitialConsecutiveNoFillCount + 1).coerceAtMost(4)
+                                val multiplier = 1L shl (interstitialConsecutiveNoFillCount - 1)
+                                val backoffMs = (NO_FILL_COOLDOWN_MS * multiplier).coerceAtMost(MAX_NO_FILL_COOLDOWN_MS)
+                                interstitialNoFillUntilMs = System.currentTimeMillis() + backoffMs
+                            }
                             _diagnosticsState.value = _diagnosticsState.value.copy(
-                                lastInterstitialStatus = "Failed (${error?.name.orEmpty()})",
+                                lastInterstitialStatus = if (isNoFill) "No Fill (Cooldown)" else "Failed (${error?.name.orEmpty()})",
                                 lastErrorReason = message.orEmpty()
                             )
                         }
@@ -781,8 +809,10 @@ object NeliAdManager {
 
     fun preloadRewardedVideoAd(context: Context) {
         val appContext = context.applicationContext
+        val nowMs = System.currentTimeMillis()
         if (!_isSdkReady.value || isRewardedReady || !isAdsAllowed(appContext) || !isDeviceOnline(appContext)) return
         if (isRunningInRobolectricTest()) return
+        if (nowMs < rewardedNoFillUntilMs) return
         if (!isRewardedLoading.compareAndSet(false, true)) return
 
         mainHandler.post {
@@ -793,6 +823,8 @@ object NeliAdManager {
                         override fun onUnityAdsAdLoaded(placementId: String?) {
                             isRewardedLoading.set(false)
                             isRewardedReady = true
+                            rewardedConsecutiveNoFillCount = 0
+                            rewardedNoFillUntilMs = 0L
                             _diagnosticsState.value = _diagnosticsState.value.copy(
                                 lastRewardedStatus = "Ready ($PLACEMENT_REWARDED)"
                             )
@@ -805,8 +837,15 @@ object NeliAdManager {
                         ) {
                             isRewardedLoading.set(false)
                             isRewardedReady = false
+                            val isNoFill = error == UnityAds.UnityAdsLoadError.NO_FILL || isNoFillOrEmptyError(message)
+                            if (isNoFill) {
+                                rewardedConsecutiveNoFillCount = (rewardedConsecutiveNoFillCount + 1).coerceAtMost(4)
+                                val multiplier = 1L shl (rewardedConsecutiveNoFillCount - 1)
+                                val backoffMs = (NO_FILL_COOLDOWN_MS * multiplier).coerceAtMost(MAX_NO_FILL_COOLDOWN_MS)
+                                rewardedNoFillUntilMs = System.currentTimeMillis() + backoffMs
+                            }
                             _diagnosticsState.value = _diagnosticsState.value.copy(
-                                lastRewardedStatus = "Failed (${error?.name.orEmpty()})",
+                                lastRewardedStatus = if (isNoFill) "No Fill (Cooldown)" else "Failed (${error?.name.orEmpty()})",
                                 lastErrorReason = message.orEmpty()
                             )
                         }

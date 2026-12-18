@@ -54,12 +54,14 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DownloadDone
+import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
@@ -1737,11 +1739,12 @@ private fun MovieBoxCleanPortraitVideoPlayer(
     }
 
     var controlsVisible by remember { mutableStateOf(true) }
+    var controlsInteractionTick by remember { mutableIntStateOf(0) }
     var resizeMode by remember { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
     var isDraggingSlider by remember { mutableStateOf(false) }
     var sliderDragFraction by remember { mutableFloatStateOf(0f) }
 
-    LaunchedEffect(controlsVisible, playbackInfo.isPlaying, isDraggingSlider) {
+    LaunchedEffect(controlsVisible, playbackInfo.isPlaying, isDraggingSlider, controlsInteractionTick) {
         if (controlsVisible && playbackInfo.isPlaying && !isDraggingSlider) {
             delay(3_500L)
             controlsVisible = false
@@ -1851,13 +1854,12 @@ private fun MovieBoxCleanPortraitVideoPlayer(
                             )
                         )
                 ) {
-                    // Clean Top-Left Back Button
+                    // Clean Top-Left Back Button (48dp touch target)
                     IconButton(
                         onClick = onBack,
                         modifier = Modifier
                             .align(Alignment.TopStart)
-                            .padding(6.dp)
-                            .size(40.dp)
+                            .padding(4.dp)
                             .testTag("detail_back_button")
                     ) {
                         Icon(
@@ -1868,26 +1870,100 @@ private fun MovieBoxCleanPortraitVideoPlayer(
                         )
                     }
 
+                    // Center Portrait Playback Controls: Rewind 10s | Play / Pause | Forward 10s
+                    if (uiState !is PlayerUiState.Loading && uiState !is PlayerUiState.Buffering) {
+                        Row(
+                            modifier = Modifier.align(Alignment.Center),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(24.dp)
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    playerController.seekRelative(-10_000L)
+                                    controlsVisible = true
+                                    controlsInteractionTick++
+                                },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.45f))
+                                    .border(1.dp, Color.White.copy(alpha = 0.40f), CircleShape)
+                                    .testTag("portrait_player_rewind_10")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Replay10,
+                                    contentDescription = "Rewind 10 seconds",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(26.dp)
+                                )
+                            }
+
+                            IconButton(
+                                onClick = {
+                                    playerController.togglePlayPause()
+                                    controlsVisible = true
+                                    controlsInteractionTick++
+                                },
+                                modifier = Modifier
+                                    .size(56.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.58f))
+                                    .border(1.5.dp, Color.White.copy(alpha = 0.85f), CircleShape)
+                                    .testTag("portrait_player_center_play_pause")
+                            ) {
+                                Icon(
+                                    imageVector = if (playbackInfo.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                    contentDescription = if (playbackInfo.isPlaying) "Pause" else "Play",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(32.dp)
+                                )
+                            }
+
+                            IconButton(
+                                onClick = {
+                                    playerController.seekRelative(10_000L)
+                                    controlsVisible = true
+                                    controlsInteractionTick++
+                                },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.45f))
+                                    .border(1.dp, Color.White.copy(alpha = 0.40f), CircleShape)
+                                    .testTag("portrait_player_forward_10")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Forward10,
+                                    contentDescription = "Forward 10 seconds",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(26.dp)
+                                )
+                            }
+                        }
+                    }
+
                     // Clean MovieBox Bottom Control Strip: Play/Pause | Scrubber | 00:18/03:35 | Aspect | Fullscreen
                     Row(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         IconButton(
-                            onClick = { playerController.togglePlayPause() },
-                            modifier = Modifier
-                                .size(38.dp)
-                                .testTag("portrait_player_play_pause")
+                            onClick = {
+                                playerController.togglePlayPause()
+                                controlsVisible = true
+                                controlsInteractionTick++
+                            },
+                            modifier = Modifier.testTag("portrait_player_play_pause")
                         ) {
                             Icon(
                                 imageVector = if (playbackInfo.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                                 contentDescription = if (playbackInfo.isPlaying) "Pause" else "Play",
                                 tint = Color.White,
-                                modifier = Modifier.size(24.dp)
+                                modifier = Modifier.size(22.dp)
                             )
                         }
 
@@ -1987,11 +2063,17 @@ private fun MovieBoxCleanPortraitVideoPlayer(
 
             // 5-Second Animated Tanzania Direct Sponsor Overlay with WhatsApp CTA (Auto-Skips cleanly)
             if (tzPlayerOverlayAd != null) {
+                LaunchedEffect(showDirectPlayerOverlay, mediaKey) {
+                    if (showDirectPlayerOverlay) {
+                        com.example.ads.NeliDirectAdsManager.markPlayerOverlayShown(mediaKey)
+                    }
+                }
                 com.example.ads.NeliDirectPlayerOverlayAd(
                     ad = tzPlayerOverlayAd,
                     visible = showDirectPlayerOverlay,
                     onDismiss = {
                         overlayDismissedForMedia = true
+                        com.example.ads.NeliDirectAdsManager.markPlayerOverlayShown(mediaKey)
                         runCatching { exoPlayer.playWhenReady = true }
                     },
                     modifier = Modifier.fillMaxSize()

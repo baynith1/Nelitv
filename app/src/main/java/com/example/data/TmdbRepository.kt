@@ -1843,8 +1843,10 @@ object TmdbRepository {
                         val rawTitle = obj.optString("title", "").ifBlank { obj.optString("name", "") }.trim()
                         if (rawTitle.isBlank()) continue
                         val origTitle = obj.optString("original_title", "").ifBlank { obj.optString("original_name", "") }.trim()
-                        val posterPath = obj.optString("poster_path", "").trim()
-                        val backdropPath = obj.optString("backdrop_path", "").trim()
+                        val rawPosterPath = obj.optString("poster_path", "").trim()
+                        val rawBackdropPath = obj.optString("backdrop_path", "").trim()
+                        val posterPath = if (rawPosterPath.startsWith("/")) rawPosterPath else ""
+                        val backdropPath = if (rawBackdropPath.startsWith("/")) rawBackdropPath else ""
                         if (posterPath.isBlank() && backdropPath.isBlank()) continue
 
                         val releaseDateRaw = obj.optString("release_date", "").ifBlank { obj.optString("first_air_date", "") }.trim()
@@ -1870,14 +1872,15 @@ object TmdbRepository {
                         val key = "${if (feed.isTv) "tv" else "mov"}_$tmdbId"
                         if (collected.containsKey(key)) continue
 
-                        val resolvedPoster = if (posterPath.isNotBlank()) {
-                            "https://image.tmdb.org/t/p/w500$posterPath"
-                        } else {
-                            "https://image.tmdb.org/t/p/w780$backdropPath"
+                        val resolvedPoster = when {
+                            posterPath.isNotBlank() -> "https://image.tmdb.org/t/p/w500$posterPath"
+                            backdropPath.isNotBlank() -> "https://image.tmdb.org/t/p/w780$backdropPath"
+                            else -> ""
                         }
-                        val resolvedBackdrop = if (backdropPath.isNotBlank()) {
-                            "https://image.tmdb.org/t/p/w780$backdropPath"
-                        } else resolvedPoster
+                        val resolvedBackdrop = when {
+                            backdropPath.isNotBlank() -> "https://image.tmdb.org/t/p/w780$backdropPath"
+                            else -> resolvedPoster
+                        }
 
                         collected[key] = MediaContent(
                             id = "tmdb_$key",

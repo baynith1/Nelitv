@@ -68,6 +68,7 @@ import coil.compose.AsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
 import com.example.data.UserLocationManager
+import com.example.ui.tv.tvGeminiFocusable
 import kotlinx.coroutines.delay
 
 private val WhatsAppGreenStart = Color(0xFF25D366)
@@ -88,8 +89,14 @@ fun NeliDirectPlayerOverlayAd(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val totalSeconds = ad.durationSeconds.coerceIn(3, 15)
+    val isTv = remember(context) { com.example.ui.tv.NeliTvDetector.isTelevision(context) }
+    val totalSeconds = ad.durationSeconds.coerceIn(3, 5)
     var remainingSeconds by remember(ad.id, visible) { mutableIntStateOf(totalSeconds) }
+    val smoothProgress by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = (remainingSeconds.toFloat() / totalSeconds.toFloat()).coerceIn(0f, 1f),
+        animationSpec = tween(durationMillis = 950, easing = androidx.compose.animation.core.LinearEasing),
+        label = "direct_ad_smooth_progress"
+    )
 
     LaunchedEffect(ad.id, visible) {
         if (!visible) return@LaunchedEffect
@@ -123,20 +130,22 @@ fun NeliDirectPlayerOverlayAd(
 
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(tween(280)) + scaleIn(
-            initialScale = 0.96f,
+        enter = fadeIn(tween(260)) + scaleIn(
+            initialScale = 0.97f,
             animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow)
         ),
-        exit = fadeOut(tween(240)) + scaleOut(targetScale = 1.02f, animationSpec = tween(220)),
+        exit = fadeOut(tween(220)) + scaleOut(targetScale = 1.02f, animationSpec = tween(200)),
         modifier = modifier.fillMaxSize()
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color(0xFF0A0A0E))
-                .clickable {
-                    NeliDirectAdsManager.openDirectAdAction(context, ad)
-                }
+                .then(
+                    if (isTv) Modifier else Modifier.clickable {
+                        NeliDirectAdsManager.openDirectAdAction(context, ad)
+                    }
+                )
                 .testTag("tz_direct_player_overlay_ad")
         ) {
             // Crisp full-frame artwork with subtle Ken Burns animation
@@ -149,7 +158,7 @@ fun NeliDirectPlayerOverlayAd(
                         .build()
                 },
                 contentDescription = ad.advertiserName.ifBlank { "Sponsored Ad" },
-                contentScale = ContentScale.Crop,
+                contentScale = if (isTv) ContentScale.Fit else ContentScale.Crop,
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
@@ -158,7 +167,7 @@ fun NeliDirectPlayerOverlayAd(
                     }
             )
 
-            // Subtle corner gradients so countdown & WhatsApp CTA stay crisp without hiding poster details
+            // Subtle corner gradients so countdown & CTA stay crisp without hiding poster details
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -175,108 +184,165 @@ fun NeliDirectPlayerOverlayAd(
             // Top-left "Ad" disclosure pill
             Surface(
                 shape = RoundedCornerShape(8.dp),
-                color = Color.Black.copy(alpha = 0.68f),
+                color = Color.Black.copy(alpha = 0.72f),
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(start = 10.dp, top = 10.dp)
+                    .padding(start = if (isTv) 24.dp else 10.dp, top = if (isTv) 20.dp else 10.dp)
             ) {
                 Text(
                     text = "Ad • TZ",
-                    color = Color.White.copy(alpha = 0.92f),
-                    fontSize = 10.sp,
+                    color = Color.White.copy(alpha = 0.94f),
+                    fontSize = if (isTv) 12.sp else 10.sp,
                     fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                 )
             }
 
-            // Top-right MovieBox-style "5s | Skip Ad >" pill (48dp minimum touch target)
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(end = 6.dp, top = 4.dp)
-                    .minimumInteractiveComponentSize()
-                    .clickable(onClick = onDismiss)
-                    .testTag("tz_direct_player_skip_button"),
-                contentAlignment = Alignment.Center
-            ) {
+            // Top-right countdown pill: non-clickable view-only badge on Android TV (auto-skips after 5s), interactive Skip Ad on Mobile
+            if (isTv) {
                 Row(
                     modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(end = 24.dp, top = 20.dp)
                         .clip(RoundedCornerShape(20.dp))
-                        .background(Color.Black.copy(alpha = 0.74f))
-                        .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(20.dp))
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                        .background(Color.Black.copy(alpha = 0.78f))
+                        .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(20.dp))
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                        .testTag("tz_direct_player_tv_countdown"),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    Text(
+                        text = "Ad ends in",
+                        color = Color.White.copy(alpha = 0.88f),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
                     Text(
                         text = "${remainingSeconds}s",
                         color = SponsorGoldAccent,
-                        fontSize = 12.sp,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.ExtraBold
                     )
-                    Text(
-                        text = "|",
-                        color = Color.White.copy(alpha = 0.35f),
-                        fontSize = 11.sp
-                    )
-                    Text(
-                        text = "Skip Ad",
-                        color = Color.White,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                        contentDescription = "Skip Ad",
-                        tint = Color.White,
-                        modifier = Modifier.size(15.dp)
-                    )
                 }
-            }
-
-            // Bottom-right animated WhatsApp CTA button (replaces MovieBox "Install" button)
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 10.dp, bottom = 10.dp)
-                    .minimumInteractiveComponentSize()
-                    .scale(ctaPulseScale)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(
-                        Brush.horizontalGradient(listOf(WhatsAppGreenStart, WhatsAppGreenEnd))
-                    )
-                    .border(1.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
-                    .clickable { NeliDirectAdsManager.openDirectAdAction(context, ad) }
-                    .padding(horizontal = 14.dp, vertical = 9.dp)
-                    .testTag("tz_direct_player_whatsapp_cta"),
-                contentAlignment = Alignment.Center
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+            } else {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(end = 6.dp, top = 4.dp)
+                        .minimumInteractiveComponentSize()
+                        .clickable(onClick = onDismiss)
+                        .testTag("tz_direct_player_skip_button"),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.Chat,
-                        contentDescription = "WhatsApp",
-                        tint = Color.White,
-                        modifier = Modifier.size(17.dp)
-                    )
-                    Text(
-                        text = ad.ctaLabel.ifBlank { "WhatsApp" },
-                        color = Color.White,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(Color.Black.copy(alpha = 0.78f))
+                            .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(20.dp))
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "${remainingSeconds}s",
+                            color = SponsorGoldAccent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        Text(
+                            text = "|",
+                            color = Color.White.copy(alpha = 0.35f),
+                            fontSize = 11.sp
+                        )
+                        Text(
+                            text = "Skip Ad",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = "Skip Ad",
+                            tint = Color.White,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
                 }
             }
 
-            // Bottom-left subtle progress bar showing remaining 5s duration
-            val progressFraction = (remainingSeconds.toFloat() / totalSeconds.toFloat()).coerceIn(0f, 1f)
+            // Bottom-right CTA: Animated WhatsApp button on Mobile, crisp WhatsApp/Call badge on Android TV
+            if (isTv) {
+                if (ad.whatsappPhone.isNotBlank()) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 24.dp, bottom = 20.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Brush.horizontalGradient(listOf(WhatsAppGreenStart, WhatsAppGreenEnd)))
+                            .border(1.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Chat,
+                            contentDescription = "WhatsApp",
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "WhatsApp: ${ad.whatsappPhone}",
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 10.dp, bottom = 10.dp)
+                        .minimumInteractiveComponentSize()
+                        .scale(ctaPulseScale)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(
+                            Brush.horizontalGradient(listOf(WhatsAppGreenStart, WhatsAppGreenEnd))
+                        )
+                        .border(1.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                        .clickable { NeliDirectAdsManager.openDirectAdAction(context, ad) }
+                        .padding(horizontal = 14.dp, vertical = 9.dp)
+                        .testTag("tz_direct_player_whatsapp_cta"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Chat,
+                            contentDescription = "WhatsApp",
+                            tint = Color.White,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Text(
+                            text = ad.ctaLabel.ifBlank { "WhatsApp" },
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                }
+            }
+
+            // Bottom smooth continuous progress bar showing remaining 5s duration
+            val progressFraction = smoothProgress
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .fillMaxWidth()
-                    .height(2.5.dp)
+                    .height(if (isTv) 3.5.dp else 2.5.dp)
                     .background(Color.White.copy(alpha = 0.18f))
             ) {
                 Box(
@@ -404,11 +470,16 @@ fun NeliDirectHeroSliderSlide(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val isTv = remember(context) { com.example.ui.tv.NeliTvDetector.isTelevision(context) }
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(Color(0xFF12080A))
-            .clickable { NeliDirectAdsManager.openDirectAdAction(context, ad) }
+            .then(
+                if (isTv) Modifier else Modifier.clickable {
+                    NeliDirectAdsManager.openDirectAdAction(context, ad)
+                }
+            )
             .testTag("tz_direct_hero_slider_slide")
     ) {
         AsyncImage(
@@ -465,13 +536,18 @@ fun NeliDirectHeroFloatingStripCard(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val isTv = remember(context) { com.example.ui.tv.NeliTvDetector.isTelevision(context) }
     Row(
         modifier = modifier
             .height(64.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(Color(0xEE181822))
             .border(1.dp, WhatsAppGreenStart.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
-            .clickable { NeliDirectAdsManager.openDirectAdAction(context, ad) }
+            .then(
+                if (isTv) Modifier else Modifier.clickable {
+                    NeliDirectAdsManager.openDirectAdAction(context, ad)
+                }
+            )
             .padding(horizontal = 10.dp, vertical = 7.dp)
             .testTag("tz_direct_hero_floating_strip"),
         verticalAlignment = Alignment.CenterVertically,
@@ -512,7 +588,11 @@ fun NeliDirectHeroFloatingStripCard(
                 )
             }
             Text(
-                text = ad.subtitle.ifBlank { "Tap to chat on WhatsApp" },
+                text = if (isTv) {
+                    ad.subtitle.ifBlank { ad.whatsappPhone.ifBlank { "Sponsored • TZ" } }
+                } else {
+                    ad.subtitle.ifBlank { "Tap to chat on WhatsApp" }
+                },
                 color = Color.White.copy(alpha = 0.75f),
                 fontSize = 11.sp,
                 maxLines = 1,
@@ -520,26 +600,46 @@ fun NeliDirectHeroFloatingStripCard(
             )
         }
 
-        Row(
-            modifier = Modifier
-                .clip(RoundedCornerShape(12.dp))
-                .background(Brush.horizontalGradient(listOf(WhatsAppGreenStart, WhatsAppGreenEnd)))
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.Chat,
-                contentDescription = "WhatsApp",
-                tint = Color.White,
-                modifier = Modifier.size(15.dp)
-            )
-            Text(
-                text = ad.ctaLabel.ifBlank { "WhatsApp" },
-                color = Color.White,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.ExtraBold
-            )
+        if (isTv) {
+            if (ad.whatsappPhone.isNotBlank()) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color.White.copy(alpha = 0.12f))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = ad.whatsappPhone,
+                        color = SponsorGoldAccent,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Brush.horizontalGradient(listOf(WhatsAppGreenStart, WhatsAppGreenEnd)))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.Chat,
+                    contentDescription = "WhatsApp",
+                    tint = Color.White,
+                    modifier = Modifier.size(15.dp)
+                )
+                Text(
+                    text = ad.ctaLabel.ifBlank { "WhatsApp" },
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+            }
         }
     }
 }

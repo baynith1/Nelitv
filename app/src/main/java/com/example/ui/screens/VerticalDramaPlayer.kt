@@ -102,6 +102,8 @@ import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.ads.NeliUnityBannerAd
+import androidx.compose.runtime.collectAsState
+import com.example.data.MediaContentRepository
 import com.example.model.EpisodeItem
 import com.example.model.LiveChannel
 import com.example.model.MediaContent
@@ -135,7 +137,8 @@ sealed interface VerticalDramaSlot {
     data class EpisodeSlot(
         val episode: EpisodeItem,
         val indexInSeason: Int,
-        val totalInSeason: Int
+        val totalInSeason: Int,
+        val displaySeriesTitle: String = ""
     ) : VerticalDramaSlot
 
     data class NextSeasonTransitionSlot(
@@ -266,12 +269,49 @@ fun VerticalDramaPlayerOverlay(
         mutableIntStateOf(initialMatchedEp?.seasonNumber ?: 1)
     }
 
-    // Build vertical slots for current season (+ NextSeason transition OR terminal Ended card)
-    val slots = remember(seriesTitle, allEpisodes, activeSeason) {
-        if (allEpisodes.isNotEmpty()) {
+    val fullCatalog by MediaContentRepository.mediaCatalog.collectAsState()
+
+    // Collect other playable Short TV items from the catalog so scrolling down past a 1-episode
+    // or final-episode short glides straight into the next Short TV content (zero blank "Ended" dead-end!).
+    val nextShortTvContinuationSlots = remember(fullCatalog, seriesMedia?.id, activeChannel.streamUrl) {
+        val currentId = seriesMedia?.id.orEmpty()
+        val currentUrl = activeChannel.streamUrl
+        val otherShorts = fullCatalog.filter { m ->
+            m.published &&
+                m.id != currentId &&
+                m.streamUrl != currentUrl &&
+                m.streamUrl.startsWith("http", ignoreCase = true) &&
+                (m.isVerticalShortDrama ||
+                    m.genre.contains("short", true) ||
+                    m.categoryId.contains("short", true) ||
+                    m.contentTypeTag.contains("short", true))
+        }.distinctBy { it.id }.take(24)
+
+        otherShorts.mapIndexed { idx, media ->
+            val ep = EpisodeItem(
+                id = "short_feed_${media.id}",
+                seriesId = media.id,
+                seasonNumber = 1,
+                episodeNumber = 1,
+                name = media.title,
+                overview = media.synopsis,
+                streamUrl = media.streamUrl,
+                stillPath = media.posterUrl.ifBlank { media.backdropUrl }
+            )
+            VerticalDramaSlot.EpisodeSlot(
+                episode = ep,
+                indexInSeason = idx,
+                totalInSeason = otherShorts.size,
+                displaySeriesTitle = media.title
+            )
+        }
+    }
+
+    // Build continuous vertical slots: all episodes of current Short TV followed seamlessly by other Short TV items
+    val slots = remember(seriesTitle, allEpisodes, activeSeason, nextShortTvContinuationSlots) {
+        val baseSlots = if (allEpisodes.isNotEmpty()) {
             buildVerticalDramaSlots(seriesTitle, allEpisodes, activeSeason)
         } else {
-            // Single-stream 9:16 video fallback (still gets Save, Download, Quality, Sound, Timeline + Ended)
             val synthetic = EpisodeItem(
                 id = activeChannel.id,
                 seriesId = activeChannel.seriesId.ifBlank { activeChannel.id },
@@ -283,9 +323,16 @@ fun VerticalDramaPlayerOverlay(
                 stillPath = activeChannel.thumbnailUrl
             )
             listOf(
-                VerticalDramaSlot.EpisodeSlot(synthetic, 0, 1),
+                VerticalDramaSlot.EpisodeSlot(synthetic, 0, 1, displaySeriesTitle = seriesTitle),
                 VerticalDramaSlot.SeriesEndedSlot(seriesTitle, 1)
             )
+        }
+        val endsWithSeriesEnded = baseSlots.lastOrNull() is VerticalDramaSlot.SeriesEndedSlot
+        if (endsWithSeriesEnded && nextShortTvContinuationSlots.isNotEmpty()) {
+            // Replace the blank "Ended" dead-end page with continuous Short TV discovery feed
+            baseSlots.dropLast(1) + nextShortTvContinuationSlots
+        } else {
+            baseSlots
         }
     }
 
@@ -360,8 +407,9 @@ fun VerticalDramaPlayerOverlay(
                     pendingAdGateEpisode = slot.episode
                 } else {
                     pendingAdGateEpisode = null
+                    val slotTitle = slot.displaySeriesTitle.ifBlank { seriesTitle }
                     if (activeChannel.episodeId != targetId && activeChannel.id != "ep_$targetId" && activeChannel.id != targetId) {
-                        playerController.switchChannel(slot.episode.toPlayableChannel(seriesTitle))
+                        playerController.switchChannel(slot.episode.toPlayableChannel(slotTitle))
                     }
                 }
                 // Warm DNS/TLS & initial manifest for next 1-2 Short Drama episodes on IO thread
@@ -421,6 +469,7 @@ fun VerticalDramaPlayerOverlay(
 
     val activeSlot = slots.getOrNull(pagerState.currentPage)
     val currentEpisodeSlot = activeSlot as? VerticalDramaSlot.EpisodeSlot
+    val activeShortDisplayTitle = currentEpisodeSlot?.displaySeriesTitle?.ifBlank { seriesTitle } ?: seriesTitle
 
     val keyHandlerModifier = Modifier.onPreviewKeyEvent { keyEvent ->
         if (keyEvent.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
@@ -550,7 +599,7 @@ fun VerticalDramaPlayerOverlay(
                                 )
                             }
                             Text(
-                                text = seriesTitle,
+                                text = activeShortDisplayTitle,
                                 color = Color.White,
                                 fontSize = if (isTabletTheater) 21.sp else 24.sp,
                                 fontWeight = FontWeight.ExtraBold,
@@ -846,7 +895,7 @@ fun VerticalDramaPlayerOverlay(
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = seriesTitle,
+                                text = activeShortDisplayTitle,
                                 color = Color.White,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.ExtraBold,

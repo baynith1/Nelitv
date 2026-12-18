@@ -13,6 +13,7 @@ import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
 import android.os.Build
 import android.os.Bundle
@@ -70,9 +71,9 @@ class NeliAiVoiceController(
         const val MANUAL_TAP_COMMAND_WINDOW_MS = 30_000L
 
         private const val VAD_SAMPLE_RATE = 16_000
-        private const val VAD_RMS_THRESHOLD = 1450.0
+        private const val VAD_RMS_FLOOR_MIN = 880.0
         private const val VAD_REQUIRED_CONSECUTIVE_FRAMES = 2
-        private const val VAD_COOLDOWN_AFTER_FALSE_WAKE_MS = 1_400L
+        private const val VAD_COOLDOWN_AFTER_FALSE_WAKE_MS = 1_200L
 
         fun isHardwareVoiceCancellationAvailable(): Boolean {
             return runCatching {
@@ -594,8 +595,10 @@ class NeliAiVoiceController(
         vadThread = thread(isDaemon = true, name = "NeliQuietWakeGate") {
             var ns: NoiseSuppressor? = null
             var aec: AcousticEchoCanceler? = null
+            var agc: AutomaticGainControl? = null
             val pcm = ShortArray(1024)
             var hotFrames = 0
+            var ambientNoiseFloor = 520.0
             try {
                 if (voiceCancellationEnabled) {
                     runCatching {
@@ -606,6 +609,12 @@ class NeliAiVoiceController(
                     runCatching {
                         if (AcousticEchoCanceler.isAvailable()) {
                             aec = AcousticEchoCanceler.create(record.audioSessionId)?.apply { enabled = true }
+                        }
+                    }
+                    runCatching {
+                        if (AutomaticGainControl.isAvailable()) {
+                            // Far-field speaker boost so commands spoken from across the living room stay crisp
+                            agc = AutomaticGainControl.create(record.audioSessionId)?.apply { enabled = true }
                         }
                     }
                 }
@@ -626,15 +635,17 @@ class NeliAiVoiceController(
                         sumSq += s * s
                     }
                     val rms = sqrt(sumSq / read)
-                    if (rms >= VAD_RMS_THRESHOLD) {
+                    // Adaptive noise floor ignores steady room/TV background noise while catching distant human voice spikes
+                    val dynamicThreshold = maxOf(VAD_RMS_FLOOR_MIN, ambientNoiseFloor * 1.95 + 320.0)
+                    if (rms >= dynamicThreshold) {
                         hotFrames++
                         if (hotFrames >= VAD_REQUIRED_CONSECUTIVE_FRAMES) {
-                            // Real human speech detected -> hand off cleanly to Stage 2 wake ASR!
                             vadRunning.set(false)
                             break
                         }
                     } else {
                         hotFrames = 0
+                        ambientNoiseFloor = (ambientNoiseFloor * 0.92) + (rms * 0.08)
                     }
                 }
             } catch (_: Throwable) {
@@ -642,6 +653,7 @@ class NeliAiVoiceController(
             } finally {
                 runCatching { ns?.release() }
                 runCatching { aec?.release() }
+                runCatching { agc?.release() }
                 runCatching { record.stop() }
                 runCatching { record.release() }
             }
@@ -688,25 +700,26 @@ class NeliAiVoiceController(
                 speechRecognizer?.cancel()
             }
 
+            val preferredLang = NeliMultilingualVoicePredictor.getPrimaryLocaleTagForLocation()
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.US.toLanguageTag())
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, Locale.US.toLanguageTag())
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, preferredLang)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, preferredLang)
                 putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, false)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-                // Ultra-snappy Siri silence thresholds for instant response turnaround!
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+                // Clean end-of-speech detection even with moderate background room noise
                 putExtra(
                     RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
-                    if (isPassiveWakeScan) 600L else 700L
+                    if (isPassiveWakeScan) 750L else 1_100L
                 )
                 putExtra(
                     RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
-                    if (isPassiveWakeScan) 420L else 500L
+                    if (isPassiveWakeScan) 520L else 800L
                 )
                 putExtra(
                     RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS,
-                    if (isPassiveWakeScan) 650L else 900L
+                    if (isPassiveWakeScan) 700L else 1_100L
                 )
                 if (voiceCancellationEnabled) {
                     putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false)
@@ -851,9 +864,11 @@ class NeliAiVoiceController(
                 return
             }
 
-            // Stage 2 passive wake-word verification (filters out movie / TV / ambient speech)
+            // Stage 2 passive wake-word verification (filters out movie / TV / ambient speech across 11 languages)
             if (passiveWakeWordGateEnabled && !isInActiveCommandWindow) {
-                val wakeCandidate = matches.firstOrNull { NeliAiEngine.containsWakeWord(it) }
+                val wakeCandidate = matches.firstOrNull {
+                    NeliAiEngine.containsWakeWord(it) || NeliMultilingualVoicePredictor.containsWakeWord(it)
+                }
                 if (wakeCandidate == null) {
                     // Not "Hey Neli" / "Neli" -> silently return to quiet Stage-1 standby!
                     lastFalseWakeElapsedMs = SystemClock.elapsedRealtime()
@@ -861,7 +876,8 @@ class NeliAiVoiceController(
                     if (handsFreeActive) scheduleHandsFreeStandby(400L)
                     return
                 }
-                val chained = NeliAiEngine.stripWakeWord(wakeCandidate)
+                val chained = NeliMultilingualVoicePredictor.stripWakeAndPoliteness(wakeCandidate).first
+                    .ifBlank { NeliAiEngine.stripWakeWord(wakeCandidate) }
                 if (pauseExternalAppsOnWake) {
                     acquireTransientAudioFocus()
                 }
@@ -889,11 +905,15 @@ class NeliAiVoiceController(
             if (partial.isBlank()) return
 
             // Instant wake-word early detection during Stage 2 scan
-            if (passiveWakeWordGateEnabled && !isInActiveCommandWindow && NeliAiEngine.containsWakeWord(partial)) {
+            if (passiveWakeWordGateEnabled && !isInActiveCommandWindow &&
+                (NeliAiEngine.containsWakeWord(partial) || NeliMultilingualVoicePredictor.containsWakeWord(partial))
+            ) {
                 if (pauseExternalAppsOnWake) {
                     acquireTransientAudioFocus()
                 }
-                onWakeWordDetected(NeliAiEngine.stripWakeWord(partial).ifBlank { null })
+                val chained = NeliMultilingualVoicePredictor.stripWakeAndPoliteness(partial).first
+                    .ifBlank { NeliAiEngine.stripWakeWord(partial) }
+                onWakeWordDetected(chained.ifBlank { null })
                 _voiceState.value = NeliAiVoiceState.Listening(rmsDb = 6f, partialText = partial)
                 return
             }

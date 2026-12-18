@@ -39,11 +39,14 @@ import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.LocalFireDepartment
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Tv
+import com.example.ai.NeliVoiceActionType
+import com.example.ui.tv.NeliVoiceMicPopup
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -203,6 +206,7 @@ fun NeliplayInstagramDiscoveryScreen(
     }
 
     var selectedCastTarget by remember { mutableStateOf<SelectedCastTarget?>(null) }
+    var showVoiceMicPopup by remember { mutableStateOf(false) }
 
     val cleanQuery = query.trim().trimStart('#').trim()
     val queryLower = cleanQuery.lowercase()
@@ -752,7 +756,7 @@ fun NeliplayInstagramDiscoveryScreen(
                             setQuery("")
                             focusManager.clearFocus()
                         },
-                        modifier = Modifier.size(28.dp)
+                        modifier = Modifier.size(36.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Clear,
@@ -768,6 +772,37 @@ fun NeliplayInstagramDiscoveryScreen(
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.clickable { commitSearch(query) }
+                    )
+                }
+            }
+
+            // YouTube-style Tap-to-Speak Voice Search Mic Button (48dp touch target)
+            IconButton(
+                onClick = {
+                    focusManager.clearFocus()
+                    showVoiceMicPopup = true
+                },
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("discovery_voice_mic_button")
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(
+                            Brush.linearGradient(
+                                listOf(Color(0xFF231932), Color(0xFF172234))
+                            )
+                        )
+                        .border(1.dp, NeliMagenta.copy(alpha = 0.55f), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Mic,
+                        contentDescription = "Tap to speak search",
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
@@ -1355,6 +1390,44 @@ fun NeliplayInstagramDiscoveryScreen(
                 onMediaSelected(targetMedia)
             },
             onDismiss = { selectedCastTarget = null }
+        )
+    }
+
+    if (showVoiceMicPopup) {
+        NeliVoiceMicPopup(
+            mediaCatalog = safeCatalog,
+            channels = liveChannels,
+            onPredictionResolved = { prediction ->
+                showVoiceMicPopup = false
+                when (prediction.action) {
+                    NeliVoiceActionType.PLAY_MEDIA -> {
+                        val target = prediction.matchedMedia
+                        if (target != null) {
+                            onMediaSelected(target)
+                        } else if (prediction.normalizedQuery.isNotBlank()) {
+                            setQuery(prediction.normalizedQuery)
+                            commitSearch(prediction.normalizedQuery)
+                        }
+                    }
+                    NeliVoiceActionType.PLAY_CHANNEL -> {
+                        val ch = prediction.matchedChannel
+                        if (ch != null) {
+                            onChannelSelected(ch)
+                        } else if (prediction.normalizedQuery.isNotBlank()) {
+                            setQuery(prediction.normalizedQuery)
+                            commitSearch(prediction.normalizedQuery)
+                        }
+                    }
+                    else -> {
+                        val resolved = prediction.normalizedQuery.ifBlank { prediction.rawTranscript }
+                        if (resolved.isNotBlank()) {
+                            setQuery(resolved)
+                            commitSearch(resolved)
+                        }
+                    }
+                }
+            },
+            onDismiss = { showVoiceMicPopup = false }
         )
     }
 }

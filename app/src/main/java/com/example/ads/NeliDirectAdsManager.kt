@@ -274,17 +274,67 @@ object NeliDirectAdsManager {
     }
 
     /**
-     * Strict guard ensuring direct Tanzania ads NEVER appear on Android TV, Midnight (18+),
-     * VIP/Admin/Free-Forever accounts, non-TZ regions, or on top of an active Unity fullscreen ad.
+     * Production mode strictly locked to Tanzania (`TZ`) ONLY.
+     */
+    const val SIMULATOR_PREVIEW_ALL_COUNTRIES: Boolean = false
+
+    private val shownPlayerOverlayMediaKeys = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private const val PLAYER_OVERLAY_MEDIA_DEDUP_MS: Long = 10 * 60_000L
+
+    /**
+     * Returns true if the current user is exempt from ALL ads (Premium/VIP subscription,
+     * Free-Forever VIP email, or Admin account).
+     */
+    fun isAccountAdFree(context: Context): Boolean {
+        val subState = com.example.data.NeliSubscriptionManager.subscriptionState.value
+        val activeEmail = subState.linkedUserEmail.ifBlank { NeliAdManager.currentSignedInEmail.value }
+        if (subState.isActiveNow) return true
+        if (NeliAdManager.isEmailExemptFromAdsAndLimits(activeEmail)) return true
+        if (NeliAdManager.isEmailExemptFromAdsAndLimits(NeliAdManager.currentSignedInEmail.value)) return true
+        if (com.example.data.NeliAdminManager.isAdminSessionActive.value) return true
+        return false
+    }
+
+    fun hasRecentlyShownPlayerOverlay(mediaKey: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val clean = mediaKey.trim()
+        if (clean.isBlank()) return false
+        val last = shownPlayerOverlayMediaKeys[clean] ?: return false
+        return (nowMs - last) < PLAYER_OVERLAY_MEDIA_DEDUP_MS
+    }
+
+    fun markPlayerOverlayShown(mediaKey: String, nowMs: Long = System.currentTimeMillis()) {
+        val clean = mediaKey.trim()
+        if (clean.isNotBlank()) {
+            shownPlayerOverlayMediaKeys[clean] = nowMs
+        }
+    }
+
+    /**
+     * Strict production guard for direct sponsor ads:
+     * - ZERO ads for Premium/VIP, Free-Forever VIP emails, Admin accounts, or Midnight (18+).
+     * - ZERO overlap with active Unity fullscreen ads.
+     * - Strictly Tanzania (`TZ`) ONLY.
+     * - On Android TV: ONLY `slider` and `player_overlay` are permitted (NO popup, NO inline banner, NO Unity Ads).
      */
     fun canShowDirectAdsNow(
         context: Context,
         countryCode: String = UserLocationManager.regionInfo.value.countryCode,
-        isMidnightContext: Boolean = false
+        isMidnightContext: Boolean = false,
+        placement: String? = null
     ): Boolean {
-        if (!NeliAdManager.isAdsAllowed(context)) return false
+        if (isAccountAdFree(context)) return false
         if (isMidnightContext || NeliAdManager.diagnosticsState.value.isMidnightSuppressed) return false
         if (NeliAdManager.isAdCurrentlyDisplaying.value) return false
+
+        val isTv = com.example.ui.tv.NeliTvDetector.isTelevision(context)
+        if (isTv && placement != null) {
+            val p = placement.trim().lowercase(Locale.US)
+            if (p != PLACEMENT_SLIDER && p != PLACEMENT_PLAYER_OVERLAY) {
+                return false
+            }
+        }
+
+        if (SIMULATOR_PREVIEW_ALL_COUNTRIES) return true
         return countryCode.trim().equals("TZ", ignoreCase = true)
     }
 
@@ -294,11 +344,11 @@ object NeliDirectAdsManager {
         countryCode: String = UserLocationManager.regionInfo.value.countryCode,
         isMidnightContext: Boolean = false
     ): List<NeliDirectAdItem> {
-        if (!canShowDirectAdsNow(context, countryCode, isMidnightContext)) return emptyList()
+        if (!canShowDirectAdsNow(context, countryCode, isMidnightContext, placement)) return emptyList()
         return _ads.value.filter { item ->
             item.enabled &&
                 item.placement.equals(placement, ignoreCase = true) &&
-                item.matchesCountry(countryCode)
+                (SIMULATOR_PREVIEW_ALL_COUNTRIES || item.matchesCountry(countryCode))
         }
     }
 
@@ -306,15 +356,18 @@ object NeliDirectAdsManager {
         context: Context,
         countryCode: String = UserLocationManager.regionInfo.value.countryCode
     ): NeliDirectAdItem? {
+        if (com.example.ui.tv.NeliTvDetector.isTelevision(context)) return null
         if (hasShownPopupThisSession) return null
-        if (!canShowDirectAdsNow(context, countryCode, isMidnightContext = false)) return null
+        if (!canShowDirectAdsNow(context, countryCode, isMidnightContext = false, placement = PLACEMENT_POPUP)) return null
         val popupAd = getActiveAdsForPlacement(context, PLACEMENT_POPUP, countryCode).firstOrNull()
             ?: return null
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val lastShown = prefs.getLong(KEY_LAST_POPUP_SHOWN_MS, 0L)
-        val cooldownMs = popupCooldownMinutes.coerceAtLeast(1) * 60_000L
-        if (lastShown > 0L && (System.currentTimeMillis() - lastShown) < cooldownMs) {
-            return null
+        if (!SIMULATOR_PREVIEW_ALL_COUNTRIES) {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val lastShown = prefs.getLong(KEY_LAST_POPUP_SHOWN_MS, 0L)
+            val cooldownMs = popupCooldownMinutes.coerceAtLeast(1) * 60_000L
+            if (lastShown > 0L && (System.currentTimeMillis() - lastShown) < cooldownMs) {
+                return null
+            }
         }
         return popupAd
     }
@@ -338,6 +391,7 @@ object NeliDirectAdsManager {
      * trying standard WhatsApp, WhatsApp Business, and finally the official `https://wa.me` link.
      */
     fun openDirectAdAction(context: Context, ad: NeliDirectAdItem) {
+        if (com.example.ui.tv.NeliTvDetector.isTelevision(context)) return
         val digits = ad.whatsappPhone.filter { it.isDigit() }
         if (digits.length >= 9) {
             val encodedMsg = Uri.encode(ad.whatsappMessage.ifBlank {
