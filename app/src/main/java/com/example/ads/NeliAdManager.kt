@@ -848,7 +848,12 @@ object NeliAdManager {
             return
         }
         ensureQuotaDayFresh(activity, nowMs)
-        if (!isAdsAllowed(activity) || !isDeviceOnline(activity) || _isCatalogLoadingOrError.value || _isAdCurrentlyDisplaying.value) {
+        if (!isAdsAllowed(activity) ||
+            !isDeviceOnline(activity) ||
+            _isCatalogLoadingOrError.value ||
+            _isAdCurrentlyDisplaying.value ||
+            NeliDirectAdsManager.isDirectPopupVisible.value
+        ) {
             onProceed()
             return
         }

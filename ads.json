@@ -1,0 +1,77 @@
+{
+  "version": 1,
+  "remoteAdsJsonUrl": "",
+  "refreshIntervalMinutes": 30,
+  "recommendedImageSpecs": {
+    "slider": "1200x800 px (3:2 or 16:10 landscape PNG/JPG/WebP)",
+    "banner": "1200x400 px (3:1 wide horizontal PNG/JPG/WebP)",
+    "playerOverlay": "1280x720 px (16:9 widescreen PNG/JPG/WebP)",
+    "popup": "800x1200 px (2:3 vertical portrait PNG/JPG/WebP)"
+  },
+  "popupCooldownMinutes": 30,
+  "playerOverlayDurationSeconds": 5,
+  "ads": [
+    {
+      "id": "tz_classic_brand_slider_01",
+      "placement": "slider",
+      "enabled": true,
+      "targetCountries": ["TZ"],
+      "advertiserName": "Classic Brand Tanzania",
+      "headline": "Classic Brand Tanzania",
+      "subtitle": "Printing • Stationery • Branding • Delivery Available",
+      "ctaLabel": "WhatsApp",
+      "imageUrl": "asset://ads/classic_brand_showcase.png",
+      "whatsappPhone": "+255789287889",
+      "whatsappMessage": "Habari Classic Brand Tanzania! Nimeona tangazo lenu la huduma za Printing, Stationery, Branding na Graphic Design kupitia NeliPlay App. Ningependa kupata maelezo zaidi na bei ya huduma zenu.",
+      "fallbackUrl": "https://instagram.com/classic_brandtz",
+      "priority": 100
+    },
+    {
+      "id": "tz_classic_brand_player_01",
+      "placement": "player_overlay",
+      "enabled": true,
+      "targetCountries": ["TZ"],
+      "advertiserName": "Classic Brand Tanzania",
+      "headline": "Classic Brand Tanzania — Print | Brand | Design",
+      "subtitle": "T-Shirts, Banners, Business Cards, Graduation Sashes & Stationery",
+      "ctaLabel": "WhatsApp",
+      "imageUrl": "asset://ads/classic_brand_showcase.png",
+      "whatsappPhone": "+255789287889",
+      "whatsappMessage": "Habari Classic Brand Tanzania! Nimeona tangazo lenu la huduma za Printing, Stationery, Branding na Graphic Design kupitia NeliPlay App. Ningependa kupata maelezo zaidi na bei ya huduma zenu.",
+      "fallbackUrl": "https://instagram.com/classic_brandtz",
+      "durationSeconds": 5,
+      "priority": 100
+    },
+    {
+      "id": "tz_classic_brand_banner_01",
+      "placement": "banner",
+      "enabled": true,
+      "targetCountries": ["TZ"],
+      "advertiserName": "Classic Brand Tanzania",
+      "headline": "Classic Brand Tanzania",
+      "subtitle": "Print | Brand | Design • Delivery Available",
+      "ctaLabel": "WhatsApp",
+      "imageUrl": "asset://ads/classic_brand_banner.png",
+      "whatsappPhone": "+255789287889",
+      "whatsappMessage": "Habari Classic Brand Tanzania! Nimeona tangazo lenu la huduma za Printing, Stationery, Branding na Graphic Design kupitia NeliPlay App. Ningependa kupata maelezo zaidi na bei ya huduma zenu.",
+      "fallbackUrl": "https://instagram.com/classic_brandtz",
+      "priority": 100
+    },
+    {
+      "id": "tz_classic_brand_popup_01",
+      "placement": "popup",
+      "enabled": true,
+      "targetCountries": ["TZ"],
+      "advertiserName": "Classic Brand Tanzania",
+      "headline": "Classic Brand Tanzania",
+      "subtitle": "Stationery, Printing, Branding & Delivery",
+      "ctaLabel": "Chat on WhatsApp",
+      "imageUrl": "asset://ads/classic_brand_popup.png",
+      "whatsappPhone": "+255789287889",
+      "whatsappMessage": "Habari Classic Brand Tanzania! Nimeona tangazo lenu la huduma za Printing, Stationery, Branding na Graphic Design kupitia NeliPlay App. Ningependa kupata maelezo zaidi na bei ya huduma zenu.",
+      "fallbackUrl": "https://instagram.com/classic_brandtz",
+      "cropOuterFrame": true,
+      "priority": 100
+    }
+  ]
+}

@@ -48,6 +48,10 @@ class NeliApplication : Application(), ImageLoaderFactory {
             } catch (_: Throwable) {
             }
             try {
+                com.example.ads.NeliDirectAdsManager.initialize(appCtx)
+            } catch (_: Throwable) {
+            }
+            try {
                 com.example.data.MediaContentRepository.initializeAndPrewarmFromCache(appCtx)
             } catch (_: Throwable) {
             }

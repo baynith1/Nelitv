@@ -1761,6 +1761,15 @@ fun NeliApp(
             isAppForegroundActive = !needsMandatorySignIn && !showFirstTimeWelcome && !isTvMode
         )
 
+        // Tanzania-Only Direct Sponsor Promotional Popup (non-overlapping with Unity Ads, Update Dialog, or Player)
+        com.example.ads.NeliDirectHomePopupHost(
+            isHomeReadyAndIdle = !needsMandatorySignIn &&
+                !showFirstTimeWelcome &&
+                !isTvMode &&
+                activeChannel == null &&
+                activeRecommendedOverlayMovie == null
+        )
+
         // Mandatory In-App Update popup renders over EVERY screen and blocks until updated
         NeliHomepageAutoUpdatePopupDialog()
 

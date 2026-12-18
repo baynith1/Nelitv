@@ -610,6 +610,8 @@ fun MediaDetailScreen(
                         .padding(top = safeTop)
                 ) {
                     MovieBoxCleanPortraitVideoPlayer(
+                        mediaKey = media.id,
+                        isMidnightProtected = isMidnightProtected,
                         playerController = inlinePlayerController!!,
                         posterBackdropUrl = backdropImageUrl,
                         onBack = onBack,
@@ -1695,14 +1697,44 @@ fun MediaDetailScreen(
 @OptIn(UnstableApi::class)
 @Composable
 private fun MovieBoxCleanPortraitVideoPlayer(
+    mediaKey: String,
+    isMidnightProtected: Boolean,
     playerController: LivePlayerController,
     posterBackdropUrl: String,
     onBack: () -> Unit,
     onEnterFullscreen: () -> Unit
 ) {
+    val context = LocalContext.current
     val uiState by playerController.uiState.collectAsState()
     val playbackInfo by playerController.playbackInfo.collectAsState()
+    val regionInfo by com.example.data.UserLocationManager.regionInfo.collectAsState()
+    val directAds by com.example.ads.NeliDirectAdsManager.ads.collectAsState()
+    val isUnityAdShowing by com.example.ads.NeliAdManager.isAdCurrentlyDisplaying.collectAsState()
     val exoPlayer = remember(playerController) { playerController.initializePlayer() }
+
+    val tzPlayerOverlayAd = remember(directAds, regionInfo.countryCode, isMidnightProtected, isUnityAdShowing) {
+        if (isUnityAdShowing) {
+            null
+        } else {
+            com.example.ads.NeliDirectAdsManager.getActiveAdsForPlacement(
+                context = context,
+                placement = com.example.ads.NeliDirectAdsManager.PLACEMENT_PLAYER_OVERLAY,
+                countryCode = regionInfo.countryCode,
+                isMidnightContext = isMidnightProtected
+            ).firstOrNull()
+        }
+    }
+    var overlayDismissedForMedia by remember(mediaKey) { mutableStateOf(false) }
+    val showDirectPlayerOverlay = tzPlayerOverlayAd != null && !overlayDismissedForMedia && !isUnityAdShowing
+
+    // Keep movie video smoothly paused during the 5-second Tanzania sponsor overlay, then auto-resume cleanly
+    LaunchedEffect(showDirectPlayerOverlay, exoPlayer) {
+        if (showDirectPlayerOverlay) {
+            runCatching { exoPlayer.playWhenReady = false }
+        } else if (overlayDismissedForMedia) {
+            runCatching { exoPlayer.playWhenReady = true }
+        }
+    }
 
     var controlsVisible by remember { mutableStateOf(true) }
     var resizeMode by remember { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
@@ -1951,6 +1983,19 @@ private fun MovieBoxCleanPortraitVideoPlayer(
                         }
                     }
                 }
+            }
+
+            // 5-Second Animated Tanzania Direct Sponsor Overlay with WhatsApp CTA (Auto-Skips cleanly)
+            if (tzPlayerOverlayAd != null) {
+                com.example.ads.NeliDirectPlayerOverlayAd(
+                    ad = tzPlayerOverlayAd,
+                    visible = showDirectPlayerOverlay,
+                    onDismiss = {
+                        overlayDismissedForMedia = true
+                        runCatching { exoPlayer.playWhenReady = true }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
             }
         }
     }

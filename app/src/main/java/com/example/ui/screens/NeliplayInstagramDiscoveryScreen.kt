@@ -1395,23 +1395,15 @@ private fun MovieBoxSearchRankedRow(
                 .clip(RoundedCornerShape(8.dp))
                 .background(Color(0xFF1D1D25))
         ) {
-            AsyncImage(
-                model = remember(activePosterUrl) {
-                    ImageRequest.Builder(context)
-                        .data(activePosterUrl)
-                        .size(180, 270)
-                        .crossfade(false)
-                        .diskCachePolicy(CachePolicy.ENABLED)
-                        .memoryCachePolicy(CachePolicy.ENABLED)
-                        .build()
-                },
-                onError = {
-                    if (activePosterUrl != fallbackCinemaUrl) {
-                        activePosterUrl = fallbackCinemaUrl
-                    }
-                },
+            NeliCinemaArtworkImage(
+                mediaId = media.id,
+                primaryUrl = posterUrl,
+                secondaryUrl = media.backdropUrl,
+                isBackdrop = false,
                 contentDescription = media.title,
-                contentScale = ContentScale.Crop,
+                widthPx = 180,
+                heightPx = 270,
+                useAppLogoFallback = true,
                 modifier = Modifier.fillMaxSize()
             )
             Box(

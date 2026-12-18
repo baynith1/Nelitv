@@ -96,6 +96,19 @@ android {
 val syncCatalogJsonToAssets by tasks.registering(Copy::class) {
   from(rootProject.file("movie.json"))
   from(rootProject.file("series.json"))
+  from(rootProject.file("ads.json"))
+  from(rootProject.file("public/assets/aistudio/Classic_Brand_Tanzania_Services_Showcase-2_4fbf6ef2.png")) {
+    into("ads")
+    rename { "classic_brand_showcase.png" }
+  }
+  from(rootProject.file("public/assets/aistudio/Classic_Brand_Tanzania_Services_Banner_5f5625dc.png")) {
+    into("ads")
+    rename { "classic_brand_banner.png" }
+  }
+  from(rootProject.file("public/assets/aistudio/Classic_Brand_Tanzania_Promotional_Popup_163408ab.png")) {
+    into("ads")
+    rename { "classic_brand_popup.png" }
+  }
   into(layout.buildDirectory.dir("generated/neliplayAssets"))
 }
 

@@ -916,17 +916,23 @@ object MediaContentRepository {
             if (id.isBlank() || title.isBlank()) continue
             val isAdult = o.optBoolean("isAdult", false) || id.startsWith("adult_")
             val tmdbIdVal = o.optLong("tmdbId", 0L)
-            val rawPoster = o.optString("posterUrl", "")
-            val rawBackdrop = o.optString("backdropUrl", "")
-            val rejectMidnightArt: (String) -> Boolean = { candidate ->
-                isAdult && (
+            val rawPoster = o.optString("posterUrl", "").trim()
+            val rawBackdrop = o.optString("backdropUrl", "").trim()
+            if (id.startsWith("boot_") && rawPoster.isBlank()) continue
+            val isNeverAThief = title.equals("Never a Thief", ignoreCase = true) ||
+                o.optString("originalTitle", "").contains("缉盗")
+            val rejectPosterArt: (String) -> Boolean = { candidate ->
+                val isStolenNeverAThiefArt = !isNeverAThief &&
+                    candidate.contains("ui5Ujx256vAI5JbXzeTGVwMkVhs.jpg", ignoreCase = true)
+                val isMidnightMismatch = isAdult && (
                     id.startsWith("adult_") ||
                         isGenericFallbackCinemaArtUrl(candidate) ||
                         (tmdbIdVal <= 0L && candidate.contains("image.tmdb.org", ignoreCase = true))
                     )
+                isStolenNeverAThiefArt || isMidnightMismatch
             }
-            val cleanPoster = if (rejectMidnightArt(rawPoster)) "" else rawPoster
-            val cleanBackdrop = if (rejectMidnightArt(rawBackdrop)) "" else rawBackdrop
+            val cleanPoster = if (rejectPosterArt(rawPoster)) "" else rawPoster
+            val cleanBackdrop = if (rejectPosterArt(rawBackdrop)) "" else rawBackdrop
 
             val sources = mutableListOf<com.example.model.PlaybackSourceOption>()
             val srcArr = o.optJSONArray("sources")
@@ -3460,22 +3466,22 @@ object MediaContentRepository {
             secondaryCandidate = secondary,
             streamUrl = if (isMidnight) "" else media.streamUrl,
             isBackdrop = isBackdrop,
-            allowGenericMovieFallback = !isMidnight
+            allowGenericMovieFallback = false
         )
     }
 
     /**
      * Resolves a poster or thumbnail URL for any Movie, Series, or Adult item.
      * Supports full HTTP/HTTPS URLs, relative TMDB paths (`/abc.jpg`), and BunnyCDN automatic `thumbnail.jpg`.
-     * When [allowGenericMovieFallback] is false (Midnight/18+), generic movie posters and demo stream
-     * thumbnails are NEVER used so the UI cleanly renders the NeliPlay app logo.
+     * Never substitutes another movie's poster when a title lacks its own artwork — returns `""` so
+     * the UI cleanly displays the NeliPlay app logo.
      */
     fun resolveGuaranteedMediaImageUrl(
         primaryCandidate: String,
         secondaryCandidate: String = "",
         streamUrl: String = "",
         isBackdrop: Boolean = false,
-        allowGenericMovieFallback: Boolean = true
+        allowGenericMovieFallback: Boolean = false
     ): String {
         fun normalizeSingleUrl(raw: String): String {
             val trimmed = raw.trim().replace("\\/", "/")
@@ -3514,7 +3520,7 @@ object MediaContentRepository {
 
         val cleanStream = streamUrl.trim()
         val isDemoBunnyStream = DEMO_BUNNY_STREAM_IDS.any { cleanStream.contains(it, ignoreCase = true) }
-        if (cleanStream.contains("b-cdn.net", ignoreCase = true) && (allowGenericMovieFallback || !isDemoBunnyStream)) {
+        if (cleanStream.contains("b-cdn.net", ignoreCase = true) && !isDemoBunnyStream) {
             val baseDir = cleanStream.substringBefore("?").substringBeforeLast("/")
             if (baseDir.startsWith("http", ignoreCase = true)) {
                 return "$baseDir/thumbnail.jpg"
@@ -3526,23 +3532,15 @@ object MediaContentRepository {
             return ytThumb
         }
 
-        if (!allowGenericMovieFallback) {
-            return ""
-        }
-
-        return resolveFallbackCinemaArtUrl(
-            seedKey = cleanStream.ifBlank { primaryCandidate.ifBlank { secondaryCandidate } },
-            isBackdrop = isBackdrop
-        )
+        return ""
     }
 
     fun resolveFallbackCinemaArtUrl(
         seedKey: String = "",
         isBackdrop: Boolean = false
     ): String {
-        val pool = if (isBackdrop) FALLBACK_BACKDROP_URLS else FALLBACK_POSTER_URLS
-        val idx = kotlin.math.abs(seedKey.hashCode()) % pool.size
-        return pool[idx]
+        // Never substitute another movie's poster — empty string triggers clean NeliPlay app logo placeholder
+        return ""
     }
 
     private val ADULT_SUBSTRING_KEYWORDS = listOf(

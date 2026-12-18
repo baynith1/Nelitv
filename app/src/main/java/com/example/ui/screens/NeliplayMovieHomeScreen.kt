@@ -165,6 +165,7 @@ fun NeliplayMovieHomeTab(
     val releaseInfo by NeliAppUpdateManager.releaseInfo.collectAsState()
     val tmdbSpotlight by TmdbRepository.tmdbTrendingSpotlight.collectAsState()
     val userInterests by MediaContentRepository.userInterests.collectAsState()
+    val directSponsorAds by com.example.ads.NeliDirectAdsManager.ads.collectAsState()
     val isFamilyMode = NeliThemeManager.isFamilyModeEnabled
     val isLightMode = NeliThemeManager.isLightMode
     val screenProfile = rememberNeliScreenProfile()
@@ -242,6 +243,31 @@ fun NeliplayMovieHomeTab(
     val setSelectedTopTab: (String) -> Unit = { tab ->
         localSelectedTopTab = tab
         onExternalSelectTopTab?.invoke(tab)
+    }
+
+    val tzSliderAds = remember(directSponsorAds, regionInfo.countryCode, isTvDevice, selectedTopTab) {
+        if (isTvDevice || selectedTopTab == "Midnight") {
+            emptyList()
+        } else {
+            com.example.ads.NeliDirectAdsManager.getActiveAdsForPlacement(
+                context = movieHomeContext,
+                placement = com.example.ads.NeliDirectAdsManager.PLACEMENT_SLIDER,
+                countryCode = regionInfo.countryCode,
+                isMidnightContext = selectedTopTab == "Midnight"
+            )
+        }
+    }
+    val tzInlineBannerAd = remember(directSponsorAds, regionInfo.countryCode, isTvDevice, selectedTopTab) {
+        if (isTvDevice || selectedTopTab == "Midnight" || selectedTopTab == "ShortTV") {
+            null
+        } else {
+            com.example.ads.NeliDirectAdsManager.getActiveAdsForPlacement(
+                context = movieHomeContext,
+                placement = com.example.ads.NeliDirectAdsManager.PLACEMENT_BANNER,
+                countryCode = regionInfo.countryCode,
+                isMidnightContext = selectedTopTab == "Midnight"
+            ).firstOrNull()
+        }
     }
 
     var localLanguageFilter by rememberSaveable { mutableStateOf("All Languages") }
@@ -419,10 +445,19 @@ fun NeliplayMovieHomeTab(
 
     val allSeries = remember(safeCatalog) {
         safeCatalog.filter { it.isSeries && !it.isVerticalShortDrama }
-            .sortedByDescending {
-                (if (it.releaseYear.startsWith("2026")) 30 else if (it.releaseYear.startsWith("2025")) 20 else 0) +
-                    (it.rating.toDoubleOrNull()?.times(3)?.toInt() ?: 15) +
-                    (if (it.tmdbId > 0L) 15 else 0)
+            .sortedWith(
+                compareByDescending<MediaContent> {
+                    MediaContentRepository.resolveMediaImageUrlForContent(it, isBackdrop = false).isNotBlank()
+                }.thenByDescending { it.hasPlayableStream }
+                    .thenByDescending {
+                        (if (it.releaseYear.startsWith("2026")) 30 else if (it.releaseYear.startsWith("2025")) 20 else 0) +
+                            (it.rating.toDoubleOrNull()?.times(3)?.toInt() ?: 15) +
+                            (if (it.tmdbId > 0L) 15 else 0)
+                    }
+            )
+            .distinctBy { item ->
+                val poster = MediaContentRepository.resolveMediaImageUrlForContent(item, isBackdrop = false)
+                if (poster.isNotBlank()) "p:$poster" else "id:${item.id}"
             }
     }
     val seriesSubFilters = remember(allSeries) {
@@ -439,7 +474,11 @@ fun NeliplayMovieHomeTab(
     }
     val rankedSeries = remember(allSeries, selectedSeriesFilter) {
         when (selectedSeriesFilter) {
-            "TOP100" -> allSeries.sortedByDescending { (it.rating.toDoubleOrNull() ?: 6.5) * 10 + (if (it.tmdbId > 0L) 8 else 0) }
+            "TOP100" -> allSeries.sortedWith(
+                compareByDescending<MediaContent> {
+                    MediaContentRepository.resolveMediaImageUrlForContent(it, isBackdrop = false).isNotBlank()
+                }.thenByDescending { (it.rating.toDoubleOrNull() ?: 6.5) * 10 + (if (it.tmdbId > 0L) 8 else 0) }
+            )
             "Anime" -> allSeries.filter { it.isAnime }
             "K-Drama" -> allSeries.filter { it.production.contains("Korea", true) || it.originalLanguage.equals("ko", true) || it.productionCountries.any { c -> c.contains("Korea", true) } }
             "C-Drama" -> allSeries.filter { it.production.contains("China", true) || it.originalLanguage.equals("zh", true) || it.productionCountries.any { c -> c.contains("China", true) } }
@@ -451,10 +490,19 @@ fun NeliplayMovieHomeTab(
 
     val allMovies = remember(safeCatalog, regionInfo.countryCode, tmdbSpotlight) {
         safeCatalog.filter { it.isMovie && !it.isSeries && !isSwahiliNarratedItem(it) }
-            .sortedByDescending { item ->
-                UserLocationManager.countryAffinityScore(item, regionInfo.countryCode) +
-                    TmdbRepository.tmdbLatestAndTrendingBoost(item, tmdbSpotlight) +
-                    (if (item.releaseYear.startsWith("2026")) 50 else if (item.releaseYear.startsWith("2025")) 30 else 0)
+            .sortedWith(
+                compareByDescending<MediaContent> {
+                    MediaContentRepository.resolveMediaImageUrlForContent(it, isBackdrop = false).isNotBlank()
+                }.thenByDescending { it.hasPlayableStream }
+                    .thenByDescending { item ->
+                        UserLocationManager.countryAffinityScore(item, regionInfo.countryCode) +
+                            TmdbRepository.tmdbLatestAndTrendingBoost(item, tmdbSpotlight) +
+                            (if (item.releaseYear.startsWith("2026")) 50 else if (item.releaseYear.startsWith("2025")) 30 else 0)
+                    }
+            )
+            .distinctBy { item ->
+                val poster = MediaContentRepository.resolveMediaImageUrlForContent(item, isBackdrop = false)
+                if (poster.isNotBlank()) "p:$poster" else "id:${item.id}"
             }
     }
     val movieSubFilters = remember(allMovies) {
@@ -480,7 +528,16 @@ fun NeliplayMovieHomeTab(
 
     val allAnime = remember(safeCatalog) {
         safeCatalog.filter { it.isAnime || it.genre.contains("Anime", true) }
-            .sortedByDescending { it.rating.toDoubleOrNull() ?: 6.8 }
+            .sortedWith(
+                compareByDescending<MediaContent> {
+                    MediaContentRepository.resolveMediaImageUrlForContent(it, isBackdrop = false).isNotBlank()
+                }.thenByDescending { it.hasPlayableStream }
+                    .thenByDescending { it.rating.toDoubleOrNull() ?: 6.8 }
+            )
+            .distinctBy { item ->
+                val poster = MediaContentRepository.resolveMediaImageUrlForContent(item, isBackdrop = false)
+                if (poster.isNotBlank()) "p:$poster" else "id:${item.id}"
+            }
     }
     val animeSubFilters = remember(allAnime) {
         buildList {
@@ -829,10 +886,11 @@ fun NeliplayMovieHomeTab(
                         }
                     }
                 } else {
-                    // ── 1. MovieBox Full-Bleed Hero Banner + Floating Info Strip (2026/2025 TMDB Single Movies) ──
+                    // ── 1. MovieBox Full-Bleed Hero Banner + Floating Info Strip (2026/2025 TMDB Single Movies + TZ Sponsor Slide) ──
                     item(key = "movie_hero_carousel", contentType = "hero") {
                         MovieBoxHeroCarouselSection(
                             heroItems = heroItems,
+                            directSliderAds = tzSliderAds,
                             isTvDevice = isTvDevice,
                             isInitialLoading = safeCatalog.isEmpty() && (syncStatus.isSyncing || isRefreshing),
                             onMediaSelected = onMediaSelected,
@@ -936,6 +994,16 @@ fun NeliplayMovieHomeTab(
                             actionLabel = "All >",
                             onActionClick = { onOpenGenre(if (selectedTopTab == "Trending") "Popular" else selectedTopTab) },
                             onMediaSelected = onMediaSelected
+                        )
+                    }
+                }
+
+                // ── Tanzania Direct Sponsor Wide Banner (Cleanly separated from Unity Ads banners) ──
+                if (tzInlineBannerAd != null) {
+                    item(key = "tz_direct_sponsor_banner_${tzInlineBannerAd.id}", contentType = "direct_sponsor_banner") {
+                        com.example.ads.NeliDirectHomeBannerCard(
+                            ad = tzInlineBannerAd,
+                            modifier = Modifier.padding(horizontal = 14.dp)
                         )
                     }
                 }
@@ -1481,9 +1549,15 @@ private fun MovieBoxHomeCategoryTabBar(
     }
 }
 
+private sealed interface HeroCarouselSlideEntry {
+    data class MovieSlide(val media: MediaContent) : HeroCarouselSlideEntry
+    data class DirectAdSlide(val ad: com.example.ads.NeliDirectAdItem) : HeroCarouselSlideEntry
+}
+
 @Composable
 private fun MovieBoxHeroCarouselSection(
     heroItems: List<MediaContent>,
+    directSliderAds: List<com.example.ads.NeliDirectAdItem> = emptyList(),
     isTvDevice: Boolean,
     isInitialLoading: Boolean,
     onMediaSelected: (MediaContent) -> Unit,
@@ -1499,22 +1573,40 @@ private fun MovieBoxHeroCarouselSection(
         else -> 325.dp
     }
 
-    if (heroItems.isEmpty()) {
+    val slides = remember(heroItems, directSliderAds) {
+        buildList<HeroCarouselSlideEntry> {
+            heroItems.forEachIndexed { idx, media ->
+                add(HeroCarouselSlideEntry.MovieSlide(media))
+                if (idx == 0 && directSliderAds.isNotEmpty()) {
+                    directSliderAds.take(2).forEach { ad ->
+                        add(HeroCarouselSlideEntry.DirectAdSlide(ad))
+                    }
+                }
+            }
+            if (heroItems.isEmpty() && directSliderAds.isNotEmpty()) {
+                directSliderAds.take(2).forEach { ad ->
+                    add(HeroCarouselSlideEntry.DirectAdSlide(ad))
+                }
+            }
+        }
+    }
+
+    if (slides.isEmpty()) {
         if (isInitialLoading) {
             HeroLoadingSkeleton(modifier = Modifier.height(heroBannerHeight))
         }
         return
     }
 
-    val pagerState = rememberPagerState(pageCount = { heroItems.size })
+    val pagerState = rememberPagerState(pageCount = { slides.size })
     val coroutineScope = rememberCoroutineScope()
     // Automatic smooth movie slider change every 4.5s (pauses naturally while user drags)
-    LaunchedEffect(pagerState, heroItems.size) {
-        if (heroItems.size > 1) {
+    LaunchedEffect(pagerState, slides.size) {
+        if (slides.size > 1) {
             while (true) {
                 delay(4_500L)
-                if (!pagerState.isScrollInProgress && heroItems.size > 1) {
-                    val nextPage = (pagerState.currentPage + 1) % heroItems.size
+                if (!pagerState.isScrollInProgress && slides.size > 1) {
+                    val nextPage = (pagerState.currentPage + 1) % slides.size
                     runCatching {
                         pagerState.animateScrollToPage(
                             page = nextPage,
@@ -1526,8 +1618,8 @@ private fun MovieBoxHeroCarouselSection(
         }
     }
 
-    val activeHero = heroItems[pagerState.currentPage.coerceIn(0, heroItems.lastIndex)]
-    val nextHero = if (heroItems.size > 1) heroItems[(pagerState.currentPage + 1) % heroItems.size] else null
+    val activeSlide = slides[pagerState.currentPage.coerceIn(0, slides.lastIndex)]
+    val nextSlide = if (slides.size > 1) slides[(pagerState.currentPage + 1) % slides.size] else null
 
     Column(
         modifier = Modifier
@@ -1545,53 +1637,63 @@ private fun MovieBoxHeroCarouselSection(
                 beyondViewportPageCount = 1,
                 modifier = Modifier.fillMaxSize()
             ) { page ->
-                val media = heroItems[page]
-                val isMidnightHero = MediaContentRepository.isMidnightMedia(media)
-                val artUrl = MediaContentRepository.resolveMediaImageUrlForContent(media, isBackdrop = true)
-                val posterFallbackUrl = MediaContentRepository.resolveMediaImageUrlForContent(media, isBackdrop = false)
-                val heroPrimaryClick = {
-                    if (isTvDevice && media.hasPlayableStream && !media.isSeries) {
-                        onPlayMedia(media)
-                    } else {
-                        onMediaSelected(media)
-                    }
-                }
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color(0xFF14111D))
-                        .tvGeminiFocusable(
-                            shape = RoundedCornerShape(0.dp),
-                            onClick = heroPrimaryClick
+                when (val entry = slides[page]) {
+                    is HeroCarouselSlideEntry.DirectAdSlide -> {
+                        com.example.ads.NeliDirectHeroSliderSlide(
+                            ad = entry.ad,
+                            modifier = Modifier.fillMaxSize()
                         )
-                        .clickable(onClick = heroPrimaryClick)
-                ) {
-                    NeliCinemaArtworkImage(
-                        mediaId = media.id,
-                        primaryUrl = artUrl,
-                        secondaryUrl = posterFallbackUrl,
-                        isBackdrop = true,
-                        contentDescription = media.title,
-                        alignment = Alignment.TopCenter,
-                        useAppLogoFallback = isMidnightHero,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                    // Ambient luminous header blend + smooth OLED bottom merge
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.verticalGradient(
-                                    colorStops = arrayOf(
-                                        0.0f to NeliMagenta.copy(alpha = 0.14f),
-                                        0.18f to NeliNeonCyan.copy(alpha = 0.05f),
-                                        0.48f to Color.Transparent,
-                                        0.82f to NeliBackground.copy(alpha = 0.80f),
-                                        1.0f to NeliBackground
-                                    )
+                    }
+                    is HeroCarouselSlideEntry.MovieSlide -> {
+                        val media = entry.media
+                        val isMidnightHero = MediaContentRepository.isMidnightMedia(media)
+                        val artUrl = MediaContentRepository.resolveMediaImageUrlForContent(media, isBackdrop = true)
+                        val posterFallbackUrl = MediaContentRepository.resolveMediaImageUrlForContent(media, isBackdrop = false)
+                        val heroPrimaryClick = {
+                            if (isTvDevice && media.hasPlayableStream && !media.isSeries) {
+                                onPlayMedia(media)
+                            } else {
+                                onMediaSelected(media)
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color(0xFF14111D))
+                                .tvGeminiFocusable(
+                                    shape = RoundedCornerShape(0.dp),
+                                    onClick = heroPrimaryClick
                                 )
+                                .clickable(onClick = heroPrimaryClick)
+                        ) {
+                            NeliCinemaArtworkImage(
+                                mediaId = media.id,
+                                primaryUrl = artUrl,
+                                secondaryUrl = posterFallbackUrl,
+                                isBackdrop = true,
+                                contentDescription = media.title,
+                                alignment = Alignment.TopCenter,
+                                useAppLogoFallback = isMidnightHero,
+                                modifier = Modifier.fillMaxSize()
                             )
-                    )
+                            // Ambient luminous header blend + smooth OLED bottom merge
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(
+                                        Brush.verticalGradient(
+                                            colorStops = arrayOf(
+                                                0.0f to NeliMagenta.copy(alpha = 0.14f),
+                                                0.18f to NeliNeonCyan.copy(alpha = 0.05f),
+                                                0.48f to Color.Transparent,
+                                                0.82f to NeliBackground.copy(alpha = 0.80f),
+                                                1.0f to NeliBackground
+                                            )
+                                        )
+                                    )
+                            )
+                        }
+                    }
                 }
             }
 
@@ -1604,25 +1706,36 @@ private fun MovieBoxHeroCarouselSection(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                MovieBoxHeroFloatingStripCard(
-                    media = activeHero,
-                    onClick = {
-                        if (isTvDevice && activeHero.hasPlayableStream && !activeHero.isSeries) {
-                            onPlayMedia(activeHero)
-                        } else {
-                            onMediaSelected(activeHero)
-                        }
-                    },
-                    onQuickAction = {
-                        if (isTvDevice && activeHero.hasPlayableStream) {
-                            onPlayMedia(activeHero)
-                        } else {
-                            onMediaSelected(activeHero)
-                        }
-                    },
-                    modifier = Modifier.weight(if (nextHero != null && !isTvDevice) 0.84f else 1f)
-                )
-                if (nextHero != null && !isTvDevice) {
+                when (activeSlide) {
+                    is HeroCarouselSlideEntry.DirectAdSlide -> {
+                        com.example.ads.NeliDirectHeroFloatingStripCard(
+                            ad = activeSlide.ad,
+                            modifier = Modifier.weight(if (nextSlide != null && !isTvDevice) 0.84f else 1f)
+                        )
+                    }
+                    is HeroCarouselSlideEntry.MovieSlide -> {
+                        val activeHero = activeSlide.media
+                        MovieBoxHeroFloatingStripCard(
+                            media = activeHero,
+                            onClick = {
+                                if (isTvDevice && activeHero.hasPlayableStream && !activeHero.isSeries) {
+                                    onPlayMedia(activeHero)
+                                } else {
+                                    onMediaSelected(activeHero)
+                                }
+                            },
+                            onQuickAction = {
+                                if (isTvDevice && activeHero.hasPlayableStream) {
+                                    onPlayMedia(activeHero)
+                                } else {
+                                    onMediaSelected(activeHero)
+                                }
+                            },
+                            modifier = Modifier.weight(if (nextSlide != null && !isTvDevice) 0.84f else 1f)
+                        )
+                    }
+                }
+                if (nextSlide != null && !isTvDevice) {
                     // Subtle right-edge peek card just like MovieBox screenshot
                     Box(
                         modifier = Modifier
@@ -1632,7 +1745,7 @@ private fun MovieBoxHeroCarouselSection(
                             .background(Color(0xFF18181F).copy(alpha = 0.85f))
                             .border(0.6.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
                             .clickable {
-                                val targetPage = (pagerState.currentPage + 1) % heroItems.size
+                                val targetPage = (pagerState.currentPage + 1) % slides.size
                                 coroutineScope.launch {
                                     runCatching { pagerState.animateScrollToPage(targetPage) }
                                 }
@@ -1640,28 +1753,43 @@ private fun MovieBoxHeroCarouselSection(
                             .padding(6.dp),
                         contentAlignment = Alignment.CenterStart
                     ) {
-                        val isMidnightPeek = MediaContentRepository.isMidnightMedia(nextHero)
-                        val peekUrl = MediaContentRepository.resolveMediaImageUrlForContent(nextHero, isBackdrop = false)
-                        NeliCinemaArtworkImage(
-                            mediaId = nextHero.id,
-                            primaryUrl = peekUrl,
-                            secondaryUrl = MediaContentRepository.resolveMediaImageUrlForContent(nextHero, isBackdrop = true),
-                            isBackdrop = false,
-                            contentDescription = nextHero.title,
-                            widthPx = 180,
-                            heightPx = 270,
-                            useAppLogoFallback = isMidnightPeek,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .clip(RoundedCornerShape(8.dp))
-                        )
+                        when (nextSlide) {
+                            is HeroCarouselSlideEntry.DirectAdSlide -> {
+                                AsyncImage(
+                                    model = nextSlide.ad.resolvedImageModel(),
+                                    contentDescription = nextSlide.ad.advertiserName,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clip(RoundedCornerShape(8.dp))
+                                )
+                            }
+                            is HeroCarouselSlideEntry.MovieSlide -> {
+                                val nextHero = nextSlide.media
+                                val isMidnightPeek = MediaContentRepository.isMidnightMedia(nextHero)
+                                val peekUrl = MediaContentRepository.resolveMediaImageUrlForContent(nextHero, isBackdrop = false)
+                                NeliCinemaArtworkImage(
+                                    mediaId = nextHero.id,
+                                    primaryUrl = peekUrl,
+                                    secondaryUrl = MediaContentRepository.resolveMediaImageUrlForContent(nextHero, isBackdrop = true),
+                                    isBackdrop = false,
+                                    contentDescription = nextHero.title,
+                                    widthPx = 180,
+                                    heightPx = 270,
+                                    useAppLogoFallback = isMidnightPeek,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clip(RoundedCornerShape(8.dp))
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
 
         // Animated Auto-Slider Pill Indicators
-        if (heroItems.size > 1) {
+        if (slides.size > 1) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1670,7 +1798,7 @@ private fun MovieBoxHeroCarouselSection(
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                heroItems.forEachIndexed { index, _ ->
+                slides.forEachIndexed { index, _ ->
                     val isSelected = index == pagerState.currentPage
                     val dotWidth by animateDpAsState(
                         targetValue = if (isSelected) 20.dp else 6.dp,
@@ -3220,23 +3348,23 @@ internal fun NeliCinemaArtworkImage(
     useAppLogoFallback: Boolean = false
 ) {
     val context = LocalContext.current
-    val safePrimary = remember(primaryUrl, useAppLogoFallback) {
-        if (useAppLogoFallback && MediaContentRepository.isGenericFallbackCinemaArtUrl(primaryUrl)) "" else primaryUrl.trim()
+    val safePrimary = remember(primaryUrl) {
+        val clean = primaryUrl.trim()
+        if (clean.isBlank() || (useAppLogoFallback && MediaContentRepository.isGenericFallbackCinemaArtUrl(clean))) "" else clean
     }
-    val safeSecondary = remember(secondaryUrl, useAppLogoFallback) {
-        if (useAppLogoFallback && MediaContentRepository.isGenericFallbackCinemaArtUrl(secondaryUrl)) "" else secondaryUrl.trim()
+    val safeSecondary = remember(secondaryUrl) {
+        val clean = secondaryUrl.trim()
+        if (clean.isBlank() || (useAppLogoFallback && MediaContentRepository.isGenericFallbackCinemaArtUrl(clean))) "" else clean
     }
-    var stage by remember(mediaId, safePrimary, safeSecondary, useAppLogoFallback) { mutableIntStateOf(0) }
-    val curFallbackUrl = remember(mediaId, isBackdrop, useAppLogoFallback) {
-        if (useAppLogoFallback) "" else MediaContentRepository.resolveFallbackCinemaArtUrl(mediaId, isBackdrop = isBackdrop)
-    }
+    var stage by remember(mediaId, safePrimary, safeSecondary) { mutableIntStateOf(0) }
     val candidateUrl = when (stage) {
-        0 -> safePrimary.ifBlank { safeSecondary.ifBlank { curFallbackUrl } }
-        1 -> safeSecondary.takeIf { it.isNotBlank() && it != safePrimary } ?: curFallbackUrl
-        else -> curFallbackUrl
+        0 -> safePrimary.ifBlank { safeSecondary }
+        1 -> safeSecondary.takeIf { it.isNotBlank() && it != safePrimary }.orEmpty()
+        else -> ""
     }
 
-    if (useAppLogoFallback && candidateUrl.isBlank()) {
+    // Never show another movie's poster as a fallback — always show the crisp NeliPlay app logo
+    if (candidateUrl.isBlank()) {
         NeliAppLogoArtPlaceholder(
             contentDescription = contentDescription,
             isBackdrop = isBackdrop,

@@ -255,15 +255,15 @@ fun MediaPosterCard(
                 ),
             contentAlignment = Alignment.Center
         ) {
-            AsyncImage(
-                model = posterRequest,
-                onError = {
-                    if (activePosterUrl != fallbackArtUrl) {
-                        activePosterUrl = fallbackArtUrl
-                    }
-                },
+            NeliCinemaArtworkImage(
+                mediaId = media.id,
+                primaryUrl = primaryImageUrl,
+                secondaryUrl = media.backdropUrl,
+                isBackdrop = false,
                 contentDescription = media.title,
-                contentScale = ContentScale.Crop,
+                widthPx = 300,
+                heightPx = 450,
+                useAppLogoFallback = true,
                 modifier = Modifier.fillMaxSize()
             )
 
