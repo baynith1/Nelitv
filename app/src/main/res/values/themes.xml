@@ -2,4 +2,11 @@
 <resources>
 
     <style name="Theme.MyApplication" parent="android:Theme.DeviceDefault.NoActionBar" />
+
+    <!-- Ensures Unity Ads FullScreenWebViewDisplay buttons (Close/Skip/CTA) stay inside clickable safe bounds on Android 15/16 -->
+    <style name="Theme.NeliUnityFullscreenAd" parent="android:Theme.Black.NoTitleBar.Fullscreen">
+        <item name="android:windowTranslucentStatus">false</item>
+        <item name="android:windowTranslucentNavigation">false</item>
+        <item name="android:fitsSystemWindows">true</item>
+    </style>
 </resources>

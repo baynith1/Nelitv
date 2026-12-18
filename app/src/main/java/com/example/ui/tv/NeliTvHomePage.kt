@@ -67,9 +67,15 @@ fun NeliTvHomePage(
     modifier: Modifier = Modifier
 ) {
     val safeMedia = remember(mediaCatalog) {
-        mediaCatalog.filter { it.published && !it.isAdultContent && it.hasPlayableStream }
+        mediaCatalog
+            .filter { it.published && !it.isAdultContent }
+            .sortedWith(
+                compareByDescending<MediaContent> { it.hasPlayableStream }
+                    .thenByDescending { it.posterUrl.contains("image.tmdb.org", ignoreCase = true) }
+                    .thenByDescending { it.releaseYear.take(4).toIntOrNull() ?: 0 }
+            )
     }
-    val heroItem = remember(safeMedia) { safeMedia.firstOrNull() }
+    val heroItem = remember(safeMedia) { safeMedia.firstOrNull { it.backdropUrl.isNotBlank() || it.posterUrl.isNotBlank() } ?: safeMedia.firstOrNull() }
     val trendingMovies = remember(safeMedia) { safeMedia.filter { !it.isSeries }.take(24) }
     val seriesRow = remember(safeMedia) { safeMedia.filter { it.isSeries }.take(24) }
     val swahiliRow = remember(safeMedia) { safeMedia.filter { it.narrated }.take(24) }
@@ -366,11 +372,15 @@ internal fun TvLandscapeCard(
                     shape = RoundedCornerShape(14.dp)
                 )
         ) {
+            val cardContext = LocalContext.current
             AsyncImage(
-                model = ImageRequest.Builder(LocalContext.current)
-                    .data(imageUrl)
-                    .crossfade(true)
-                    .build(),
+                model = remember(imageUrl) {
+                    ImageRequest.Builder(cardContext)
+                        .data(imageUrl)
+                        .size(480, 270)
+                        .crossfade(false)
+                        .build()
+                },
                 contentDescription = title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()

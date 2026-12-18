@@ -321,13 +321,8 @@ fun NeliplayGenreScreen(
 
                 itemsIndexed(rankedItems, key = { _, m -> "rank_card_${selectedCategory}_${m.id}" }) { idx, media ->
                     val rank = idx + 1
-                    val posterUrl = MediaContentRepository.resolveGuaranteedMediaImageUrl(
-                        media.posterUrl,
-                        media.backdropUrl,
-                        media.streamUrl
-                    )
-                    val fallbackCinemaUrl = MediaContentRepository.resolveFallbackCinemaArtUrl(media.id)
-                    var activeRankUrl by remember(media.id, posterUrl) { mutableStateOf(posterUrl) }
+                    val isMidnightItem = MediaContentRepository.isMidnightMedia(media)
+                    val posterUrl = MediaContentRepository.resolveMediaImageUrlForContent(media, isBackdrop = false)
                     val badgeColor = when (rank) {
                         1 -> NeliMagenta
                         2 -> NeliWarmOrange
@@ -356,23 +351,15 @@ fun NeliplayGenreScreen(
                                     )
                                 )
                         ) {
-                            AsyncImage(
-                                model = remember(activeRankUrl) {
-                                    ImageRequest.Builder(context)
-                                        .data(activeRankUrl)
-                                        .size(260, 390)
-                                        .crossfade(false)
-                                        .diskCachePolicy(CachePolicy.ENABLED)
-                                        .memoryCachePolicy(CachePolicy.ENABLED)
-                                        .build()
-                                },
-                                onError = {
-                                    if (activeRankUrl != fallbackCinemaUrl) {
-                                        activeRankUrl = fallbackCinemaUrl
-                                    }
-                                },
+                            NeliCinemaArtworkImage(
+                                mediaId = media.id,
+                                primaryUrl = posterUrl,
+                                secondaryUrl = MediaContentRepository.resolveMediaImageUrlForContent(media, isBackdrop = true),
+                                isBackdrop = false,
                                 contentDescription = media.title,
-                                contentScale = ContentScale.Crop,
+                                widthPx = 260,
+                                heightPx = 390,
+                                useAppLogoFallback = isMidnightItem,
                                 modifier = Modifier.fillMaxSize()
                             )
                             Column(

@@ -187,7 +187,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onPause() {
         super.onPause()
-        if (com.example.ai.NeliAiFeatureFlags.IS_AI_ENABLED) {
+        if (com.example.ai.NeliAiFeatureFlags.IS_AI_ENABLED && !NeliAdManager.isAdCurrentlyDisplaying.value) {
             com.example.ai.NeliAiSystemOverlayService.notifyAppForegroundState(this, inForeground = false)
         }
     }
@@ -313,6 +313,15 @@ class MainActivity : FragmentActivity() {
                 .isMidnightSensitiveUiActive.collectAsState()
             val tvConfig = remember(isHardwareTv) {
                 com.example.ui.tv.NeliTvDetector.resolveConfiguration(this@MainActivity)
+            }
+
+            val isAdCurrentlyDisplaying by NeliAdManager.isAdCurrentlyDisplaying.collectAsState()
+            LaunchedEffect(isAdCurrentlyDisplaying) {
+                updateSystemPipParams(
+                    isActive = hasActivePlaybackForPip && !isAdCurrentlyDisplaying,
+                    isPlaying = isPlaybackPlayingForPip && !isAdCurrentlyDisplaying,
+                    isVerticalShort = isVerticalShortForPip
+                )
             }
 
             LaunchedEffect(isMidnightSensitiveActive) {
@@ -685,8 +694,9 @@ class MainActivity : FragmentActivity() {
     ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             try {
-                // PiP is automatic across Movies, Live TV, and 9:16 Short TV whenever video is playing
-                val allowAutoPip = isActive && !isYoutubeEmbedActive
+                // PiP is automatic across Movies, Live TV, and 9:16 Short TV whenever video is playing,
+                // EXCEPT while a fullscreen Unity Interstitial/Rewarded ad is active (so PiP never steals ad focus/clicks).
+                val allowAutoPip = isActive && !isYoutubeEmbedActive && !NeliAdManager.isAdCurrentlyDisplaying.value
                 val actions = if (allowAutoPip) buildPipActions(isPlaying, isVerticalShort) else emptyList()
                 val aspectRatio = if (isVerticalShort) Rational(9, 16) else Rational(16, 9)
                 val builder = PictureInPictureParams.Builder()
@@ -703,7 +713,7 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun enterSystemPipIfSupported(): Boolean {
-        if (isYoutubeEmbedActive) return false
+        if (isYoutubeEmbedActive || NeliAdManager.isAdCurrentlyDisplaying.value) return false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             return try {
                 val actions = buildPipActions(isPlaybackPlayingForPip, isVerticalShortForPip)
@@ -726,8 +736,13 @@ class MainActivity : FragmentActivity() {
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         // Automatically enter OS Picture-in-Picture (16:9 for Movies/Live TV, 9:16 for Short TV)
-        // whenever user leaves the app via Home or switches to another app (except YouTube embeds).
-        if (!isYoutubeEmbedActive && hasActivePlaybackForPip && !isInPictureInPictureMode && !isFinishing) {
+        // whenever user leaves the app via Home or switches to another app — NEVER while a fullscreen ad is showing.
+        if (!isYoutubeEmbedActive &&
+            !NeliAdManager.isAdCurrentlyDisplaying.value &&
+            hasActivePlaybackForPip &&
+            !isInPictureInPictureMode &&
+            !isFinishing
+        ) {
             enterSystemPipIfSupported()
         }
     }

@@ -60,17 +60,27 @@
         </intent>
         <intent>
             <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.DEFAULT" />
             <category android:name="android.intent.category.BROWSABLE" />
             <data android:scheme="https" />
         </intent>
         <intent>
             <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.DEFAULT" />
             <category android:name="android.intent.category.BROWSABLE" />
             <data android:scheme="http" />
         </intent>
         <intent>
             <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.DEFAULT" />
+            <category android:name="android.intent.category.BROWSABLE" />
             <data android:scheme="market" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.DEFAULT" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="intent" />
         </intent>
         <intent>
             <action android:name="android.support.customtabs.action.CustomTabsService" />
@@ -94,6 +104,12 @@
         android:theme="@style/Theme.MyApplication">
 
         <!-- Unity Ads 4.22.0 is initialized explicitly via NeliAdManager (Game ID 800534255; 0 ads on TV/Midnight/VIP/Admin) -->
+        <!-- Override Unity's fullscreen ad theme so Close/Skip/Install controls stay clickable inside Android 15/16 safe insets -->
+        <activity
+            android:name="com.unity3d.ads.adplayer.FullScreenWebViewDisplay"
+            android:hardwareAccelerated="true"
+            android:theme="@style/Theme.NeliUnityFullscreenAd"
+            tools:replace="android:theme" />
 
         <activity
             android:name=".MainActivity"
@@ -169,6 +185,12 @@
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <service
+            android:name=".data.NeliCatalogBackgroundSyncJobService"
+            android:enabled="true"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
 
         <activity
             android:name=".ai.NeliAiAssistActivity"

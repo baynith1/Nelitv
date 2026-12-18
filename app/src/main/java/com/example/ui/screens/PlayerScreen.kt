@@ -603,12 +603,21 @@ fun PlayerScreen(
         )
     }
 
-    // Show temporary badge when 5m 30s Swahili Movie intro skip is applied
-    var showSwahiliSkipBadge by remember(activeChannel.id) {
+    // Show temporary badge ONLY when 5m 30s Swahili Movie intro skip is active for the current server
+    var showSwahiliSkipBadge by remember(
+        activeChannel.id,
+        activeChannel.streamUrl,
+        activeChannel.shouldAutoSkipSwahiliMovieIntro
+    ) {
         mutableStateOf(activeChannel.shouldAutoSkipSwahiliMovieIntro)
     }
-    LaunchedEffect(activeChannel.id, showSwahiliSkipBadge) {
-        if (showSwahiliSkipBadge) {
+    LaunchedEffect(
+        activeChannel.id,
+        activeChannel.streamUrl,
+        activeChannel.shouldAutoSkipSwahiliMovieIntro,
+        showSwahiliSkipBadge
+    ) {
+        if (showSwahiliSkipBadge && activeChannel.shouldAutoSkipSwahiliMovieIntro) {
             delay(5500)
             showSwahiliSkipBadge = false
         }

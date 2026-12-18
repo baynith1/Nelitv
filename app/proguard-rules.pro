@@ -50,5 +50,19 @@
 -keepattributes Exceptions,InnerClasses,Signature,Deprecated,SourceFile,LineNumberTable,*Annotation*,EnclosingMethod
 -dontwarn com.unity3d.**
 
+# Keep Firebase Firestore, Realtime Database, Auth & Credential Manager for production release builds
+-keep class com.google.firebase.** { *; }
+-keep class androidx.credentials.** { *; }
+-keep class com.google.android.libraries.identity.googleid.** { *; }
+-dontwarn com.google.firebase.**
+-dontwarn androidx.credentials.**
+
+# Keep Kotlin Coroutines & Room generated implementations
+-keepnames class kotlinx.coroutines.internal.MainDispatcherFactory {}
+-keepnames class kotlinx.coroutines.CoroutineExceptionHandler {}
+-keepclassmembers class * extends androidx.room.RoomDatabase {
+    <init>(...);
+}
+
 
 

@@ -85,7 +85,17 @@ data class AudioTrackOption(
     val lang: String,
     val label: String,
     val streamUrl: String
-)
+) {
+    fun isSwahiliAudioTrack(): Boolean {
+        val combined = "${lang.trim()} ${label.trim()}".lowercase()
+        return lang.equals("sw", ignoreCase = true) ||
+            lang.equals("swa", ignoreCase = true) ||
+            combined.contains("swahili") ||
+            combined.contains("kiswahili") ||
+            combined.contains("tafsiri") ||
+            combined.contains("dj ")
+    }
+}
 
 /**
  * Represents a category inside the Firestore `categories` collection.
@@ -180,9 +190,10 @@ data class EpisodeItem(
         seriesTitle: String = "",
         selectedSource: PlaybackSourceOption? = null
     ): LiveChannel {
+        val rankedSources = rankPlaybackSourcesPreferEnglish(playbackSources)
         val chosenSource = selectedSource
-            ?: playbackSources.firstOrNull { it.isAuthorized && it.isDirectPlayable }
-            ?: playbackSources.firstOrNull { it.isAuthorized }
+            ?: rankedSources.firstOrNull { it.isAuthorized && it.isDirectPlayable }
+            ?: rankedSources.firstOrNull { it.isAuthorized }
         val rawStreamUrl = chosenSource?.streamUrl?.takeIf { it.isNotBlank() }
             ?: streamUrl.ifBlank { playbackUrl }.ifBlank { downloadUrl }
         val displayTitle = if (seriesTitle.isNotBlank()) {
@@ -495,9 +506,10 @@ data class MediaContent(
         selectedTrack: AudioTrackOption? = null,
         selectedSource: PlaybackSourceOption? = null
     ): LiveChannel {
+        val rankedSources = rankPlaybackSourcesPreferEnglish(playbackSources)
         val chosenSource = selectedSource
-            ?: playbackSources.firstOrNull { it.isAuthorized && it.isDirectPlayable }
-            ?: playbackSources.firstOrNull { it.isAuthorized }
+            ?: rankedSources.firstOrNull { it.isAuthorized && it.isDirectPlayable }
+            ?: rankedSources.firstOrNull { it.isAuthorized }
         val rawStreamUrl = selectedTrack?.streamUrl?.takeIf { it.isNotBlank() }
             ?: chosenSource?.streamUrl?.takeIf { it.isNotBlank() }
             ?: streamUrl.ifBlank { playbackUrl }.ifBlank { downloadUrl }
@@ -531,6 +543,35 @@ data class MediaContent(
         val attribution = channelName.ifBlank {
             director.takeIf { it.isNotBlank() && !it.equals("Neli Studios", ignoreCase = true) }.orEmpty()
         }
+        val isActiveSourceSwahili: Boolean = when {
+            selectedTrack != null -> selectedTrack.isSwahiliAudioTrack()
+            chosenSource != null -> when {
+                chosenSource.isSwahiliAudioSource() -> true
+                chosenSource.isExplicitNonSwahiliAudioSource() -> false
+                else -> isSwahiliNarratedMovie &&
+                    (streamUrl.isBlank() || chosenSource.streamUrl.equals(streamUrl, ignoreCase = true))
+            }
+            else -> isSwahiliNarratedMovie
+        }
+        val effectiveIsSwahiliNarratedMovie = isMovie && !isSeries && !isAdult && isActiveSourceSwahili
+        val effectiveLanguageCode = when {
+            effectiveIsSwahiliNarratedMovie -> "sw"
+            selectedTrack != null && selectedTrack.lang.isNotBlank() -> selectedTrack.lang
+            chosenSource != null && chosenSource.isExplicitNonSwahiliAudioSource() -> {
+                val lowerLang = chosenSource.audioLanguage.lowercase()
+                when {
+                    lowerLang.contains("english") -> "en"
+                    lowerLang.contains("chinese") || lowerLang.contains("mandarin") -> "zh"
+                    lowerLang.contains("japanese") -> "ja"
+                    lowerLang.contains("korean") -> "ko"
+                    lowerLang.contains("hindi") -> "hi"
+                    lowerLang.contains("french") -> "fr"
+                    lowerLang.contains("spanish") -> "es"
+                    else -> chosenSource.audioLanguage
+                }
+            }
+            else -> originalLanguage.ifBlank { "en" }
+        }
         return LiveChannel(
             id = "vod_$id",
             name = title,
@@ -538,20 +579,23 @@ data class MediaContent(
                 append(genre)
                 append(" • ")
                 append(duration)
-                if (narrated && narrationLanguage.isNotBlank()) {
+                if (effectiveIsSwahiliNarratedMovie && narrationLanguage.isNotBlank()) {
                     append(" • ")
                     append(narrationLanguage)
+                } else if (chosenSource != null && chosenSource.isExplicitNonSwahiliAudioSource() && chosenSource.audioLanguage.isNotBlank()) {
+                    append(" • ")
+                    append(chosenSource.audioLanguage)
                 }
             },
             streamUrl = effectiveStreamUrl,
             streamFormat = detectedFormat,
             thumbnailUrl = backdropUrl.ifBlank { posterUrl },
             categories = subGenres,
-            language = if (narrated) "sw" else originalLanguage,
+            language = effectiveLanguageCode,
             encryptionType = "none",
             isLiveBroadcast = false,
             seriesId = if (isSeries) id else "",
-            isSwahiliNarratedMovie = isSwahiliNarratedMovie,
+            isSwahiliNarratedMovie = effectiveIsSwahiliNarratedMovie,
             isAdultContent = isAdult,
             embeddedHtml = if (isEmbedSource) {
                 com.example.player.NeliEmbedPlayerHelper.buildNeliEmbedHtml(

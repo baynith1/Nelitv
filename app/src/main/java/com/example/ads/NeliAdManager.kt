@@ -416,14 +416,11 @@ object NeliAdManager {
 
         mainHandler.post {
             try {
-                // Keep real physical devices strictly in production mode (IS_TEST_MODE_ENABLED = false),
-                // while allowing Android emulators to receive Unity test fill instead of guaranteed NO_FILL.
-                val effectiveTestMode = IS_TEST_MODE_ENABLED ||
-                    com.example.player.SafeMedia3RenderersFactory.isAndroidEmulator()
+                // Production mode strictly enforced (IS_TEST_MODE_ENABLED = false)
                 UnityAds.initialize(
                     appContext,
                     UNITY_GAME_ID,
-                    effectiveTestMode,
+                    IS_TEST_MODE_ENABLED,
                     object : IUnityAdsInitializationListener {
                         override fun onInitializationComplete() {
                             _isSdkReady.value = true
@@ -877,6 +874,16 @@ object NeliAdManager {
 
         mainHandler.post {
             try {
+                if (activity.isFinishing || activity.isDestroyed) {
+                    safeProceed()
+                    return@post
+                }
+                runCatching {
+                    activity.window?.clearFlags(
+                        android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                            android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                    )
+                }
                 _isAdCurrentlyDisplaying.value = true
                 UnityAds.show(
                     activity,
@@ -908,7 +915,12 @@ object NeliAdManager {
                             )
                         }
 
-                        override fun onUnityAdsShowClick(placementId: String?) = Unit
+                        override fun onUnityAdsShowClick(placementId: String?) {
+                            Log.d(TAG, "Unity interstitial clicked: $placementId")
+                            _diagnosticsState.value = _diagnosticsState.value.copy(
+                                lastInterstitialStatus = "Clicked ($placementTag)"
+                            )
+                        }
 
                         override fun onUnityAdsShowComplete(
                             placementId: String?,
@@ -964,6 +976,16 @@ object NeliAdManager {
 
         mainHandler.post {
             try {
+                if (activity.isFinishing || activity.isDestroyed) {
+                    finishWithResult(false)
+                    return@post
+                }
+                runCatching {
+                    activity.window?.clearFlags(
+                        android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                            android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                    )
+                }
                 _isAdCurrentlyDisplaying.value = true
                 UnityAds.show(
                     activity,
@@ -989,7 +1011,12 @@ object NeliAdManager {
                             )
                         }
 
-                        override fun onUnityAdsShowClick(placementId: String?) = Unit
+                        override fun onUnityAdsShowClick(placementId: String?) {
+                            Log.d(TAG, "Unity rewarded clicked: $placementId")
+                            _diagnosticsState.value = _diagnosticsState.value.copy(
+                                lastRewardedStatus = "Clicked ($PLACEMENT_REWARDED)"
+                            )
+                        }
 
                         override fun onUnityAdsShowComplete(
                             placementId: String?,
@@ -1009,6 +1036,14 @@ object NeliAdManager {
                 finishWithResult(false)
             }
         }
+    }
+
+    internal fun onFullscreenAdActivityDestroyed() {
+        mainHandler.postDelayed({
+            if (_isAdCurrentlyDisplaying.value) {
+                _isAdCurrentlyDisplaying.value = false
+            }
+        }, 400L)
     }
 
     /**

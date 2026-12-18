@@ -20,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,17 +39,26 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.example.player.LivePlayerController
 import com.example.ui.theme.NeliGenreCyan
 import kotlinx.coroutines.delay
 
 /**
- * Dedicated Android TV Player Page (Media3 ExoPlayer 1.5.1):
+ * Dedicated Android TV Player Page (Media3 ExoPlayer):
  * - Uses AspectRatioFrameLayout.RESIZE_MODE_FIT so 9:16 vertical shorts center cleanly with pillarboxes.
+ * - Automatic server failover across `target.fallbackUrls` if the primary server fails.
+ * - Applies 05:30 Swahili DJ intro skip STRICTLY when `target.shouldAutoSkipSwahiliIntro == true` (never English/other).
  * - Full D-Pad transport: Center/Enter/Media Play-Pause toggles playback, Left/Right seek ±10s, Back exits.
  * - Strictly 0 ads on Android TV.
  */
@@ -60,22 +70,79 @@ fun NeliTvPlayerPage(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val orderedUrls = remember(target.streamUrl, target.fallbackUrls) {
+        (listOf(target.streamUrl) + target.fallbackUrls)
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+    }
+    var activeUrlIndex by remember(target.id, target.streamUrl) { mutableIntStateOf(0) }
+    val activeStreamUrl = orderedUrls.getOrElse(activeUrlIndex) { target.streamUrl }
+
     var showOverlay by remember { mutableStateOf(true) }
     var isPlaying by remember { mutableStateOf(true) }
     var lastInteractionMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-
-    val exoPlayer = remember(target.streamUrl) {
-        val renderersFactory = com.example.player.SafeMedia3RenderersFactory(context)
-        ExoPlayer.Builder(context, renderersFactory).build().apply {
-            setMediaItem(MediaItem.fromUri(target.streamUrl))
-            playWhenReady = true
-            prepare()
-        }
+    var statusNotice by remember(target.id, activeStreamUrl) {
+        mutableStateOf(
+            if (target.shouldAutoSkipSwahiliIntro) "Swahili Intro Skipped • Starting at 05:30" else ""
+        )
     }
 
-    DisposableEffect(exoPlayer) {
+    val exoPlayer = remember(target.id, activeStreamUrl) {
+        val renderersFactory = com.example.player.SafeMedia3RenderersFactory(context)
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(10_000)
+            .setReadTimeoutMs(15_000)
+            .setUserAgent("Mozilla/5.0 (Linux; Android 14; Android TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
+        val mediaSourceFactory = DefaultMediaSourceFactory(DefaultDataSource.Factory(context, httpFactory))
+        ExoPlayer.Builder(context, renderersFactory)
+            .setMediaSourceFactory(mediaSourceFactory)
+            .build()
+            .apply {
+                setMediaItem(MediaItem.fromUri(activeStreamUrl))
+                playWhenReady = true
+                prepare()
+            }
+    }
+
+    DisposableEffect(exoPlayer, target.shouldAutoSkipSwahiliIntro, activeUrlIndex, orderedUrls) {
+        var appliedSwahiliSkip = false
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY &&
+                    target.shouldAutoSkipSwahiliIntro &&
+                    !appliedSwahiliSkip &&
+                    !target.isLive
+                ) {
+                    appliedSwahiliSkip = true
+                    val dur = exoPlayer.duration
+                    val skipMs = LivePlayerController.SWAHILI_MOVIE_INTRO_SKIP_MS
+                    if (exoPlayer.isCurrentMediaItemSeekable &&
+                        (dur == C.TIME_UNSET || dur > skipMs + 10_000L) &&
+                        exoPlayer.currentPosition < skipMs - 3_000L
+                    ) {
+                        exoPlayer.seekTo(skipMs)
+                    }
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                if (activeUrlIndex + 1 < orderedUrls.size) {
+                    statusNotice = "Switching to backup server..."
+                    activeUrlIndex += 1
+                } else {
+                    statusNotice = "Unable to play this stream right now."
+                    showOverlay = true
+                }
+            }
+        }
+        exoPlayer.addListener(listener)
         onDispose {
-            runCatching { exoPlayer.release() }
+            runCatching {
+                exoPlayer.removeListener(listener)
+                exoPlayer.release()
+            }
         }
     }
 
@@ -178,6 +245,14 @@ fun NeliTvPlayerPage(
                             text = target.subtitle,
                             color = NeliGenreCyan,
                             fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    if (statusNotice.isNotBlank()) {
+                        Text(
+                            text = statusNotice,
+                            color = Color(0xFFFDE047),
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                     }

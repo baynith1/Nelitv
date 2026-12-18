@@ -418,6 +418,7 @@ fun NeliTvVoiceSearchScreen(
     }
 
     LaunchedEffect(Unit) {
+        com.example.data.TmdbRepository.prewarmSearchConnection()
         runCatching { micFocusRequester.requestFocus() }
     }
 
@@ -427,11 +428,101 @@ fun NeliTvVoiceSearchScreen(
         }
     }
 
-    val results = remember(query, channels, mediaCatalog, selectedFilter) {
+    val cleanedVoiceQuery = remember(query) {
+        NeliTvVoiceSearchMatcher.normalizeSpokenQuery(query).trim()
+    }
+    var remoteVoiceBridgeState by remember {
+        mutableStateOf("" to com.example.data.TmdbSearchBridgeResult())
+    }
+    var remoteVoiceStreamState by remember {
+        mutableStateOf("" to emptyList<MediaContent>())
+    }
+    val cachedVoiceBridgeSync = remember(cleanedVoiceQuery) {
+        if (cleanedVoiceQuery.length >= 2) {
+            com.example.data.TmdbRepository.getCachedFastSearchSync(cleanedVoiceQuery)
+        } else null
+    }
+    val activeVoiceBridge = when {
+        remoteVoiceBridgeState.first.equals(cleanedVoiceQuery, ignoreCase = true) &&
+            (remoteVoiceBridgeState.second.discoveryItems.isNotEmpty() || remoteVoiceBridgeState.second.tmdbIds.isNotEmpty()) ->
+            remoteVoiceBridgeState.second
+        cachedVoiceBridgeSync != null -> cachedVoiceBridgeSync
+        else -> com.example.data.TmdbSearchBridgeResult()
+    }
+    val activeVoiceRemoteMedia = if (remoteVoiceStreamState.first.equals(cleanedVoiceQuery, ignoreCase = true)) {
+        remoteVoiceStreamState.second
+    } else emptyList()
+
+    LaunchedEffect(cleanedVoiceQuery) {
+        if (cleanedVoiceQuery.length >= 2) {
+            val instant = com.example.data.TmdbRepository.getCachedFastSearchSync(cleanedVoiceQuery)
+            val fastBridge = if (instant != null) {
+                remoteVoiceBridgeState = cleanedVoiceQuery to instant
+                instant
+            } else {
+                kotlinx.coroutines.delay(110L)
+                com.example.data.TmdbRepository.isInteractiveSearchActive.set(true)
+                val fetched = try {
+                    kotlinx.coroutines.withTimeoutOrNull(2_200L) {
+                        runCatching { com.example.data.TmdbRepository.searchTmdbFastEn(cleanedVoiceQuery) }.getOrNull()
+                    } ?: com.example.data.TmdbSearchBridgeResult()
+                } finally {
+                    com.example.data.TmdbRepository.isInteractiveSearchActive.set(false)
+                }
+                remoteVoiceBridgeState = cleanedVoiceQuery to fetched
+                fetched
+            }
+            val fullBridge = kotlinx.coroutines.withTimeoutOrNull(2_200L) {
+                runCatching { com.example.data.TmdbRepository.searchTmdbAliasesAndIds(cleanedVoiceQuery) }.getOrNull()
+            } ?: fastBridge
+            val hongniuPage = kotlinx.coroutines.withTimeoutOrNull(3_200L) {
+                runCatching {
+                    com.example.data.MediaContentRepository.searchHongniuRemote(
+                        keyword = cleanedVoiceQuery,
+                        prefetchedTmdbBridge = fullBridge
+                    )
+                }.getOrNull()
+            }
+            if (!hongniuPage?.items.isNullOrEmpty()) {
+                remoteVoiceStreamState = cleanedVoiceQuery to hongniuPage!!.items
+            }
+        } else {
+            remoteVoiceBridgeState = "" to com.example.data.TmdbSearchBridgeResult()
+            remoteVoiceStreamState = "" to emptyList()
+        }
+    }
+
+    val mergedVoiceCatalog = remember(mediaCatalog, activeVoiceRemoteMedia, activeVoiceBridge) {
+        if (activeVoiceRemoteMedia.isEmpty() && activeVoiceBridge.discoveryItems.isEmpty()) {
+            mediaCatalog
+        } else {
+            val merged = LinkedHashMap<String, MediaContent>(
+                mediaCatalog.size + activeVoiceRemoteMedia.size + activeVoiceBridge.discoveryItems.size
+            )
+            val seenTmdb = HashSet<Long>()
+            fun register(item: MediaContent) {
+                val existing = merged[item.id]
+                if (existing == null || (!existing.hasPlayableStream && item.hasPlayableStream)) {
+                    merged[item.id] = item
+                }
+                if (item.tmdbId > 0L) seenTmdb.add(item.tmdbId)
+            }
+            activeVoiceRemoteMedia.forEach(::register)
+            mediaCatalog.forEach { if (!merged.containsKey(it.id)) register(it) }
+            activeVoiceBridge.discoveryItems.forEach { disc ->
+                if (!merged.containsKey(disc.id) && (disc.tmdbId <= 0L || disc.tmdbId !in seenTmdb)) {
+                    register(disc)
+                }
+            }
+            merged.values.toList()
+        }
+    }
+
+    val results = remember(query, channels, mergedVoiceCatalog, selectedFilter) {
         NeliTvVoiceSearchMatcher.search(
             rawQuery = query,
             channels = channels,
-            mediaCatalog = mediaCatalog,
+            mediaCatalog = mergedVoiceCatalog,
             filter = selectedFilter
         )
     }

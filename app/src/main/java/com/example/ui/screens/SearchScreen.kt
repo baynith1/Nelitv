@@ -121,13 +121,17 @@ fun SearchScreen(
     val searchUiState by searchCoordinator.state.collectAsState()
     val cleanQuery = query.trim().lowercase()
 
-    LaunchedEffect(query, mediaCatalog, channels) {
+    LaunchedEffect(query) {
         searchCoordinator.updateQuery(
             rawQuery = query,
             localCatalog = mediaCatalog,
             channels = channels,
             allowMature = false
         )
+    }
+
+    LaunchedEffect(mediaCatalog, channels) {
+        searchCoordinator.onCatalogUpdated(localCatalog = mediaCatalog, channels = channels)
     }
 
     LaunchedEffect(cleanQuery, selectedFilter) {

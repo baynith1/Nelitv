@@ -393,8 +393,8 @@ object MediaContentRepository {
             type = "adult",
             contentTypeTag = "mature_romance",
             classification = ContentClassification.MIDNIGHT,
-            posterUrl = "https://image.tmdb.org/t/p/w500/oSk0j4yeDOqXNHIjYehgSJ2WujM.jpg",
-            backdropUrl = "https://image.tmdb.org/t/p/original/2meX1nMdScFOoV4370rqHWKmXhY.jpg",
+            posterUrl = "",
+            backdropUrl = "",
             streamUrl = "https://vz-1bb50f2e-8ea.b-cdn.net/9d14eb59-d3a0-4b01-9010-ba9bc5492865/play_480p.mp4",
             streamFormat = "mp4",
             genre = "Erotic Romance",
@@ -424,8 +424,8 @@ object MediaContentRepository {
             type = "adult",
             contentTypeTag = "mature_romance",
             classification = ContentClassification.MIDNIGHT,
-            posterUrl = "https://image.tmdb.org/t/p/w500/okJESjE3wqN4qDNFOM8TecUVfHX.jpg",
-            backdropUrl = "https://image.tmdb.org/t/p/original/vuq5EfA9ED9vnxQgEV4zWEAFmKJ.jpg",
+            posterUrl = "",
+            backdropUrl = "",
             streamUrl = "https://vz-1bb50f2e-8ea.b-cdn.net/9d14eb59-d3a0-4b01-9010-ba9bc5492865/play_480p.mp4",
             streamFormat = "mp4",
             genre = "Mature Drama",
@@ -455,8 +455,8 @@ object MediaContentRepository {
             type = "adult",
             contentTypeTag = "mature_romance",
             classification = ContentClassification.MIDNIGHT,
-            posterUrl = "https://image.tmdb.org/t/p/w500/3sUdP791SMnEQuJNIpRCT49pkxe.jpg",
-            backdropUrl = "https://image.tmdb.org/t/p/original/2meX1nMdScFOoV4370rqHWKmXhY.jpg",
+            posterUrl = "",
+            backdropUrl = "",
             streamUrl = "https://vz-1bb50f2e-8ea.b-cdn.net/9d14eb59-d3a0-4b01-9010-ba9bc5492865/play_480p.mp4",
             streamFormat = "mp4",
             genre = "Sensual Drama",
@@ -486,8 +486,8 @@ object MediaContentRepository {
             type = "adult",
             contentTypeTag = "mature_romance",
             classification = ContentClassification.MIDNIGHT,
-            posterUrl = "https://image.tmdb.org/t/p/w500/8Gxv8gSFCU0XGDykEGv7zR1n2ua.jpg",
-            backdropUrl = "https://image.tmdb.org/t/p/w780/fm6KqXpk3M2HVveHwCrBSSBaO0V.jpg",
+            posterUrl = "",
+            backdropUrl = "",
             streamUrl = "https://vz-1bb50f2e-8ea.b-cdn.net/9d14eb59-d3a0-4b01-9010-ba9bc5492865/play_480p.mp4",
             streamFormat = "mp4",
             genre = "Late Night Thriller",
@@ -511,8 +511,8 @@ object MediaContentRepository {
             type = "adult",
             contentTypeTag = "mature_romance",
             classification = ContentClassification.MIDNIGHT,
-            posterUrl = "https://image.tmdb.org/t/p/w500/rCzpDGLbOoPwLjy3OAm5NUPOTrC.jpg",
-            backdropUrl = "https://image.tmdb.org/t/p/w780/2meX1nMdScFOoV4370rqHWKmXhY.jpg",
+            posterUrl = "",
+            backdropUrl = "",
             streamUrl = "https://vz-1bb50f2e-8ea.b-cdn.net/9af12e30-1b3f-469f-9bfe-db895030c77a/playlist.m3u8",
             streamFormat = "hls",
             genre = "Erotic Romance",
@@ -536,8 +536,8 @@ object MediaContentRepository {
             type = "adult",
             contentTypeTag = "mature_romance",
             classification = ContentClassification.MIDNIGHT,
-            posterUrl = "https://image.tmdb.org/t/p/w500/q6y0Go1tsGEsmtFryDOJo3dEmqu.jpg",
-            backdropUrl = "https://image.tmdb.org/t/p/w780/vuq5EfA9ED9vnxQgEV4zWEAFmKJ.jpg",
+            posterUrl = "",
+            backdropUrl = "",
             streamUrl = "https://vz-1bb50f2e-8ea.b-cdn.net/9d14eb59-d3a0-4b01-9010-ba9bc5492865/play_480p.mp4",
             streamFormat = "mp4",
             genre = "Forbidden Passion",
@@ -561,8 +561,8 @@ object MediaContentRepository {
             type = "adult",
             contentTypeTag = "mature_romance",
             classification = ContentClassification.MIDNIGHT,
-            posterUrl = "https://image.tmdb.org/t/p/w500/pB8BM7pdSp6B6Ih7QZ4DrQ3PmJK.jpg",
-            backdropUrl = "https://image.tmdb.org/t/p/w780/2meX1nMdScFOoV4370rqHWKmXhY.jpg",
+            posterUrl = "",
+            backdropUrl = "",
             streamUrl = "https://vz-1bb50f2e-8ea.b-cdn.net/9af12e30-1b3f-469f-9bfe-db895030c77a/playlist.m3u8",
             streamFormat = "hls",
             genre = "Noir Drama",
@@ -586,8 +586,8 @@ object MediaContentRepository {
             type = "adult",
             contentTypeTag = "mature_romance",
             classification = ContentClassification.MIDNIGHT,
-            posterUrl = "https://image.tmdb.org/t/p/w500/3bhkrj58Vtu7enYsRolD1fZdja1.jpg",
-            backdropUrl = "https://image.tmdb.org/t/p/w780/vuq5EfA9ED9vnxQgEV4zWEAFmKJ.jpg",
+            posterUrl = "",
+            backdropUrl = "",
             streamUrl = "https://vz-1bb50f2e-8ea.b-cdn.net/9d14eb59-d3a0-4b01-9010-ba9bc5492865/play_480p.mp4",
             streamFormat = "mp4",
             genre = "Mature Drama",
@@ -611,8 +611,8 @@ object MediaContentRepository {
             type = "adult",
             contentTypeTag = "mature_romance",
             classification = ContentClassification.MIDNIGHT,
-            posterUrl = "https://image.tmdb.org/t/p/w500/d5iIlFn5s0ImszYzBPb8JPIfbXD.jpg",
-            backdropUrl = "https://image.tmdb.org/t/p/w780/2meX1nMdScFOoV4370rqHWKmXhY.jpg",
+            posterUrl = "",
+            backdropUrl = "",
             streamUrl = "https://vz-1bb50f2e-8ea.b-cdn.net/9af12e30-1b3f-469f-9bfe-db895030c77a/playlist.m3u8",
             streamFormat = "hls",
             genre = "Sensual Drama",
@@ -636,8 +636,8 @@ object MediaContentRepository {
             type = "adult",
             contentTypeTag = "mature_romance",
             classification = ContentClassification.MIDNIGHT,
-            posterUrl = "https://image.tmdb.org/t/p/w500/f89U3ADr1oiB1s9GkdPOEpXUk5H.jpg",
-            backdropUrl = "https://image.tmdb.org/t/p/w780/vuq5EfA9ED9vnxQgEV4zWEAFmKJ.jpg",
+            posterUrl = "",
+            backdropUrl = "",
             streamUrl = "https://vz-1bb50f2e-8ea.b-cdn.net/9d14eb59-d3a0-4b01-9010-ba9bc5492865/play_480p.mp4",
             streamFormat = "mp4",
             genre = "Erotic Romance",
@@ -661,8 +661,8 @@ object MediaContentRepository {
             type = "adult",
             contentTypeTag = "mature_romance",
             classification = ContentClassification.MIDNIGHT,
-            posterUrl = "https://image.tmdb.org/t/p/w500/velWPhVMQeQKcxggNEU8YmIo52R.jpg",
-            backdropUrl = "https://image.tmdb.org/t/p/w780/2meX1nMdScFOoV4370rqHWKmXhY.jpg",
+            posterUrl = "",
+            backdropUrl = "",
             streamUrl = "https://vz-1bb50f2e-8ea.b-cdn.net/9af12e30-1b3f-469f-9bfe-db895030c77a/playlist.m3u8",
             streamFormat = "hls",
             genre = "Late Night Thriller",
@@ -686,8 +686,8 @@ object MediaContentRepository {
             type = "adult",
             contentTypeTag = "mature_romance",
             classification = ContentClassification.MIDNIGHT,
-            posterUrl = "https://image.tmdb.org/t/p/w500/6oom5QYQ2yQTMJIbnvbkBL9cHo6.jpg",
-            backdropUrl = "https://image.tmdb.org/t/p/w780/vuq5EfA9ED9vnxQgEV4zWEAFmKJ.jpg",
+            posterUrl = "",
+            backdropUrl = "",
             streamUrl = "https://vz-1bb50f2e-8ea.b-cdn.net/9d14eb59-d3a0-4b01-9010-ba9bc5492865/play_480p.mp4",
             streamFormat = "mp4",
             genre = "Forbidden Passion",
@@ -815,17 +815,426 @@ object MediaContentRepository {
     @Volatile
     private var hasLoadedSwahiliMoviesJson = false
 
+    private const val DISK_CATALOG_SNAPSHOT_FILE = "neli_instant_catalog_snapshot_v1.json"
+    private const val BUNDLED_OFFLINE_BOOTSTRAP_ASSET = "neli_offline_bootstrap_catalog.json"
+
+    @Volatile
+    private var hasRestoredDiskCatalogSnapshot = false
+
+    @Volatile
+    private var hasLoadedBundledOfflineBootstrap = false
+
+    @Volatile
+    private var lastDiskSnapshotSavedAtMs = 0L
+
+    @Volatile
+    private var lastPosterPrefetchAtMs = 0L
+
+    private val instantPrewarmLock = Any()
+
     fun initializeAndPrewarmFromCache(context: Context) {
-        ensureMidnightCatalogSeeded()
-        TitleTranslationService.initPersistentCache(context)
-        loadPersistedProviderSyncStates(context)
-        loadUserInterests(context)
-        loadSwahiliMoviesFromAssetIfNeeded(context)
-        ensureMidnightCatalogSeeded()
-        if (_mediaCatalog.value.isNotEmpty()) {
-            _hasSyncedRealFirebaseMovies.value = true
-            _firebaseSyncStatus.value = "Neliplay Catalog • ${_mediaCatalog.value.size} Titles Ready"
-            com.example.ads.NeliAdManager.setCatalogLoadingOrErrorState(isLoading = false, hasError = false)
+        synchronized(instantPrewarmLock) {
+            val appCtx = context.applicationContext
+            ensureMidnightCatalogSeeded()
+            TitleTranslationService.initPersistentCache(appCtx)
+            TmdbRepository.initSearchDiskCache(appCtx)
+            TmdbRepository.prewarmSearchConnection()
+            loadPersistedProviderSyncStates(appCtx)
+            loadUserInterests(appCtx)
+            val restoredDiskCount = restoreDiskCatalogSnapshotIfNeeded(appCtx)
+            loadSwahiliMoviesFromAssetIfNeeded(appCtx)
+            // Always ensure rich multi-category international/series/anime/kids/short-drama items exist
+            // on frame 1 even on a brand-new install or completely offline launch.
+            if (restoredDiskCount < 40) {
+                loadBundledOfflineBootstrapIfNeeded(appCtx)
+            }
+            ensureMidnightCatalogSeeded()
+            if (_mediaCatalog.value.isNotEmpty()) {
+                _hasSyncedRealFirebaseMovies.value = true
+                _firebaseSyncStatus.value = "Neliplay Catalog • ${_mediaCatalog.value.size} Titles Ready"
+                com.example.ads.NeliAdManager.setCatalogLoadingOrErrorState(isLoading = false, hasError = false)
+            }
+        }
+    }
+
+    /**
+     * Restores the last synced & TMDB-enriched catalog snapshot (up to 600 balanced movies, series,
+     * anime, K-Drama, C-Drama, Short Drama, Kids, Swahili, Midnight titles + series episodes) from
+     * internal storage in ~30-60ms so opening NeliPlay is instant online or offline.
+     */
+    private fun restoreDiskCatalogSnapshotIfNeeded(context: Context): Int {
+        if (hasRestoredDiskCatalogSnapshot) {
+            return _mediaCatalog.value.size
+        }
+        hasRestoredDiskCatalogSnapshot = true
+        return try {
+            val file = java.io.File(context.applicationContext.filesDir, DISK_CATALOG_SNAPSHOT_FILE)
+            if (!file.exists() || file.length() < 32L) return 0
+            val raw = file.readText(Charsets.UTF_8)
+            val (restoredItems, restoredEpisodes) = parseCatalogSnapshotPayload(raw)
+            if (restoredItems.isNotEmpty() || restoredEpisodes.isNotEmpty()) {
+                mergeProviderRecordsSafely(restoredItems, restoredEpisodes, includeAdult = true)
+            }
+            restoredItems.size
+        } catch (_: Exception) {
+            0
+        }
+    }
+
+    /**
+     * Loads the lightweight pre-bundled APK offline bootstrap snapshot (`neli_offline_bootstrap_catalog.json`)
+     * so even a brand-new install opened offline has categorized Trending, Movies, TV, Anime, K-Drama,
+     * C-Drama, Kids, and ShortTV titles waiting on Frame 1.
+     */
+    private fun loadBundledOfflineBootstrapIfNeeded(context: Context): Int {
+        if (hasLoadedBundledOfflineBootstrap) return 0
+        hasLoadedBundledOfflineBootstrap = true
+        return try {
+            val raw = context.applicationContext.assets
+                .open(BUNDLED_OFFLINE_BOOTSTRAP_ASSET)
+                .bufferedReader(Charsets.UTF_8)
+                .use { it.readText() }
+            if (raw.length < 32) return 0
+            val (items, episodes) = parseCatalogSnapshotPayload(raw)
+            if (items.isNotEmpty() || episodes.isNotEmpty()) {
+                mergeProviderRecordsSafely(items, episodes, includeAdult = true)
+            }
+            items.size
+        } catch (_: Exception) {
+            0
+        }
+    }
+
+    private fun parseCatalogSnapshotPayload(rawJson: String): Pair<List<MediaContent>, Map<String, List<EpisodeItem>>> {
+        val root = JSONObject(rawJson)
+        val arr = root.optJSONArray("items") ?: return emptyList<MediaContent>() to emptyMap()
+        val restored = ArrayList<MediaContent>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val id = o.optString("id", "").trim()
+            val title = o.optString("title", "").trim()
+            if (id.isBlank() || title.isBlank()) continue
+            val isAdult = o.optBoolean("isAdult", false) || id.startsWith("adult_")
+            val tmdbIdVal = o.optLong("tmdbId", 0L)
+            val rawPoster = o.optString("posterUrl", "")
+            val rawBackdrop = o.optString("backdropUrl", "")
+            val rejectMidnightArt: (String) -> Boolean = { candidate ->
+                isAdult && (
+                    id.startsWith("adult_") ||
+                        isGenericFallbackCinemaArtUrl(candidate) ||
+                        (tmdbIdVal <= 0L && candidate.contains("image.tmdb.org", ignoreCase = true))
+                    )
+            }
+            val cleanPoster = if (rejectMidnightArt(rawPoster)) "" else rawPoster
+            val cleanBackdrop = if (rejectMidnightArt(rawBackdrop)) "" else rawBackdrop
+
+            val sources = mutableListOf<com.example.model.PlaybackSourceOption>()
+            val srcArr = o.optJSONArray("sources")
+            if (srcArr != null) {
+                for (s in 0 until srcArr.length()) {
+                    val so = srcArr.optJSONObject(s) ?: continue
+                    val sUrl = so.optString("u", "").trim()
+                    if (sUrl.isBlank()) continue
+                    sources.add(
+                        com.example.model.PlaybackSourceOption(
+                            sourceName = so.optString("n", "primary"),
+                            label = so.optString("l", "Server 1"),
+                            streamUrl = sUrl,
+                            format = so.optString("f", "hls"),
+                            isDirectPlayable = so.optBoolean("d", true),
+                            isAuthorized = true,
+                            providerName = so.optString("p", ""),
+                            providerRecordId = so.optString("r", ""),
+                            audioLanguage = so.optString("a", "Unknown Language"),
+                            versionLabel = so.optString("v", ""),
+                            availabilityStatus = "available"
+                        )
+                    )
+                }
+            }
+            val rankedSources = com.example.model.rankPlaybackSourcesPreferEnglish(sources)
+            val primaryUrl = rankedSources.firstOrNull()?.streamUrl
+                ?: o.optString("streamUrl", "")
+
+            val subGenresList = mutableListOf<String>()
+            val sgArr = o.optJSONArray("subGenres")
+            if (sgArr != null) {
+                for (g in 0 until sgArr.length()) {
+                    val gv = sgArr.optString(g, "").trim()
+                    if (gv.isNotBlank()) subGenresList.add(gv)
+                }
+            }
+            val prodCountries = mutableListOf<String>()
+            val pcArr = o.optJSONArray("countries")
+            if (pcArr != null) {
+                for (c in 0 until pcArr.length()) {
+                    val cv = pcArr.optString(c, "").trim()
+                    if (cv.isNotBlank()) prodCountries.add(cv)
+                }
+            }
+
+            restored.add(
+                MediaContent(
+                    id = id,
+                    title = title,
+                    originalTitle = o.optString("originalTitle", title),
+                    alternativeTitle = o.optString("altTitle", ""),
+                    type = o.optString("type", "movie"),
+                    contentTypeTag = o.optString("contentTypeTag", o.optString("type", "movie")),
+                    posterUrl = cleanPoster,
+                    backdropUrl = cleanBackdrop,
+                    streamUrl = primaryUrl,
+                    playbackUrl = primaryUrl,
+                    downloadUrl = primaryUrl,
+                    streamFormat = o.optString("streamFormat", "hls"),
+                    genre = o.optString("genre", "Action"),
+                    subGenres = subGenresList.ifEmpty { listOf(o.optString("genre", "Action")) },
+                    duration = o.optString("duration", "HD"),
+                    rating = o.optString("rating", ""),
+                    production = o.optString("production", ""),
+                    productionCountries = prodCountries,
+                    synopsis = o.optString("synopsis", ""),
+                    releaseYear = o.optString("releaseYear", ""),
+                    releaseDate = o.optString("releaseDate", ""),
+                    originalLanguage = o.optString("originalLanguage", "en"),
+                    narrated = o.optBoolean("narrated", false),
+                    narrationLanguage = o.optString("narrationLanguage", ""),
+                    isComingSoon = o.optBoolean("isComingSoon", false),
+                    isKids = o.optBoolean("isKids", false),
+                    numberOfSeasons = o.optInt("seasons", 0),
+                    numberOfEpisodes = o.optInt("episodes", 0),
+                    tmdbId = tmdbIdVal,
+                    tmdbMatchStatus = if (tmdbIdVal > 0L) {
+                        com.example.model.TmdbMatchStatus.MATCHED
+                    } else {
+                        com.example.model.TmdbMatchStatus.UNMATCHED
+                    },
+                    providerId = o.optString("providerId", ""),
+                    providerName = o.optString("providerName", ""),
+                    playbackSources = rankedSources,
+                    published = true,
+                    classification = if (isAdult) ContentClassification.MIDNIGHT else ContentClassification.GENERAL
+                )
+            )
+        }
+
+        val episodesMap = mutableMapOf<String, MutableList<EpisodeItem>>()
+        val epArr = root.optJSONArray("episodes")
+        if (epArr != null) {
+            for (i in 0 until epArr.length()) {
+                val eo = epArr.optJSONObject(i) ?: continue
+                val epId = eo.optString("id", "").trim()
+                val sId = eo.optString("sid", "").trim()
+                val sUrl = eo.optString("u", "").trim()
+                if (epId.isBlank() || sId.isBlank() || sUrl.isBlank()) continue
+                episodesMap.getOrPut(sId) { mutableListOf() }.add(
+                    EpisodeItem(
+                        id = epId,
+                        seriesId = sId,
+                        seasonNumber = eo.optInt("sn", 1),
+                        episodeNumber = eo.optInt("en", 1),
+                        name = eo.optString("t", "Episode ${eo.optInt("en", 1)}"),
+                        overview = eo.optString("ov", ""),
+                        stillPath = eo.optString("img", ""),
+                        streamUrl = sUrl,
+                        playbackType = eo.optString("f", "m3u8"),
+                        runtime = eo.optInt("rt", 45),
+                        airDate = eo.optString("ad", ""),
+                        narrated = eo.optBoolean("nar", false),
+                        narrationLanguage = eo.optString("nl", ""),
+                        downloadEnabled = true,
+                        published = true
+                    )
+                )
+            }
+        }
+        return restored to episodesMap
+    }
+
+    fun saveDiskCatalogSnapshot(context: Context, force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && (now - lastDiskSnapshotSavedAtMs) < 12_000L) return
+        val current = _mediaCatalog.value
+        if (current.size < 10) return
+        lastDiskSnapshotSavedAtMs = now
+        try {
+            val qualityRank = compareByDescending<MediaContent> { it.hasPlayableStream }
+                .thenByDescending { it.tmdbId > 0L }
+                .thenByDescending { it.posterUrl.contains("image.tmdb.org", true) }
+                .thenByDescending { it.releaseYear.take(4).toIntOrNull() ?: 0 }
+                .thenByDescending { it.rating.toDoubleOrNull() ?: 0.0 }
+
+            val valid = current.filter { it.published && it.title.isNotBlank() }
+            val picked = LinkedHashMap<String, MediaContent>(620)
+            fun addBucket(list: List<MediaContent>, limit: Int) {
+                list.sortedWith(qualityRank).take(limit).forEach { m ->
+                    if (picked.size < 600) picked.putIfAbsent(m.id, m)
+                }
+            }
+            // Balanced category quotas so EVERY tab (Trending, Movies, TV, Anime, K-Drama, C-Drama,
+            // ShortTV, Kids, Swahili, Midnight) is always richly populated offline.
+            addBucket(valid.filter { !it.isAdult && it.isMovie && !it.isSeries && !it.narrated }, 180)
+            addBucket(valid.filter { !it.isAdult && it.isSeries && !it.isVerticalShortDrama && !it.isAnime }, 120)
+            addBucket(valid.filter { !it.isAdult && it.isAnime }, 60)
+            addBucket(valid.filter { !it.isAdult && (it.isVerticalShortDrama || it.isShortDrama) }, 50)
+            addBucket(valid.filter { !it.isAdult && (it.isKids || it.genre.contains("Animation", true) || it.genre.contains("Family", true)) }, 45)
+            addBucket(valid.filter { !it.isAdult && it.narrated }, 85)
+            addBucket(valid.filter { it.isAdult }, 40)
+            addBucket(valid, 600)
+
+            val prioritized = picked.values.toList()
+            val savedIds = prioritized.map { it.id }.toHashSet()
+
+            val arr = JSONArray()
+            prioritized.forEach { m ->
+                val o = JSONObject()
+                o.put("id", m.id)
+                o.put("title", m.title)
+                o.put("originalTitle", m.originalTitle)
+                if (m.alternativeTitle.isNotBlank()) o.put("altTitle", m.alternativeTitle)
+                o.put("type", m.type)
+                o.put("contentTypeTag", m.contentTypeTag)
+                o.put("posterUrl", m.posterUrl)
+                o.put("backdropUrl", m.backdropUrl)
+                o.put("streamUrl", m.streamUrl)
+                o.put("streamFormat", m.streamFormat)
+                o.put("genre", m.genre)
+                o.put("subGenres", JSONArray(m.subGenres.take(5)))
+                if (m.productionCountries.isNotEmpty()) {
+                    o.put("countries", JSONArray(m.productionCountries.take(3)))
+                }
+                o.put("duration", m.duration)
+                o.put("rating", m.rating)
+                o.put("production", m.production)
+                o.put("synopsis", m.synopsis.take(320))
+                o.put("releaseYear", m.releaseYear)
+                o.put("releaseDate", m.releaseDate)
+                o.put("originalLanguage", m.originalLanguage)
+                if (m.narrated) {
+                    o.put("narrated", true)
+                    o.put("narrationLanguage", m.narrationLanguage)
+                }
+                if (m.isComingSoon) o.put("isComingSoon", true)
+                if (m.isKids) o.put("isKids", true)
+                if (m.isAdult) o.put("isAdult", true)
+                if (m.numberOfSeasons > 0) o.put("seasons", m.numberOfSeasons)
+                if (m.numberOfEpisodes > 0) o.put("episodes", m.numberOfEpisodes)
+                if (m.tmdbId > 0L) o.put("tmdbId", m.tmdbId)
+                if (m.providerId.isNotBlank()) o.put("providerId", m.providerId)
+                if (m.providerName.isNotBlank()) o.put("providerName", m.providerName)
+                if (m.playbackSources.isNotEmpty()) {
+                    val sArr = JSONArray()
+                    m.playbackSources.take(5).forEach { src ->
+                        if (src.streamUrl.isNotBlank()) {
+                            sArr.put(
+                                JSONObject().apply {
+                                    put("n", src.sourceName)
+                                    put("l", src.label)
+                                    put("u", src.streamUrl)
+                                    put("f", src.format)
+                                    put("d", src.isDirectPlayable)
+                                    put("p", src.providerName)
+                                    put("r", src.providerRecordId)
+                                    put("a", src.audioLanguage)
+                                    put("v", src.versionLabel)
+                                }
+                            )
+                        }
+                    }
+                    o.put("sources", sArr)
+                }
+                arr.put(o)
+            }
+
+            // Persist episodes for cached series so users can browse series seasons & episodes offline too
+            val epArr = JSONArray()
+            _episodesCatalog.value
+                .filter { it.published && it.seriesId in savedIds && it.streamUrl.isNotBlank() }
+                .take(400)
+                .forEach { ep ->
+                    epArr.put(
+                        JSONObject().apply {
+                            put("id", ep.id)
+                            put("sid", ep.seriesId)
+                            put("sn", ep.seasonNumber)
+                            put("en", ep.episodeNumber)
+                            put("t", ep.name.take(120))
+                            if (ep.overview.isNotBlank()) put("ov", ep.overview.take(200))
+                            if (ep.stillPath.isNotBlank()) put("img", ep.stillPath)
+                            put("u", ep.streamUrl)
+                            put("f", ep.playbackType)
+                            put("rt", ep.runtime)
+                            if (ep.airDate.isNotBlank()) put("ad", ep.airDate)
+                            if (ep.narrated) {
+                                put("nar", true)
+                                put("nl", ep.narrationLanguage)
+                            }
+                        }
+                    )
+                }
+
+            val root = JSONObject().apply {
+                put("savedAtMs", now)
+                put("items", arr)
+                if (epArr.length() > 0) put("episodes", epArr)
+            }
+            val tmpFile = java.io.File(context.applicationContext.filesDir, "$DISK_CATALOG_SNAPSHOT_FILE.tmp")
+            val targetFile = java.io.File(context.applicationContext.filesDir, DISK_CATALOG_SNAPSHOT_FILE)
+            tmpFile.writeText(root.toString(), Charsets.UTF_8)
+            tmpFile.renameTo(targetFile)
+        } catch (_: Exception) {
+            // Non-fatal persistence error
+        }
+    }
+
+    /**
+     * Quietly prefetches the top Hero backdrops and Home posters into Coil's persistent disk cache
+     * while online so reopening the app completely offline renders crisp artwork with zero blank cards.
+     */
+    fun prefetchTopCatalogPostersToDisk(context: Context, maxPosters: Int = 56, force: Boolean = false) {
+        val appCtx = context.applicationContext
+        if (!OfflineDownloadManager.isDeviceOnline(appCtx)) return
+        val now = System.currentTimeMillis()
+        if (!force && (now - lastPosterPrefetchAtMs) < 90_000L) return
+        lastPosterPrefetchAtMs = now
+
+        runCatching {
+            val imageLoader = coil.Coil.imageLoader(appCtx)
+            val safeItems = _mediaCatalog.value
+                .filter { it.published && !it.isAdult }
+                .sortedWith(
+                    compareByDescending<MediaContent> { it.posterUrl.contains("image.tmdb.org", true) }
+                        .thenByDescending { it.hasPlayableStream }
+                        .thenByDescending { it.releaseYear.take(4).toIntOrNull() ?: 0 }
+                )
+
+            val urls = LinkedHashSet<String>(maxPosters + 12)
+            // Top 10 Hero backdrops first
+            safeItems.take(12).forEach { item ->
+                val backdrop = resolveMediaImageUrlForContent(item, isBackdrop = true)
+                if (backdrop.startsWith("http", ignoreCase = true)) {
+                    urls.add(backdrop)
+                }
+            }
+            // Top Home posters across categories
+            safeItems.forEach { item ->
+                if (urls.size >= maxPosters) return@forEach
+                val poster = resolveMediaImageUrlForContent(item, isBackdrop = false)
+                if (poster.startsWith("http", ignoreCase = true)) {
+                    urls.add(poster)
+                }
+            }
+
+            urls.forEach { url ->
+                val request = coil.request.ImageRequest.Builder(appCtx)
+                    .data(url)
+                    .size(480, 720)
+                    .memoryCachePolicy(coil.request.CachePolicy.DISABLED)
+                    .diskCachePolicy(coil.request.CachePolicy.ENABLED)
+                    .networkCachePolicy(coil.request.CachePolicy.ENABLED)
+                    .build()
+                imageLoader.enqueue(request)
+            }
         }
     }
 
@@ -879,12 +1288,8 @@ object MediaContentRepository {
         forceRefresh: Boolean = false
     ): Result<Int> = withContext(Dispatchers.IO) {
         catalogSyncMutex.withLock {
-            // Only show loading state if catalog is genuinely empty (bundled assets make it non-empty immediately)
-            ensureMidnightCatalogSeeded()
-            TitleTranslationService.initPersistentCache(context)
-            loadPersistedProviderSyncStates(context)
-            loadUserInterests(context)
-            loadSwahiliMoviesFromAssetIfNeeded(context)
+            // Always ensure instant local/disk catalog is hydrated first (0ms offline-ready)
+            initializeAndPrewarmFromCache(context)
             val alreadyHasContent = _mediaCatalog.value.isNotEmpty()
             com.example.ads.NeliAdManager.setCatalogLoadingOrErrorState(isLoading = !alreadyHasContent, hasError = false)
             _catalogSyncStatus.value = _catalogSyncStatus.value.copy(
@@ -893,6 +1298,12 @@ object MediaContentRepository {
                 midnightItemsCount = _mediaCatalog.value.count { it.isAdult && it.published },
                 activeError = ""
             )
+            // When offline, immediately keep the cached/pre-bundled catalog ready with zero error flicker
+            if (!OfflineDownloadManager.isDeviceOnline(context) && alreadyHasContent) {
+                _hasSyncedRealFirebaseMovies.value = true
+                _firebaseSyncStatus.value = "Offline Catalog Ready • ${_mediaCatalog.value.size} Titles"
+                return@withLock Result.success(_mediaCatalog.value.size)
+            }
             try {
                 // Run lightweight remote catalog fetches in parallel so splash finishes with fresh content ready and zero UI lag
                 val webCatalogJob = async {
@@ -946,8 +1357,9 @@ object MediaContentRepository {
                 webCatalogJob.await()
                 tmdbTrendingJob.await()
 
-                // Auto-translate non-Midnight CJK titles to English, then enrich top visible items immediately + gentle capped background TMDB sync
+                // Auto-translate non-Midnight CJK titles to English, save snapshot early, then enrich posters
                 translateCatalogCjkTitlesToEnglish(context = context)
+                saveDiskCatalogSnapshot(context, force = true)
                 if (TmdbRepository.isTmdbProxyConfigured()) {
                     enrichAllCatalogItemsWithTmdb(maxItems = 24, contextToPersist = context)
                     launchProgressiveFullCatalogTmdbPosterSync(context)
@@ -969,18 +1381,24 @@ object MediaContentRepository {
                     isLoading = false,
                     hasError = totalReady == 0
                 )
+                saveDiskCatalogSnapshot(context, force = true)
+                prefetchTopCatalogPostersToDisk(context, maxPosters = 56, force = forceRefresh)
                 startContinuousAutoPull(context)
                 Result.success(totalReady)
             } catch (e: Exception) {
                 _catalogSyncStatus.value = _catalogSyncStatus.value.copy(
                     isSyncing = false,
-                    activeError = e.localizedMessage ?: "Catalog sync failed"
+                    activeError = if (_mediaCatalog.value.isNotEmpty()) "" else (e.localizedMessage ?: "Catalog sync failed")
                 )
                 com.example.ads.NeliAdManager.setCatalogLoadingOrErrorState(
                     isLoading = false,
                     hasError = _mediaCatalog.value.isEmpty()
                 )
-                Result.failure(e)
+                if (_mediaCatalog.value.isNotEmpty()) {
+                    Result.success(_mediaCatalog.value.size)
+                } else {
+                    Result.failure(e)
+                }
             }
         }
     }
@@ -1892,7 +2310,7 @@ object MediaContentRepository {
      * by checking the live in-memory catalog first (0ms), then running parallel Hongniu bilingual search
      * using the official Chinese title, franchise root, and English title.
      */
-    private suspend fun resolveStreamForUnlinkedMedia(media: MediaContent): Pair<MediaContent, List<EpisodeItem>>? = coroutineScope {
+    suspend fun resolveStreamForUnlinkedMedia(media: MediaContent): Pair<MediaContent, List<EpisodeItem>>? = coroutineScope {
         val normTitle = normalizeDedupTitleKey(media.title)
         val normOrig = normalizeDedupTitleKey(media.originalTitle)
         val searchCandidates = listOf(media.title, media.originalTitle, media.alternativeTitle)
@@ -2157,7 +2575,10 @@ object MediaContentRepository {
         incomingSources: List<com.example.model.PlaybackSourceOption>
     ): Pair<List<com.example.model.PlaybackSourceOption>, Boolean> {
         if (incomingSources.isEmpty()) return existingSources to false
-        if (existingSources.isEmpty()) return incomingSources to incomingSources.any { it.isAuthorized && it.streamUrl.isNotBlank() }
+        if (existingSources.isEmpty()) {
+            val ranked = com.example.model.rankPlaybackSourcesPreferEnglish(incomingSources)
+            return ranked to ranked.any { it.isAuthorized && it.streamUrl.isNotBlank() }
+        }
 
         val merged = existingSources.toMutableList()
         var addedNewAuthorizedVersion = false
@@ -2190,7 +2611,7 @@ object MediaContentRepository {
                 }
             }
         }
-        return merged to addedNewAuthorizedVersion
+        return com.example.model.rankPlaybackSourcesPreferEnglish(merged) to addedNewAuthorizedVersion
     }
 
     /**
@@ -2380,9 +2801,12 @@ object MediaContentRepository {
                     oldFallbackSources,
                     incFallbackSources
                 )
-                val promotedStreamUrl = old.streamUrl.ifBlank { item.streamUrl }
-                val promotedPlaybackUrl = old.playbackUrl.ifBlank { item.playbackUrl }.ifBlank { promotedStreamUrl }
-                val promotedDownloadUrl = old.downloadUrl.ifBlank { item.downloadUrl }.ifBlank { promotedStreamUrl }
+                val topRankedStreamUrl = mergedSources.firstOrNull {
+                    it.isAuthorized && it.streamUrl.isNotBlank() && !it.availabilityStatus.equals("unavailable", ignoreCase = true)
+                }?.streamUrl.orEmpty()
+                val promotedStreamUrl = topRankedStreamUrl.ifBlank { old.streamUrl.ifBlank { item.streamUrl } }
+                val promotedPlaybackUrl = promotedStreamUrl.ifBlank { old.playbackUrl.ifBlank { item.playbackUrl } }
+                val promotedDownloadUrl = promotedStreamUrl.ifBlank { old.downloadUrl.ifBlank { item.downloadUrl } }
                 val hasVerifiedStream = promotedStreamUrl.isNotBlank() ||
                     mergedSources.any { it.isAuthorized && it.streamUrl.isNotBlank() && !it.availabilityStatus.equals("unavailable", ignoreCase = true) }
 
@@ -2685,15 +3109,7 @@ object MediaContentRepository {
             }
         }
 
-        return collected.sortedWith(
-            compareByDescending<com.example.model.PlaybackSourceOption> {
-                !it.availabilityStatus.equals("unavailable", ignoreCase = true)
-            }.thenByDescending {
-                it.isDirectPlayable
-            }.thenByDescending {
-                it.audioLanguage.isNotBlank() && !it.audioLanguage.equals("Unknown Language", ignoreCase = true)
-            }
-        )
+        return com.example.model.rankPlaybackSourcesPreferEnglish(collected)
     }
 
     /**
@@ -2939,41 +3355,155 @@ object MediaContentRepository {
         }
     }
 
+    private val FALLBACK_POSTER_URLS = listOf(
+        "https://image.tmdb.org/t/p/w500/ui5Ujx256vAI5JbXzeTGVwMkVhs.jpg",
+        "https://image.tmdb.org/t/p/w500/f89U3ADr1oiB1s9GkdPOEpXUk5H.jpg",
+        "https://image.tmdb.org/t/p/w500/qJ2tW6WMUDux911r6m7haRef0WH.jpg",
+        "https://image.tmdb.org/t/p/w500/udDclJoHjfjb8Ekgsd4FDteOkCU.jpg",
+        "https://image.tmdb.org/t/p/w500/8Gxv8gSFCU0XGDykEGv7zR1n2ua.jpg",
+        "https://image.tmdb.org/t/p/w500/okJESjE3wqN4qDNFOM8TecUVfHX.jpg"
+    )
+
+    private val FALLBACK_BACKDROP_URLS = listOf(
+        "https://image.tmdb.org/t/p/original/2meX1nMdScFOoV4370rqHWKmXhY.jpg",
+        "https://image.tmdb.org/t/p/original/vuq5EfA9ED9vnxQgEV4zWEAFmKJ.jpg",
+        "https://image.tmdb.org/t/p/w780/oYuLEt3zVCKq57qu2F8dT7NIa6f.jpg",
+        "https://image.tmdb.org/t/p/w780/hkBaDkMWbLaf8B1lsWsKX7Ew3Xq.jpg",
+        "https://image.tmdb.org/t/p/w780/n6bUvigpRFqSwmPp1m2YADdbRBc.jpg",
+        "https://image.tmdb.org/t/p/w780/fm6KqXpk3M2HVveHwCrBSSBaO0V.jpg"
+    )
+
+    private val FALLBACK_CINEMA_ART_SLUGS: Set<String> = setOf(
+        // Squid Game / Never a Thief / Hollywood fallback posters & backdrops that MUST NEVER appear on Midnight (18+) items
+        "ui5ujx256vai5jbxzetgvwmkvhs.jpg",
+        "f89u3adr1oib1s9gkdpoepxuk5h.jpg",
+        "qj2tw6wmudux911r6m7haref0wh.jpg",
+        "uddcljohjfjb8ekgsd4fdteokcu.jpg",
+        "8gxv8gsfcu0xgdykegv7zr1n2ua.jpg",
+        "okjesje3wqn4qdnfom8tecuvfhx.jpg",
+        "1qdxDryfktusonkl1od5gc6be0s.jpg".lowercase(Locale.US),
+        "osk0j4yedoqxnhijyehgsj2wujm.jpg",
+        "yeb6bmygnu6qeqwobvlkg6ea5p.jpg",
+        "3sudp791smnequjniprct49pkxe.jpg",
+        "rczpdglboopwljy3oam5nupotrc.jpg",
+        "q6y0go1tsgesmtfrydojo3demqu.jpg",
+        "pb8bm7pdsp6b6ih7qz4drq3pmjk.jpg",
+        "3bhkrj58vtu7enysrold1fzdja1.jpg",
+        "d5iilfn5s0imszyzbpb8jpifbxd.jpg",
+        "velwphvmqeqkcxggneu8ymio52r.jpg",
+        "6oom5qyq2yqtmjibnvbkbl9cho6.jpg",
+        "2mex1nmdscfoov4370rqhwkmxhy.jpg",
+        "vuq5efa9ed9vnxqgev4zweafmkj.jpg",
+        "oyulet3zvckq57qu2f8dt7nia6f.jpg",
+        "hkbadkmwblaf8b1lswskx7ew3xq.jpg",
+        "n6buvigprfqswmpp1m2yaddbrbc.jpg",
+        "fm6kqxpk3m2hvvehwcrbssbao0v.jpg"
+    )
+
+    private val DEMO_BUNNY_STREAM_IDS: Set<String> = setOf(
+        "9d14eb59-d3a0-4b01-9010-ba9bc5492865",
+        "9af12e30-1b3f-469f-9bfe-db895030c77a"
+    )
+
+    private val FALLBACK_CINEMA_ART_URL_SET: Set<String> = (FALLBACK_POSTER_URLS + FALLBACK_BACKDROP_URLS)
+        .map { it.lowercase(Locale.US) }
+        .toSet()
+
+    fun isGenericFallbackCinemaArtUrl(url: String): Boolean {
+        val clean = url.trim().lowercase(Locale.US)
+        if (clean.isEmpty()) return false
+        if (clean in FALLBACK_CINEMA_ART_URL_SET) return true
+        val fileSlug = clean.substringBefore("?").substringAfterLast("/")
+        if (fileSlug.isNotEmpty() && fileSlug in FALLBACK_CINEMA_ART_SLUGS) return true
+        if (DEMO_BUNNY_STREAM_IDS.any { clean.contains(it) }) return true
+        return false
+    }
+
+    fun isMidnightMedia(media: MediaContent): Boolean {
+        return media.isAdult ||
+            media.id.startsWith("adult_") ||
+            media.classification == ContentClassification.MIDNIGHT ||
+            media.contentTypeTag.equals("mature_romance", ignoreCase = true) ||
+            media.rating.equals("18+", ignoreCase = true)
+    }
+
     /**
-     * Resolves a guaranteed non-blank poster or thumbnail URL for any Movie, Series, or Adult item.
-     * Supports full HTTP/HTTPS URLs, relative TMDB paths (`/abc.jpg`), BunnyCDN automatic `thumbnail.jpg`,
-     * and high-resolution fallback cinema artwork so Adult/Movie posters & thumbnails are ALWAYS visible.
+     * Resolves artwork for a [MediaContent] item.
+     * For Midnight/18+ content, strictly returns ONLY its own real provider poster/backdrop
+     * (never substituting Squid Game, Lord of the Rings, or other movies' posters; returns "" so the UI shows the NeliPlay app logo).
+     */
+    fun resolveMediaImageUrlForContent(
+        media: MediaContent,
+        isBackdrop: Boolean = false
+    ): String {
+        val isMidnight = isMidnightMedia(media)
+        if (isMidnight && media.id.startsWith("adult_")) {
+            // Seeded local fallback Midnight items have no dedicated official poster — show crisp NeliPlay logo
+            return ""
+        }
+        fun filterMidnightUrl(candidate: String): String {
+            val trimmed = candidate.trim()
+            if (trimmed.isEmpty()) return ""
+            if (isMidnight) {
+                if (isGenericFallbackCinemaArtUrl(trimmed)) return ""
+                // Unmatched Midnight items (tmdbId <= 0) must never display unrelated TMDB movie posters
+                if (media.tmdbId <= 0L && trimmed.contains("image.tmdb.org", ignoreCase = true)) return ""
+            }
+            return trimmed
+        }
+        val safePoster = filterMidnightUrl(media.posterUrl)
+        val safeBackdrop = filterMidnightUrl(media.backdropUrl)
+        val primary = if (isBackdrop) safeBackdrop.ifBlank { safePoster } else safePoster
+        val secondary = if (isBackdrop) safePoster else safeBackdrop
+        return resolveGuaranteedMediaImageUrl(
+            primaryCandidate = primary,
+            secondaryCandidate = secondary,
+            streamUrl = if (isMidnight) "" else media.streamUrl,
+            isBackdrop = isBackdrop,
+            allowGenericMovieFallback = !isMidnight
+        )
+    }
+
+    /**
+     * Resolves a poster or thumbnail URL for any Movie, Series, or Adult item.
+     * Supports full HTTP/HTTPS URLs, relative TMDB paths (`/abc.jpg`), and BunnyCDN automatic `thumbnail.jpg`.
+     * When [allowGenericMovieFallback] is false (Midnight/18+), generic movie posters and demo stream
+     * thumbnails are NEVER used so the UI cleanly renders the NeliPlay app logo.
      */
     fun resolveGuaranteedMediaImageUrl(
         primaryCandidate: String,
         secondaryCandidate: String = "",
         streamUrl: String = "",
-        isBackdrop: Boolean = false
+        isBackdrop: Boolean = false,
+        allowGenericMovieFallback: Boolean = true
     ): String {
         fun normalizeSingleUrl(raw: String): String {
             val trimmed = raw.trim().replace("\\/", "/")
             if (trimmed.isEmpty() || trimmed.equals("null", ignoreCase = true)) return ""
-            if (trimmed.startsWith("http://image.tmdb.org", ignoreCase = true)) {
-                return "https://" + trimmed.substring("http://".length)
-            }
-            if (trimmed.startsWith("https://", ignoreCase = true) || trimmed.startsWith("http://", ignoreCase = true)) {
-                return trimmed
-            }
-            if (trimmed.startsWith("//")) {
-                return "https:$trimmed"
-            }
-            if (trimmed.startsWith("/")) {
-                val lower = trimmed.lowercase(Locale.US)
-                if (lower.startsWith("/upload/") || lower.startsWith("/mac/") || lower.startsWith("/pic/")) {
-                    return HongniuApiService.sanitizeHttpUrl(trimmed)
+            val normalized = when {
+                trimmed.startsWith("http://image.tmdb.org", ignoreCase = true) ->
+                    "https://" + trimmed.substring("http://".length)
+                trimmed.startsWith("https://", ignoreCase = true) || trimmed.startsWith("http://", ignoreCase = true) ->
+                    trimmed
+                trimmed.startsWith("//") ->
+                    "https:$trimmed"
+                trimmed.startsWith("/") -> {
+                    val lower = trimmed.lowercase(Locale.US)
+                    if (lower.startsWith("/upload/") || lower.startsWith("/mac/") || lower.startsWith("/pic/")) {
+                        HongniuApiService.sanitizeHttpUrl(trimmed)
+                    } else {
+                        val sizeSegment = if (isBackdrop) "w780" else "w500"
+                        "https://image.tmdb.org/t/p/$sizeSegment$trimmed"
+                    }
                 }
-                val sizeSegment = if (isBackdrop) "w780" else "w500"
-                return "https://image.tmdb.org/t/p/$sizeSegment$trimmed"
+                trimmed.startsWith("upload/", ignoreCase = true) || trimmed.startsWith("mac/", ignoreCase = true) ->
+                    HongniuApiService.sanitizeHttpUrl(trimmed)
+                else -> ""
             }
-            if (trimmed.startsWith("upload/", ignoreCase = true) || trimmed.startsWith("mac/", ignoreCase = true)) {
-                return HongniuApiService.sanitizeHttpUrl(trimmed)
+            if (!allowGenericMovieFallback && isGenericFallbackCinemaArtUrl(normalized)) {
+                return ""
             }
-            return ""
+            return normalized
         }
 
         val normPrimary = normalizeSingleUrl(primaryCandidate)
@@ -2983,7 +3513,8 @@ object MediaContentRepository {
         if (normSecondary.isNotEmpty()) return normSecondary
 
         val cleanStream = streamUrl.trim()
-        if (cleanStream.contains("b-cdn.net", ignoreCase = true)) {
+        val isDemoBunnyStream = DEMO_BUNNY_STREAM_IDS.any { cleanStream.contains(it, ignoreCase = true) }
+        if (cleanStream.contains("b-cdn.net", ignoreCase = true) && (allowGenericMovieFallback || !isDemoBunnyStream)) {
             val baseDir = cleanStream.substringBefore("?").substringBeforeLast("/")
             if (baseDir.startsWith("http", ignoreCase = true)) {
                 return "$baseDir/thumbnail.jpg"
@@ -2993,6 +3524,10 @@ object MediaContentRepository {
         val ytThumb = com.example.player.NeliEmbedPlayerHelper.buildYoutubeThumbnailUrl(cleanStream)
         if (ytThumb.isNotEmpty()) {
             return ytThumb
+        }
+
+        if (!allowGenericMovieFallback) {
+            return ""
         }
 
         return resolveFallbackCinemaArtUrl(
@@ -3005,23 +3540,7 @@ object MediaContentRepository {
         seedKey: String = "",
         isBackdrop: Boolean = false
     ): String {
-        val posters = listOf(
-            "https://image.tmdb.org/t/p/w500/ui5Ujx256vAI5JbXzeTGVwMkVhs.jpg",
-            "https://image.tmdb.org/t/p/w500/f89U3ADr1oiB1s9GkdPOEpXUk5H.jpg",
-            "https://image.tmdb.org/t/p/w500/qJ2tW6WMUDux911r6m7haRef0WH.jpg",
-            "https://image.tmdb.org/t/p/w500/udDclJoHjfjb8Ekgsd4FDteOkCU.jpg",
-            "https://image.tmdb.org/t/p/w500/8Gxv8gSFCU0XGDykEGv7zR1n2ua.jpg",
-            "https://image.tmdb.org/t/p/w500/okJESjE3wqN4qDNFOM8TecUVfHX.jpg"
-        )
-        val backdrops = listOf(
-            "https://image.tmdb.org/t/p/original/2meX1nMdScFOoV4370rqHWKmXhY.jpg",
-            "https://image.tmdb.org/t/p/original/vuq5EfA9ED9vnxQgEV4zWEAFmKJ.jpg",
-            "https://image.tmdb.org/t/p/w780/oYuLEt3zVCKq57qu2F8dT7NIa6f.jpg",
-            "https://image.tmdb.org/t/p/w780/hkBaDkMWbLaf8B1lsWsKX7Ew3Xq.jpg",
-            "https://image.tmdb.org/t/p/w780/n6bUvigpRFqSwmPp1m2YADdbRBc.jpg",
-            "https://image.tmdb.org/t/p/w780/fm6KqXpk3M2HVveHwCrBSSBaO0V.jpg"
-        )
-        val pool = if (isBackdrop) backdrops else posters
+        val pool = if (isBackdrop) FALLBACK_BACKDROP_URLS else FALLBACK_POSTER_URLS
         val idx = kotlin.math.abs(seedKey.hashCode()) % pool.size
         return pool[idx]
     }
@@ -3291,18 +3810,8 @@ object MediaContentRepository {
             }
             .distinctBy { it.id }
             .map { item ->
-                val resolvedPoster = resolveGuaranteedMediaImageUrl(
-                    primaryCandidate = item.posterUrl,
-                    secondaryCandidate = item.backdropUrl,
-                    streamUrl = item.streamUrl,
-                    isBackdrop = false
-                )
-                val resolvedBackdrop = resolveGuaranteedMediaImageUrl(
-                    primaryCandidate = item.backdropUrl,
-                    secondaryCandidate = resolvedPoster,
-                    streamUrl = item.streamUrl,
-                    isBackdrop = true
-                )
+                val resolvedPoster = resolveMediaImageUrlForContent(item, isBackdrop = false)
+                val resolvedBackdrop = resolveMediaImageUrlForContent(item, isBackdrop = true)
                 item.copy(
                     posterUrl = resolvedPoster,
                     backdropUrl = resolvedBackdrop
@@ -3660,6 +4169,10 @@ object MediaContentRepository {
 
             var totalUpdated = 0
             for (batch in candidates.chunked(6)) {
+                // Yield immediately to user interactive search so TMDB search gets 100% network & CPU priority
+                while (TmdbRepository.isInteractiveSearchActive.get()) {
+                    kotlinx.coroutines.delay(250L)
+                }
                 val jobs = batch.map { item ->
                     async(Dispatchers.IO) {
                         val enriched = runCatching {
@@ -3680,6 +4193,8 @@ object MediaContentRepository {
             }
             if (contextToPersist != null && totalUpdated > 0) {
                 persistTmdbPosterCache(contextToPersist)
+                saveDiskCatalogSnapshot(contextToPersist, force = true)
+                prefetchTopCatalogPostersToDisk(contextToPersist, maxPosters = 56, force = false)
             }
         } catch (_: Exception) {
         }
@@ -4152,13 +4667,15 @@ object MediaContentRepository {
             primaryCandidate = rawPosterCandidate,
             secondaryCandidate = rawBackdropCandidate,
             streamUrl = thumbResolveSource,
-            isBackdrop = false
+            isBackdrop = false,
+            allowGenericMovieFallback = !isAdultDoc
         )
         val backdropPath = resolveGuaranteedMediaImageUrl(
             primaryCandidate = rawBackdropCandidate,
             secondaryCandidate = posterPath,
             streamUrl = thumbResolveSource,
-            isBackdrop = true
+            isBackdrop = true,
+            allowGenericMovieFallback = !isAdultDoc
         )
 
         val isEmbedUrl = isYoutube ||
@@ -4960,13 +5477,15 @@ object MediaContentRepository {
             primaryCandidate = rawPoster,
             secondaryCandidate = rawBackdrop,
             streamUrl = thumbSource,
-            isBackdrop = false
+            isBackdrop = false,
+            allowGenericMovieFallback = !isAdult
         )
         val backdrop = resolveGuaranteedMediaImageUrl(
             primaryCandidate = rawBackdrop,
             secondaryCandidate = poster,
             streamUrl = thumbSource,
-            isBackdrop = true
+            isBackdrop = true,
+            allowGenericMovieFallback = !isAdult
         )
 
         val genre = if (isAdult) {

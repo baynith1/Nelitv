@@ -1,5 +1,7 @@
 package com.example.ui.tv
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -12,16 +14,24 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -38,17 +48,31 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.NeliSearchCoordinator
 import com.example.data.SearchUiPhase
+import com.example.data.TmdbRepository
 import com.example.model.LiveChannel
 import com.example.model.MediaContent
 import com.example.ui.theme.NeliGenreCyan
 import com.example.ui.theme.NeliMagenta
+
+private enum class TvSearchFilterTab(val label: String) {
+    ALL("All"),
+    MOVIES("Movies"),
+    SERIES("Series"),
+    LIVE_TV("Live TV")
+}
 
 @Composable
 fun NeliTvSearchPage(
@@ -60,16 +84,65 @@ fun NeliTvSearchPage(
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
-    val coordinator = remember(scope) { NeliSearchCoordinator(scope = scope) }
+    val focusManager = LocalFocusManager.current
+    val searchFieldFocusRequester = remember { FocusRequester() }
+    val coordinator = remember(scope) { NeliSearchCoordinator(scope = scope, debounceMs = 110L) }
     val uiState by coordinator.state.collectAsState()
     var query by rememberSaveable { mutableStateOf("") }
+    var activeFilter by rememberSaveable { mutableStateOf(TvSearchFilterTab.ALL) }
+    val gridState = rememberLazyGridState()
 
-    LaunchedEffect(query, mediaCatalog, channels) {
+    // Pre-warm TMDB HTTP/2 search socket the instant TV Search opens
+    LaunchedEffect(Unit) {
+        TmdbRepository.prewarmSearchConnection()
+        runCatching { searchFieldFocusRequester.requestFocus() }
+    }
+
+    // Decoupled query effect so background catalog updates NEVER cancel an active TV search
+    LaunchedEffect(query) {
         coordinator.updateQuery(
             rawQuery = query,
             localCatalog = mediaCatalog,
             channels = channels,
-            allowMature = false
+            allowMature = false,
+            immediate = false
+        )
+    }
+
+    LaunchedEffect(mediaCatalog, channels) {
+        coordinator.onCatalogUpdated(localCatalog = mediaCatalog, channels = channels)
+    }
+
+    LaunchedEffect(query, activeFilter) {
+        if (query.isNotBlank()) {
+            runCatching { gridState.scrollToItem(0) }
+        }
+    }
+
+    val filteredChannels = remember(uiState.channelResults, activeFilter) {
+        when (activeFilter) {
+            TvSearchFilterTab.ALL, TvSearchFilterTab.LIVE_TV -> uiState.channelResults
+            else -> emptyList()
+        }
+    }
+    val filteredMedia = remember(uiState.visibleMedia, activeFilter) {
+        when (activeFilter) {
+            TvSearchFilterTab.ALL -> uiState.visibleMedia
+            TvSearchFilterTab.MOVIES -> uiState.visibleMedia.filter { !it.isSeries }
+            TvSearchFilterTab.SERIES -> uiState.visibleMedia.filter { it.isSeries }
+            TvSearchFilterTab.LIVE_TV -> emptyList()
+        }
+    }
+
+    val quickChips = remember {
+        listOf(
+            "Spider-Man: Brand New Day",
+            "Minions",
+            "Action",
+            "Swahili",
+            "Series",
+            "2026",
+            "Azam"
         )
     }
 
@@ -77,20 +150,33 @@ fun NeliTvSearchPage(
         modifier = modifier
             .fillMaxSize()
             .background(Color(0xFF06070B))
-            .padding(horizontal = 40.dp, vertical = 24.dp)
+            .padding(horizontal = 40.dp, vertical = 22.dp)
             .testTag("tv_search_page"),
-        verticalArrangement = Arrangement.spacedBy(20.dp)
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        // Top D-pad friendly Back + Search Input Row
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            var isBackFocused by remember { mutableStateOf(false) }
+            val backScale by animateFloatAsState(
+                targetValue = if (isBackFocused) 1.06f else 1f,
+                animationSpec = tween(150),
+                label = "tv_search_back_scale"
+            )
             Row(
                 modifier = Modifier
+                    .scale(backScale)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(Color(0xFF171A26))
-                    .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(14.dp))
+                    .background(if (isBackFocused) NeliMagenta else Color(0xFF171A26))
+                    .border(
+                        width = if (isBackFocused) 2.dp else 1.dp,
+                        color = if (isBackFocused) Color.White else Color.White.copy(alpha = 0.2f),
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                    .onFocusChanged { isBackFocused = it.isFocused }
                     .focusable()
                     .clickable(onClick = onBack)
                     .padding(horizontal = 18.dp, vertical = 14.dp)
@@ -108,13 +194,42 @@ fun NeliTvSearchPage(
                 singleLine = true,
                 placeholder = { Text("Search movies, series, cast, or Live TV...", color = Color(0xFF94A3B8)) },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = NeliGenreCyan) },
+                trailingIcon = {
+                    if (query.isNotEmpty()) {
+                        IconButton(
+                            onClick = {
+                                query = ""
+                                coordinator.clear()
+                            },
+                            modifier = Modifier.testTag("tv_search_clear_button")
+                        ) {
+                            Icon(Icons.Default.Clear, contentDescription = "Clear search", tint = Color.White)
+                        }
+                    }
+                },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(
+                    onSearch = {
+                        focusManager.clearFocus()
+                        coordinator.updateQuery(
+                            rawQuery = query,
+                            localCatalog = mediaCatalog,
+                            channels = channels,
+                            allowMature = false,
+                            immediate = true
+                        )
+                    }
+                ),
                 modifier = Modifier
                     .weight(1f)
+                    .focusRequester(searchFieldFocusRequester)
                     .testTag("tv_search_input"),
                 shape = RoundedCornerShape(16.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = NeliMagenta,
                     unfocusedBorderColor = Color.White.copy(alpha = 0.25f),
+                    focusedContainerColor = Color(0xFF0E1220),
+                    unfocusedContainerColor = Color(0xFF0E1220),
                     focusedTextColor = Color.White,
                     unfocusedTextColor = Color.White,
                     cursorColor = NeliGenreCyan
@@ -122,14 +237,103 @@ fun NeliTvSearchPage(
             )
         }
 
+        // Filter Pills when query is active, OR Quick-Search D-Pad Chips when idle
+        if (query.isNotBlank()) {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                items(TvSearchFilterTab.entries) { tab ->
+                    val isSelected = activeFilter == tab
+                    var isChipFocused by remember { mutableStateOf(false) }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                when {
+                                    isSelected -> NeliMagenta
+                                    isChipFocused -> Color(0xFF23293E)
+                                    else -> Color(0xFF141826)
+                                }
+                            )
+                            .border(
+                                width = if (isChipFocused) 2.dp else 1.dp,
+                                color = if (isChipFocused) Color.White else Color.White.copy(alpha = 0.16f),
+                                shape = RoundedCornerShape(12.dp)
+                            )
+                            .onFocusChanged { isChipFocused = it.isFocused }
+                            .focusable()
+                            .clickable { activeFilter = tab }
+                            .padding(horizontal = 18.dp, vertical = 10.dp)
+                            .testTag("tv_search_filter_${tab.name.lowercase()}")
+                    ) {
+                        Text(
+                            text = tab.label,
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+
         when (uiState.phase) {
             SearchUiPhase.IDLE -> {
-                Text(
-                    text = "Type a movie title, actor, genre, year, or Live TV channel to search.",
-                    color = Color(0xFF94A3B8),
-                    fontSize = 16.sp,
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
                     modifier = Modifier.testTag("tv_search_idle_state")
-                )
+                ) {
+                    Text(
+                        text = "Quick Search (1-Click Remote OK)",
+                        color = NeliGenreCyan,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(quickChips) { chip ->
+                            var chipFocused by remember { mutableStateOf(false) }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(22.dp))
+                                    .background(if (chipFocused) NeliMagenta else Color(0xFF161B2B))
+                                    .border(
+                                        width = if (chipFocused) 2.dp else 1.dp,
+                                        color = if (chipFocused) Color.White else Color.White.copy(alpha = 0.2f),
+                                        shape = RoundedCornerShape(22.dp)
+                                    )
+                                    .onFocusChanged { chipFocused = it.isFocused }
+                                    .focusable()
+                                    .clickable {
+                                        query = chip
+                                        coordinator.updateQuery(
+                                            rawQuery = chip,
+                                            localCatalog = mediaCatalog,
+                                            channels = channels,
+                                            allowMature = false,
+                                            immediate = true
+                                        )
+                                    }
+                                    .padding(horizontal = 20.dp, vertical = 12.dp)
+                                    .testTag("tv_quick_chip_${chip.lowercase().replace(" ", "_")}")
+                            ) {
+                                Text(
+                                    text = chip,
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = "Type a movie title, actor, genre, year, or Live TV channel to search instantly.",
+                        color = Color(0xFF94A3B8),
+                        fontSize = 15.sp
+                    )
+                }
             }
             SearchUiPhase.LOADING -> {
                 Box(
@@ -138,7 +342,22 @@ fun NeliTvSearchPage(
                         .testTag("tv_search_loading_state"),
                     contentAlignment = Alignment.Center
                 ) {
-                    CircularProgressIndicator(color = NeliGenreCyan)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            color = NeliGenreCyan,
+                            strokeWidth = 3.dp,
+                            modifier = Modifier.size(28.dp)
+                        )
+                        Text(
+                            text = "Searching \"$query\"...",
+                            color = Color(0xFFE2E8F0),
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                 }
             }
             SearchUiPhase.ERROR -> {
@@ -159,7 +378,15 @@ fun NeliTvSearchPage(
                             fontWeight = FontWeight.Bold
                         )
                         OutlinedButton(
-                            onClick = { coordinator.updateQuery(query, mediaCatalog, channels, allowMature = false) }
+                            onClick = {
+                                coordinator.updateQuery(
+                                    rawQuery = query,
+                                    localCatalog = mediaCatalog,
+                                    channels = channels,
+                                    allowMature = false,
+                                    immediate = true
+                                )
+                            }
                         ) {
                             Text("Retry", color = NeliGenreCyan)
                         }
@@ -182,38 +409,55 @@ fun NeliTvSearchPage(
                 }
             }
             SearchUiPhase.PARTIAL, SearchUiPhase.COMPLETED -> {
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 256.dp),
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .testTag("tv_search_results_grid"),
-                    contentPadding = PaddingValues(bottom = 36.dp),
-                    horizontalArrangement = Arrangement.spacedBy(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(22.dp)
-                ) {
-                    items(uiState.channelResults, key = { "tv_s_ch_${it.id}" }) { channel ->
-                        TvLandscapeCard(
-                            title = channel.name,
-                            subtitle = "LIVE TV",
-                            imageUrl = channel.thumbnailUrl,
-                            testTag = "tv_search_channel_${channel.id}",
-                            onClick = { onSelectChannel(channel) }
+                if (filteredChannels.isEmpty() && filteredMedia.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("tv_search_empty_tab_state"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "No ${activeFilter.label.lowercase()} matched \"$query\"",
+                            color = Color(0xFFCBD5E1),
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
-                    items(uiState.visibleMedia, key = { "tv_s_media_${it.id}" }) { media ->
-                        TvLandscapeCard(
-                            title = media.title,
-                            subtitle = listOf(media.releaseYear, media.genre).filter { it.isNotBlank() }.joinToString(" • "),
-                            imageUrl = media.backdropUrl.ifBlank { media.posterUrl },
-                            testTag = "tv_search_media_${media.id}",
-                            onClick = { onSelectMedia(media) }
-                        )
-                    }
-                    if (uiState.hasMore) {
-                        item(span = { GridItemSpan(maxLineSpan) }, key = "tv_search_load_more") {
-                            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                OutlinedButton(onClick = { coordinator.loadMore() }) {
-                                    Text("Load More", color = NeliGenreCyan, fontWeight = FontWeight.Bold)
+                } else {
+                    LazyVerticalGrid(
+                        state = gridState,
+                        columns = GridCells.Adaptive(minSize = 256.dp),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("tv_search_results_grid"),
+                        contentPadding = PaddingValues(bottom = 36.dp),
+                        horizontalArrangement = Arrangement.spacedBy(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(22.dp)
+                    ) {
+                        items(filteredChannels, key = { "tv_s_ch_${it.id}" }) { channel ->
+                            TvLandscapeCard(
+                                title = channel.name,
+                                subtitle = "LIVE TV",
+                                imageUrl = channel.thumbnailUrl,
+                                testTag = "tv_search_channel_${channel.id}",
+                                onClick = { onSelectChannel(channel) }
+                            )
+                        }
+                        items(filteredMedia, key = { "tv_s_media_${it.id}" }) { media ->
+                            TvLandscapeCard(
+                                title = media.title,
+                                subtitle = listOf(media.releaseYear, media.genre).filter { it.isNotBlank() }.joinToString(" • "),
+                                imageUrl = media.backdropUrl.ifBlank { media.posterUrl },
+                                testTag = "tv_search_media_${media.id}",
+                                onClick = { onSelectMedia(media) }
+                            )
+                        }
+                        if (uiState.hasMore && activeFilter != TvSearchFilterTab.LIVE_TV) {
+                            item(span = { GridItemSpan(maxLineSpan) }, key = "tv_search_load_more") {
+                                Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                    OutlinedButton(onClick = { coordinator.loadMore() }) {
+                                        Text("Load More", color = NeliGenreCyan, fontWeight = FontWeight.Bold)
+                                    }
                                 }
                             }
                         }

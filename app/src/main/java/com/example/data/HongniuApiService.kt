@@ -1164,11 +1164,7 @@ object HongniuApiService {
     }
 
     private fun sortSourcesPreferDirectHls(sources: List<PlaybackSourceOption>): List<PlaybackSourceOption> {
-        return sources.sortedWith(
-            compareByDescending<PlaybackSourceOption> { it.isDirectPlayable }
-                .thenByDescending { it.format == "hls" }
-                .thenByDescending { it.sourceName.equals("hnm3u8", ignoreCase = true) }
-        )
+        return com.example.model.rankPlaybackSourcesPreferEnglish(sources)
     }
 
     private fun buildNormalizedMediaAndEpisodes(

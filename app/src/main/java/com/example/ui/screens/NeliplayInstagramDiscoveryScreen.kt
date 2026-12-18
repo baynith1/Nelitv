@@ -214,84 +214,106 @@ fun NeliplayInstagramDiscoveryScreen(
     var isQueryCommitted by remember { mutableStateOf(false) }
     var isSearchingRemote by remember { mutableStateOf(false) }
     var completedRemoteQuery by remember { mutableStateOf("") }
-    var remoteSearchResults by remember { mutableStateOf<List<MediaContent>>(emptyList()) }
-    var tmdbSearchBridge by remember { mutableStateOf(com.example.data.TmdbSearchBridgeResult()) }
+    var remoteResultsState by remember { mutableStateOf("" to emptyList<MediaContent>()) }
+    var tmdbBridgeState by remember { mutableStateOf("" to com.example.data.TmdbSearchBridgeResult()) }
 
-    // Ultra-fast sub-1-second parallel search pipeline:
-    // 1. Local catalog matches render at 0ms.
-    // 2. TMDB lookup AND direct Hongniu search start IN PARALLEL at t=0ms (60ms typing debounce, 0ms on commit).
-    // 3. The moment TMDB returns (~250-500ms), official posters render AND Chinese-alias Hongniu search merges playable streams immediately.
-    // 4. Hard 3.5s cap guarantees the loading spinner NEVER hangs on any network.
+    val cachedBridgeSync = remember(cleanQuery) {
+        if (cleanQuery.length >= 2) TmdbRepository.getCachedFastSearchSync(cleanQuery) else null
+    }
+    val remoteSearchResults = if (remoteResultsState.first == queryLower) remoteResultsState.second else emptyList()
+    val tmdbSearchBridge = when {
+        tmdbBridgeState.first == queryLower &&
+            (tmdbBridgeState.second.discoveryItems.isNotEmpty() || tmdbBridgeState.second.tmdbIds.isNotEmpty() || tmdbBridgeState.second.chineseTitles.isNotEmpty()) ->
+            tmdbBridgeState.second
+        cachedBridgeSync != null -> cachedBridgeSync
+        else -> com.example.data.TmdbSearchBridgeResult()
+    }
+
+    // Instant TMDB-First Search Pipeline (0ms on cache/recent hit, ~180-350ms on cold query):
+    // 1. Local catalog + disk-cached TMDB hits render synchronously at 0ms with zero spinner.
+    // 2. Single fast TMDB en-US pull on pre-warmed HTTP/2 socket completes in ~180ms -> updates
+    //    tmdbBridgeState BEFORE clearing isSearchingRemote so results appear in ONE atomic frame.
+    // 3. Stage 2 (bilingual aliases + Hongniu stream linking) runs silently in background (never blocks UI).
     LaunchedEffect(cleanQuery, searchTriggerTick) {
+        val targetKey = cleanQuery.lowercase()
         if (cleanQuery.length >= 2) {
-            isSearchingRemote = true
-            try {
-                val debounceMs = if (searchTriggerTick > 0 && isQueryCommitted) 0L else 60L
+            val instantCached = TmdbRepository.getCachedFastSearchSync(cleanQuery)
+            if (instantCached != null) {
+                tmdbBridgeState = targetKey to instantCached
+                completedRemoteQuery = cleanQuery
+                isSearchingRemote = false
+            } else {
+                isSearchingRemote = true
+                if (tmdbBridgeState.first != targetKey) {
+                    tmdbBridgeState = targetKey to com.example.data.TmdbSearchBridgeResult()
+                }
+            }
+            if (remoteResultsState.first != targetKey) {
+                remoteResultsState = targetKey to emptyList()
+            }
+
+            fun filterSafeRemote(items: List<MediaContent>): List<MediaContent> {
+                return items.filter {
+                    !it.isSportsCategory &&
+                        (!isFamilyMode || !MediaContentRepository.isMidnightMedia(it))
+                }
+            }
+
+            val fastBridge = if (instantCached != null) {
+                instantCached
+            } else {
+                val debounceMs = if (searchTriggerTick > 0 && isQueryCommitted) 0L else 120L
                 if (debounceMs > 0L) {
                     kotlinx.coroutines.delay(debounceMs)
                 }
-                fun filterSafeRemote(items: List<MediaContent>): List<MediaContent> {
-                    return items.filter {
-                        !it.isSportsCategory &&
-                            (!isFamilyMode || (!it.isAdult && it.contentTypeTag != "mature_romance" && !it.rating.equals("18+", true)))
-                    }
+                TmdbRepository.isInteractiveSearchActive.set(true)
+                val fetched = try {
+                    kotlinx.coroutines.withTimeoutOrNull(2_400L) {
+                        runCatching {
+                            TmdbRepository.searchTmdbFastEn(cleanQuery)
+                        }.getOrNull()
+                    } ?: com.example.data.TmdbSearchBridgeResult()
+                } finally {
+                    TmdbRepository.isInteractiveSearchActive.set(false)
                 }
-                kotlinx.coroutines.withTimeoutOrNull(3_600L) {
-                    kotlinx.coroutines.coroutineScope {
-                        // A) Start TMDB lookup at t=0ms
-                        val tmdbDeferred = async {
-                            kotlinx.coroutines.withTimeoutOrNull(2_000L) {
-                                runCatching {
-                                    TmdbRepository.searchTmdbAliasesAndIds(cleanQuery)
-                                }.getOrNull()
-                            } ?: com.example.data.TmdbSearchBridgeResult()
-                        }
-                        // B) Start direct Hongniu search at t=0ms IN PARALLEL (zero wait on TMDB!)
-                        val quickHongniuJob = launch {
-                            val quickPage = kotlinx.coroutines.withTimeoutOrNull(1_600L) {
-                                runCatching {
-                                    com.example.data.HongniuApiService.searchProvider(
-                                        keyword = cleanQuery,
-                                        page = 1,
-                                        pageSize = 20
-                                    )
-                                }.getOrNull()
-                            }
-                            val quickItems = filterSafeRemote(quickPage?.items.orEmpty())
-                            if (quickItems.isNotEmpty()) {
-                                remoteSearchResults = (quickItems + remoteSearchResults).distinctBy { it.id }
-                            }
-                        }
-
-                        // Emit TMDB results immediately as soon as TMDB responds (~250-500ms)
-                        val bridge = tmdbDeferred.await()
-                        tmdbSearchBridge = bridge
-
-                        // Now run full bilingual Hongniu merge (reusing prefetched TMDB bridge so zero duplicate TMDB calls!)
-                        val remotePage = kotlinx.coroutines.withTimeoutOrNull(2_400L) {
-                            runCatching {
-                                MediaContentRepository.searchHongniuRemote(
-                                    keyword = cleanQuery,
-                                    prefetchedTmdbBridge = bridge
-                                )
-                            }.getOrNull()
-                        }
-                        quickHongniuJob.cancel()
-                        val mergedRemote = filterSafeRemote(remotePage?.items.orEmpty())
-                        if (mergedRemote.isNotEmpty()) {
-                            remoteSearchResults = mergedRemote
-                        }
-                    }
-                }
+                tmdbBridgeState = targetKey to fetched
                 completedRemoteQuery = cleanQuery
-            } finally {
                 isSearchingRemote = false
+                fetched
+            }
+
+            // Stage 2: Background stream linking (NEVER blocks UI or shows spinner!)
+            launch {
+                val fullBridge = kotlinx.coroutines.withTimeoutOrNull(2_400L) {
+                    runCatching {
+                        TmdbRepository.searchTmdbAliasesAndIds(cleanQuery)
+                    }.getOrNull()
+                }
+                val activeBridge = if (fullBridge != null && (fullBridge.chineseTitles.isNotEmpty() || fullBridge.discoveryItems.size > fastBridge.discoveryItems.size)) {
+                    tmdbBridgeState = targetKey to fullBridge
+                    fullBridge
+                } else {
+                    fastBridge
+                }
+                val remotePage = kotlinx.coroutines.withTimeoutOrNull(3_200L) {
+                    runCatching {
+                        MediaContentRepository.searchHongniuRemote(
+                            keyword = cleanQuery,
+                            prefetchedTmdbBridge = activeBridge
+                        )
+                    }.getOrNull()
+                }
+                val mergedRemote = filterSafeRemote(remotePage?.items.orEmpty())
+                if (mergedRemote.isNotEmpty()) {
+                    remoteResultsState = targetKey to mergedRemote
+                }
             }
         } else {
+            TmdbRepository.isInteractiveSearchActive.set(false)
             isSearchingRemote = false
             completedRemoteQuery = cleanQuery
-            remoteSearchResults = emptyList()
-            tmdbSearchBridge = com.example.data.TmdbSearchBridgeResult()
+            remoteResultsState = "" to emptyList()
+            tmdbBridgeState = "" to com.example.data.TmdbSearchBridgeResult()
         }
     }
 
@@ -314,122 +336,123 @@ fun NeliplayInstagramDiscoveryScreen(
             queryLower.contains("erotic")
     }
 
-    // Single atomic background pass (merges catalog + remote streams + TMDB discovery items AND scores/sorts on Dispatchers.Default)
-    val scoredSearchState by produceState(
-        initialValue = "" to emptyList<MediaContent>(),
-        keys = arrayOf(
-            safeCatalog,
-            remoteSearchResults,
-            tmdbSearchBridge,
-            remoteDirectHitIds,
-            cleanQuery,
-            resultFilterTab,
-            allowMatureSearch,
-            isFamilyMode
-        )
+    // Synchronous ultra-fast PreparedQuery scoring (<2ms for 1,000+ items).
+    // Eliminates produceState cancel/restart livelocks when background catalog sync emits!
+    val searchResultsMedia = remember(
+        safeCatalog,
+        remoteSearchResults,
+        tmdbSearchBridge,
+        cleanQuery,
+        resultFilterTab,
+        allowMatureSearch,
+        isFamilyMode
     ) {
         if (cleanQuery.isBlank()) {
-            value = "" to emptyList()
-            return@produceState
-        }
-        val computed = withContext(Dispatchers.Default) {
-            val discoveryItems = tmdbSearchBridge.discoveryItems
-            val pool = if (remoteSearchResults.isEmpty() && discoveryItems.isEmpty()) {
-                safeCatalog
+            emptyList()
+        } else {
+            val preparedMain = com.example.data.NeliFuzzySearchMatcher.prepareQuery(cleanQuery)
+            if (preparedMain == null) {
+                emptyList()
             } else {
-                val merged = LinkedHashMap<String, MediaContent>(
-                    safeCatalog.size + remoteSearchResults.size + discoveryItems.size
-                )
-                val seenTmdbIds = HashSet<Long>()
-                val seenNormalizedTitles = HashSet<String>()
+                val discoveryItems = tmdbSearchBridge.discoveryItems
+                val pool = if (remoteSearchResults.isEmpty() && discoveryItems.isEmpty()) {
+                    safeCatalog
+                } else {
+                    val merged = LinkedHashMap<String, MediaContent>(
+                        safeCatalog.size + remoteSearchResults.size + discoveryItems.size
+                    )
+                    val seenTmdbIds = HashSet<Long>()
+                    val seenNormalizedTitles = HashSet<String>()
 
-                fun register(item: MediaContent) {
-                    val existing = merged[item.id]
-                    if (existing == null || (!existing.hasPlayableStream && item.hasPlayableStream)) {
-                        merged[item.id] = item
+                    fun register(item: MediaContent) {
+                        val existing = merged[item.id]
+                        if (existing == null || (!existing.hasPlayableStream && item.hasPlayableStream)) {
+                            merged[item.id] = item
+                        }
+                        if (item.tmdbId > 0L) seenTmdbIds.add(item.tmdbId)
+                        val normTitle = item.title.lowercase().replace(Regex("[^a-z0-9]+"), "")
+                        if (normTitle.length >= 3) seenNormalizedTitles.add(normTitle)
                     }
-                    if (item.tmdbId > 0L) seenTmdbIds.add(item.tmdbId)
-                    val normTitle = item.title.lowercase().replace(Regex("[^a-z0-9]+"), "")
-                    if (normTitle.length >= 3) seenNormalizedTitles.add(normTitle)
+
+                    remoteSearchResults.forEach { register(it) }
+                    safeCatalog.forEach { item ->
+                        if (!merged.containsKey(item.id)) {
+                            register(item)
+                        }
+                    }
+                    discoveryItems.forEach { disc ->
+                        val normTitle = disc.title.lowercase().replace(Regex("[^a-z0-9]+"), "")
+                        val alreadyCovered = merged.containsKey(disc.id) ||
+                            (disc.tmdbId > 0L && disc.tmdbId in seenTmdbIds) ||
+                            (normTitle.length >= 3 && normTitle in seenNormalizedTitles)
+                        if (!alreadyCovered) {
+                            register(disc)
+                        }
+                    }
+                    merged.values.toList()
                 }
 
-                remoteSearchResults.forEach { register(it) }
-                safeCatalog.forEach { item ->
-                    if (!merged.containsKey(item.id)) {
-                        register(item)
+                val expandedNormalized = com.example.data.NeliFuzzySearchMatcher.buildRemoteQueryVariants(cleanQuery)
+                    .filter { it.length >= 4 && !it.equals(cleanQuery, ignoreCase = true) }
+                    .take(2)
+                val preparedAliases = (tmdbSearchBridge.chineseTitles + expandedNormalized)
+                    .filter { it.length >= 2 && !it.equals(cleanQuery, ignoreCase = true) }
+                    .distinct()
+                    .take(6)
+                    .mapNotNull { com.example.data.NeliFuzzySearchMatcher.prepareQuery(it) }
+
+                val tmdbRankById = HashMap<Long, Int>(discoveryItems.size * 2)
+                discoveryItems.forEachIndexed { idx, item ->
+                    if (item.tmdbId > 0L && !tmdbRankById.containsKey(item.tmdbId)) {
+                        tmdbRankById[item.tmdbId] = idx
                     }
                 }
-                discoveryItems.forEach { disc ->
-                    val normTitle = disc.title.lowercase().replace(Regex("[^a-z0-9]+"), "")
-                    val alreadyCovered = merged.containsKey(disc.id) ||
-                        (disc.tmdbId > 0L && disc.tmdbId in seenTmdbIds) ||
-                        (normTitle.length >= 3 && normTitle in seenNormalizedTitles)
-                    if (!alreadyCovered) {
-                        register(disc)
+
+                pool.mapNotNull { media ->
+                    val isMatureItem = MediaContentRepository.isMidnightMedia(media)
+                    if (isFamilyMode && isMatureItem) {
+                        return@mapNotNull null
                     }
+                    val matchesTab = when (resultFilterTab) {
+                        "Movie" -> media.isMovie && !media.isSeries
+                        "Series" -> media.isSeries
+                        "Live TV" -> false
+                        else -> true
+                    }
+                    if (!matchesTab) return@mapNotNull null
+
+                    val directScore = com.example.data.NeliFuzzySearchMatcher.scoreMediaPrepared(media, preparedMain)
+                    val tmdbIdScore = if (media.tmdbId > 0L && media.tmdbId in tmdbSearchBridge.tmdbIds) {
+                        val rankIdx = tmdbRankById[media.tmdbId] ?: -1
+                        val rankBonus = if (rankIdx in 0..19) (20 - rankIdx) * 8 else 0
+                        980 + rankBonus
+                    } else 0
+                    val aliasScore = if (directScore < 700 && tmdbIdScore == 0 && preparedAliases.isNotEmpty()) {
+                        val bestAlias = preparedAliases.maxOfOrNull { aliasPq ->
+                            com.example.data.NeliFuzzySearchMatcher.scoreMediaPrepared(media, aliasPq)
+                        } ?: 0
+                        (bestAlias * 9) / 10
+                    } else 0
+
+                    val baseScore = maxOf(directScore, tmdbIdScore, aliasScore)
+                    if (baseScore <= 0) return@mapNotNull null
+
+                    if (isMatureItem && !allowMatureSearch && directScore < 900) {
+                        return@mapNotNull null
+                    }
+
+                    val finalScore = if (media.hasPlayableStream) baseScore + 120 else baseScore
+                    media to finalScore
                 }
-                merged.values.toList()
+                    .sortedByDescending { it.second }
+                    .take(40)
+                    .map { it.first }
             }
-
-            val aliasQueries = (tmdbSearchBridge.englishTitles + tmdbSearchBridge.chineseTitles)
-                .filter { it.length >= 2 && !it.equals(cleanQuery, ignoreCase = true) }
-                .distinct()
-                .take(10)
-
-            pool.mapNotNull { media ->
-                val isMatureItem = media.isAdult ||
-                    media.classification == com.example.model.ContentClassification.MIDNIGHT ||
-                    media.contentTypeTag == "mature_romance" ||
-                    media.rating.equals("18+", ignoreCase = true)
-                if (isFamilyMode && isMatureItem) {
-                    return@mapNotNull null
-                }
-                val matchesTab = when (resultFilterTab) {
-                    "Movie" -> media.isMovie && !media.isSeries
-                    "Series" -> media.isSeries
-                    "Live TV" -> false
-                    else -> true
-                }
-                if (!matchesTab) return@mapNotNull null
-
-                val directScore = com.example.data.NeliFuzzySearchMatcher.scoreMedia(media, cleanQuery)
-                val tmdbIdScore = if (media.tmdbId > 0L && media.tmdbId in tmdbSearchBridge.tmdbIds) 980 else 0
-                val aliasScore = if (directScore < 700 && aliasQueries.isNotEmpty()) {
-                    val bestAlias = aliasQueries.maxOfOrNull { alias ->
-                        com.example.data.NeliFuzzySearchMatcher.scoreMedia(media, alias)
-                    } ?: 0
-                    (bestAlias * 9) / 10
-                } else 0
-                val remoteMatchScore = if (media.id in remoteDirectHitIds && directScore == 0 && tmdbIdScore == 0 && aliasScore == 0) {
-                    260
-                } else 0
-
-                val baseScore = maxOf(directScore, tmdbIdScore, aliasScore, remoteMatchScore)
-                if (baseScore <= 0) return@mapNotNull null
-
-                // Keep playable streams strictly above metadata-only TMDB discovery entries of similar relevance
-                val finalScore = if (media.hasPlayableStream) baseScore + 120 else baseScore
-
-                // When Family Mode is off, allow explicit direct title/TMDB matches for Midnight/18+ items,
-                // while still keeping Midnight out of loose/generic keyword matches.
-                if (isMatureItem && !allowMatureSearch && baseScore < 500) {
-                    return@mapNotNull null
-                }
-                media to finalScore
-            }
-                .sortedByDescending { it.second }
-                .take(40)
-                .map { it.first }
         }
-        value = cleanQuery to computed
     }
-    val scoredQuery = scoredSearchState.first
-    val searchResultsMedia = scoredSearchState.second
-    val isSearchPending = cleanQuery.isNotBlank() && (
-        isSearchingRemote ||
-            (cleanQuery.length >= 2 && completedRemoteQuery != cleanQuery) ||
-            scoredQuery != cleanQuery
-        )
+    val isSearchPending = cleanQuery.length >= 2 &&
+        searchResultsMedia.isEmpty() &&
+        (isSearchingRemote || completedRemoteQuery != cleanQuery)
 
     // Enrich top 6 visible un-enriched search results in parallel and commit in ONE single catalog emission
     val unenrichedSearchKey = remember(searchResultsMedia) {
@@ -473,26 +496,28 @@ fun NeliplayInstagramDiscoveryScreen(
         if (enrichedBatch.isNotEmpty()) {
             MediaContentRepository.updateEnrichedMediaBatch(enrichedBatch)
             val byId = enrichedBatch.associateBy { it.id }
-            if (remoteSearchResults.any { it.id in byId }) {
-                remoteSearchResults = remoteSearchResults.map { byId[it.id] ?: it }
+            if (remoteResultsState.first == queryLower && remoteResultsState.second.any { it.id in byId }) {
+                remoteResultsState = queryLower to remoteResultsState.second.map { byId[it.id] ?: it }
             }
         }
     }
 
-    // YouTube-style live clickable autocomplete & "did you mean" search recommendations (off main thread, only while typing)
-    val youtubeStyleSuggestions by produceState(
-        initialValue = emptyList<String>(),
-        keys = arrayOf(safeCatalog, remoteSearchResults, tmdbSearchBridge.discoveryItems, cleanQuery, recentSearches, isQueryCommitted)
+    // YouTube-style live clickable autocomplete suggestions (fast synchronous remember while typing)
+    val youtubeStyleSuggestions = remember(
+        safeCatalog,
+        remoteSearchResults,
+        tmdbSearchBridge.discoveryItems,
+        cleanQuery,
+        recentSearches,
+        isQueryCommitted
     ) {
-        if (cleanQuery.isBlank() || isQueryCommitted) {
-            value = emptyList()
-            return@produceState
-        }
-        value = withContext(Dispatchers.Default) {
+        if (cleanQuery.length < 2 || isQueryCommitted) {
+            emptyList()
+        } else {
             val suggestionPool = if (remoteSearchResults.isEmpty() && tmdbSearchBridge.discoveryItems.isEmpty()) {
                 safeCatalog
             } else {
-                (remoteSearchResults + tmdbSearchBridge.discoveryItems + safeCatalog).distinctBy { it.id }
+                (tmdbSearchBridge.discoveryItems + remoteSearchResults + safeCatalog).distinctBy { it.id }
             }
             com.example.data.NeliFuzzySearchMatcher.buildSuggestions(
                 rawQuery = cleanQuery,
@@ -535,12 +560,7 @@ fun NeliplayInstagramDiscoveryScreen(
 
     // Strict non-Midnight pool for Trending chips & Rankings (no Midnight/18+ in Rankings!)
     val nonMidnightCatalog = remember(safeCatalog) {
-        safeCatalog.filter {
-            !it.isAdult &&
-                it.classification != com.example.model.ContentClassification.MIDNIGHT &&
-                it.contentTypeTag != "mature_romance" &&
-                !it.rating.equals("18+", ignoreCase = true)
-        }
+        safeCatalog.filter { !MediaContentRepository.isMidnightMedia(it) }
     }
 
     val trendingKeywords = remember(nonMidnightCatalog) {
@@ -572,24 +592,19 @@ fun NeliplayInstagramDiscoveryScreen(
             .take(12)
     }
 
-    // Related fallback ONLY when truly 0 search results matched after search completes (never drown real matches!)
-    val relatedMediaItems by produceState(
-        initialValue = emptyList<MediaContent>(),
-        keys = arrayOf(
-            nonMidnightCatalog,
-            searchResultsMedia,
-            queryLower,
-            queryTokens,
-            resultFilterTab,
-            recommendedFallback,
-            isSearchPending
-        )
+    // Related fallback ONLY when truly 0 search results matched after search completes
+    val relatedMediaItems = remember(
+        nonMidnightCatalog,
+        searchResultsMedia,
+        queryLower,
+        queryTokens,
+        resultFilterTab,
+        recommendedFallback,
+        isSearchPending
     ) {
         if (queryLower.isBlank() || resultFilterTab == "Live TV" || isSearchPending || searchResultsMedia.isNotEmpty()) {
-            value = emptyList()
-            return@produceState
-        }
-        value = withContext(Dispatchers.Default) {
+            emptyList()
+        } else {
             val scoredRelated = nonMidnightCatalog.mapNotNull { media ->
                 val tabOk = when (resultFilterTab) {
                     "Movie" -> media.isMovie && !media.isSeries
@@ -628,11 +643,7 @@ fun NeliplayInstagramDiscoveryScreen(
                 .map { it.first }
                 .take(4)
 
-            if (scoredRelated.isNotEmpty()) {
-                scoredRelated
-            } else {
-                recommendedFallback.take(4)
-            }
+            if (scoredRelated.isNotEmpty()) scoredRelated else recommendedFallback.take(4)
         }
     }
 
@@ -1441,14 +1452,8 @@ private fun MovieBoxSearchResultRow(
     media: MediaContent,
     onClick: () -> Unit
 ) {
-    val context = LocalContext.current
-    val posterUrl = MediaContentRepository.resolveGuaranteedMediaImageUrl(
-        media.posterUrl,
-        media.backdropUrl,
-        media.streamUrl
-    )
-    val fallbackCinemaUrl = MediaContentRepository.resolveFallbackCinemaArtUrl(media.id)
-    var activePosterUrl by remember(media.id, posterUrl) { mutableStateOf(posterUrl) }
+    val isMidnightItem = MediaContentRepository.isMidnightMedia(media)
+    val posterUrl = MediaContentRepository.resolveMediaImageUrlForContent(media, isBackdrop = false)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1465,23 +1470,15 @@ private fun MovieBoxSearchResultRow(
                 .clip(RoundedCornerShape(8.dp))
                 .background(Color(0xFF1A1A22))
         ) {
-            AsyncImage(
-                model = remember(activePosterUrl) {
-                    ImageRequest.Builder(context)
-                        .data(activePosterUrl)
-                        .size(180, 270)
-                        .crossfade(false)
-                        .diskCachePolicy(CachePolicy.ENABLED)
-                        .memoryCachePolicy(CachePolicy.ENABLED)
-                        .build()
-                },
-                onError = {
-                    if (activePosterUrl != fallbackCinemaUrl) {
-                        activePosterUrl = fallbackCinemaUrl
-                    }
-                },
+            NeliCinemaArtworkImage(
+                mediaId = media.id,
+                primaryUrl = posterUrl,
+                secondaryUrl = MediaContentRepository.resolveMediaImageUrlForContent(media, isBackdrop = true),
+                isBackdrop = false,
                 contentDescription = media.title,
-                contentScale = ContentScale.Crop,
+                widthPx = 180,
+                heightPx = 270,
+                useAppLogoFallback = isMidnightItem,
                 modifier = Modifier.fillMaxSize()
             )
         }

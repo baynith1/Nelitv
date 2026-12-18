@@ -1,11 +1,21 @@
 package com.example
 
+import android.app.Activity
 import android.app.Application
+import android.graphics.Color
+import android.os.Bundle
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.webkit.WebView
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import coil.request.CachePolicy
+import com.example.ads.NeliAdManager
 import com.example.player.NativeLogSuppressor
 import com.example.ui.theme.NeliThemeManager
 import okhttp3.ConnectionPool
@@ -19,6 +29,8 @@ import java.util.concurrent.TimeUnit
  * - Provides a high-performance singleton Coil [ImageLoader] with browser User-Agent headers
  *   and memory/disk caching so all Live TV channel logos, Movie posters, Series, and Adult
  *   thumbnails load reliably and quickly.
+ * - Ensures Unity Ads fullscreen interstitial & rewarded activities stay strictly inside clickable
+ *   Android 15/16 safe insets with zero overlay or touch interference.
  */
 class NeliApplication : Application(), ImageLoaderFactory {
 
@@ -26,10 +38,26 @@ class NeliApplication : Application(), ImageLoaderFactory {
         NativeLogSuppressor.suppressNonFatalNativeLogs()
         super.onCreate()
         NeliThemeManager.initialize(this)
-        // Offload SharedPreferences, keystore vault, disk I/O, update checks, Room DB open,
+        registerUnityFullscreenAdTouchFix()
+        val appCtx = applicationContext
+        // Immediately hydrate the cached region + offline/pre-bundled catalog on a high-priority
+        // thread with ZERO sleep delay so movies are already waiting before MainActivity's first frame.
+        Thread({
+            try {
+                com.example.data.UserLocationManager.initialize(appCtx)
+            } catch (_: Throwable) {
+            }
+            try {
+                com.example.data.MediaContentRepository.initializeAndPrewarmFromCache(appCtx)
+            } catch (_: Throwable) {
+            }
+        }, "NeliInstantCatalogHydrate").apply {
+            priority = Thread.MAX_PRIORITY
+        }.start()
+
+        // Offload secondary SharedPreferences, keystore vault, update checks, Room DB open,
         // and Azam CDN/token pre-warming off the main thread AFTER a short settle window so
         // MainActivity's initial frames & SurfaceSyncGroup transactions commit with zero contention.
-        val appCtx = applicationContext
         Thread({
             try {
                 com.example.data.NeliSubscriptionManager.initialize(appCtx)
@@ -61,10 +89,101 @@ class NeliApplication : Application(), ImageLoaderFactory {
             } catch (_: Throwable) {
             }
             try {
+                com.example.data.TmdbRepository.initSearchDiskCache(appCtx)
+                com.example.data.TmdbRepository.prewarmSearchConnection()
+            } catch (_: Throwable) {
+            }
+            try {
+                com.example.data.NeliCatalogBackgroundSyncJobService.schedulePeriodicSync(appCtx)
+            } catch (_: Throwable) {
+            }
+            try {
                 com.example.data.local.NeliDatabase.getInstance(appCtx)
             } catch (_: Throwable) {
             }
         }, "NeliAppStartupWarmup").start()
+    }
+
+    /**
+     * Fixes Unity Ads 4.22.0 fullscreen Interstitial & Rewarded clickability on Android 15/16 (targetSdk 36):
+     * - Pads `android.R.id.content` by systemBars + displayCutout insets so Close/Skip/Install/CTA buttons
+     *   NEVER render underneath the status bar, camera cutout, or navigation bar.
+     * - Clears any non-touchable window flags and re-enables interactive WebView descendants.
+     * - Stops any floating overlay service while the fullscreen ad is active.
+     */
+    private fun registerUnityFullscreenAdTouchFix() {
+        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+            private fun isUnityFullscreenAdActivity(activity: Activity): Boolean {
+                val name = activity.javaClass.name
+                return name.startsWith("com.unity3d.")
+            }
+
+            private fun ensureInteractiveWebViews(view: View) {
+                if (view is WebView) {
+                    view.isEnabled = true
+                    view.isClickable = true
+                    view.isFocusable = true
+                    view.isFocusableInTouchMode = true
+                } else if (view is ViewGroup) {
+                    for (i in 0 until view.childCount) {
+                        ensureInteractiveWebViews(view.getChildAt(i))
+                    }
+                }
+            }
+
+            private fun applySafeInsetsAndTouchability(activity: Activity) {
+                runCatching {
+                    activity.window?.clearFlags(
+                        WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                    )
+                    val contentView = activity.findViewById<View>(android.R.id.content) ?: return
+                    contentView.setBackgroundColor(Color.BLACK)
+                    ViewCompat.setOnApplyWindowInsetsListener(contentView) { v, windowInsets ->
+                        val safe = windowInsets.getInsets(
+                            WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+                        )
+                        v.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+                        ensureInteractiveWebViews(v)
+                        windowInsets
+                    }
+                    ViewCompat.requestApplyInsets(contentView)
+                    contentView.post {
+                        ensureInteractiveWebViews(contentView)
+                        contentView.requestLayout()
+                    }
+                }
+            }
+
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
+                if (isUnityFullscreenAdActivity(activity)) {
+                    runCatching { com.example.ai.NeliAiSystemOverlayService.stop(activity) }
+                    applySafeInsetsAndTouchability(activity)
+                }
+            }
+
+            override fun onActivityStarted(activity: Activity) {
+                if (isUnityFullscreenAdActivity(activity)) {
+                    applySafeInsetsAndTouchability(activity)
+                }
+            }
+
+            override fun onActivityResumed(activity: Activity) {
+                if (isUnityFullscreenAdActivity(activity)) {
+                    applySafeInsetsAndTouchability(activity)
+                }
+            }
+
+            override fun onActivityPaused(activity: Activity) = Unit
+            override fun onActivityStopped(activity: Activity) = Unit
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+
+            override fun onActivityDestroyed(activity: Activity) {
+                if (isUnityFullscreenAdActivity(activity)) {
+                    NeliAdManager.onFullscreenAdActivityDestroyed()
+                }
+            }
+        })
     }
 
     private fun ensureWebViewCacheDir() {
@@ -124,14 +243,14 @@ class NeliApplication : Application(), ImageLoaderFactory {
             .memoryCachePolicy(CachePolicy.ENABLED)
             .memoryCache {
                 MemoryCache.Builder(this)
-                    .maxSizePercent(0.15)
+                    .maxSizePercent(0.20)
                     .build()
             }
             .diskCachePolicy(CachePolicy.ENABLED)
             .diskCache {
                 DiskCache.Builder()
                     .directory(cacheDir.resolve("neli_image_cache"))
-                    .maxSizeBytes(75L * 1024L * 1024L) // 75 MB lightweight disk cache
+                    .maxSizeBytes(150L * 1024L * 1024L) // 150 MB persistent offline poster cache
                     .build()
             }
             .allowHardware(true)

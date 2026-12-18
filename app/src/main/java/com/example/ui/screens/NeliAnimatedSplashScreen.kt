@@ -91,7 +91,7 @@ fun NeliAnimatedSplashScreen(
     val exitScale = remember { Animatable(1f) }
 
     LaunchedEffect(Unit) {
-        // Preload local catalog + run fast background sync during splash so content is ready immediately on entry
+        // Preload persisted disk catalog snapshot + bundled catalog immediately so Home renders full content at frame 1
         launch(kotlinx.coroutines.Dispatchers.IO) {
             runCatching {
                 com.example.data.MediaContentRepository.initializeAndPrewarmFromCache(context.applicationContext)
@@ -101,82 +101,70 @@ fun NeliAnimatedSplashScreen(
                 )
             }
         }
-        // Ambient OLED dual-tone aura wakes smoothly
+        // Fast crisp YouTube/MovieBox-style brand reveal (~850ms total)
         launch {
             ambientGlowAlpha.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 900, easing = FastOutSlowInEasing)
-            )
-        }
-        // Smooth 5-second progress bar animation across active display window
-        launch {
-            loadingProgress.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = 4_550, easing = LinearEasing)
-            )
-        }
-        // Logo emerges with crisp pop-in and subtle settle
-        launch {
-            delay(100L)
-            logoAlpha.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing)
-            )
-        }
-        launch {
-            delay(100L)
-            logoScale.animateTo(
-                targetValue = 1.05f,
-                animationSpec = tween(durationMillis = 560, easing = easeOut)
-            )
-            logoScale.animateTo(
-                targetValue = 1.0f,
                 animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing)
             )
         }
-        // Subtle expanding neon ring pulse around the logo
         launch {
-            delay(320L)
+            loadingProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 620, easing = LinearEasing)
+            )
+        }
+        launch {
+            logoAlpha.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing)
+            )
+        }
+        launch {
+            logoScale.animateTo(
+                targetValue = 1.0f,
+                animationSpec = tween(durationMillis = 320, easing = easeOut)
+            )
+        }
+        launch {
+            delay(100L)
             shockwaveProgress.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 950, easing = easeOut)
+                animationSpec = tween(durationMillis = 480, easing = easeOut)
             )
         }
-        // Brand wordmark slides up & fades in
         launch {
-            delay(620L)
+            delay(140L)
             wordmarkAlpha.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing)
+                animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing)
             )
         }
         launch {
-            delay(620L)
+            delay(140L)
             wordmarkOffsetY.animateTo(
                 targetValue = 0f,
-                animationSpec = tween(durationMillis = 560, easing = easeOut)
+                animationSpec = tween(durationMillis = 300, easing = easeOut)
             )
         }
-        // Tagline reveals softly beneath the brand
         launch {
-            delay(1_050L)
+            delay(240L)
             taglineAlpha.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing)
+                animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing)
             )
         }
 
-        // Hold cleanly until 4,600ms, then perform 400ms zoom-fade exit = exact 5,000ms total
-        delay(4_600L)
+        delay(620L)
         launch {
             exitScale.animateTo(
-                targetValue = 1.04f,
-                animationSpec = tween(durationMillis = 400, easing = FastOutSlowInEasing)
+                targetValue = 1.03f,
+                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
             )
         }
         exitAlpha.animateTo(
             targetValue = 0f,
-            animationSpec = tween(durationMillis = 400, easing = FastOutSlowInEasing)
+            animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
         )
         onSplashFinished()
     }

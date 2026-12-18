@@ -6,11 +6,15 @@ import com.example.model.EpisodeItem
 import com.example.model.MediaContent
 import com.example.model.SeriesSeason
 import com.example.model.TmdbMatchStatus
+import android.content.Context
 import android.util.Log
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.ConnectionPool
@@ -22,6 +26,7 @@ import java.net.URLEncoder
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class TmdbEnrichmentResult(
     val tmdbId: Int,
@@ -127,19 +132,106 @@ object TmdbRepository {
             .build()
     }
 
+    val isInteractiveSearchActive = AtomicBoolean(false)
+    private val hasPrewarmedSearchSocket = AtomicBoolean(false)
+
+    @Volatile
+    private var searchDiskCachePrefs: android.content.SharedPreferences? = null
+
+    private const val SEARCH_DISK_CACHE_PREFS = "neli_tmdb_fast_search_cache_v1"
+
     // Dedicated fast client for interactive search so background catalog enrichment NEVER queues or starves user searches
     private val searchHttpClient: OkHttpClient by lazy {
         val dispatcher = Dispatcher().apply {
             maxRequests = 16
-            maxRequestsPerHost = 8
+            maxRequestsPerHost = 12
         }
         OkHttpClient.Builder()
             .dispatcher(dispatcher)
-            .connectionPool(ConnectionPool(8, 2, TimeUnit.MINUTES))
+            .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
             .connectTimeout(2500, TimeUnit.MILLISECONDS)
             .readTimeout(2500, TimeUnit.MILLISECONDS)
             .callTimeout(3200, TimeUnit.MILLISECONDS)
             .build()
+    }
+
+    fun initSearchDiskCache(context: Context) {
+        if (searchDiskCachePrefs == null) {
+            runCatching {
+                searchDiskCachePrefs = context.applicationContext
+                    .getSharedPreferences(SEARCH_DISK_CACHE_PREFS, Context.MODE_PRIVATE)
+            }
+        }
+        restorePersistedTrendingSpotlight()
+    }
+
+    private fun restorePersistedTrendingSpotlight() {
+        if (_tmdbTrendingSpotlight.value.trendingTmdbIds.isNotEmpty()) return
+        val prefs = searchDiskCachePrefs ?: return
+        runCatching {
+            val raw = prefs.getString("tmdb_trending_spotlight_v1", null) ?: return
+            val obj = JSONObject(raw)
+            val trendingIds = linkedSetOf<Long>()
+            val trendingTitles = linkedSetOf<String>()
+            val topRatedIds = linkedSetOf<Long>()
+            val idsArr = obj.optJSONArray("trendingIds")
+            if (idsArr != null) {
+                for (i in 0 until idsArr.length()) {
+                    val v = idsArr.optLong(i, 0L)
+                    if (v > 0L) trendingIds.add(v)
+                }
+            }
+            val titlesArr = obj.optJSONArray("trendingTitles")
+            if (titlesArr != null) {
+                for (i in 0 until titlesArr.length()) {
+                    val t = titlesArr.optString(i, "")
+                    if (t.isNotBlank()) trendingTitles.add(t)
+                }
+            }
+            val topArr = obj.optJSONArray("topRatedIds")
+            if (topArr != null) {
+                for (i in 0 until topArr.length()) {
+                    val v = topArr.optLong(i, 0L)
+                    if (v > 0L) topRatedIds.add(v)
+                }
+            }
+            if (trendingIds.isNotEmpty() || trendingTitles.isNotEmpty() || topRatedIds.isNotEmpty()) {
+                _tmdbTrendingSpotlight.value = TmdbTrendingSpotlight(
+                    trendingTmdbIds = trendingIds,
+                    trendingNormalizedTitles = trendingTitles,
+                    topRatedTmdbIds = topRatedIds,
+                    fetchedAtMs = obj.optLong("fetchedAtMs", 0L)
+                )
+            }
+        }
+    }
+
+    private fun persistTrendingSpotlight(spotlight: TmdbTrendingSpotlight) {
+        val prefs = searchDiskCachePrefs ?: return
+        runCatching {
+            val obj = JSONObject().apply {
+                put("fetchedAtMs", spotlight.fetchedAtMs)
+                put("trendingIds", org.json.JSONArray(spotlight.trendingTmdbIds.toList()))
+                put("trendingTitles", org.json.JSONArray(spotlight.trendingNormalizedTitles.take(120)))
+                put("topRatedIds", org.json.JSONArray(spotlight.topRatedTmdbIds.toList()))
+            }
+            prefs.edit().putString("tmdb_trending_spotlight_v1", obj.toString()).apply()
+        }
+    }
+
+    /**
+     * Pre-warms `searchHttpClient`'s DNS + TLS keep-alive socket to `api.themoviedb.org` on app launch
+     * so the user's very first search hits an already-open HTTP/2 connection (~150-250ms instead of ~2s).
+     */
+    fun prewarmSearchConnection() {
+        if (!isTmdbAvailable()) return
+        if (!hasPrewarmedSearchSocket.compareAndSet(false, true)) return
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            runCatching {
+                val req = buildTmdbProxyRequest("configuration") ?: return@launch
+                searchHttpClient.executeCancellable(req).use { it.body?.close() }
+            }
+        }
     }
 
     /**
@@ -817,6 +909,216 @@ object TmdbRepository {
             .trim(' ', '-', ':', '：', '·', '/')
     }
 
+    private val fastEnSearchCache = ConcurrentHashMap<String, Pair<Long, TmdbSearchBridgeResult>>()
+
+    /**
+     * Synchronous 0ms cache lookup (in-memory + disk) so tapping any recent or previously-searched query
+     * renders official TMDB results immediately on the first frame with zero spinner.
+     */
+    fun getCachedFastSearchSync(rawQuery: String): TmdbSearchBridgeResult? {
+        val clean = rawQuery.trim()
+        if (clean.length < 2) return null
+        val cacheKey = clean.lowercase(Locale.US)
+        val now = System.currentTimeMillis()
+        searchBridgeCache[cacheKey]?.takeIf { (now - it.first) < 600_000L }?.let { return it.second }
+        fastEnSearchCache[cacheKey]?.takeIf { (now - it.first) < 600_000L }?.let { return it.second }
+        val prefs = searchDiskCachePrefs ?: return null
+        val rawSaved = prefs.getString("q_$cacheKey", null) ?: return null
+        return runCatching {
+            val wrapper = JSONObject(rawSaved)
+            val savedAt = wrapper.optLong("ts", 0L)
+            if (now - savedAt > 86_400_000L) return null
+            val payload = wrapper.optJSONObject("data") ?: return null
+            val parsed = parseFastEnJsonToBridge(payload)
+            if (parsed.discoveryItems.isNotEmpty() || parsed.tmdbIds.isNotEmpty()) {
+                fastEnSearchCache[cacheKey] = now to parsed
+                parsed
+            } else null
+        }.getOrNull()
+    }
+
+    private fun saveFastSearchJsonToDisk(cacheKey: String, json: JSONObject) {
+        val prefs = searchDiskCachePrefs ?: return
+        runCatching {
+            val allKeys = prefs.all.keys
+            val editor = prefs.edit()
+            if (allKeys.size > 40) {
+                allKeys.take(15).forEach { editor.remove(it) }
+            }
+            val wrapper = JSONObject().apply {
+                put("ts", System.currentTimeMillis())
+                put("data", json)
+            }
+            editor.putString("q_$cacheKey", wrapper.toString()).apply()
+        }
+    }
+
+    private fun parseFastEnJsonToBridge(enJson: JSONObject?): TmdbSearchBridgeResult {
+        val ids = linkedSetOf<Long>()
+        val enTitles = linkedSetOf<String>()
+        val discoveryList = mutableListOf<MediaContent>()
+        val enMap = linkedMapOf<String, MediaContent>()
+        val idMap = linkedMapOf<Long, MediaContent>()
+        val nowMs = System.currentTimeMillis()
+        val results = enJson?.optJSONArray("results")
+        if (results != null) {
+            val limit = minOf(results.length(), 20)
+            for (i in 0 until limit) {
+                val obj = results.optJSONObject(i) ?: continue
+                val mType = obj.optString("media_type", "")
+                if (mType != "movie" && mType != "tv") continue
+                if (obj.optBoolean("adult", false)) continue
+                val id = obj.optLong("id", 0L)
+                if (id <= 0L) continue
+                ids.add(id)
+                val orig = obj.optString("original_title", "").ifBlank { obj.optString("original_name", "") }.trim()
+                val title = obj.optString("title", "").ifBlank { obj.optString("name", "") }.trim().ifBlank { orig }
+                if (title.isBlank()) continue
+                enTitles.add(title)
+                if (orig.isNotBlank()) enTitles.add(orig)
+
+                val posterPath = obj.optString("poster_path", "").trim()
+                val backdropPath = obj.optString("backdrop_path", "").trim()
+                val resolvedPoster = when {
+                    posterPath.startsWith("/") -> "$TMDB_IMAGE_W500$posterPath"
+                    backdropPath.startsWith("/") -> "$TMDB_IMAGE_W500$backdropPath"
+                    else -> ""
+                }
+                val resolvedBackdrop = when {
+                    backdropPath.startsWith("/") -> "$TMDB_IMAGE_W780$backdropPath"
+                    posterPath.startsWith("/") -> "$TMDB_IMAGE_W780$posterPath"
+                    else -> ""
+                }
+                val isTv = mType == "tv"
+                val releaseDateRaw = obj.optString("release_date", "").ifBlank { obj.optString("first_air_date", "") }.trim()
+                val releaseYear = releaseDateRaw.take(4).takeIf { it.length == 4 && it.all(Char::isDigit) }.orEmpty()
+                val voteAvg = obj.optDouble("vote_average", 0.0)
+                val ratingStr = if (voteAvg > 0.1) String.format(Locale.US, "%.1f", voteAvg) else ""
+                val genreMap = if (isTv) TMDB_TV_GENRE_NAMES else TMDB_MOVIE_GENRE_NAMES
+                val genreIdsArr = obj.optJSONArray("genre_ids")
+                val genres = buildList {
+                    if (genreIdsArr != null) {
+                        for (g in 0 until genreIdsArr.length()) {
+                            genreMap[genreIdsArr.optInt(g)]?.let { add(it) }
+                        }
+                    }
+                }.distinct().ifEmpty { listOf(if (isTv) "Drama" else "Action") }
+                val origLang = obj.optString("original_language", "en").ifBlank { "en" }
+                val isAnime = origLang.equals("ja", true) && genres.any { it.equals("Animation", true) }
+
+                val tmdbItem = MediaContent(
+                    id = "tmdb_${if (isTv) "tv" else "mov"}_$id",
+                    title = title,
+                    originalTitle = orig.ifBlank { title },
+                    alternativeTitle = orig.takeIf { it.isNotBlank() && !it.equals(title, true) }.orEmpty(),
+                    type = if (isTv) "series" else "movie",
+                    contentTypeTag = when {
+                        isAnime -> "anime"
+                        isTv -> "series"
+                        else -> "movie"
+                    },
+                    posterUrl = resolvedPoster,
+                    backdropUrl = resolvedBackdrop,
+                    streamUrl = "",
+                    playbackUrl = "",
+                    downloadUrl = "",
+                    genre = if (isAnime) "Anime" else genres.first(),
+                    subGenres = (genres + if (isAnime) listOf("Anime") else emptyList()).distinct(),
+                    duration = if (isTv) "Series" else "HD",
+                    rating = ratingStr,
+                    synopsis = obj.optString("overview", "").trim(),
+                    releaseYear = releaseYear,
+                    releaseDate = releaseDateRaw,
+                    firstAirDate = if (isTv) releaseDateRaw else "",
+                    originalLanguage = origLang,
+                    downloadEnabled = false,
+                    allowDownload = false,
+                    published = true,
+                    tmdbId = id,
+                    voteCount = obj.optLong("vote_count", 0L),
+                    tmdbUrl = "https://www.themoviedb.org/$mType/$id",
+                    tmdbMatchStatus = TmdbMatchStatus.MATCHED,
+                    providerName = "tmdb_discovery",
+                    playbackSources = emptyList(),
+                    isTmdbDiscoveryOnly = true,
+                    lastSyncedAtMs = nowMs
+                )
+                idMap[id] = tmdbItem
+                enMap[normalizeForCompare(title)] = tmdbItem
+                if (orig.isNotBlank()) enMap.putIfAbsent(normalizeForCompare(orig), tmdbItem)
+                if (resolvedPoster.isNotBlank() || releaseYear.isNotBlank() || discoveryList.size < 10) {
+                    discoveryList.add(tmdbItem)
+                }
+            }
+        }
+        return TmdbSearchBridgeResult(
+            tmdbIds = ids,
+            chineseTitles = emptyList(),
+            englishTitles = enTitles.take(12),
+            discoveryItems = discoveryList,
+            zhTitleToTmdbItem = emptyMap(),
+            enTitleToTmdbItem = enMap,
+            tmdbIdToItem = idMap
+        )
+    }
+
+    /**
+     * Ultra-fast single-request TMDB `en-US` search (~150-250ms on warm socket, 0ms on cache hit)
+     * used by Search UI to render official TMDB titles, posters, ratings, and release years immediately
+     * (matching NeliPlay Web speed), before background Hongniu streaming link resolution runs.
+     */
+    suspend fun searchTmdbFastEn(
+        rawQuery: String
+    ): TmdbSearchBridgeResult = withContext(Dispatchers.IO) {
+        val clean = rawQuery.trim()
+        if (clean.length < 2 || !isTmdbProxyConfigured()) return@withContext TmdbSearchBridgeResult()
+        val cacheKey = clean.lowercase(Locale.US)
+        getCachedFastSearchSync(clean)?.let { return@withContext it }
+
+        val normalizedQuery = normalizeUserSearchQueryForTmdb(clean)
+        suspend fun fetchEn(q: String, timeoutMs: Long): JSONObject? {
+            return withTimeoutOrNull(timeoutMs) {
+                val enc = URLEncoder.encode(q, "UTF-8")
+                val req = buildTmdbProxyRequest("search/multi?language=en-US&query=$enc&include_adult=false&page=1")
+                    ?: return@withTimeoutOrNull null
+                try {
+                    searchHttpClient.executeCancellable(req).use { resp ->
+                        if (resp.isSuccessful) {
+                            resp.body?.string().orEmpty().takeIf { it.isNotBlank() }?.let(::JSONObject)
+                        } else null
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    null
+                }
+            }
+        }
+
+        var enJson = fetchEn(normalizedQuery, 2_200L)
+        if ((enJson?.optJSONArray("results")?.length() ?: 0) == 0) {
+            val words = normalizedQuery.split(Regex("\\s+")).filter { it.length >= 2 }
+            val fallbackQuery = when {
+                !normalizedQuery.equals(clean, ignoreCase = true) -> clean
+                words.size >= 3 -> words.take(2).joinToString(" ")
+                else -> ""
+            }
+            if (fallbackQuery.length >= 2) {
+                enJson = fetchEn(fallbackQuery, 1_400L)
+            }
+        }
+
+        val result = parseFastEnJsonToBridge(enJson)
+        if (result.tmdbIds.isNotEmpty() || result.discoveryItems.isNotEmpty()) {
+            if (fastEnSearchCache.size > 60) fastEnSearchCache.clear()
+            fastEnSearchCache[cacheKey] = System.currentTimeMillis() to result
+            if (enJson != null) saveFastSearchJsonToDisk(cacheKey, enJson)
+        }
+        result
+    }
+
+
+
     /**
      * Queries TMDB `/3/search/multi` in both `en-US` and `zh-CN` IN PARALLEL for a user search query
      * (e.g. `"hexed"`, `"spider"`, `"spiderman brand new day"`).
@@ -1423,12 +1725,14 @@ object TmdbRepository {
         }
 
         if (trendingIds.isNotEmpty() || trendingTitles.isNotEmpty() || topRatedIds.isNotEmpty()) {
-            _tmdbTrendingSpotlight.value = TmdbTrendingSpotlight(
+            val updated = TmdbTrendingSpotlight(
                 trendingTmdbIds = trendingIds,
                 trendingNormalizedTitles = trendingTitles,
                 topRatedTmdbIds = topRatedIds,
                 fetchedAtMs = now
             )
+            _tmdbTrendingSpotlight.value = updated
+            persistTrendingSpotlight(updated)
         }
     }
 

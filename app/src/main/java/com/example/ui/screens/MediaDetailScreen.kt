@@ -306,13 +306,14 @@ fun MediaDetailScreen(
         currentVodEpisode?.playbackSources
     ) {
         val epSources = if (media.isSeries) currentVodEpisode?.playbackSources.orEmpty() else emptyList()
-        if (epSources.isNotEmpty()) {
+        val rawSources = if (epSources.isNotEmpty()) {
             epSources.filter { it.isAuthorized }
         } else {
             MediaContentRepository.findAllLanguageVersionsInCatalog(media, fullMediaCatalog)
                 .ifEmpty { media.playbackSources }
                 .filter { it.isAuthorized }
         }
+        com.example.model.rankPlaybackSourcesPreferEnglish(rawSources)
     }
     var selectedPlaybackSource by remember(media.id, currentVodEpisode?.id, activePlaybackSources) {
         mutableStateOf<PlaybackSourceOption?>(
@@ -341,7 +342,10 @@ fun MediaDetailScreen(
         media.streamUrl,
         currentVodEpisode?.id,
         selectedAudioTrack?.streamUrl,
-        selectedPlaybackSource?.streamUrl
+        selectedAudioTrack?.lang,
+        selectedPlaybackSource?.streamUrl,
+        selectedPlaybackSource?.audioLanguage,
+        selectedPlaybackSource?.label
     ) {
         if (media.isSeries && currentVodEpisode != null) {
             currentVodEpisode.toPlayableChannel(media.title, selectedPlaybackSource)
@@ -475,6 +479,38 @@ fun MediaDetailScreen(
         }
     }
 
+    // Automatic stall failover: if a server stays stuck Loading/Buffering at 00:00 for 6.5s
+    // (common on Chinese audio mirrors), automatically switch to the next working server (e.g. English)
+    LaunchedEffect(inlinePlayerController, inlinePlayerUiState, activePlayableChannel.streamUrl, activePlaybackSources) {
+        val ctrl = inlinePlayerController ?: return@LaunchedEffect
+        val currentUrl = activePlayableChannel.streamUrl
+        if (currentUrl.isBlank() || activePlaybackSources.size <= 1) return@LaunchedEffect
+        val isStuckState = inlinePlayerUiState is PlayerUiState.Loading ||
+            inlinePlayerUiState is PlayerUiState.Buffering
+        if (!isStuckState) return@LaunchedEffect
+
+        delay(6_500L)
+        val infoAfterWait = ctrl.playbackInfo.value
+        val stateAfterWait = ctrl.uiState.value
+        val stillNotPlaying = !infoAfterWait.isPlaying &&
+            infoAfterWait.currentPosition <= 1_000L &&
+            (stateAfterWait is PlayerUiState.Loading || stateAfterWait is PlayerUiState.Buffering)
+        if (stillNotPlaying && ctrl.currentChannel.value.streamUrl == currentUrl) {
+            val updatedFailed = failedSourceUrls + currentUrl
+            failedSourceUrls = updatedFailed
+            val nextWorking = activePlaybackSources.firstOrNull { candidate ->
+                candidate.streamUrl.isNotBlank() &&
+                    candidate.streamUrl != currentUrl &&
+                    candidate.streamUrl !in updatedFailed &&
+                    !candidate.availabilityStatus.equals("unavailable", ignoreCase = true)
+            }
+            if (nextWorking != null) {
+                selectedPlaybackSource = nextWorking
+                versionFallbackNotice = "Server slow — switched to ${nextWorking.resolvedVersionDisplayLabel}"
+            }
+        }
+    }
+
     // Pause inline portrait playback cleanly if user leaves the app while browsing MediaDetailScreen
     val detailLifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     DisposableEffect(detailLifecycleOwner, inlinePlayerController) {
@@ -552,12 +588,8 @@ fun MediaDetailScreen(
         }
     }
 
-    val backdropImageUrl = remember(media.id, media.backdropUrl, media.posterUrl, media.streamUrl) {
-        MediaContentRepository.resolveGuaranteedMediaImageUrl(
-            media.backdropUrl.ifBlank { media.posterUrl },
-            media.posterUrl,
-            media.streamUrl
-        )
+    val backdropImageUrl = remember(media.id, media.backdropUrl, media.posterUrl, media.streamUrl, isMidnightProtected) {
+        MediaContentRepository.resolveMediaImageUrlForContent(media, isBackdrop = true)
     }
 
     Box(
@@ -592,10 +624,13 @@ fun MediaDetailScreen(
                         .height(if (isTvDevice) 275.dp else 230.dp)
                         .background(Color.Black)
                 ) {
-                    AsyncImage(
-                        model = ImageRequest.Builder(detailContext).data(backdropImageUrl).crossfade(true).build(),
+                    NeliCinemaArtworkImage(
+                        mediaId = media.id,
+                        primaryUrl = backdropImageUrl,
+                        secondaryUrl = MediaContentRepository.resolveMediaImageUrlForContent(media, isBackdrop = false),
+                        isBackdrop = true,
                         contentDescription = media.title,
-                        contentScale = ContentScale.Crop,
+                        useAppLogoFallback = isMidnightProtected,
                         modifier = Modifier.fillMaxSize()
                     )
                     Box(
@@ -1471,11 +1506,8 @@ fun MediaDetailScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             rowItems.forEach { rec ->
-                                val recPoster = MediaContentRepository.resolveGuaranteedMediaImageUrl(
-                                    rec.posterUrl,
-                                    rec.backdropUrl,
-                                    rec.streamUrl
-                                )
+                                val recIsMidnight = MediaContentRepository.isMidnightMedia(rec)
+                                val recPoster = MediaContentRepository.resolveMediaImageUrlForContent(rec, isBackdrop = false)
                                 Column(
                                     modifier = Modifier
                                         .weight(1f)
@@ -1493,13 +1525,15 @@ fun MediaDetailScreen(
                                             .clip(RoundedCornerShape(9.dp))
                                             .background(Color(0xFF15151C))
                                     ) {
-                                        AsyncImage(
-                                            model = ImageRequest.Builder(detailContext)
-                                                .data(recPoster)
-                                                .crossfade(true)
-                                                .build(),
+                                        NeliCinemaArtworkImage(
+                                            mediaId = rec.id,
+                                            primaryUrl = recPoster,
+                                            secondaryUrl = MediaContentRepository.resolveMediaImageUrlForContent(rec, isBackdrop = true),
+                                            isBackdrop = false,
                                             contentDescription = rec.title,
-                                            contentScale = ContentScale.Crop,
+                                            widthPx = 240,
+                                            heightPx = 360,
+                                            useAppLogoFallback = recIsMidnight,
                                             modifier = Modifier.fillMaxSize()
                                         )
                                     }

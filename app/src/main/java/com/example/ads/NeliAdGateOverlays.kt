@@ -65,7 +65,14 @@ fun NeliGlobalAdGatesHost(
     val activity = remember(context) { NeliAdManager.findActivity(context) }
     val isUsageGateOpen by NeliAdManager.isUsageContinueAdRequired.collectAsState()
     val pendingDownloadGate by NeliAdManager.pendingDownloadGate.collectAsState()
+    val isAdCurrentlyDisplaying by NeliAdManager.isAdCurrentlyDisplaying.collectAsState()
     var isLaunchingAd by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isAdCurrentlyDisplaying) {
+        if (!isAdCurrentlyDisplaying && isLaunchingAd) {
+            isLaunchingAd = false
+        }
+    }
 
     // 20-minute active usage ticker (ticks every 15 seconds while in foreground)
     LaunchedEffect(isAppForegroundActive) {
@@ -74,6 +81,11 @@ fun NeliGlobalAdGatesHost(
             delay(15_000L)
             NeliAdManager.recordActiveAppUsageTick(context, 15_000L)
         }
+    }
+
+    // Never keep a full-screen Compose overlay mounted while a Unity interstitial/rewarded ad is showing
+    if (isAdCurrentlyDisplaying) {
+        return
     }
 
     // 1. Download Limit Gate (5 free downloads per 24 hours; watch 1 ad for each extra download)

@@ -29,6 +29,61 @@ data class PlaybackSourceOption(
             val srv = if (rawSrv.isNotBlank() && !rawSrv.equals(lang, ignoreCase = true)) " ($rawSrv)" else ""
             "$lang$sub$srv"
         }
+
+    /**
+     * Strictly true ONLY when this specific playback server delivers Swahili / Kiswahili / DJ-narrated audio.
+     * Used so the 5m30s Swahili DJ movie intro skip NEVER runs on English or other-language servers
+     * belonging to the same movie (e.g. Minions & Monsters SW vs ENG servers).
+     */
+    fun isSwahiliAudioSource(): Boolean {
+        val combined = "$audioLanguage $versionLabel $label $sourceName".lowercase()
+        return audioLanguage.equals("sw", ignoreCase = true) ||
+            audioLanguage.equals("swa", ignoreCase = true) ||
+            combined.contains("swahili") ||
+            combined.contains("kiswahili") ||
+            combined.contains("tafsiri") ||
+            combined.contains("dj afro") ||
+            combined.contains("dj murphy") ||
+            combined.contains("dj mark") ||
+            combined.contains("dj mack") ||
+            combined.contains("dj ")
+    }
+
+    /**
+     * True when this playback server explicitly identifies a non-Swahili audio language
+     * (English, Chinese/Mandarin, Japanese, Korean, Hindi, French, Spanish, Arabic, Thai, etc.).
+     */
+    fun isExplicitNonSwahiliAudioSource(): Boolean {
+        if (isSwahiliAudioSource()) return false
+        val lang = audioLanguage.trim().lowercase()
+        val combined = "$lang ${versionLabel.lowercase()} ${label.lowercase()}"
+        if (lang.isNotBlank() &&
+            lang != "unknown language" &&
+            lang != "unknown" &&
+            lang != "und" &&
+            lang != "multi-audio" &&
+            lang != "multi"
+        ) {
+            return true
+        }
+        return combined.contains("english") ||
+            combined.contains(" eng") ||
+            combined.startsWith("eng") ||
+            combined.contains("chinese") ||
+            combined.contains("mandarin") ||
+            combined.contains("cantonese") ||
+            combined.contains("国语") ||
+            combined.contains("普通话") ||
+            combined.contains("英语") ||
+            combined.contains("英文") ||
+            combined.contains("japanese") ||
+            combined.contains("korean") ||
+            combined.contains("hindi") ||
+            combined.contains("french") ||
+            combined.contains("spanish") ||
+            combined.contains("arabic") ||
+            combined.contains("thai")
+    }
 }
 
 enum class FreshnessCategory(val badgeLabel: String) {
@@ -92,10 +147,11 @@ fun inferVerifiedAudioLanguage(
     if (raw.isBlank()) return "Unknown Language"
     val lower = raw.lowercase()
     return when {
-        lower == "en" || lower == "eng" || lower.contains("english") -> "English"
+        lower == "en" || lower == "eng" || lower.contains("english") ||
+            raw.contains("英语") || raw.contains("英文") -> "English"
         lower == "zh" || lower == "zh-cn" || lower == "zh-tw" || lower.contains("chinese") ||
             lower.contains("mandarin") || lower.contains("cantonese") ||
-            raw.contains("国语") || raw.contains("中文") || raw.contains("粤语") || raw.contains("华语") -> "Chinese"
+            raw.contains("国语") || raw.contains("普通话") || raw.contains("中文") || raw.contains("粤语") || raw.contains("华语") -> "Chinese"
         lower == "ja" || lower == "jp" || lower.contains("japanese") || raw.contains("日语") || raw.contains("日韩") -> "Japanese"
         lower == "ko" || lower == "kr" || lower.contains("korean") || raw.contains("韩语") -> "Korean"
         lower == "hi" || lower.contains("hindi") || raw.contains("印地") -> "Hindi"
@@ -108,6 +164,55 @@ fun inferVerifiedAudioLanguage(
         lower.contains("unknown") || lower == "und" -> "Unknown Language"
         else -> raw.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
     }
+}
+
+/**
+ * Deterministic playback server ranking used across ALL movies, series, anime, and episodes:
+ * 1. Available direct-playable native streams (HLS/MP4/DASH) over slow embeds.
+ * 2. English (and Swahili / non-Chinese original) servers ALWAYS prioritized ahead of
+ *    Chinese/Mandarin dubbed servers (which often stall on international networks).
+ * 3. Fast reliable CDNs (BunnyCDN / direct .m3u8 / .mp4) preferred within the same language tier.
+ */
+fun scorePlaybackSourcePriority(source: PlaybackSourceOption): Int {
+    if (!source.isAuthorized || source.streamUrl.isBlank()) return -10_000
+    var score = 0
+    if (!source.availabilityStatus.equals("unavailable", ignoreCase = true)) {
+        score += 2_000
+    }
+    if (source.isDirectPlayable && !source.format.equals("embed", ignoreCase = true)) {
+        score += 600
+    }
+    val combinedLang = "${source.audioLanguage} ${source.versionLabel} ${source.label}".lowercase()
+    val isEnglish = combinedLang.contains("english") || combinedLang.contains("英语") || combinedLang.contains("英文")
+    val isSwahili = combinedLang.contains("swahili") || combinedLang.contains("kiswahili")
+    val isChinese = combinedLang.contains("chinese") || combinedLang.contains("mandarin") ||
+        combinedLang.contains("cantonese") || combinedLang.contains("国语") ||
+        combinedLang.contains("普通话") || combinedLang.contains("粤语") || combinedLang.contains("中文")
+    val isUnknown = source.audioLanguage.isBlank() ||
+        source.audioLanguage.equals("Unknown Language", ignoreCase = true) ||
+        combinedLang.contains("multi-audio")
+
+    score += when {
+        isEnglish && !isChinese -> 420
+        isSwahili -> 360
+        !isChinese && !isUnknown -> 240
+        isUnknown -> 160
+        else -> 20 // Chinese/Mandarin kept in switcher but never default when English/other exists
+    }
+
+    val urlLower = source.streamUrl.substringBefore("?").lowercase()
+    if (urlLower.contains("b-cdn.net")) score += 80
+    if (source.format.equals("hls", ignoreCase = true) || urlLower.endsWith(".m3u8")) score += 40
+    else if (source.format.equals("mp4", ignoreCase = true) || urlLower.endsWith(".mp4")) score += 35
+    if (source.sourceName.equals("hnm3u8", ignoreCase = true)) score += 20
+    return score
+}
+
+fun rankPlaybackSourcesPreferEnglish(
+    sources: List<PlaybackSourceOption>
+): List<PlaybackSourceOption> {
+    if (sources.size <= 1) return sources
+    return sources.sortedByDescending { scorePlaybackSourcePriority(it) }
 }
 
 /**
