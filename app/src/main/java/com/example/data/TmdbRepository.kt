@@ -149,11 +149,13 @@ object TmdbRepository {
         OkHttpClient.Builder()
             .dispatcher(dispatcher)
             .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
-            .connectTimeout(2500, TimeUnit.MILLISECONDS)
-            .readTimeout(2500, TimeUnit.MILLISECONDS)
-            .callTimeout(3200, TimeUnit.MILLISECONDS)
+            .connectTimeout(3500, TimeUnit.MILLISECONDS)
+            .readTimeout(4200, TimeUnit.MILLISECONDS)
+            .callTimeout(5200, TimeUnit.MILLISECONDS)
             .build()
     }
+
+    private const val ENRICHMENT_DISK_CACHE_KEY = "tmdb_enrichment_disk_cache_v1"
 
     fun initSearchDiskCache(context: Context) {
         if (searchDiskCachePrefs == null) {
@@ -163,6 +165,88 @@ object TmdbRepository {
             }
         }
         restorePersistedTrendingSpotlight()
+        restorePersistedEnrichmentCache()
+    }
+
+    private fun restorePersistedEnrichmentCache() {
+        val prefs = searchDiskCachePrefs ?: return
+        if (enrichmentCache.size >= 40) return
+        runCatching {
+            val raw = prefs.getString(ENRICHMENT_DISK_CACHE_KEY, null) ?: return
+            val root = JSONObject(raw)
+            val keys = root.keys()
+            while (keys.hasNext()) {
+                val mediaId = keys.next()
+                val obj = root.optJSONObject(mediaId) ?: continue
+                val tmdbId = obj.optInt("tmdbId", 0)
+                if (tmdbId <= 0) continue
+                val genresArr = obj.optJSONArray("genres")
+                val genres = buildList {
+                    if (genresArr != null) {
+                        for (i in 0 until genresArr.length()) {
+                            val g = genresArr.optString(i, "").trim()
+                            if (g.isNotBlank()) add(g)
+                        }
+                    }
+                }
+                enrichmentCache.putIfAbsent(
+                    mediaId,
+                    TmdbEnrichmentResult(
+                        tmdbId = tmdbId,
+                        englishTitle = obj.optString("englishTitle", ""),
+                        originalTitle = obj.optString("originalTitle", ""),
+                        originalLanguage = obj.optString("originalLanguage", ""),
+                        posterUrl = obj.optString("posterUrl", ""),
+                        backdropUrl = obj.optString("backdropUrl", ""),
+                        cast = emptyList(),
+                        overview = obj.optString("overview", ""),
+                        rating = obj.optString("rating", ""),
+                        releaseYear = obj.optString("releaseYear", ""),
+                        durationLabel = obj.optString("durationLabel", ""),
+                        primaryGenre = obj.optString("primaryGenre", ""),
+                        genres = genres,
+                        director = obj.optString("director", ""),
+                        resolvedMediaType = obj.optString("resolvedMediaType", ""),
+                        matchStatus = TmdbMatchStatus.MATCHED
+                    )
+                )
+            }
+        }
+    }
+
+    private fun persistEnrichmentCacheSnapshot() {
+        val prefs = searchDiskCachePrefs ?: return
+        runCatching {
+            val root = JSONObject()
+            var count = 0
+            for ((mediaId, item) in enrichmentCache.entries) {
+                if (item.tmdbId <= 0 || item.matchStatus != TmdbMatchStatus.MATCHED) continue
+                root.put(
+                    mediaId,
+                    JSONObject().apply {
+                        put("tmdbId", item.tmdbId)
+                        put("englishTitle", item.englishTitle)
+                        put("originalTitle", item.originalTitle)
+                        put("originalLanguage", item.originalLanguage)
+                        put("posterUrl", item.posterUrl)
+                        put("backdropUrl", item.backdropUrl)
+                        put("overview", item.overview.take(360))
+                        put("rating", item.rating)
+                        put("releaseYear", item.releaseYear)
+                        put("durationLabel", item.durationLabel)
+                        put("primaryGenre", item.primaryGenre)
+                        put("genres", org.json.JSONArray(item.genres.take(4)))
+                        put("director", item.director)
+                        put("resolvedMediaType", item.resolvedMediaType)
+                    }
+                )
+                count++
+                if (count >= 240) break
+            }
+            if (count > 0) {
+                prefs.edit().putString(ENRICHMENT_DISK_CACHE_KEY, root.toString()).apply()
+            }
+        }
     }
 
     private fun restorePersistedTrendingSpotlight() {
@@ -290,7 +374,7 @@ object TmdbRepository {
     }
 
     fun isTmdbAvailable(): Boolean =
-        resolveCustomTmdbProxyBaseUrl().isNotBlank() || resolveTmdbApiKey().isNotBlank()
+        resolveTmdbProxyBaseUrl().isNotBlank() || resolveTmdbApiKey().isNotBlank()
 
     fun isTmdbProxyConfigured(): Boolean = isTmdbAvailable()
 
@@ -620,6 +704,9 @@ object TmdbRepository {
                 return@withContext null
             }
             enrichmentCache[media.id] = enriched
+            if (enrichmentCache.size <= 12 || enrichmentCache.size % 8 == 0) {
+                persistEnrichmentCacheSnapshot()
+            }
             enriched
         } catch (_: Exception) {
             null
@@ -682,7 +769,8 @@ object TmdbRepository {
     /**
      * Builds an HTTP GET request for TMDB v3:
      * 1. If a custom self-hosted backend (`NELIPLAY_CATALOG_API_BASE`) is configured, routes via `/api/v1/tmdb/{path}`.
-     * 2. Otherwise uses `BuildConfig.TMDB_API_KEY` directly against `https://api.themoviedb.org/3/{path}`.
+     * 2. Otherwise if `BuildConfig.TMDB_API_KEY` is supplied, calls `https://api.themoviedb.org/3/{path}` directly.
+     * 3. Otherwise routes via the production NeliTV backend proxy (`https://nelitv.online/api/v1/tmdb/{path}`).
      */
     internal fun buildTmdbProxyRequest(pathAndQuery: String): Request? {
         val cleanPath = pathAndQuery.trim().trimStart('/')
@@ -701,23 +789,34 @@ object TmdbRepository {
         }
 
         val apiKey = resolveTmdbApiKey()
-        if (apiKey.isBlank()) return null
+        if (apiKey.isNotBlank()) {
+            val isBearerV4 = apiKey.length > 45 && apiKey.contains(".")
+            val baseUrl = "https://api.themoviedb.org/3/$cleanPath"
+            val finalUrl = if (isBearerV4) {
+                baseUrl
+            } else {
+                val sep = if (baseUrl.contains("?")) "&" else "?"
+                "$baseUrl${sep}api_key=$apiKey"
+            }
+            val builder = Request.Builder()
+                .url(finalUrl)
+                .header("Accept", "application/json")
+                .get()
+            if (isBearerV4) {
+                builder.header("Authorization", "Bearer $apiKey")
+            }
+            return builder.build()
+        }
 
-        val isBearerV4 = apiKey.length > 45 && apiKey.contains(".")
-        val baseUrl = "https://api.themoviedb.org/3/$cleanPath"
-        val finalUrl = if (isBearerV4) {
-            baseUrl
-        } else {
-            val sep = if (baseUrl.contains("?")) "&" else "?"
-            "$baseUrl${sep}api_key=$apiKey"
-        }
+        val prodProxyBase = resolveTmdbProxyBaseUrl()
+        if (prodProxyBase.isBlank()) return null
         val builder = Request.Builder()
-            .url(finalUrl)
-            .header("Accept", "application/json")
+            .url("$prodProxyBase/$cleanPath")
             .get()
-        if (isBearerV4) {
-            builder.header("Authorization", "Bearer $apiKey")
+        NeliTvRepository.buildApiHeaders().forEach { (k, v) ->
+            builder.header(k, v)
         }
+        builder.header("Accept", "application/json")
         return builder.build()
     }
 

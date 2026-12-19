@@ -96,10 +96,19 @@ fun NeliTvSearchPage(
     var activeFilter by rememberSaveable { mutableStateOf(TvSearchFilterTab.ALL) }
     val gridState = rememberLazyGridState()
 
+    // Sync external voice-triggered initialQuery into the input immediately
+    LaunchedEffect(initialQuery) {
+        if (initialQuery.isNotBlank() && query != initialQuery) {
+            query = initialQuery
+        }
+    }
+
     // Pre-warm TMDB HTTP/2 search socket the instant TV Search opens
     LaunchedEffect(Unit) {
         TmdbRepository.prewarmSearchConnection()
-        runCatching { searchFieldFocusRequester.requestFocus() }
+        if (initialQuery.isBlank()) {
+            runCatching { searchFieldFocusRequester.requestFocus() }
+        }
     }
 
     // Decoupled query effect so background catalog updates NEVER cancel an active TV search
@@ -109,7 +118,7 @@ fun NeliTvSearchPage(
             localCatalog = mediaCatalog,
             channels = channels,
             allowMature = false,
-            immediate = false
+            immediate = query.isNotBlank() && query == initialQuery
         )
     }
 
@@ -228,6 +237,45 @@ fun NeliTvSearchPage(
                 )
             )
 
+            // Explicit D-Pad Search Submit Button for TV Remotes
+            Row(
+                modifier = Modifier
+                    .tvButtonGrow(
+                        shape = RoundedCornerShape(14.dp),
+                        focusScale = 1.07f,
+                        onClick = {
+                            focusManager.clearFocus()
+                            coordinator.updateQuery(
+                                rawQuery = query,
+                                localCatalog = mediaCatalog,
+                                channels = channels,
+                                allowMature = false,
+                                immediate = true
+                            )
+                        }
+                    )
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xFF14213A))
+                    .border(1.2.dp, NeliGenreCyan.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+                    .clickable {
+                        focusManager.clearFocus()
+                        coordinator.updateQuery(
+                            rawQuery = query,
+                            localCatalog = mediaCatalog,
+                            channels = channels,
+                            allowMature = false,
+                            immediate = true
+                        )
+                    }
+                    .padding(horizontal = 20.dp, vertical = 14.dp)
+                    .testTag("tv_search_submit_button"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Default.Search, contentDescription = "Search", tint = NeliGenreCyan)
+                Text("Search", color = Color.White, fontWeight = FontWeight.ExtraBold)
+            }
+
             // Voice Search Mic Button right beside Search Box
             Box(
                 modifier = Modifier
@@ -291,9 +339,21 @@ fun NeliTvSearchPage(
 
         when (uiState.phase) {
             SearchUiPhase.IDLE -> {
+                val idlePopularPicks = remember(mediaCatalog) {
+                    mediaCatalog
+                        .filter { it.published && !it.isAdultContent && !it.isVerticalShortDrama }
+                        .sortedWith(
+                            compareByDescending<MediaContent> { !it.isSwahiliNarratedMovie }
+                                .thenByDescending { it.hasPlayableStream }
+                                .thenByDescending { it.posterUrl.contains("image.tmdb.org", ignoreCase = true) }
+                        )
+                        .take(16)
+                }
                 Column(
                     verticalArrangement = Arrangement.spacedBy(16.dp),
-                    modifier = Modifier.testTag("tv_search_idle_state")
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("tv_search_idle_state")
                 ) {
                     Text(
                         text = "Quick Search (1-Click Remote OK)",
@@ -339,11 +399,32 @@ fun NeliTvSearchPage(
                             }
                         }
                     }
-                    Text(
-                        text = "Type a movie title, actor, genre, year, or Live TV channel to search instantly.",
-                        color = Color(0xFF94A3B8),
-                        fontSize = 15.sp
-                    )
+
+                    if (idlePopularPicks.isNotEmpty()) {
+                        Text(
+                            text = "Popular on NeliPlay",
+                            color = Color.White,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        LazyVerticalGrid(
+                            columns = GridCells.Adaptive(minSize = 248.dp),
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(bottom = 24.dp),
+                            horizontalArrangement = Arrangement.spacedBy(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(18.dp)
+                        ) {
+                            items(idlePopularPicks, key = { "tv_idle_pick_${it.id}" }) { media ->
+                                TvLandscapeCard(
+                                    title = media.title,
+                                    subtitle = listOf(media.releaseYear, media.genre).filter { it.isNotBlank() }.joinToString(" • "),
+                                    imageUrl = media.backdropUrl.ifBlank { media.posterUrl },
+                                    testTag = "tv_search_idle_card_${media.id}",
+                                    onClick = { onSelectMedia(media) }
+                                )
+                            }
+                        }
+                    }
                 }
             }
             SearchUiPhase.LOADING -> {

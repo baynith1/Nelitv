@@ -26,6 +26,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -90,72 +92,74 @@ fun NeliAnimatedSplashScreen(
     val exitAlpha = remember { Animatable(1f) }
     val exitScale = remember { Animatable(1f) }
 
+    val syncStatusLabel by com.example.data.NeliStartupSyncManager.syncStatusLabel.collectAsState()
+    val syncProgress by com.example.data.NeliStartupSyncManager.syncProgress.collectAsState()
+
+    LaunchedEffect(syncProgress) {
+        loadingProgress.animateTo(
+            targetValue = syncProgress.coerceIn(0.15f, 1f),
+            animationSpec = tween(durationMillis = 360, easing = LinearEasing)
+        )
+    }
+
     LaunchedEffect(Unit) {
-        // Preload persisted disk catalog snapshot + bundled catalog immediately so Home renders full content at frame 1
-        launch(kotlinx.coroutines.Dispatchers.IO) {
-            runCatching {
-                com.example.data.MediaContentRepository.initializeAndPrewarmFromCache(context.applicationContext)
-                com.example.data.MediaContentRepository.syncLocalJsonCatalogWithTmdb(
-                    context = context.applicationContext,
-                    forceRefresh = false
-                )
-            }
-        }
-        // Fast crisp YouTube/MovieBox-style brand reveal (~850ms total)
+        // Brand reveal animation runs in parallel while NeliStartupSyncManager syncs ALL content + TMDB + Updates
         launch {
             ambientGlowAlpha.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing)
-            )
-        }
-        launch {
-            loadingProgress.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = 620, easing = LinearEasing)
+                animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing)
             )
         }
         launch {
             logoAlpha.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing)
+                animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing)
             )
         }
         launch {
             logoScale.animateTo(
                 targetValue = 1.0f,
-                animationSpec = tween(durationMillis = 320, easing = easeOut)
+                animationSpec = tween(durationMillis = 360, easing = easeOut)
             )
         }
         launch {
             delay(100L)
             shockwaveProgress.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 480, easing = easeOut)
+                animationSpec = tween(durationMillis = 520, easing = easeOut)
             )
         }
         launch {
             delay(140L)
             wordmarkAlpha.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing)
+                animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing)
             )
         }
         launch {
             delay(140L)
             wordmarkOffsetY.animateTo(
                 targetValue = 0f,
-                animationSpec = tween(durationMillis = 300, easing = easeOut)
+                animationSpec = tween(durationMillis = 320, easing = easeOut)
             )
         }
         launch {
             delay(240L)
             taglineAlpha.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing)
+                animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing)
             )
         }
 
-        delay(620L)
+        // Wait for full catalog, TMDB, Live TV & update sync so Home opens fully populated immediately
+        com.example.data.NeliStartupSyncManager.awaitStartupSyncForSplash(
+            context = context.applicationContext,
+            minDisplayMs = 1_100L,
+            cachedMaxWaitMs = 2_400L,
+            coldStartMaxWaitMs = 5_800L
+        )
+        loadingProgress.animateTo(1f, animationSpec = tween(durationMillis = 160))
+
         launch {
             exitScale.animateTo(
                 targetValue = 1.03f,
@@ -339,14 +343,21 @@ fun NeliAnimatedSplashScreen(
         // Sleek bottom rainbow gradient progress bar respecting system navigation bar insets
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
                 .padding(bottom = 36.dp)
         ) {
+            Text(
+                text = syncStatusLabel,
+                color = Color.White.copy(alpha = 0.65f),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium
+            )
             Canvas(
                 modifier = Modifier
-                    .width(180.dp)
+                    .width(196.dp)
                     .height(4.dp)
             ) {
                 val trackRadius = CornerRadius(size.height / 2f, size.height / 2f)

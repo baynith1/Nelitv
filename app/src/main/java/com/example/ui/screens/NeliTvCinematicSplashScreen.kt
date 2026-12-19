@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,23 +69,17 @@ fun NeliTvCinematicSplashScreen(
     val exitAlpha = remember { Animatable(1f) }
     val exitScale = remember { Animatable(1f) }
 
-    LaunchedEffect(Unit) {
-        launch(Dispatchers.IO) {
-            runCatching {
-                com.example.data.MediaContentRepository.initializeAndPrewarmFromCache(context.applicationContext)
-                com.example.data.MediaContentRepository.syncLocalJsonCatalogWithTmdb(
-                    context = context.applicationContext,
-                    forceRefresh = false
-                )
-            }
-        }
+    val syncStatusLabel by com.example.data.NeliStartupSyncManager.syncStatusLabel.collectAsState()
+    val syncProgress by com.example.data.NeliStartupSyncManager.syncProgress.collectAsState()
 
-        launch {
-            progressBeam.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = 2_250, easing = LinearEasing)
-            )
-        }
+    LaunchedEffect(syncProgress) {
+        progressBeam.animateTo(
+            targetValue = syncProgress.coerceIn(0.15f, 1f),
+            animationSpec = tween(durationMillis = 420, easing = LinearEasing)
+        )
+    }
+
+    LaunchedEffect(Unit) {
         launch {
             ambientGlowAlpha.animateTo(
                 targetValue = 1f,
@@ -130,7 +126,14 @@ fun NeliTvCinematicSplashScreen(
             )
         }
 
-        delay(2_250L)
+        // Complete ALL catalog, TMDB, Live TV & GitHub update syncs during TV splash
+        com.example.data.NeliStartupSyncManager.awaitStartupSyncForSplash(
+            context = context.applicationContext,
+            minDisplayMs = 2_100L,
+            cachedMaxWaitMs = 3_200L,
+            coldStartMaxWaitMs = 6_200L
+        )
+        progressBeam.animateTo(1f, animationSpec = tween(durationMillis = 180))
 
         launch {
             exitScale.animateTo(
@@ -307,33 +310,45 @@ fun NeliTvCinematicSplashScreen(
             )
         }
 
-        // Sleek bottom loading progress bar
-        Canvas(
+        // Sleek bottom loading progress bar with live sync label
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 42.dp)
-                .width(240.dp)
-                .height(3.5.dp)
+                .padding(bottom = 36.dp)
         ) {
-            val radius = CornerRadius(size.height / 2f, size.height / 2f)
-            drawRoundRect(
-                color = Color.White.copy(alpha = 0.14f),
-                cornerRadius = radius
+            Text(
+                text = syncStatusLabel,
+                color = Color.White.copy(alpha = 0.68f),
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium
             )
-            val fillW = size.width * progressBeam.value.coerceIn(0f, 1f)
-            if (fillW > 1f) {
+            Canvas(
+                modifier = Modifier
+                    .width(260.dp)
+                    .height(3.5.dp)
+            ) {
+                val radius = CornerRadius(size.height / 2f, size.height / 2f)
                 drawRoundRect(
-                    brush = Brush.horizontalGradient(
-                        colors = listOf(
-                            Color(0xFFFFA800),
-                            Color(0xFFFF007A),
-                            Color(0xFF8B00FF),
-                            Color(0xFF00E5FF)
-                        )
-                    ),
-                    size = Size(fillW, size.height),
+                    color = Color.White.copy(alpha = 0.14f),
                     cornerRadius = radius
                 )
+                val fillW = size.width * progressBeam.value.coerceIn(0f, 1f)
+                if (fillW > 1f) {
+                    drawRoundRect(
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(
+                                Color(0xFFFFA800),
+                                Color(0xFFFF007A),
+                                Color(0xFF8B00FF),
+                                Color(0xFF00E5FF)
+                            )
+                        ),
+                        size = Size(fillW, size.height),
+                        cornerRadius = radius
+                    )
+                }
             }
         }
     }

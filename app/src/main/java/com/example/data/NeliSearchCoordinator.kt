@@ -347,12 +347,18 @@ object NeliFuzzySearchMatcher {
                     item.releaseYear.contains(probe, ignoreCase = true) ||
                     item.originalLanguage.contains(probe, ignoreCase = true) ||
                     item.narrationLanguage.contains(probe, ignoreCase = true) ||
-                    (cleanTagQ.length >= 4 && item.synopsis.contains(probe, ignoreCase = true)) ||
-                    (cleanTagTokens.size <= 2 && cleanTagQ in setOf(
-                        "movie", "film", "cinema", "series", "tv", "show", "drama", "short", "shorttv",
-                        "anime", "animation", "cartoon", "kids", "family", "swahili", "dj", "narrated",
-                        "bongo", "tanzania", "trending", "hot", "popular", "new", "latest"
-                    ))
+                    item.contentTypeTag.contains(probe, ignoreCase = true) ||
+                    item.remarks.contains(probe, ignoreCase = true) ||
+                    (cleanTagQ.length >= 3 && item.synopsis.contains(probe, ignoreCase = true)) ||
+                    (cleanTagTokens.size <= 3 && cleanTagTokens.any { tok ->
+                        tok in setOf(
+                            "movie", "movies", "film", "films", "cinema", "series", "tv", "show", "shows",
+                            "drama", "short", "shorts", "shorttv", "anime", "animation", "cartoon", "kids",
+                            "family", "swahili", "tafsiri", "dj", "narrated", "bongo", "tanzania",
+                            "trending", "hot", "popular", "new", "latest", "action", "comedy", "horror",
+                            "romance", "thriller", "scifi", "adventure", "crime"
+                        )
+                    })
                 )
 
             if (metaMightMatch) {
@@ -689,14 +695,14 @@ class NeliSearchCoordinator(
                 }
                 if (sequenceCounter.get() != requestSeq) return@launch
 
-                // Stage 1 (~180ms): Fast TMDB en-US pull on pre-warmed socket (pauses background catalog enrichment)
+                // Stage 1: Fast TMDB en-US pull on pre-warmed socket (generous timeout for Smart TV Wi-Fi)
                 val fastBridge = if (instantDiskBridge != null) {
                     instantDiskBridge
                 } else if (clean.length >= 2) {
                     TmdbRepository.isInteractiveSearchActive.set(true)
                     try {
                         withContext(ioDispatcher) {
-                            kotlinx.coroutines.withTimeoutOrNull(2_200L) {
+                            kotlinx.coroutines.withTimeoutOrNull(4_500L) {
                                 runCatching { TmdbRepository.searchTmdbFastEn(clean) }.getOrNull()
                             } ?: TmdbSearchBridgeResult()
                         }
@@ -738,12 +744,12 @@ class NeliSearchCoordinator(
                 val (remoteItems, activeBridge) = withContext(ioDispatcher) {
                     val customProvider = remoteSearchProvider
                     if (customProvider != null) {
-                        val items = kotlinx.coroutines.withTimeoutOrNull(3_200L) {
+                        val items = kotlinx.coroutines.withTimeoutOrNull(5_500L) {
                             runCatching { customProvider(clean) }.getOrDefault(emptyList())
                         }.orEmpty()
                         items to fastBridge
                     } else {
-                        val fullBridge = kotlinx.coroutines.withTimeoutOrNull(2_200L) {
+                        val fullBridge = kotlinx.coroutines.withTimeoutOrNull(4_000L) {
                             runCatching { TmdbRepository.searchTmdbAliasesAndIds(clean) }.getOrNull()
                         }
                         val mergedBridge = if (
@@ -754,7 +760,7 @@ class NeliSearchCoordinator(
                         } else {
                             fastBridge
                         }
-                        val hongniuItems = kotlinx.coroutines.withTimeoutOrNull(3_200L) {
+                        val hongniuItems = kotlinx.coroutines.withTimeoutOrNull(6_500L) {
                             runCatching {
                                 MediaContentRepository.searchHongniuRemote(
                                     keyword = clean,
@@ -769,8 +775,10 @@ class NeliSearchCoordinator(
 
                 latestBridge = activeBridge
                 latestRemoteItems = remoteItems
-                synchronized(lruLock) {
-                    cache[cacheKey] = remoteItems to activeBridge
+                if (remoteItems.isNotEmpty() || activeBridge.discoveryItems.isNotEmpty() || activeBridge.tmdbIds.isNotEmpty()) {
+                    synchronized(lruLock) {
+                        cache[cacheKey] = remoteItems to activeBridge
+                    }
                 }
                 val finalMerged = mergeAndScore(
                     query = clean,

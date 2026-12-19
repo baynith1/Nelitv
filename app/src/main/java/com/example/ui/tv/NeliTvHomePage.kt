@@ -98,6 +98,16 @@ fun NeliTvHomePage(
         )
     }
 
+    val isSwahiliItem: (MediaContent) -> Boolean = remember {
+        { item ->
+            item.isSwahiliNarratedMovie ||
+                item.narrated ||
+                item.genre.contains("swahili", true) ||
+                item.genre.contains("tafsiri", true) ||
+                item.narrationLanguage.contains("swahili", true)
+        }
+    }
+
     val safeMedia = remember(mediaCatalog) {
         mediaCatalog
             .filter { it.published && !it.isAdultContent }
@@ -108,11 +118,18 @@ fun NeliTvHomePage(
             )
     }
 
-    val heroItems = remember(safeMedia) {
-        safeMedia
+    // Keep international movies & series separated from Swahili Narrated so Hero, Recently Added,
+    // Movies, and Series show crisp international cinema while Swahili has its own dedicated section.
+    val internationalMedia = remember(safeMedia) {
+        val nonSwahili = safeMedia.filter { !isSwahiliItem(it) }
+        nonSwahili.ifEmpty { safeMedia }
+    }
+
+    val heroItems = remember(internationalMedia) {
+        internationalMedia
             .filter { !it.isVerticalShortDrama && (it.backdropUrl.isNotBlank() || it.posterUrl.isNotBlank()) }
             .take(5)
-            .ifEmpty { safeMedia.take(2) }
+            .ifEmpty { internationalMedia.take(3) }
     }
 
     val tvSlides = remember(heroItems, tzTvSliderAds) {
@@ -129,54 +146,87 @@ fun NeliTvHomePage(
         }
     }
 
-    // Complete MovieBox-style TV Categories
-    val recentlyAddedRow = remember(safeMedia) {
-        safeMedia
-            .filter { !it.isVerticalShortDrama }
-            .sortedByDescending { it.releaseYear.take(4).toIntOrNull() ?: 0 }
+    val heroIds = remember(heroItems) { heroItems.map { it.id }.toSet() }
+
+    // Cleanly arranged MovieBox/Google TV Categories (deduplicated & ordered)
+    val recentlyAddedRow = remember(internationalMedia, heroIds) {
+        val fresh = internationalMedia
+            .filter { !it.isVerticalShortDrama && it.id !in heroIds }
+            .sortedWith(
+                compareByDescending<MediaContent> { it.releaseYear.take(4).toIntOrNull() ?: 0 }
+                    .thenByDescending { it.hasPlayableStream }
+                    .thenByDescending { it.posterUrl.contains("image.tmdb.org", ignoreCase = true) }
+            )
             .take(24)
+        fresh.ifEmpty { internationalMedia.filter { !it.isVerticalShortDrama }.take(24) }
     }
-    val moviesRow = remember(safeMedia) {
-        safeMedia.filter { !it.isSeries && !it.isVerticalShortDrama }.take(28)
+    val moviesRow = remember(internationalMedia) {
+        internationalMedia
+            .filter { !it.isSeries && !it.isVerticalShortDrama }
+            .take(36)
     }
     val shortTvRow = remember(safeMedia) {
-        safeMedia.filter { it.isVerticalShortDrama }.take(28)
+        safeMedia.filter { it.isVerticalShortDrama }.take(36)
     }
-    val seriesRow = remember(safeMedia) {
-        safeMedia.filter { it.isSeries && !it.isVerticalShortDrama }.take(28)
+    val seriesRow = remember(internationalMedia, safeMedia) {
+        val intlSeries = internationalMedia.filter { it.isSeries && !it.isVerticalShortDrama }.take(36)
+        intlSeries.ifEmpty { safeMedia.filter { it.isSeries && !it.isVerticalShortDrama }.take(36) }
     }
     val swahiliRow = remember(safeMedia) {
-        safeMedia.filter {
-            it.isSwahiliNarratedMovie ||
-                it.narrated ||
-                it.genre.contains("swahili", true) ||
-                it.genre.contains("tafsiri", true)
-        }.take(24)
+        safeMedia.filter { isSwahiliItem(it) && !it.isVerticalShortDrama }.take(36)
     }
     val liveRow = remember(channels) {
-        channels.filter { it.streamUrl.isNotBlank() }.take(24)
+        channels.filter { it.streamUrl.isNotBlank() }.take(32)
     }
-    val kidsRow = remember(safeMedia) {
-        safeMedia.filter {
-            it.genre.contains("animation", true) ||
-                it.genre.contains("family", true) ||
-                it.genre.contains("kids", true) ||
-                it.genre.contains("cartoon", true)
-        }.take(24)
+    val kidsRow = remember(internationalMedia) {
+        internationalMedia.filter {
+            !it.isVerticalShortDrama && (
+                it.isKids ||
+                    it.isAnime ||
+                    it.genre.contains("animation", true) ||
+                    it.genre.contains("family", true) ||
+                    it.genre.contains("kids", true) ||
+                    it.genre.contains("cartoon", true)
+                )
+        }.take(28)
     }
-    val actionSciFiRow = remember(safeMedia) {
-        safeMedia.filter {
+    val actionSciFiRow = remember(internationalMedia) {
+        internationalMedia.filter {
             !it.isVerticalShortDrama && (
                 it.genre.contains("action", true) ||
                     it.genre.contains("sci-fi", true) ||
                     it.genre.contains("adventure", true) ||
                     it.genre.contains("thriller", true)
                 )
-        }.take(24)
+        }.take(28)
     }
     val midnightRow = remember(mediaCatalog) {
-        mediaCatalog.filter { it.published && it.isAdultContent }.take(20)
+        mediaCatalog.filter { it.published && it.isAdultContent }.take(28)
     }
+
+    val categoryPills = remember(
+        moviesRow.size,
+        seriesRow.size,
+        shortTvRow.size,
+        swahiliRow.size,
+        liveRow.size,
+        kidsRow.size,
+        actionSciFiRow.size,
+        midnightRow.size
+    ) {
+        buildList {
+            add("All")
+            if (moviesRow.isNotEmpty()) add("Movies")
+            if (seriesRow.isNotEmpty()) add("Series")
+            if (shortTvRow.isNotEmpty()) add("Short TV")
+            if (swahiliRow.isNotEmpty()) add("Swahili")
+            if (liveRow.isNotEmpty()) add("Live TV")
+            if (kidsRow.isNotEmpty()) add("Kids & Anime")
+            if (actionSciFiRow.isNotEmpty()) add("Action & Sci-Fi")
+            if (midnightRow.isNotEmpty()) add("Midnight")
+        }
+    }
+    var selectedCategory by remember { mutableStateOf("All") }
 
     BoxWithConstraints(
         modifier = modifier
@@ -513,122 +563,277 @@ fun NeliTvHomePage(
                 }
             }
 
-            // 3. RECENTLY ADDED ROW
-            if (recentlyAddedRow.isNotEmpty()) {
-                item(key = "tv_row_recently_added") {
-                    TvMediaHorizontalRow(
-                        title = "Recently Added",
-                        items = recentlyAddedRow,
-                        tagPrefix = "tv_recent",
-                        onSelectMedia = onSelectMedia
-                    )
-                }
-            }
-
-            // 4. MOVIES ROW
-            if (moviesRow.isNotEmpty()) {
-                item(key = "tv_row_movies") {
-                    TvMediaHorizontalRow(
-                        title = "Movies",
-                        items = moviesRow,
-                        tagPrefix = "tv_movie",
-                        onSelectMedia = onSelectMedia
-                    )
-                }
-            }
-
-            // 5. SHORT TV ROW (9:16 Vertical Cards -> Launches Instant Up/Down Remote ShortTV Player)
-            if (shortTvRow.isNotEmpty()) {
-                item(key = "tv_row_short_tv") {
-                    TvShortDramaHorizontalRow(
-                        title = "Short TV  •  Use ▲ ▼ Remote to Surf",
-                        items = shortTvRow,
-                        onSelectShort = { chosen -> onSelectShortTv(chosen, shortTvRow) }
-                    )
-                }
-            }
-
-            // 6. SERIES ROW
-            if (seriesRow.isNotEmpty()) {
-                item(key = "tv_row_series") {
-                    TvMediaHorizontalRow(
-                        title = "Series",
-                        items = seriesRow,
-                        tagPrefix = "tv_series",
-                        onSelectMedia = onSelectMedia
-                    )
-                }
-            }
-
-            // 7. SWAHILI NARRATED ROW
-            if (swahiliRow.isNotEmpty()) {
-                item(key = "tv_row_swahili") {
-                    TvMediaHorizontalRow(
-                        title = "Swahili Narrated",
-                        items = swahiliRow,
-                        tagPrefix = "tv_swahili",
-                        onSelectMedia = onSelectMedia
-                    )
-                }
-            }
-
-            // 8. LIVE TV CHANNELS ROW
-            if (liveRow.isNotEmpty()) {
-                item(key = "tv_row_live") {
-                    TvLandscapeRowHeader(title = "Live TV Channels")
-                    Spacer(modifier = Modifier.height(12.dp))
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 42.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(18.dp)
-                    ) {
-                        items(liveRow, key = { "tv_live_${it.id}" }) { channel ->
-                            TvLandscapeCard(
-                                title = channel.name,
-                                subtitle = "LIVE TV",
-                                imageUrl = channel.thumbnailUrl,
-                                badgeText = "LIVE",
-                                badgeColor = Color(0xFFE11D48),
-                                testTag = "tv_live_card_${channel.id}",
-                                onClick = { onSelectChannel(channel) }
+            // 2B. D-PAD CATEGORY FILTER BAR (Instant 1-Click Switching Between All / Movies / Series / Short TV / Swahili / Live TV / Kids / Action / Midnight)
+            item(key = "tv_category_filter_bar") {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 42.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    items(categoryPills, key = { "tv_cat_pill_$it" }) { pill ->
+                        val isSelected = selectedCategory == pill
+                        Box(
+                            modifier = Modifier
+                                .tvButtonGrow(
+                                    shape = RoundedCornerShape(22.dp),
+                                    focusScale = 1.08f,
+                                    onClick = { selectedCategory = pill }
+                                )
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(
+                                    if (isSelected) {
+                                        Brush.horizontalGradient(listOf(NeliMagenta, Color(0xFF7C3AED)))
+                                    } else {
+                                        Brush.horizontalGradient(listOf(Color(0xFF141826), Color(0xFF141826)))
+                                    }
+                                )
+                                .border(
+                                    width = if (isSelected) 1.5.dp else 1.dp,
+                                    color = if (isSelected) Color.White.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(22.dp)
+                                )
+                                .clickable { selectedCategory = pill }
+                                .padding(horizontal = 20.dp, vertical = 10.dp)
+                                .testTag("tv_category_pill_${pill.lowercase().replace(" ", "_")}")
+                        ) {
+                            Text(
+                                text = pill,
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold
                             )
                         }
                     }
                 }
             }
 
-            // 9. KIDS & ANIMATION ROW
-            if (kidsRow.isNotEmpty()) {
-                item(key = "tv_row_kids") {
-                    TvMediaHorizontalRow(
-                        title = "Kids & Animation",
-                        items = kidsRow,
-                        tagPrefix = "tv_kids",
-                        onSelectMedia = onSelectMedia
-                    )
+            if (selectedCategory != "All") {
+                // Focused Single-Category Clean Multi-Row Grid View for effortless TV browsing
+                when (selectedCategory) {
+                    "Live TV" -> {
+                        item(key = "tv_cat_header_live") {
+                            TvLandscapeRowHeader(title = "Live TV Channels (${liveRow.size})")
+                        }
+                        val channelChunks = liveRow.chunked(4)
+                        items(channelChunks.size, key = { "tv_cat_live_row_$it" }) { rowIdx ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 42.dp),
+                                horizontalArrangement = Arrangement.spacedBy(18.dp)
+                            ) {
+                                channelChunks[rowIdx].forEach { channel ->
+                                    TvLandscapeCard(
+                                        title = channel.name,
+                                        subtitle = "LIVE TV",
+                                        imageUrl = channel.thumbnailUrl,
+                                        badgeText = "LIVE",
+                                        badgeColor = Color(0xFFE11D48),
+                                        testTag = "tv_cat_live_${channel.id}",
+                                        onClick = { onSelectChannel(channel) },
+                                        cardWidth = null,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                repeat(4 - channelChunks[rowIdx].size) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+                    "Short TV" -> {
+                        item(key = "tv_cat_header_short") {
+                            TvLandscapeRowHeader(title = "Short TV  •  Use ▲ ▼ Remote to Surf (${shortTvRow.size})")
+                        }
+                        val shortChunks = shortTvRow.chunked(5)
+                        items(shortChunks.size, key = { "tv_cat_short_row_$it" }) { rowIdx ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 42.dp),
+                                horizontalArrangement = Arrangement.spacedBy(18.dp)
+                            ) {
+                                shortChunks[rowIdx].forEach { shortItem ->
+                                    TvShortDramaCard(
+                                        shortItem = shortItem,
+                                        onClick = { onSelectShortTv(shortItem, shortTvRow) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                repeat(5 - shortChunks[rowIdx].size) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+                    else -> {
+                        val activeItems = when (selectedCategory) {
+                            "Movies" -> moviesRow
+                            "Series" -> seriesRow
+                            "Swahili" -> swahiliRow
+                            "Kids & Anime" -> kidsRow
+                            "Action & Sci-Fi" -> actionSciFiRow
+                            "Midnight" -> midnightRow
+                            else -> moviesRow
+                        }
+                        item(key = "tv_cat_header_$selectedCategory") {
+                            TvLandscapeRowHeader(title = "$selectedCategory (${activeItems.size})")
+                        }
+                        val mediaChunks = activeItems.chunked(4)
+                        items(mediaChunks.size, key = { "tv_cat_${selectedCategory}_row_$it" }) { rowIdx ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 42.dp),
+                                horizontalArrangement = Arrangement.spacedBy(18.dp)
+                            ) {
+                                mediaChunks[rowIdx].forEach { media ->
+                                    val epCount = remember(media.id) {
+                                        com.example.data.MediaContentRepository.getEpisodesForSeries(media.id).size
+                                    }
+                                    val badge = when {
+                                        media.isSeries && epCount > 0 -> "$epCount EPS"
+                                        isSwahiliItem(media) -> "SWAHILI"
+                                        media.rating.isNotBlank() -> "★ ${media.rating}"
+                                        else -> null
+                                    }
+                                    TvLandscapeCard(
+                                        title = media.title,
+                                        subtitle = listOf(media.releaseYear, media.genre).filter { it.isNotBlank() }.joinToString(" • "),
+                                        imageUrl = media.backdropUrl.ifBlank { media.posterUrl },
+                                        badgeText = badge,
+                                        badgeColor = if (media.isSeries) Color(0xFF7C3AED) else Color(0xCC0A0D16),
+                                        testTag = "tv_cat_card_${media.id}",
+                                        onClick = { onSelectMedia(media) },
+                                        cardWidth = null,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                repeat(4 - mediaChunks[rowIdx].size) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
                 }
-            }
-
-            // 10. ACTION & SCI-FI ROW
-            if (actionSciFiRow.isNotEmpty()) {
-                item(key = "tv_row_action") {
-                    TvMediaHorizontalRow(
-                        title = "Action & Sci-Fi",
-                        items = actionSciFiRow,
-                        tagPrefix = "tv_action",
-                        onSelectMedia = onSelectMedia
-                    )
+            } else {
+                // 3. RECENTLY ADDED ROW (International New Releases)
+                if (recentlyAddedRow.isNotEmpty()) {
+                    item(key = "tv_row_recently_added") {
+                        TvMediaHorizontalRow(
+                            title = "Recently Added",
+                            items = recentlyAddedRow,
+                            tagPrefix = "tv_recent",
+                            onSelectMedia = onSelectMedia
+                        )
+                    }
                 }
-            }
 
-            // 11. MIDNIGHT (18+) ROW
-            if (midnightRow.isNotEmpty()) {
-                item(key = "tv_row_midnight") {
-                    TvMediaHorizontalRow(
-                        title = "Midnight • 18+",
-                        items = midnightRow,
-                        tagPrefix = "tv_midnight",
-                        onSelectMedia = onSelectMedia
-                    )
+                // 4. MOVIES ROW (International Feature Films)
+                if (moviesRow.isNotEmpty()) {
+                    item(key = "tv_row_movies") {
+                        TvMediaHorizontalRow(
+                            title = "Movies",
+                            items = moviesRow,
+                            tagPrefix = "tv_movie",
+                            onSelectMedia = onSelectMedia
+                        )
+                    }
+                }
+
+                // 5. SHORT TV ROW (9:16 Vertical Cards -> Launches Instant Up/Down Remote ShortTV Player)
+                if (shortTvRow.isNotEmpty()) {
+                    item(key = "tv_row_short_tv") {
+                        TvShortDramaHorizontalRow(
+                            title = "Short TV  •  Use ▲ ▼ Remote to Surf",
+                            items = shortTvRow,
+                            onSelectShort = { chosen -> onSelectShortTv(chosen, shortTvRow) }
+                        )
+                    }
+                }
+
+                // 6. SERIES ROW
+                if (seriesRow.isNotEmpty()) {
+                    item(key = "tv_row_series") {
+                        TvMediaHorizontalRow(
+                            title = "Series",
+                            items = seriesRow,
+                            tagPrefix = "tv_series",
+                            onSelectMedia = onSelectMedia
+                        )
+                    }
+                }
+
+                // 7. SWAHILI NARRATED ROW (Dedicated Tafsiri Section)
+                if (swahiliRow.isNotEmpty()) {
+                    item(key = "tv_row_swahili") {
+                        TvMediaHorizontalRow(
+                            title = "Swahili Narrated",
+                            items = swahiliRow,
+                            tagPrefix = "tv_swahili",
+                            onSelectMedia = onSelectMedia
+                        )
+                    }
+                }
+
+                // 8. LIVE TV CHANNELS ROW
+                if (liveRow.isNotEmpty()) {
+                    item(key = "tv_row_live") {
+                        TvLandscapeRowHeader(title = "Live TV Channels")
+                        Spacer(modifier = Modifier.height(12.dp))
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 42.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(18.dp)
+                        ) {
+                            items(liveRow, key = { "tv_live_${it.id}" }) { channel ->
+                                TvLandscapeCard(
+                                    title = channel.name,
+                                    subtitle = "LIVE TV",
+                                    imageUrl = channel.thumbnailUrl,
+                                    badgeText = "LIVE",
+                                    badgeColor = Color(0xFFE11D48),
+                                    testTag = "tv_live_card_${channel.id}",
+                                    onClick = { onSelectChannel(channel) }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 9. KIDS & ANIMATION ROW
+                if (kidsRow.isNotEmpty()) {
+                    item(key = "tv_row_kids") {
+                        TvMediaHorizontalRow(
+                            title = "Kids & Animation",
+                            items = kidsRow,
+                            tagPrefix = "tv_kids",
+                            onSelectMedia = onSelectMedia
+                        )
+                    }
+                }
+
+                // 10. ACTION & SCI-FI ROW
+                if (actionSciFiRow.isNotEmpty()) {
+                    item(key = "tv_row_action") {
+                        TvMediaHorizontalRow(
+                            title = "Action & Sci-Fi",
+                            items = actionSciFiRow,
+                            tagPrefix = "tv_action",
+                            onSelectMedia = onSelectMedia
+                        )
+                    }
+                }
+
+                // 11. MIDNIGHT (18+) ROW
+                if (midnightRow.isNotEmpty()) {
+                    item(key = "tv_row_midnight") {
+                        TvMediaHorizontalRow(
+                            title = "Midnight • 18+",
+                            items = midnightRow,
+                            tagPrefix = "tv_midnight",
+                            onSelectMedia = onSelectMedia
+                        )
+                    }
                 }
             }
         }
@@ -679,7 +884,6 @@ private fun TvShortDramaHorizontalRow(
     items: List<MediaContent>,
     onSelectShort: (MediaContent) -> Unit
 ) {
-    val context = LocalContext.current
     Column {
         TvLandscapeRowHeader(title = title)
         Spacer(modifier = Modifier.height(12.dp))
@@ -688,79 +892,92 @@ private fun TvShortDramaHorizontalRow(
             horizontalArrangement = Arrangement.spacedBy(18.dp)
         ) {
             items(items, key = { "tv_short_${it.id}" }) { shortItem ->
-                Column(
-                    modifier = Modifier
-                        .width(164.dp)
-                        .tvCardGrow(
-                            shape = RoundedCornerShape(16.dp),
-                            focusScale = 1.07f,
-                            onClick = { onSelectShort(shortItem) }
-                        )
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(Color(0xFF121624))
-                        .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(16.dp))
-                        .clickable { onSelectShort(shortItem) }
-                        .testTag("tv_short_card_${shortItem.id}")
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .aspectRatio(0.68f)
-                            .background(Color(0xFF0A0D14))
-                    ) {
-                        val poster = shortItem.posterUrl.ifBlank { shortItem.backdropUrl }
-                        if (poster.isNotBlank()) {
-                            AsyncImage(
-                                model = ImageRequest.Builder(context)
-                                    .data(poster)
-                                    .crossfade(true)
-                                    .build(),
-                                contentDescription = shortItem.title,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .padding(8.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(NeliMagenta)
-                                .padding(horizontal = 7.dp, vertical = 2.dp)
-                        ) {
-                            Text(
-                                text = "SHORT TV",
-                                color = Color.White,
-                                fontSize = 9.5.sp,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                        }
-                    }
-                    Column(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Text(
-                            text = shortItem.title,
-                            color = Color.White,
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        val shortEpCount = remember(shortItem.id) {
-                            com.example.data.MediaContentRepository.getEpisodesForSeries(shortItem.id).size
-                        }
-                        Text(
-                            text = if (shortEpCount > 1) "$shortEpCount Episodes" else "Quick Short",
-                            color = NeliGenreCyan,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1
-                        )
-                    }
-                }
+                TvShortDramaCard(
+                    shortItem = shortItem,
+                    onClick = { onSelectShort(shortItem) },
+                    modifier = Modifier.width(164.dp)
+                )
             }
+        }
+    }
+}
+
+@Composable
+private fun TvShortDramaCard(
+    shortItem: MediaContent,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    Column(
+        modifier = modifier
+            .tvCardGrow(
+                shape = RoundedCornerShape(16.dp),
+                focusScale = 1.07f,
+                onClick = onClick
+            )
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color(0xFF121624))
+            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .testTag("tv_short_card_${shortItem.id}")
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(0.68f)
+                .background(Color(0xFF0A0D14))
+        ) {
+            val poster = shortItem.posterUrl.ifBlank { shortItem.backdropUrl }
+            if (poster.isNotBlank()) {
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(poster)
+                        .crossfade(true)
+                        .build(),
+                    contentDescription = shortItem.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(8.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(NeliMagenta)
+                    .padding(horizontal = 7.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = "SHORT TV",
+                    color = Color.White,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+            }
+        }
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = shortItem.title,
+                color = Color.White,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            val shortEpCount = remember(shortItem.id) {
+                com.example.data.MediaContentRepository.getEpisodesForSeries(shortItem.id).size
+            }
+            Text(
+                text = if (shortEpCount > 1) "$shortEpCount Episodes" else "Quick Short",
+                color = NeliGenreCyan,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1
+            )
         }
     }
 }
@@ -785,12 +1002,13 @@ fun TvLandscapeCard(
     onClick: () -> Unit,
     badgeText: String? = null,
     badgeColor: Color = Color(0xCC0A0D16),
+    cardWidth: androidx.compose.ui.unit.Dp? = 256.dp,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     Column(
         modifier = modifier
-            .width(256.dp)
+            .then(if (cardWidth != null) Modifier.width(cardWidth) else Modifier)
             .tvCardGrow(
                 shape = RoundedCornerShape(16.dp),
                 focusScale = 1.07f,

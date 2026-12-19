@@ -274,32 +274,25 @@ class MainActivity : FragmentActivity() {
 
         extractDeepLinkFromIntent(intent)
 
-        // Offload SharedPreferences JSON parsing, AdMob SDK init, notifications, Firebase sync, and update check
-        // off the main thread AFTER initial window draw & SurfaceSyncGroup transactions settle cleanly.
+        // Ensure unified splash sync is already running immediately at launch (0ms delay)
+        com.example.data.NeliStartupSyncManager.startSyncIfNeeded(this@MainActivity)
+
         lifecycleScope.launch(Dispatchers.IO) {
-            kotlinx.coroutines.delay(450L)
             com.example.data.NeliWatchProgressManager.initialize(this@MainActivity)
             com.example.data.UserLocationManager.initialize(this@MainActivity)
         }
         if (!isTvEnvironment) {
             lifecycleScope.launch(Dispatchers.IO) {
-                kotlinx.coroutines.delay(2_600L)
+                kotlinx.coroutines.delay(2_200L)
                 NeliAdManager.initialize(this@MainActivity)
             }
         }
         lifecycleScope.launch(Dispatchers.IO) {
-            kotlinx.coroutines.delay(1_800L)
-            com.example.data.NeliWebBackendClient.initializeAndSync(this@MainActivity)
+            kotlinx.coroutines.delay(1_200L)
             com.example.data.NeliFirebaseSyncManager.initialize(this@MainActivity)
             NeliNotificationScheduler.scheduleAllDailyNotifications(this@MainActivity)
             NeliNotificationScheduler.showOrRotateOngoingSpotlightBar(this@MainActivity, advanceIndex = false)
             NeliHomeWidgetProvider.ensureWidgetAutomaticallyPinnedAndUpdated(this@MainActivity)
-            com.example.data.NeliAppUpdateManager.checkForUpdates(this@MainActivity)
-            kotlinx.coroutines.delay(4_500L)
-            com.example.data.MediaContentRepository.syncDailyFreshCatalog(
-                context = this@MainActivity,
-                force = false
-            )
             com.example.data.MediaContentRepository.startContinuousAutoPull(this@MainActivity)
             NeliNotificationScheduler.notifyNewCatalogReleases(
                 context = this@MainActivity,

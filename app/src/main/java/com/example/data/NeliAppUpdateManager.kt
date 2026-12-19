@@ -337,6 +337,14 @@ object NeliAppUpdateManager {
         } else {
             _isMandatoryUpdateRequired.value = false
             _showHomepageUpdatePopup.value = false
+            val staleOrUnchecked = info.lastCheckedTimestamp <= 0L ||
+                (System.currentTimeMillis() - info.lastCheckedTimestamp) > 3 * 60 * 1000L
+            if (staleOrUnchecked && !_isCheckingUpdate.value) {
+                val appCtx = context.applicationContext ?: context
+                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO).launch {
+                    runCatching { checkForUpdates(appCtx, triggeredByUser = false) }
+                }
+            }
         }
     }
 
@@ -567,20 +575,14 @@ object NeliAppUpdateManager {
                 }
             }
 
-            val releaseTimestampRaw = assetUpdatedAtRaw.ifBlank { publishedRaw }
-            val releasePublishedEpochMs = parseIsoTimestampEpochMs(releaseTimestampRaw)
-            val isInstalledNewerOrSameBuildTime = installedPackageUpdateTimeMs > 0L &&
-                releasePublishedEpochMs > 0L &&
-                installedPackageUpdateTimeMs >= (releasePublishedEpochMs - 60_000L)
-
             val releaseFingerprint = buildReleaseFingerprint(tagName, publishedDate, resolvedApkUrl)
 
-            // Strictly compare semantic versions AND install timestamp: an already-installed APK
-            // (including a freshly installed build from GitHub/AI Studio) must NEVER prompt to reinstall itself.
+            // Strictly compare semantic versions: never suppress a strictly newer release using
+            // PackageInfo.lastUpdateTime (which reflects when an older APK was installed on a device).
             val isAlreadyInstalledByFingerprint = alreadyInstalledFingerprint.isNotBlank() &&
                 alreadyInstalledFingerprint.equals(releaseFingerprint, ignoreCase = true)
             val isStrictlyNewerTag = isRemoteVersionNewer(currentVersionTag, tagName)
-            val isNewer = isStrictlyNewerTag && !isAlreadyInstalledByFingerprint && !isInstalledNewerOrSameBuildTime
+            val isNewer = isStrictlyNewerTag && !isAlreadyInstalledByFingerprint
 
             val statusMsg = if (isNewer) {
                 "New Update Available ($tagName)! Tap Update Now to install."

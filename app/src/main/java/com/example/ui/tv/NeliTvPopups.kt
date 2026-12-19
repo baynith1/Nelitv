@@ -1,8 +1,11 @@
 package com.example.ui.tv
 
 import android.Manifest
+import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -297,6 +300,53 @@ fun NeliVoiceMicPopup(
     }
 
     val voiceState by controller.voiceState.collectAsState()
+    val canUseSystemVoiceIntent = remember(context) {
+        NeliAiVoiceController.canLaunchSystemVoiceIntent(context)
+    }
+    var autoFallbackTriggered by remember { mutableStateOf(false) }
+
+    val systemVoiceLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val matches = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS).orEmpty()
+            val spoken = matches.firstOrNull { it.isNotBlank() }.orEmpty().trim()
+            if (spoken.isNotBlank()) {
+                liveCaption = spoken
+                val prediction = NeliMultilingualVoicePredictor.predict(
+                    rawTranscript = spoken,
+                    mediaCatalog = mediaCatalog,
+                    channels = channels,
+                    countryCode = regionInfo.countryCode,
+                    isInPlayer = isInPlayer
+                )
+                matchedReferenceTitle = prediction.matchedMedia?.title
+                    ?: prediction.matchedChannel?.name
+                    ?: prediction.normalizedQuery
+                onPredictionResolved(prediction)
+                onDismiss()
+                return@rememberLauncherForActivityResult
+            }
+        }
+        statusText = "Tap the Mic orb or System Mic to speak again"
+    }
+
+    fun launchSystemVoiceDialog() {
+        runCatching {
+            controller.stopListening()
+            val preferredLang = NeliMultilingualVoicePredictor.getPrimaryLocaleTagForLocation()
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, preferredLang)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, preferredLang)
+                putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak a movie, series, or command...")
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+            }
+            systemVoiceLauncher.launch(intent)
+        }.onFailure {
+            statusText = "System voice prompt unavailable on this device"
+        }
+    }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -305,6 +355,9 @@ fun NeliVoiceMicPopup(
         if (granted) {
             statusText = "Listening... Speak clearly from anywhere"
             controller.startActiveCommandWindow(timeoutMs = 12_000L)
+        } else if (canUseSystemVoiceIntent) {
+            statusText = "Launching device voice microphone..."
+            launchSystemVoiceDialog()
         } else {
             statusText = "Microphone permission is required for voice search"
         }
@@ -340,6 +393,10 @@ fun NeliVoiceMicPopup(
             }
             is NeliAiVoiceState.Notice -> {
                 statusText = st.message
+                if (canUseSystemVoiceIntent && !autoFallbackTriggered) {
+                    autoFallbackTriggered = true
+                    launchSystemVoiceDialog()
+                }
             }
             else -> Unit
         }
@@ -469,30 +526,62 @@ fun NeliVoiceMicPopup(
                 textAlign = TextAlign.Center
             )
 
-            Button(
-                onClick = onDismiss,
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E2438)),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .focusRequester(closeFocusRequester)
-                    .tvButtonGrow(shape = RoundedCornerShape(14.dp), onClick = onDismiss)
-                    .testTag("neli_voice_popup_close_button")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Default.Close,
-                    contentDescription = "Close",
-                    tint = Color.White,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = "Close",
-                    color = Color.White,
-                    fontSize = 14.5.sp,
-                    fontWeight = FontWeight.Bold
-                )
+                if (canUseSystemVoiceIntent) {
+                    Button(
+                        onClick = { launchSystemVoiceDialog() },
+                        colors = ButtonDefaults.buttonColors(containerColor = NeliMagenta),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .tvButtonGrow(shape = RoundedCornerShape(14.dp), onClick = { launchSystemVoiceDialog() })
+                            .testTag("neli_voice_system_mic_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Mic,
+                            contentDescription = "System Mic",
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "TV / System Mic",
+                            color = Color.White,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1
+                        )
+                    }
+                }
+                Button(
+                    onClick = onDismiss,
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E2438)),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .focusRequester(closeFocusRequester)
+                        .tvButtonGrow(shape = RoundedCornerShape(14.dp), onClick = onDismiss)
+                        .testTag("neli_voice_popup_close_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Close",
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Close",
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
         }
     }

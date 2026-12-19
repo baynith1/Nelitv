@@ -131,6 +131,15 @@ fun NeliTvAppRoot(
     var lastBackHandledMs by remember { mutableLongStateOf(0L) }
     var lastHomeBackHintMs by remember { mutableLongStateOf(0L) }
 
+    LaunchedEffect(Unit) {
+        com.example.data.NeliAppUpdateManager.onAppEnteredForeground(context)
+        withContext(Dispatchers.IO) {
+            runCatching {
+                com.example.data.NeliAppUpdateManager.checkForUpdates(context, triggeredByUser = false)
+            }
+        }
+    }
+
     LaunchedEffect(tvNoticeBanner) {
         if (tvNoticeBanner != null) {
             delay(3_000L)

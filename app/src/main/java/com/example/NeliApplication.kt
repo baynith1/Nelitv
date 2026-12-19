@@ -36,28 +36,13 @@ class NeliApplication : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         NativeLogSuppressor.suppressNonFatalNativeLogs()
+        installAutoCrashCatcher()
         super.onCreate()
         NeliThemeManager.initialize(this)
         registerUnityFullscreenAdTouchFix()
         val appCtx = applicationContext
-        // Immediately hydrate the cached region + offline/pre-bundled catalog on a high-priority
-        // thread with ZERO sleep delay so movies are already waiting before MainActivity's first frame.
-        Thread({
-            try {
-                com.example.data.UserLocationManager.initialize(appCtx)
-            } catch (_: Throwable) {
-            }
-            try {
-                com.example.ads.NeliDirectAdsManager.initialize(appCtx)
-            } catch (_: Throwable) {
-            }
-            try {
-                com.example.data.MediaContentRepository.initializeAndPrewarmFromCache(appCtx)
-            } catch (_: Throwable) {
-            }
-        }, "NeliInstantCatalogHydrate").apply {
-            priority = Thread.MAX_PRIORITY
-        }.start()
+        // Immediately kick off unified splash sync & auto-cache hydration at t=0ms
+        com.example.data.NeliStartupSyncManager.startSyncIfNeeded(appCtx)
 
         // Offload secondary SharedPreferences, keystore vault, update checks, Room DB open,
         // and Azam CDN/token pre-warming off the main thread AFTER a short settle window so
@@ -106,6 +91,26 @@ class NeliApplication : Application(), ImageLoaderFactory {
             } catch (_: Throwable) {
             }
         }, "NeliAppStartupWarmup").start()
+    }
+
+    /**
+     * Global auto-catch safety net for non-fatal background thread exceptions (e.g., third-party
+     * SDKs, transient network/decoder worker crashes) so the TV & Mobile UI stays smooth and alive.
+     */
+    private fun installAutoCrashCatcher() {
+        val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            val isMainThread = thread.id == android.os.Looper.getMainLooper().thread.id
+            if (!isMainThread && throwable !is OutOfMemoryError && throwable !is VirtualMachineError) {
+                android.util.Log.e(
+                    "NeliAutoCatch",
+                    "Caught non-fatal background crash on ${thread.name}: ${throwable.message}",
+                    throwable
+                )
+            } else {
+                previousHandler?.uncaughtException(thread, throwable)
+            }
+        }
     }
 
     /**
@@ -247,14 +252,14 @@ class NeliApplication : Application(), ImageLoaderFactory {
             .memoryCachePolicy(CachePolicy.ENABLED)
             .memoryCache {
                 MemoryCache.Builder(this)
-                    .maxSizePercent(0.20)
+                    .maxSizePercent(0.25)
                     .build()
             }
             .diskCachePolicy(CachePolicy.ENABLED)
             .diskCache {
                 DiskCache.Builder()
                     .directory(cacheDir.resolve("neli_image_cache"))
-                    .maxSizeBytes(150L * 1024L * 1024L) // 150 MB persistent offline poster cache
+                    .maxSizeBytes(220L * 1024L * 1024L) // 220 MB persistent offline poster auto-cache
                     .build()
             }
             .allowHardware(true)

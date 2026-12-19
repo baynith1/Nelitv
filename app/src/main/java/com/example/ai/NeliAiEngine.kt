@@ -139,10 +139,10 @@ object NeliAiEngine {
         // Fast zero-key online Siri skills (e.g. live weather via wttr.in)
         NeliSiriAssistantEngine.evaluateAsync(cleaned, lower, snapshot)?.let { return it }
 
-        // For open-ended questions when online & Neli AI Center API key is configured, ask Neli AI Center
+        // For open-ended questions when online, query Neli AI Center (nelitv.online) with automatic local fallback
         val remoteUrl = NeliAiMemoryStore.remoteEndpointUrl.value
         val apiKey = NeliAiMemoryStore.resolveApiKey()
-        if (snapshot.isOnline && remoteUrl.startsWith("https://", ignoreCase = true) && apiKey.isNotBlank()) {
+        if (snapshot.isOnline && remoteUrl.startsWith("https://", ignoreCase = true)) {
             val remote = tryQueryCustomRemoteAi(
                 endpointUrl = remoteUrl,
                 apiKey = apiKey,
@@ -2049,13 +2049,18 @@ object NeliAiEngine {
     ): NeliAiCommandResponse? = withContext(Dispatchers.IO) {
         try {
             val payload = buildNeliAiCenterPayload(query, inputMode, snapshot)
-            val request = Request.Builder()
+            val reqBuilder = Request.Builder()
                 .url(endpointUrl)
                 .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
                 .header("Accept", "application/json")
                 .header("Content-Type", "application/json")
-                .header("X-API-Key", apiKey)
-                .build()
+            com.example.data.NeliTvRepository.buildApiHeaders().forEach { (k, v) ->
+                reqBuilder.header(k, v)
+            }
+            if (apiKey.isNotBlank()) {
+                reqBuilder.header("X-API-Key", apiKey)
+            }
+            val request = reqBuilder.build()
 
             httpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return@withContext null

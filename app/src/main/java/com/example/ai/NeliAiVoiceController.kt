@@ -82,27 +82,86 @@ class NeliAiVoiceController(
         }
 
         /**
-         * Resolves a real system [RecognitionService] (e.g., Google Speech Services / Samsung / AOSP)
-         * and strictly excludes NeliTv's own [NeliRecognitionService] stub so [SpeechRecognizer] never
-         * binds to itself and fails with ERROR_NO_MATCH on phones or emulators.
+         * Resolves a real system [RecognitionService] (Google Speech Services, Android TV Katniss,
+         * Google App, Samsung, or AOSP) using MATCH_ALL and strictly excludes NeliPlay's own stub
+         * so [SpeechRecognizer] never binds to itself.
          */
         fun resolveExternalSpeechComponent(context: Context): ComponentName? {
             return runCatching {
                 val intent = Intent(RecognitionService.SERVICE_INTERFACE)
+                val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    PackageManager.MATCH_ALL
+                } else {
+                    0
+                }
                 @Suppress("DEPRECATION")
-                val services = context.packageManager.queryIntentServices(intent, 0)
+                val services = context.packageManager.queryIntentServices(intent, flags)
+                    .ifEmpty {
+                        @Suppress("DEPRECATION")
+                        context.packageManager.queryIntentServices(intent, 0)
+                    }
                 val external = services.filter { info ->
                     val svc = info.serviceInfo ?: return@filter false
                     svc.packageName != context.packageName
                 }
                 val preferred = external.firstOrNull { info ->
                     val pkg = info.serviceInfo.packageName.lowercase(Locale.US)
-                    pkg.contains("google") || pkg.contains("tts") || pkg.contains("speech")
+                    pkg.contains("com.google.android.tts") ||
+                        pkg.contains("com.google.android.katniss") ||
+                        pkg.contains("com.google.android.googlequicksearchbox") ||
+                        pkg.contains("com.google.android.as")
+                } ?: external.firstOrNull { info ->
+                    val pkg = info.serviceInfo.packageName.lowercase(Locale.US)
+                    pkg.contains("google") || pkg.contains("tts") || pkg.contains("speech") || pkg.contains("samsung")
                 } ?: external.firstOrNull()
                 preferred?.serviceInfo?.let { svc ->
                     ComponentName(svc.packageName, svc.name)
                 }
             }.getOrNull()
+        }
+
+        fun canLaunchSystemVoiceIntent(context: Context): Boolean {
+            return runCatching {
+                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                intent.resolveActivity(context.packageManager) != null
+            }.getOrDefault(false)
+        }
+
+        fun isAnySpeechRecognitionSupported(context: Context): Boolean {
+            if (resolveExternalSpeechComponent(context) != null) return true
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                if (runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(context) }.getOrDefault(false)) {
+                    return true
+                }
+            }
+            if (runCatching { SpeechRecognizer.isRecognitionAvailable(context) }.getOrDefault(false)) {
+                return true
+            }
+            return canLaunchSystemVoiceIntent(context)
+        }
+
+        fun createBestSpeechRecognizer(context: Context): SpeechRecognizer? {
+            val externalComponent = resolveExternalSpeechComponent(context)
+            if (externalComponent != null) {
+                runCatching {
+                    return SpeechRecognizer.createSpeechRecognizer(context, externalComponent)
+                }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val onDeviceOk = runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(context) }.getOrDefault(false)
+                if (onDeviceOk) {
+                    runCatching {
+                        return SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+                    }
+                }
+            }
+            val defaultAvailable = runCatching { SpeechRecognizer.isRecognitionAvailable(context) }.getOrDefault(false)
+            if (defaultAvailable) {
+                runCatching {
+                    return SpeechRecognizer.createSpeechRecognizer(context)
+                }
+            }
+            return null
         }
 
         /**
@@ -231,9 +290,7 @@ class NeliAiVoiceController(
     }
 
     init {
-        _isSpeechAvailable.value = resolveExternalSpeechComponent(context) != null || runCatching {
-            SpeechRecognizer.isRecognitionAvailable(context)
-        }.getOrDefault(false)
+        _isSpeechAvailable.value = isAnySpeechRecognitionSupported(context)
         initTts()
     }
 
@@ -555,12 +612,11 @@ class NeliAiVoiceController(
         val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
         if (!hasMic) return
-        if (resolveExternalSpeechComponent(context) == null) return
+        if (!isAnySpeechRecognitionSupported(context)) return
 
         _voiceState.value = NeliAiVoiceState.HandsFreeStandby
         if (!startQuietVadMonitor()) {
-            // Emulator / hardware fallback where AudioRecord is unavailable:
-            // Use gentle backoff instead of spamming SpeechRecognizer every 550ms
+            // Hardware/TV fallback where direct AudioRecord is unavailable:
             startListeningInternal(isPassiveWakeScan = true)
         }
     }
@@ -676,15 +732,22 @@ class NeliAiVoiceController(
 
     private fun startListeningInternal(isPassiveWakeScan: Boolean) {
         if (isReleased) return
-        val externalComponent = resolveExternalSpeechComponent(context)
-        if (externalComponent == null) {
-            _isSpeechAvailable.value = false
+        val activeRecognizer = speechRecognizer ?: createBestSpeechRecognizer(context)?.also {
+            it.setRecognitionListener(createListener())
+            speechRecognizer = it
+        }
+        if (activeRecognizer == null) {
+            _isSpeechAvailable.value = canLaunchSystemVoiceIntent(context)
             if (!isPassiveWakeScan) {
                 isInActiveCommandWindow = false
                 cancelCommandTimeout()
                 abandonTransientAudioFocus()
                 _voiceState.value = NeliAiVoiceState.Notice(
-                    "No microphone speech engine detected here (common in emulators). Install on a real phone/TV or tap a quick command."
+                    if (canLaunchSystemVoiceIntent(context)) {
+                        "Tap System / TV Mic below to speak with your device remote or microphone."
+                    } else {
+                        "No microphone speech service detected on this device."
+                    }
                 )
             }
             return
@@ -692,13 +755,7 @@ class NeliAiVoiceController(
         _isSpeechAvailable.value = true
 
         runCatching {
-            if (speechRecognizer == null) {
-                speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context, externalComponent).apply {
-                    setRecognitionListener(createListener())
-                }
-            } else {
-                speechRecognizer?.cancel()
-            }
+            activeRecognizer.cancel()
 
             val preferredLang = NeliMultilingualVoicePredictor.getPrimaryLocaleTagForLocation()
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
