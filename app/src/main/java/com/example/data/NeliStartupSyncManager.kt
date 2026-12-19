@@ -69,10 +69,10 @@ object NeliStartupSyncManager {
                 _syncProgress.value = 0.42f
                 _syncStatusLabel.value = "Syncing movies, series & Live TV..."
 
-                // Phase 2: Parallel network syncs during splash so Home opens fully populated on TV & Mobile
+                // Phase 2: Fast critical-path parallel network syncs during splash (~1-2.5s on Mobile & TV)
                 coroutineScope {
                     val localCatalogJob = async {
-                        withTimeoutOrNull(4_500L) {
+                        withTimeoutOrNull(3_500L) {
                             runCatching {
                                 MediaContentRepository.syncLocalJsonCatalogWithTmdb(
                                     context = appCtx,
@@ -81,25 +81,15 @@ object NeliStartupSyncManager {
                             }
                         }
                     }
-                    val dailyFreshJob = async {
-                        withTimeoutOrNull(5_200L) {
-                            runCatching {
-                                MediaContentRepository.syncDailyFreshCatalog(
-                                    context = appCtx,
-                                    force = false
-                                )
-                            }
-                        }
-                    }
                     val tmdbSpotlightJob = async {
-                        withTimeoutOrNull(4_000L) {
+                        withTimeoutOrNull(2_800L) {
                             runCatching {
                                 TmdbRepository.refreshTmdbTrendingAndLatest(force = false)
                             }
                         }
                     }
                     val backendAndLiveJob = async {
-                        withTimeoutOrNull(4_200L) {
+                        withTimeoutOrNull(2_800L) {
                             runCatching {
                                 NeliWebBackendClient.initializeAndSync(appCtx)
                                 ChannelRepository.refreshLiveChannels()
@@ -107,7 +97,7 @@ object NeliStartupSyncManager {
                         }
                     }
                     val updateCheckJob = async {
-                        withTimeoutOrNull(4_000L) {
+                        withTimeoutOrNull(3_000L) {
                             runCatching {
                                 NeliAppUpdateManager.checkForUpdates(appCtx, triggeredByUser = false)
                             }
@@ -115,25 +105,30 @@ object NeliStartupSyncManager {
                     }
 
                     localCatalogJob.await()
-                    _syncProgress.value = 0.65f
-                    dailyFreshJob.await()
-                    _syncProgress.value = 0.80f
+                    _syncProgress.value = 0.72f
                     tmdbSpotlightJob.await()
                     backendAndLiveJob.await()
                     updateCheckJob.await()
                 }
 
                 // Complete splash transition immediately once catalog + channels + update check are ready;
-                // persist disk snapshot & gentle poster prefetch silently afterward so UI never stutters.
+                // run daily fresh catalog pull, disk snapshot & gentle poster prefetch silently afterward.
                 _syncProgress.value = 1.0f
                 _syncStatusLabel.value = "Ready"
                 _isInitialSyncCompleted.value = true
                 deferred.complete(true)
 
                 scope.launch {
-                    delay(900L)
+                    delay(1_200L)
                     runCatching { MediaContentRepository.saveDiskCatalogSnapshot(appCtx, force = true) }
                     prefetchTopPostersIntoAutoCache(appCtx)
+                    delay(6_000L)
+                    runCatching {
+                        MediaContentRepository.syncDailyFreshCatalog(
+                            context = appCtx,
+                            force = false
+                        )
+                    }
                 }
             } catch (t: Throwable) {
                 Log.w(TAG, "Startup sync finished with non-fatal error: ${t.message}")

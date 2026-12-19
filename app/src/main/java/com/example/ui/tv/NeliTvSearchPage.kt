@@ -28,9 +28,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Clear
-import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -81,7 +79,6 @@ fun NeliTvSearchPage(
     channels: List<LiveChannel>,
     mediaCatalog: List<MediaContent>,
     initialQuery: String = "",
-    onOpenVoicePopup: () -> Unit = {},
     onBack: () -> Unit,
     onSelectMedia: (MediaContent) -> Unit,
     onSelectChannel: (LiveChannel) -> Unit,
@@ -274,25 +271,6 @@ fun NeliTvSearchPage(
             ) {
                 Icon(Icons.Default.Search, contentDescription = "Search", tint = NeliGenreCyan)
                 Text("Search", color = Color.White, fontWeight = FontWeight.ExtraBold)
-            }
-
-            // Voice Search Mic Button right beside Search Box
-            Box(
-                modifier = Modifier
-                    .size(52.dp)
-                    .tvButtonGrow(shape = CircleShape, focusScale = 1.12f, onClick = onOpenVoicePopup)
-                    .clip(CircleShape)
-                    .background(NeliMagenta)
-                    .clickable(onClick = onOpenVoicePopup)
-                    .testTag("tv_search_mic_button"),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Mic,
-                    contentDescription = "Voice Search",
-                    tint = Color.White,
-                    modifier = Modifier.size(24.dp)
-                )
             }
         }
 

@@ -397,13 +397,13 @@ fun NeliplayMovieHomeTab(
     }
 
     // Recent Added section ABOVE Picked For You: 2026 & upcoming first, then 2025, then 2024
-    val recentAddedItems = remember(activeTabCatalog, safeCatalog, selectedTopTab) {
+    val recentAddedItems = remember(activeTabCatalog, safeCatalog, selectedTopTab, rotationSeed) {
         val pool = if (selectedTopTab == "Trending") safeCatalog else activeTabCatalog
         val freshPool = pool.filter {
             val yr = it.releaseYear.trim().take(4).toIntOrNull() ?: 0
             yr >= 2024 || it.isComingSoon || it.newlyAvailableAtMs > 0L
         }
-        freshPool.sortedWith(
+        val ranked = freshPool.sortedWith(
             compareByDescending<MediaContent> { item ->
                 val yr = item.releaseYear.trim().take(4).toIntOrNull() ?: 0
                 when {
@@ -416,7 +416,11 @@ fun NeliplayMovieHomeTab(
             }.thenByDescending { it.newlyAvailableAtMs }
                 .thenByDescending { it.hasPlayableStream }
                 .thenByDescending { it.rating.toDoubleOrNull() ?: 0.0 }
-        ).take(16)
+        ).take(28)
+        val finalList = if (rotationSeed > 0L) {
+            MediaContentRepository.rotateMediaListForSeed(ranked, rotationSeed, "recent_added_pull")
+        } else ranked
+        finalList.take(16)
     }
 
     // Rotating search placeholder hint from real latest titles
@@ -578,21 +582,29 @@ fun NeliplayMovieHomeTab(
         }
     }
 
-    // MovieBox-style dedicated category carousels (all driven by real catalog records)
-    val newReleases2026 = remember(safeCatalog) {
-        safeCatalog
+    // MovieBox-style dedicated category carousels (all driven by real catalog records & refreshable on pull)
+    val newReleases2026 = remember(safeCatalog, rotationSeed) {
+        val ranked = safeCatalog
             .filter { (it.releaseYear.startsWith("2026") || it.releaseDate.startsWith("2026")) && !it.isComingSoon }
             .ifEmpty { recentAddedItems }
             .sortedByDescending { (if (it.hasPlayableStream) 40 else 0) + (it.rating.toDoubleOrNull()?.times(4)?.toInt() ?: 16) }
-            .take(14)
+            .take(28)
+        val rotated = if (rotationSeed > 0L) {
+            MediaContentRepository.rotateMediaListForSeed(ranked, rotationSeed, "new_releases_2026")
+        } else ranked
+        rotated.take(14)
     }
 
-    val hotReturnings2026 = remember(allSeries, safeCatalog) {
-        allSeries
+    val hotReturnings2026 = remember(allSeries, safeCatalog, rotationSeed) {
+        val ranked = allSeries
             .filter { it.numberOfSeasons >= 2 || it.releaseYear.startsWith("2026") || it.releaseYear.startsWith("2025") }
             .ifEmpty { allSeries }
             .sortedByDescending { (it.numberOfSeasons * 12) + (it.rating.toDoubleOrNull()?.times(4)?.toInt() ?: 16) }
-            .take(14)
+            .take(26)
+        val rotated = if (rotationSeed > 0L) {
+            MediaContentRepository.rotateMediaListForSeed(ranked, rotationSeed, "hot_returnings_2026")
+        } else ranked
+        rotated.take(14)
     }
 
     val freeNowItems = remember(safeCatalog, monthlyEffectiveSeed) {
@@ -919,30 +931,7 @@ fun NeliplayMovieHomeTab(
                     }
                 }
 
-                // ── 2. Series Rankings with Inline Filter Pills (MovieBox Screenshot 1 & 2) ──
-                if (rankedSeries.isNotEmpty() && (selectedTopTab == "Trending" || selectedTopTab == "TV")) {
-                    item(key = "series_rankings_section", contentType = "rankings") {
-                        MovieBoxRankedCarouselSection(
-                            title = "Series Rankings",
-                            filterChips = seriesSubFilters,
-                            selectedFilter = selectedSeriesFilter,
-                            items = rankedSeries,
-                            onSelectFilter = { selectedSeriesFilter = it },
-                            onOpenAll = { onOpenGenre("Series") },
-                            onMediaSelected = onMediaSelected
-                        )
-                    }
-                    if (!isTvDevice) {
-                        item(key = "unity_home_after_series_banner", contentType = "ad_banner") {
-                            NeliUnityBannerAd(
-                                adTag = "home_after_series_banner",
-                                modifier = Modifier.padding(horizontal = 14.dp)
-                            )
-                        }
-                    }
-                }
-
-                // ── 3. Movie Rankings with Inline Filter Pills (MovieBox Screenshot 2) ──
+                // ── 2. Movie Rankings with Inline Filter Pills (MovieBox Screenshot 2) ──
                 if (rankedMovies.isNotEmpty() && (selectedTopTab == "Trending" || selectedTopTab == "Movie")) {
                     item(key = "movie_rankings_section", contentType = "rankings") {
                         MovieBoxRankedCarouselSection(
@@ -959,6 +948,29 @@ fun NeliplayMovieHomeTab(
                         item(key = "unity_home_after_movies_banner", contentType = "ad_banner") {
                             NeliUnityBannerAd(
                                 adTag = "home_after_movies_banner",
+                                modifier = Modifier.padding(horizontal = 14.dp)
+                            )
+                        }
+                    }
+                }
+
+                // ── 3. Series Rankings with Inline Filter Pills (MovieBox Screenshot 1 & 2) ──
+                if (rankedSeries.isNotEmpty() && (selectedTopTab == "Trending" || selectedTopTab == "TV")) {
+                    item(key = "series_rankings_section", contentType = "rankings") {
+                        MovieBoxRankedCarouselSection(
+                            title = "Series Rankings",
+                            filterChips = seriesSubFilters,
+                            selectedFilter = selectedSeriesFilter,
+                            items = rankedSeries,
+                            onSelectFilter = { selectedSeriesFilter = it },
+                            onOpenAll = { onOpenGenre("Series") },
+                            onMediaSelected = onMediaSelected
+                        )
+                    }
+                    if (!isTvDevice) {
+                        item(key = "unity_home_after_series_banner", contentType = "ad_banner") {
+                            NeliUnityBannerAd(
+                                adTag = "home_after_series_banner",
                                 modifier = Modifier.padding(horizontal = 14.dp)
                             )
                         }

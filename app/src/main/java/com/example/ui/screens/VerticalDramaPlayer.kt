@@ -133,6 +133,83 @@ private val shortDramaPrefetchHttpClient: OkHttpClient by lazy {
         .build()
 }
 
+/**
+ * Session-scoped Short TV ad quota tracker:
+ * - 1st Short episode is always FREE.
+ * - Watching 1 rewarded ad unlocks the current episode PLUS the next 4 new episodes (5 episodes total free).
+ * - Returning to ANY previously watched/unlocked or earlier episode is ALWAYS FREE and never consumes credits.
+ */
+private object NeliShortTvAdQuotaTracker {
+    private val lock = Any()
+    private val unlockedEpisodeIds = linkedSetOf<String>()
+    private var remainingFreeNewEpisodes: Int = 0
+    private var hasUsedFirstFreeEpisode: Boolean = false
+
+    fun markFirstEpisodeFreeIfNeeded(episodeId: String) {
+        val clean = episodeId.trim()
+        if (clean.isBlank()) return
+        synchronized(lock) {
+            if (!hasUsedFirstFreeEpisode) {
+                hasUsedFirstFreeEpisode = true
+                unlockedEpisodeIds.add(clean)
+            }
+        }
+    }
+
+    fun markUnlockedWithoutConsuming(episodeId: String) {
+        val clean = episodeId.trim()
+        if (clean.isBlank()) return
+        synchronized(lock) {
+            unlockedEpisodeIds.add(clean)
+        }
+    }
+
+    /**
+     * Checks if [episodeId] can play without showing an ad.
+     * - Already watched/unlocked -> true (never consumes credits).
+     * - Earlier/previous episode (`isPreviousOrEarlier == true`) -> unlocks & returns true (never consumes credits).
+     * - New episode while `remainingFreeNewEpisodes > 0` -> consumes 1 credit, marks unlocked & returns true.
+     * - Otherwise -> returns false (show 1 rewarded ad to unlock next 5 episodes).
+     */
+    fun tryConsumeOrVerifyUnlocked(episodeId: String, isPreviousOrEarlier: Boolean): Boolean {
+        val clean = episodeId.trim()
+        if (clean.isBlank()) return true
+        synchronized(lock) {
+            if (clean in unlockedEpisodeIds) return true
+            if (isPreviousOrEarlier) {
+                unlockedEpisodeIds.add(clean)
+                return true
+            }
+            if (!hasUsedFirstFreeEpisode) {
+                hasUsedFirstFreeEpisode = true
+                unlockedEpisodeIds.add(clean)
+                return true
+            }
+            if (remainingFreeNewEpisodes > 0) {
+                remainingFreeNewEpisodes -= 1
+                unlockedEpisodeIds.add(clean)
+                return true
+            }
+            return false
+        }
+    }
+
+    /**
+     * Grants 5 total ad-free episodes: unlocks [currentEpisodeId] immediately (1 of 5)
+     * plus 4 additional free credits for the next 4 new episodes.
+     */
+    fun grantFiveEpisodeUnlockBundle(currentEpisodeId: String) {
+        val clean = currentEpisodeId.trim()
+        synchronized(lock) {
+            hasUsedFirstFreeEpisode = true
+            if (clean.isNotBlank()) {
+                unlockedEpisodeIds.add(clean)
+            }
+            remainingFreeNewEpisodes = 4
+        }
+    }
+}
+
 sealed interface VerticalDramaSlot {
     data class EpisodeSlot(
         val episode: EpisodeItem,
@@ -355,12 +432,13 @@ fun VerticalDramaPlayerOverlay(
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubFraction by remember { mutableFloatStateOf(0f) }
 
-    // First short episode opens immediately; opening any next short video requires watching a rewarded ad
-    // for standard mobile users (0 ads for Free-forever emails, Admin, VIP, and Android TV).
-    val unlockedShortEpisodeIds = remember(seriesMedia?.id, initialMatchedEp?.id, cleanEpId) {
-        mutableStateListOf<String>().apply {
-            val firstId = initialMatchedEp?.id?.takeIf { it.isNotBlank() } ?: cleanEpId
-            if (firstId.isNotBlank()) add(firstId)
+    // Short TV Ad Quota: 1st ep FREE -> watch 1 ad -> next 5 new episodes FREE -> previous/watched always FREE
+    // (0 ads for Free-forever emails, Admin, VIP, and Android TV).
+    var highestWatchedPageIndex by remember(seriesMedia?.id) { mutableIntStateOf(initialPageIndex) }
+    LaunchedEffect(initialMatchedEp?.id, cleanEpId) {
+        val firstId = initialMatchedEp?.id?.takeIf { it.isNotBlank() } ?: cleanEpId
+        if (firstId.isNotBlank()) {
+            NeliShortTvAdQuotaTracker.markFirstEpisodeFreeIfNeeded(firstId)
         }
     }
     var pendingAdGateEpisode by remember { mutableStateOf<EpisodeItem?>(null) }
@@ -384,9 +462,7 @@ fun VerticalDramaPlayerOverlay(
     LaunchedEffect(cleanEpId, slots) {
         val targetIndex = slots.indexOfFirst { it is VerticalDramaSlot.EpisodeSlot && it.episode.id == cleanEpId }
         if (targetIndex >= 0 && targetIndex != pagerState.currentPage) {
-            if (cleanEpId !in unlockedShortEpisodeIds) {
-                unlockedShortEpisodeIds.add(cleanEpId)
-            }
+            NeliShortTvAdQuotaTracker.markUnlockedWithoutConsuming(cleanEpId)
             pagerState.scrollToPage(targetIndex)
         }
     }
@@ -396,16 +472,27 @@ fun VerticalDramaPlayerOverlay(
         when (val slot = slots.getOrNull(pagerState.currentPage)) {
             is VerticalDramaSlot.EpisodeSlot -> {
                 val targetId = slot.episode.id
-                val needsRewardedUnlock = !isTvDevice &&
-                    com.example.ads.NeliAdManager.isAdsAllowed(context) &&
-                    targetId !in unlockedShortEpisodeIds
-                if (needsRewardedUnlock) {
+                val isPreviousOrEarlier = pagerState.currentPage < highestWatchedPageIndex
+                val adsRequiredForUser = !isTvDevice && com.example.ads.NeliAdManager.isAdsAllowed(context)
+                val canPlayWithoutAd = if (!adsRequiredForUser) {
+                    NeliShortTvAdQuotaTracker.markUnlockedWithoutConsuming(targetId)
+                    true
+                } else {
+                    NeliShortTvAdQuotaTracker.tryConsumeOrVerifyUnlocked(
+                        episodeId = targetId,
+                        isPreviousOrEarlier = isPreviousOrEarlier
+                    )
+                }
+                if (!canPlayWithoutAd) {
                     if (playbackInfo.isPlaying) {
                         playerController.togglePlayPause()
                     }
                     com.example.ads.NeliAdManager.preloadRewardedVideoAd(context.applicationContext)
                     pendingAdGateEpisode = slot.episode
                 } else {
+                    if (pagerState.currentPage > highestWatchedPageIndex) {
+                        highestWatchedPageIndex = pagerState.currentPage
+                    }
                     pendingAdGateEpisode = null
                     val slotTitle = slot.displaySeriesTitle.ifBlank { seriesTitle }
                     if (activeChannel.episodeId != targetId && activeChannel.id != "ep_$targetId" && activeChannel.id != targetId) {
@@ -1159,14 +1246,14 @@ fun VerticalDramaPlayerOverlay(
                         )
                     }
                     Text(
-                        text = "Watch an Ad to Continue Watching",
+                        text = "Watch 1 Ad • Unlock 5 Free Episodes",
                         color = Color.White,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.ExtraBold,
                         textAlign = TextAlign.Center
                     )
                     Text(
-                        text = "Watch a short ad to unlock Episode ${gatedEpisode.episodeNumber} of $seriesTitle.",
+                        text = "Watch one short ad to unlock Episode ${gatedEpisode.episodeNumber} and the next 4 episodes completely ad-free. Previous & watched episodes are always free.",
                         color = Color(0xFFCBD5E1),
                         fontSize = 13.sp,
                         lineHeight = 18.sp,
@@ -1181,15 +1268,17 @@ fun VerticalDramaPlayerOverlay(
                                 activity = hostAct,
                                 onContinueGranted = {
                                     isLaunchingShortRewardAd = false
-                                    if (gatedEpisode.id !in unlockedShortEpisodeIds) {
-                                        unlockedShortEpisodeIds.add(gatedEpisode.id)
+                                    NeliShortTvAdQuotaTracker.grantFiveEpisodeUnlockBundle(gatedEpisode.id)
+                                    if (pagerState.currentPage > highestWatchedPageIndex) {
+                                        highestWatchedPageIndex = pagerState.currentPage
                                     }
                                     pendingAdGateEpisode = null
+                                    feedbackToast = "Unlocked! Next 5 episodes are ad-free."
                                     playerController.switchChannel(gatedEpisode.toPlayableChannel(seriesTitle))
                                 },
                                 onAdSkipped = {
                                     isLaunchingShortRewardAd = false
-                                    feedbackToast = "Finish the ad to unlock Episode ${gatedEpisode.episodeNumber}"
+                                    feedbackToast = "Finish the ad to unlock the next 5 episodes"
                                 }
                             )
                         },
@@ -1208,7 +1297,7 @@ fun VerticalDramaPlayerOverlay(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "Watch Ad & Continue",
+                            text = "Watch Ad • Unlock 5 Free",
                             color = Color.White,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.ExtraBold

@@ -1,8 +1,6 @@
 package com.example.ui.tv
 
-import android.Manifest
 import android.app.Activity
-import android.content.pm.PackageManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -17,7 +15,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -36,12 +33,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
-import com.example.ai.NeliAiVoiceController
-import com.example.ai.NeliAiVoiceState
-import com.example.ai.NeliMultilingualVoicePredictor
-import com.example.ai.NeliVoiceActionType
-import com.example.ai.NeliVoicePredictionResult
 import com.example.data.MediaContentRepository
 import com.example.data.UserLocationManager
 import com.example.model.LiveChannel
@@ -117,15 +108,7 @@ fun NeliTvAppRoot(
 
     // Popups (no sidebar!)
     var showQrInstallPopup by remember { mutableStateOf(false) }
-    var showVoicePopup by remember { mutableStateOf(false) }
-
-    // Always-On In-App "Hey Neli" Hands-Free State on TV
-    var handsFreeCaptionVisible by remember { mutableStateOf(false) }
-    var handsFreeCaptionText by remember { mutableStateOf("") }
-    var handsFreeMatchedTitle by remember { mutableStateOf("") }
-    var voicePausedPlayer by remember { mutableStateOf(false) }
-    var voiceActionSignal by remember { mutableStateOf<Pair<Int, NeliVoiceActionType>?>(null) }
-    var voiceActionSeq by remember { mutableIntStateOf(0) }
+    var isRefreshingTv by remember { mutableStateOf(false) }
 
     // Double-back safety so returning from Player/Search NEVER accidentally closes the TV app
     var lastBackHandledMs by remember { mutableLongStateOf(0L) }
@@ -309,151 +292,6 @@ fun NeliTvAppRoot(
         }
     }
 
-    // Unified Silent Voice AI Action Executor (works for both Mic Popup and Hands-Free "Hey Neli")
-    fun executeVoicePrediction(prediction: NeliVoicePredictionResult) {
-        voicePausedPlayer = false
-        when (prediction.action) {
-            NeliVoiceActionType.PLAY_MEDIA -> {
-                prediction.matchedMedia?.let { openMediaInTvPlayer(it) }
-                    ?: run {
-                        searchInitialQuery = prediction.normalizedQuery
-                        activePage = TvPrimaryPage.SEARCH
-                    }
-            }
-            NeliVoiceActionType.PLAY_CHANNEL -> {
-                prediction.matchedChannel?.let { openChannelInTvPlayer(it) }
-                    ?: run {
-                        searchInitialQuery = prediction.normalizedQuery
-                        activePage = TvPrimaryPage.SEARCH
-                    }
-            }
-            NeliVoiceActionType.SEARCH_QUERY -> {
-                searchInitialQuery = prediction.normalizedQuery
-                activePage = TvPrimaryPage.SEARCH
-            }
-            NeliVoiceActionType.OPEN_INSTALL_QR -> {
-                showQrInstallPopup = true
-            }
-            NeliVoiceActionType.GO_HOME -> {
-                activeTarget = null
-                activePage = TvPrimaryPage.HOME
-            }
-            NeliVoiceActionType.GO_BACK -> {
-                if (activePage == TvPrimaryPage.PLAYER) {
-                    activeTarget = null
-                    activePage = if (previousPage == TvPrimaryPage.SEARCH) TvPrimaryPage.SEARCH else TvPrimaryPage.HOME
-                } else if (activePage == TvPrimaryPage.SEARCH) {
-                    activePage = TvPrimaryPage.HOME
-                }
-            }
-            NeliVoiceActionType.OPEN_SECTION -> {
-                if (prediction.targetSection == "SHORT_TV") {
-                    val shorts = mediaCatalog.filter { it.published && !it.isAdultContent && it.isVerticalShortDrama }
-                    if (shorts.isNotEmpty()) {
-                        openShortTvInPlayer(shorts.first(), shorts)
-                        return
-                    }
-                }
-                searchInitialQuery = prediction.targetSection.lowercase().replace("_", " ")
-                activePage = TvPrimaryPage.SEARCH
-            }
-            NeliVoiceActionType.NEXT_ITEM,
-            NeliVoiceActionType.PREVIOUS_ITEM,
-            NeliVoiceActionType.PAUSE,
-            NeliVoiceActionType.RESUME,
-            NeliVoiceActionType.SEEK_FORWARD,
-            NeliVoiceActionType.SEEK_BACKWARD -> {
-                if (activePage == TvPrimaryPage.PLAYER) {
-                    voiceActionSeq += 1
-                    voiceActionSignal = voiceActionSeq to prediction.action
-                }
-            }
-            else -> Unit
-        }
-    }
-
-    // Always-On In-App Hands-Free "Hey Neli" Controller on Android TV (only active while app is open!)
-    val hasMicPerm = remember(context, showVoicePopup) {
-        ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-    }
-    val handsFreeController = remember(context) {
-        NeliAiVoiceController(
-            context = context,
-            onWakeWordDetected = { chained ->
-                if (activePage == TvPrimaryPage.PLAYER) {
-                    voicePausedPlayer = true
-                }
-                handsFreeCaptionVisible = true
-                handsFreeCaptionText = chained?.takeIf { it.isNotBlank() } ?: "Listening..."
-                handsFreeMatchedTitle = ""
-                if (chained.isNullOrBlank()) {
-                    // Wait 3 seconds for follow-up command; if silent, auto-resume movie!
-                    scope.launch {
-                        delay(3_000L)
-                        if (handsFreeCaptionVisible && handsFreeCaptionText == "Listening...") {
-                            handsFreeCaptionVisible = false
-                            voicePausedPlayer = false
-                        }
-                    }
-                }
-            },
-            onRecognizedQuery = { transcript ->
-                val pred = NeliMultilingualVoicePredictor.predict(
-                    rawTranscript = transcript,
-                    mediaCatalog = mediaCatalog,
-                    channels = channels,
-                    countryCode = regionInfo.countryCode,
-                    isInPlayer = activePage == TvPrimaryPage.PLAYER
-                )
-                if (pred.action == NeliVoiceActionType.WAKE_ONLY) {
-                    // User said only "Hey Neli" -> open 3-second active listening window, then auto-resume if silent!
-                    handsFreeCaptionVisible = true
-                    handsFreeCaptionText = "Listening..."
-                    if (activePage == TvPrimaryPage.PLAYER) voicePausedPlayer = true
-                } else {
-                    handsFreeCaptionVisible = true
-                    handsFreeCaptionText = pred.displayCaption.ifBlank { transcript }
-                    handsFreeMatchedTitle = pred.matchedMedia?.title ?: pred.matchedChannel?.name ?: ""
-                    executeVoicePrediction(pred)
-                    scope.launch {
-                        delay(1_400L)
-                        handsFreeCaptionVisible = false
-                    }
-                }
-            },
-            onCommandWindowExpired = {
-                handsFreeCaptionVisible = false
-                voicePausedPlayer = false
-            }
-        ).apply {
-            voiceReplyEnabled = false // Silent direct execution — never overlaps TV audio!
-            voiceCancellationEnabled = true
-            passiveWakeWordGateEnabled = true
-        }
-    }
-
-    val hfVoiceState by handsFreeController.voiceState.collectAsState()
-    LaunchedEffect(hfVoiceState) {
-        val st = hfVoiceState
-        if (st is NeliAiVoiceState.Listening && st.partialText.isNotBlank()) {
-            handsFreeCaptionVisible = true
-            handsFreeCaptionText = st.partialText
-        }
-    }
-
-    LaunchedEffect(hasMicPerm, showVoicePopup) {
-        if (hasMicPerm && !showVoicePopup) {
-            handsFreeController.startPassiveWakeListening()
-        } else {
-            handsFreeController.handsFreeActive = false
-            handsFreeController.stopListening()
-        }
-    }
-
-    DisposableEffect(Unit) {
-        onDispose { handsFreeController.release() }
-    }
-
     // Rock-solid BackHandler: ALWAYS navigates cleanly Player -> Search/Home -> Home (double-back to exit)
     BackHandler(enabled = true) {
         val now = System.currentTimeMillis()
@@ -462,13 +300,8 @@ fun NeliTvAppRoot(
                 showQrInstallPopup = false
                 lastBackHandledMs = now
             }
-            showVoicePopup -> {
-                showVoicePopup = false
-                lastBackHandledMs = now
-            }
             activePage == TvPrimaryPage.PLAYER -> {
                 activeTarget = null
-                voicePausedPlayer = false
                 activePage = if (previousPage == TvPrimaryPage.SEARCH) TvPrimaryPage.SEARCH else TvPrimaryPage.HOME
                 lastBackHandledMs = now
             }
@@ -500,11 +333,52 @@ fun NeliTvAppRoot(
                 NeliTvHomePage(
                     channels = channels,
                     mediaCatalog = mediaCatalog,
+                    isRefreshing = isRefreshingTv,
+                    onRefreshCatalog = {
+                        if (!isRefreshingTv) {
+                            isRefreshingTv = true
+                            scope.launch {
+                                try {
+                                    withContext(Dispatchers.IO) {
+                                        withTimeoutOrNull(10_000L) {
+                                            kotlinx.coroutines.coroutineScope {
+                                                val j1 = launch {
+                                                    withTimeoutOrNull(5_500L) {
+                                                        runCatching { MediaContentRepository.syncLocalJsonCatalogWithTmdb(context, forceRefresh = true) }
+                                                    }
+                                                }
+                                                val j2 = launch {
+                                                    withTimeoutOrNull(6_500L) {
+                                                        runCatching { MediaContentRepository.syncDailyFreshCatalog(context, force = true) }
+                                                    }
+                                                }
+                                                val j3 = launch {
+                                                    withTimeoutOrNull(5_000L) {
+                                                        runCatching { MediaContentRepository.syncMoreHongniuPages(pagesToFetch = 1, pageSize = 60) }
+                                                    }
+                                                }
+                                                val j4 = launch {
+                                                    withTimeoutOrNull(4_500L) {
+                                                        runCatching { com.example.data.ChannelRepository.refreshLiveChannels() }
+                                                    }
+                                                }
+                                                j1.join(); j2.join(); j3.join(); j4.join()
+                                            }
+                                        }
+                                        MediaContentRepository.rotateMovieCatalogOrder()
+                                        runCatching { MediaContentRepository.saveDiskCatalogSnapshot(context, force = false) }
+                                    }
+                                    tvNoticeBanner = "Updated with latest movies, series & Live TV"
+                                } finally {
+                                    isRefreshingTv = false
+                                }
+                            }
+                        }
+                    },
                     onOpenSearch = {
                         searchInitialQuery = ""
                         activePage = TvPrimaryPage.SEARCH
                     },
-                    onOpenVoicePopup = { showVoicePopup = true },
                     onOpenQrInstallPopup = { showQrInstallPopup = true },
                     onSelectMedia = openMediaInTvPlayer,
                     onSelectShortTv = openShortTvInPlayer,
@@ -516,7 +390,6 @@ fun NeliTvAppRoot(
                     channels = channels,
                     mediaCatalog = mediaCatalog,
                     initialQuery = searchInitialQuery,
-                    onOpenVoicePopup = { showVoicePopup = true },
                     onBack = {
                         lastBackHandledMs = System.currentTimeMillis()
                         activePage = TvPrimaryPage.HOME
@@ -530,8 +403,8 @@ fun NeliTvAppRoot(
                 if (target != null) {
                     NeliTvPlayerPage(
                         target = target,
-                        voicePausedForListening = voicePausedPlayer,
-                        externalVoiceAction = voiceActionSignal,
+                        voicePausedForListening = false,
+                        externalVoiceAction = null,
                         onSelectEpisodeIndex = { newIdx ->
                             val eps = target.seriesEpisodes
                             if (newIdx in eps.indices) {
@@ -574,7 +447,6 @@ fun NeliTvAppRoot(
                         onBack = {
                             lastBackHandledMs = System.currentTimeMillis()
                             activeTarget = null
-                            voicePausedPlayer = false
                             activePage = if (previousPage == TvPrimaryPage.SEARCH) TvPrimaryPage.SEARCH else TvPrimaryPage.HOME
                         }
                     )
@@ -588,25 +460,6 @@ fun NeliTvAppRoot(
         if (showQrInstallPopup) {
             NeliTvQrInstallPopup(onDismiss = { showQrInstallPopup = false })
         }
-
-        // Centered Voice AI Mic Popup
-        if (showVoicePopup) {
-            NeliVoiceMicPopup(
-                mediaCatalog = mediaCatalog,
-                channels = channels,
-                isInPlayer = activePage == TvPrimaryPage.PLAYER,
-                onPredictionResolved = { pred -> executeVoicePrediction(pred) },
-                onDismiss = { showVoicePopup = false }
-            )
-        }
-
-        // Sleek Google TV Bottom Live-Caption Bar when "Hey Neli" wakes hands-free
-        NeliInAppVoiceCaptionBar(
-            visible = handsFreeCaptionVisible && !showVoicePopup,
-            captionText = handsFreeCaptionText,
-            matchedTitle = handsFreeMatchedTitle,
-            modifier = Modifier.align(Alignment.BottomCenter)
-        )
 
         // Stream-resolving overlay when launching an instant TMDB discovery result
         val loadingTitle = resolvingTitle

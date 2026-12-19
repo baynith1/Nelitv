@@ -174,6 +174,7 @@ class MainActivity : FragmentActivity() {
             com.example.ai.NeliAiSystemOverlayService.stop(this)
         }
         com.example.data.NeliAppUpdateManager.resumeInstallAfterPermissionGranted(this)
+        com.example.data.NeliAppUpdateManager.onAppEnteredForeground(this)
         com.example.data.AzamResolverRepository.syncResolverAsync()
         com.example.security.NeliMidnightSecurityManager.checkAndRefreshSession(this)
         // Expanding PiP back to full screen reaches onResume(); clear any pending PiP-exit timestamp

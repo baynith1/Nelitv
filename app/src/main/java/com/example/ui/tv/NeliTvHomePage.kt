@@ -25,10 +25,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -77,8 +78,9 @@ import kotlinx.coroutines.delay
 fun NeliTvHomePage(
     channels: List<LiveChannel>,
     mediaCatalog: List<MediaContent>,
+    isRefreshing: Boolean = false,
+    onRefreshCatalog: () -> Unit = {},
     onOpenSearch: () -> Unit,
-    onOpenVoicePopup: () -> Unit,
     onOpenQrInstallPopup: () -> Unit,
     onSelectMedia: (MediaContent) -> Unit,
     onSelectShortTv: (MediaContent, List<MediaContent>) -> Unit,
@@ -88,6 +90,7 @@ fun NeliTvHomePage(
     val tvContext = LocalContext.current
     val directSponsorAds by NeliDirectAdsManager.ads.collectAsState()
     val regionInfo by UserLocationManager.regionInfo.collectAsState()
+    val rotationSeed by com.example.data.MediaContentRepository.catalogRotationSeed.collectAsState()
 
     val tzTvSliderAds = remember(directSponsorAds, regionInfo.countryCode) {
         NeliDirectAdsManager.getActiveAdsForPlacement(
@@ -125,11 +128,14 @@ fun NeliTvHomePage(
         nonSwahili.ifEmpty { safeMedia }
     }
 
-    val heroItems = remember(internationalMedia) {
-        internationalMedia
+    val heroItems = remember(internationalMedia, rotationSeed) {
+        val pool = internationalMedia
             .filter { !it.isVerticalShortDrama && (it.backdropUrl.isNotBlank() || it.posterUrl.isNotBlank()) }
-            .take(5)
-            .ifEmpty { internationalMedia.take(3) }
+            .take(15)
+        val rotated = if (rotationSeed > 0L) {
+            com.example.data.MediaContentRepository.rotateMediaListForSeed(pool, rotationSeed, "tv_hero")
+        } else pool
+        rotated.take(5).ifEmpty { internationalMedia.take(3) }
     }
 
     val tvSlides = remember(heroItems, tzTvSliderAds) {
@@ -148,8 +154,8 @@ fun NeliTvHomePage(
 
     val heroIds = remember(heroItems) { heroItems.map { it.id }.toSet() }
 
-    // Cleanly arranged MovieBox/Google TV Categories (deduplicated & ordered)
-    val recentlyAddedRow = remember(internationalMedia, heroIds) {
+    // Cleanly arranged MovieBox/Google TV Categories (deduplicated & ordered, refreshable)
+    val recentlyAddedRow = remember(internationalMedia, heroIds, rotationSeed) {
         val fresh = internationalMedia
             .filter { !it.isVerticalShortDrama && it.id !in heroIds }
             .sortedWith(
@@ -157,8 +163,11 @@ fun NeliTvHomePage(
                     .thenByDescending { it.hasPlayableStream }
                     .thenByDescending { it.posterUrl.contains("image.tmdb.org", ignoreCase = true) }
             )
-            .take(24)
-        fresh.ifEmpty { internationalMedia.filter { !it.isVerticalShortDrama }.take(24) }
+            .take(40)
+        val rotated = if (rotationSeed > 0L) {
+            com.example.data.MediaContentRepository.rotateMediaListForSeed(fresh, rotationSeed, "tv_recent")
+        } else fresh
+        rotated.take(24).ifEmpty { internationalMedia.filter { !it.isVerticalShortDrama }.take(24) }
     }
     val moviesRow = remember(internationalMedia) {
         internationalMedia
@@ -297,28 +306,42 @@ fun NeliTvHomePage(
                             )
                         }
 
-                        // Mic Speak-to-Search Button (Google TV / YouTube Style)
-                        Box(
+                        // Refresh Content Button (10s max sync + fresh rotation on Android TV)
+                        Row(
                             modifier = Modifier
-                                .size(48.dp)
                                 .tvButtonGrow(
-                                    shape = CircleShape,
-                                    focusScale = 1.12f,
-                                    onClick = onOpenVoicePopup
+                                    shape = RoundedCornerShape(26.dp),
+                                    focusScale = 1.08f,
+                                    onClick = { if (!isRefreshing) onRefreshCatalog() }
                                 )
-                                .clip(CircleShape)
-                                .background(
-                                    Brush.linearGradient(listOf(NeliMagenta, Color(0xFF7C3AED)))
-                                )
-                                .clickable(onClick = onOpenVoicePopup)
-                                .testTag("tv_home_mic_button"),
-                            contentAlignment = Alignment.Center
+                                .clip(RoundedCornerShape(26.dp))
+                                .background(Color(0xFF151927))
+                                .border(1.dp, if (isRefreshing) NeliMagenta else Color.White.copy(alpha = 0.24f), RoundedCornerShape(26.dp))
+                                .clickable(enabled = !isRefreshing, onClick = onRefreshCatalog)
+                                .padding(horizontal = 16.dp, vertical = 12.dp)
+                                .testTag("tv_home_refresh_button"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Mic,
-                                contentDescription = "Voice Search (Hey Neli)",
-                                tint = Color.White,
-                                modifier = Modifier.size(22.dp)
+                            if (isRefreshing) {
+                                CircularProgressIndicator(
+                                    color = NeliMagenta,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = "Refresh content",
+                                    tint = NeliGenreCyan,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                            Text(
+                                text = if (isRefreshing) "Syncing..." else "Refresh",
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold
                             )
                         }
 

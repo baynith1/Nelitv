@@ -805,59 +805,6 @@ fun NeliAccountSecurityAndNotificationsSection(
             onCheckedChange = { NeliWatchProgressManager.setNotificationToggles(context, soundEnabled = it) },
             testTag = "toggle_notification_sound"
         )
-
-        HorizontalDivider(color = Color(0x22FFFFFF))
-
-        // Neli AI In-App Voice Search Toggle (Mobile opt-in; Android TV is automatic)
-        val mobileVoiceAiEnabled by NeliInAppVoiceSettings.mobileVoiceAiEnabled.collectAsState()
-        val voiceMicPermissionLauncher = rememberLauncherForActivityResult(
-            ActivityResultContracts.RequestPermission()
-        ) { granted ->
-            NeliInAppVoiceSettings.setMobileVoiceAiEnabled(context, granted)
-        }
-        androidx.compose.runtime.LaunchedEffect(Unit) {
-            NeliInAppVoiceSettings.ensureLoaded(context)
-        }
-
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Default.GraphicEq,
-                contentDescription = null,
-                tint = NeliGenreCyan,
-                modifier = Modifier.size(18.dp)
-            )
-            Text(
-                text = "Neli AI Voice Control",
-                color = NeliTextPrimary,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold
-            )
-        }
-
-        SecurityToggleRow(
-            title = "Always-On In-App Voice AI (\"Hey Neli\")",
-            subtitle = "Say \"Hey Neli\" inside the app to play movies, search, or control playback hands-free in Swahili, English & 9 more languages",
-            checked = mobileVoiceAiEnabled,
-            onCheckedChange = { enable ->
-                if (!enable) {
-                    NeliInAppVoiceSettings.setMobileVoiceAiEnabled(context, false)
-                } else {
-                    val hasMic = ContextCompat.checkSelfPermission(
-                        context,
-                        Manifest.permission.RECORD_AUDIO
-                    ) == PackageManager.PERMISSION_GRANTED
-                    if (hasMic) {
-                        NeliInAppVoiceSettings.setMobileVoiceAiEnabled(context, true)
-                    } else {
-                        voiceMicPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                    }
-                }
-            },
-            testTag = "toggle_mobile_neli_ai_voice"
-        )
     }
 }
 

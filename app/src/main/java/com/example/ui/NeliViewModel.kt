@@ -18,6 +18,7 @@ import com.example.data.NeliAppUpdateManager
 import com.example.data.NeliSubscriptionManager
 import com.example.data.NeliSupabaseSyncManager
 import com.example.data.OfflineDownloadManager
+import com.example.data.TmdbRepository
 import com.example.data.UserManager
 import com.example.data.local.DownloadedItemEntity
 import com.example.data.local.FirebaseConfigEntity
@@ -30,6 +31,8 @@ import com.example.model.LiveChannel
 import com.example.model.MediaContent
 import com.example.ui.components.BottomNavTab
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -43,6 +46,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 class NeliViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -319,9 +323,7 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
             MediaContentRepository.initializeAndPrewarmFromCache(appContext)
             MediaContentRepository.loadUserInterests(appContext)
             com.example.data.NeliUserTasteEngine.initialize(appContext)
-            viewModelScope.launch(Dispatchers.IO) {
-                MediaContentRepository.syncLocalJsonCatalogWithTmdb(appContext, forceRefresh = false)
-            }
+            com.example.data.NeliStartupSyncManager.startSyncIfNeeded(appContext)
             NeliAppUpdateManager.initialize(appContext)
             com.example.data.NeliSubscriptionManager.initialize(appContext)
             try {
@@ -1165,13 +1167,18 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Pull-to-refresh / live sync handler that merges new content stably without reshuffling/hiding existing items.
+     * Pull-to-refresh / live sync handler:
+     * - Strictly capped at 10 seconds max so pull-to-refresh NEVER gets stuck in endless loading.
+     * - Pulls latest Hongniu pages, fresh 24h releases, TMDB trending, Live TV channels & update checks in parallel.
+     * - Rotates the shelf order so newly synced and fresh content visibly refreshes right away.
      */
     fun refreshDiscoveryCatalog(forceNetworkSync: Boolean = true) {
         if (!forceNetworkSync) {
             viewModelScope.launch(Dispatchers.IO) {
                 try {
-                    MediaContentRepository.syncLocalJsonCatalogWithTmdb(appContext, forceRefresh = false)
+                    withTimeoutOrNull(10_000L) {
+                        MediaContentRepository.syncLocalJsonCatalogWithTmdb(appContext, forceRefresh = false)
+                    }
                 } catch (_: Exception) {
                 }
             }
@@ -1179,11 +1186,58 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (_isRefreshingDiscovery.value) return
         _isRefreshingDiscovery.value = true
-        viewModelScope.launch {
+        refreshConnectivityState()
+        viewModelScope.launch(Dispatchers.IO) {
             try {
-                MediaContentRepository.syncLocalJsonCatalogWithTmdb(appContext, forceRefresh = true)
-                com.example.widget.NeliHomeWidgetProvider.updateAllWidgets(appContext)
-                delay(250)
+                withTimeoutOrNull(10_000L) {
+                    coroutineScope {
+                        val baseSyncJob = async {
+                            withTimeoutOrNull(5_500L) {
+                                runCatching {
+                                    MediaContentRepository.syncLocalJsonCatalogWithTmdb(appContext, forceRefresh = true)
+                                }
+                            }
+                        }
+                        val dailyFreshJob = async {
+                            withTimeoutOrNull(6_500L) {
+                                runCatching {
+                                    MediaContentRepository.syncDailyFreshCatalog(appContext, force = true)
+                                }
+                            }
+                        }
+                        val morePagesJob = async {
+                            withTimeoutOrNull(5_500L) {
+                                runCatching {
+                                    MediaContentRepository.syncMoreHongniuPages(pagesToFetch = 1, pageSize = 60)
+                                }
+                            }
+                        }
+                        val tmdbJob = async {
+                            withTimeoutOrNull(4_500L) {
+                                runCatching { TmdbRepository.refreshTmdbTrendingAndLatest(force = true) }
+                            }
+                        }
+                        val channelsJob = async {
+                            withTimeoutOrNull(4_500L) {
+                                runCatching { ChannelRepository.refreshLiveChannels() }
+                            }
+                        }
+                        val updateJob = async {
+                            withTimeoutOrNull(4_000L) {
+                                runCatching { NeliAppUpdateManager.checkForUpdates(appContext, triggeredByUser = false) }
+                            }
+                        }
+                        baseSyncJob.await()
+                        dailyFreshJob.await()
+                        morePagesJob.await()
+                        tmdbJob.await()
+                        channelsJob.await()
+                        updateJob.await()
+                    }
+                }
+                MediaContentRepository.rotateMovieCatalogOrder()
+                runCatching { MediaContentRepository.saveDiskCatalogSnapshot(appContext, force = false) }
+                runCatching { com.example.widget.NeliHomeWidgetProvider.updateAllWidgets(appContext) }
             } catch (_: Exception) {
             } finally {
                 _isRefreshingDiscovery.value = false
@@ -1193,8 +1247,7 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * Pull-to-refresh handler for the Homepage Live TV list.
-     * Immediately refreshes local prioritized channels & CDN tokens, then syncs any
-     * updated tokens/channels from the cloud without requiring an app restart.
+     * Strictly capped at 10 seconds max so it NEVER gets stuck in endless loading.
      */
     fun refreshLiveTvFeed() {
         if (_isRefreshingLiveTv.value) return
@@ -1203,10 +1256,23 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                com.example.data.NeliTvRepository.fetchAppBootstrap(forceRefresh = true)
-                com.example.data.AzamResolverRepository.syncResolver(forceRefresh = true)
-                ChannelRepository.refreshLiveChannels()
-                delay(250)
+                withTimeoutOrNull(10_000L) {
+                    coroutineScope {
+                        val bootstrapJob = async {
+                            withTimeoutOrNull(6_000L) {
+                                runCatching { com.example.data.NeliTvRepository.fetchAppBootstrap(forceRefresh = true) }
+                            }
+                        }
+                        val azamJob = async {
+                            withTimeoutOrNull(6_000L) {
+                                runCatching { com.example.data.AzamResolverRepository.syncResolver(forceRefresh = true) }
+                            }
+                        }
+                        bootstrapJob.await()
+                        azamJob.await()
+                    }
+                    runCatching { ChannelRepository.refreshLiveChannels() }
+                }
             } catch (_: Exception) {
             } finally {
                 _isRefreshingLiveTv.value = false

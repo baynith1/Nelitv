@@ -1227,65 +1227,54 @@ object MediaContentRepository {
                 return@withLock Result.success(_mediaCatalog.value.size)
             }
             try {
-                // Run lightweight remote catalog fetches in parallel so splash finishes with fresh content ready and zero UI lag
-                val webCatalogJob = async {
-                    val webRes = runCatching { NeliDeepLinkManager.syncWebAndroidCatalog(maxPages = 2, limit = 30) }
-                    recordProviderSyncResult(
-                        context = context,
-                        providerKey = "neliplay_web",
-                        success = webRes.isSuccess,
-                        cursorOrPage = 2,
-                        syncedRecordsCount = webRes.getOrDefault(0),
-                        errorMessage = webRes.exceptionOrNull()?.message.orEmpty()
-                    )
-                    webRes
-                }
+                // Fast critical-path parallel fetch (~1-2s): ONLY call custom web backend if explicitly configured
+                // (prevents 120s dead-domain timeouts on default neliplay.ai.studio holding catalogSyncMutex!).
+                val webCatalogJob = if (HongniuApiService.neliplayBackendBaseUrl.isNotBlank()) {
+                    async {
+                        kotlinx.coroutines.withTimeoutOrNull(4_000L) {
+                            val webRes = runCatching { NeliDeepLinkManager.syncWebAndroidCatalog(maxPages = 2, limit = 30) }
+                            recordProviderSyncResult(
+                                context = context,
+                                providerKey = "neliplay_web",
+                                success = webRes.isSuccess,
+                                cursorOrPage = 2,
+                                syncedRecordsCount = webRes.getOrDefault(0),
+                                errorMessage = webRes.exceptionOrNull()?.message.orEmpty()
+                            )
+                            webRes
+                        }
+                    }
+                } else null
 
                 val tmdbTrendingJob = async {
                     if (TmdbRepository.isTmdbProxyConfigured()) {
-                        runCatching { TmdbRepository.refreshTmdbTrendingAndLatest(force = forceRefresh) }
+                        kotlinx.coroutines.withTimeoutOrNull(3_500L) {
+                            runCatching { TmdbRepository.refreshTmdbTrendingAndLatest(force = forceRefresh) }
+                        }
                     }
                 }
 
                 val hongniuJob = async {
                     if (forceRefresh || !hasSyncedInitialCatalog || _mediaCatalog.value.none { it.providerName == HongniuApiService.PROVIDER_NAME }) {
-                        val count = syncHongniuInitialCatalogLocked(forceRefresh = forceRefresh)
-                        val hongniuOk = _mediaCatalog.value.any { it.providerName == HongniuApiService.PROVIDER_NAME }
-                        hasSyncedInitialCatalog = hongniuOk
-                        recordProviderSyncResult(
-                            context = context,
-                            providerKey = "hongniu",
-                            success = hongniuOk || count > 0,
-                            cursorOrPage = HongniuApiService.pipelineMetrics.value.lastPageFetched,
-                            syncedRecordsCount = _mediaCatalog.value.count { it.providerName == HongniuApiService.PROVIDER_NAME },
-                            errorMessage = HongniuApiService.syncStatus.value.lastError
-                        )
-                    }
-                }
-
-                val midnightJob = async {
-                    if (forceRefresh || _mediaCatalog.value.count { it.isAdult && it.providerName == HongniuApiService.PROVIDER_NAME } < 12) {
-                        runCatching {
-                            val midnightPage = HongniuApiService.fetchAllMatureMidnightPages(maxPagesSafetyCap = 4, forceRefresh = forceRefresh)
-                            if (midnightPage.items.isNotEmpty()) {
-                                mergeProviderRecordsSafely(midnightPage.items, midnightPage.episodesBySeriesId, includeAdult = true)
-                            }
+                        kotlinx.coroutines.withTimeoutOrNull(5_500L) {
+                            val count = syncHongniuInitialCatalogLocked(forceRefresh = forceRefresh)
+                            val hongniuOk = _mediaCatalog.value.any { it.providerName == HongniuApiService.PROVIDER_NAME }
+                            hasSyncedInitialCatalog = hongniuOk
+                            recordProviderSyncResult(
+                                context = context,
+                                providerKey = "hongniu",
+                                success = hongniuOk || count > 0,
+                                cursorOrPage = HongniuApiService.pipelineMetrics.value.lastPageFetched,
+                                syncedRecordsCount = _mediaCatalog.value.count { it.providerName == HongniuApiService.PROVIDER_NAME },
+                                errorMessage = HongniuApiService.syncStatus.value.lastError
+                            )
                         }
                     }
                 }
 
                 hongniuJob.await()
-                midnightJob.await()
-                webCatalogJob.await()
                 tmdbTrendingJob.await()
-
-                // Auto-translate non-Midnight CJK titles to English, save snapshot early, then enrich posters
-                translateCatalogCjkTitlesToEnglish(context = context)
-                saveDiskCatalogSnapshot(context, force = true)
-                if (TmdbRepository.isTmdbProxyConfigured()) {
-                    enrichAllCatalogItemsWithTmdb(maxItems = 24, contextToPersist = context)
-                    launchProgressiveFullCatalogTmdbPosterSync(context)
-                }
+                webCatalogJob?.await()
 
                 val totalReady = _mediaCatalog.value.size
                 _hasSyncedRealFirebaseMovies.value = totalReady > 0
@@ -1303,9 +1292,31 @@ object MediaContentRepository {
                     isLoading = false,
                     hasError = totalReady == 0
                 )
-                saveDiskCatalogSnapshot(context, force = true)
-                prefetchTopCatalogPostersToDisk(context, maxPosters = 56, force = forceRefresh)
-                startContinuousAutoPull(context)
+                saveDiskCatalogSnapshot(context, force = false)
+
+                // Run heavier background tasks (English translation, official TMDB en-US posters, Midnight, poster prefetch)
+                // completely outside catalogSyncMutex so startup, TV Home & Search NEVER wait on them!
+                val appCtx = context.applicationContext ?: context
+                autoPullScope.launch {
+                    runCatching { translateCatalogCjkTitlesToEnglish(context = appCtx) }
+                    if (TmdbRepository.isTmdbProxyConfigured()) {
+                        runCatching { enrichAllCatalogItemsWithTmdb(maxItems = 36, contextToPersist = appCtx) }
+                        runCatching { launchProgressiveFullCatalogTmdbPosterSync(appCtx) }
+                    }
+                    runCatching { saveDiskCatalogSnapshot(appCtx, force = true) }
+                    runCatching { prefetchTopCatalogPostersToDisk(appCtx, maxPosters = 32, force = forceRefresh) }
+                }
+                autoPullScope.launch {
+                    if (forceRefresh || _mediaCatalog.value.count { it.isAdult && it.providerName == HongniuApiService.PROVIDER_NAME } < 12) {
+                        runCatching {
+                            val midnightPage = HongniuApiService.fetchAllMatureMidnightPages(maxPagesSafetyCap = 2, forceRefresh = forceRefresh)
+                            if (midnightPage.items.isNotEmpty()) {
+                                mergeProviderRecordsSafely(midnightPage.items, midnightPage.episodesBySeriesId, includeAdult = true)
+                            }
+                        }
+                    }
+                }
+                startContinuousAutoPull(appCtx)
                 Result.success(totalReady)
             } catch (e: Exception) {
                 _catalogSyncStatus.value = _catalogSyncStatus.value.copy(

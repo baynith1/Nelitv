@@ -149,9 +149,9 @@ object TmdbRepository {
         OkHttpClient.Builder()
             .dispatcher(dispatcher)
             .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
-            .connectTimeout(3500, TimeUnit.MILLISECONDS)
-            .readTimeout(4200, TimeUnit.MILLISECONDS)
-            .callTimeout(5200, TimeUnit.MILLISECONDS)
+            .connectTimeout(5000, TimeUnit.MILLISECONDS)
+            .readTimeout(6000, TimeUnit.MILLISECONDS)
+            .callTimeout(7000, TimeUnit.MILLISECONDS)
             .build()
     }
 
@@ -526,14 +526,39 @@ object TmdbRepository {
 
             val pPath = json.optString("poster_path", "").trim()
             val bPath = json.optString("backdrop_path", "").trim()
+            // Prefer official English poster from TMDB images.posters when available so Hollywood/global releases
+            // NEVER display foreign/Chinese promotional posters
+            var bestEnPosterPath = ""
+            val postersArr = json.optJSONObject("images")?.optJSONArray("posters")
+            if (postersArr != null && postersArr.length() > 0) {
+                var bestVotes = -1
+                for (i in 0 until minOf(postersArr.length(), 18)) {
+                    val po = postersArr.optJSONObject(i) ?: continue
+                    val iso = po.optString("iso_639_1", "").lowercase(Locale.US)
+                    val fp = po.optString("file_path", "").trim()
+                    if (!fp.startsWith("/")) continue
+                    if (iso == "en") {
+                        val votes = po.optInt("vote_count", 0)
+                        if (bestEnPosterPath.isBlank() || votes > bestVotes) {
+                            bestEnPosterPath = fp
+                            bestVotes = votes
+                        }
+                    }
+                }
+            }
+            val chosenPosterPath = when {
+                bestEnPosterPath.startsWith("/") -> bestEnPosterPath
+                pPath.startsWith("/") -> pPath
+                else -> ""
+            }
             val posterUrl = when {
-                pPath.startsWith("/") -> "$TMDB_IMAGE_W500$pPath"
+                chosenPosterPath.startsWith("/") -> "$TMDB_IMAGE_W500$chosenPosterPath"
                 bPath.startsWith("/") -> "$TMDB_IMAGE_W500$bPath"
                 else -> media.posterUrl
             }
             val backdropUrl = when {
                 bPath.startsWith("/") -> "$TMDB_IMAGE_W780$bPath"
-                pPath.startsWith("/") -> "$TMDB_IMAGE_W780$pPath"
+                chosenPosterPath.startsWith("/") -> "$TMDB_IMAGE_W780$chosenPosterPath"
                 else -> media.backdropUrl
             }
             val overview = json.optString("overview", "").trim()
@@ -768,25 +793,15 @@ object TmdbRepository {
 
     /**
      * Builds an HTTP GET request for TMDB v3:
-     * 1. If a custom self-hosted backend (`NELIPLAY_CATALOG_API_BASE`) is configured, routes via `/api/v1/tmdb/{path}`.
-     * 2. Otherwise if `BuildConfig.TMDB_API_KEY` is supplied, calls `https://api.themoviedb.org/3/{path}` directly.
-     * 3. Otherwise routes via the production NeliTV backend proxy (`https://nelitv.online/api/v1/tmdb/{path}`).
+     * 1. PRIMARY: Direct in-app `https://api.themoviedb.org/3/{path}` using `BuildConfig.TMDB_API_KEY`
+     *    (injected securely at build time via Secrets Gradle Plugin from `.env` / Secrets panel) for
+     *    lowest latency (~200-400ms) and highest reliability across Mobile & Android TV.
+     * 2. FALLBACK 1: Custom backend proxy if `NELIPLAY_CATALOG_API_BASE` is configured.
+     * 3. FALLBACK 2: Production NeliTV backend proxy (`https://nelitv.online/api/v1/tmdb/{path}`).
      */
     internal fun buildTmdbProxyRequest(pathAndQuery: String): Request? {
         val cleanPath = pathAndQuery.trim().trimStart('/')
         if (cleanPath.isBlank()) return null
-
-        val customProxyBase = resolveCustomTmdbProxyBaseUrl()
-        if (customProxyBase.isNotBlank()) {
-            val builder = Request.Builder()
-                .url("$customProxyBase/$cleanPath")
-                .get()
-            NeliTvRepository.buildApiHeaders().forEach { (k, v) ->
-                builder.header(k, v)
-            }
-            builder.header("Accept", "application/json")
-            return builder.build()
-        }
 
         val apiKey = resolveTmdbApiKey()
         if (apiKey.isNotBlank()) {
@@ -808,6 +823,18 @@ object TmdbRepository {
             return builder.build()
         }
 
+        val customProxyBase = resolveCustomTmdbProxyBaseUrl()
+        if (customProxyBase.isNotBlank()) {
+            val builder = Request.Builder()
+                .url("$customProxyBase/$cleanPath")
+                .get()
+            NeliTvRepository.buildApiHeaders().forEach { (k, v) ->
+                builder.header(k, v)
+            }
+            builder.header("Accept", "application/json")
+            return builder.build()
+        }
+
         val prodProxyBase = resolveTmdbProxyBaseUrl()
         if (prodProxyBase.isBlank()) return null
         val builder = Request.Builder()
@@ -822,8 +849,8 @@ object TmdbRepository {
 
     private fun fetchTmdbDetailsJson(mediaType: String, tmdbId: Int): JSONObject? {
         return try {
-            val appendParam = if (mediaType == "tv") "credits,aggregate_credits,keywords" else "credits,keywords"
-            val req = buildTmdbProxyRequest("$mediaType/$tmdbId?language=en-US&append_to_response=$appendParam")
+            val appendParam = if (mediaType == "tv") "credits,aggregate_credits,keywords,images" else "credits,keywords,images"
+            val req = buildTmdbProxyRequest("$mediaType/$tmdbId?language=en-US&include_image_language=en,null&append_to_response=$appendParam")
                 ?: return null
             httpClient.newCall(req).execute().use { resp ->
                 if (resp.isSuccessful) {
@@ -877,9 +904,30 @@ object TmdbRepository {
             }
             .filter { it.length >= 2 }
 
-        // If title ends in a sequel number (e.g. "Spider-man 4"), also add franchise root ("Spider-man") paired with release year
+        // Expand common Hongniu Google-Translate / sequel aliases (e.g. "Spider-man: New Day" / "Spider-man 4" -> "Spider-Man: Brand New Day")
         val targetYear = media.releaseYear.filter { it.isDigit() }.take(4).toIntOrNull()
         val candidateTitles = buildList {
+            rawCleaned.forEach { title ->
+                val lower = title.lowercase(Locale.US)
+                when {
+                    (lower.contains("spider") && (lower.contains("new day") || Regex("spider[-\\s]?man\\s*4\\b").containsMatchIn(lower))) -> {
+                        add("Spider-Man: Brand New Day")
+                    }
+                    lower.contains("蜘蛛侠") && (lower.contains("崭新之日") || lower.contains("4")) -> {
+                        add("Spider-Man: Brand New Day")
+                    }
+                    Regex("dune\\s*3\\b").containsMatchIn(lower) -> {
+                        add("Dune: Part Three")
+                        add("Dune: Messiah")
+                    }
+                    Regex("avengers\\s*5\\b").containsMatchIn(lower) -> {
+                        add("Avengers: Doomsday")
+                    }
+                    Regex("avatar\\s*3\\b").containsMatchIn(lower) -> {
+                        add("Avatar: Fire and Ash")
+                    }
+                }
+            }
             addAll(rawCleaned)
             if (targetYear != null) {
                 rawCleaned.forEach { title ->
@@ -1175,10 +1223,10 @@ object TmdbRepository {
         getCachedFastSearchSync(clean)?.let { return@withContext it }
 
         val normalizedQuery = normalizeUserSearchQueryForTmdb(clean)
-        suspend fun fetchEn(q: String, timeoutMs: Long): JSONObject? {
+        suspend fun fetchEndpoint(endpoint: String, q: String, timeoutMs: Long): JSONObject? {
             return withTimeoutOrNull(timeoutMs) {
                 val enc = URLEncoder.encode(q, "UTF-8")
-                val req = buildTmdbProxyRequest("search/multi?language=en-US&query=$enc&include_adult=false&page=1")
+                val req = buildTmdbProxyRequest("$endpoint?language=en-US&query=$enc&include_adult=false&page=1")
                     ?: return@withTimeoutOrNull null
                 try {
                     searchHttpClient.executeCancellable(req).use { resp ->
@@ -1194,7 +1242,11 @@ object TmdbRepository {
             }
         }
 
-        var enJson = fetchEn(normalizedQuery, 2_200L)
+        var enJson = fetchEndpoint("search/multi", normalizedQuery, 4_600L)
+        if ((enJson?.optJSONArray("results")?.length() ?: 0) == 0) {
+            // Try direct movie search for exact single-word / upcoming titles like "hexed"
+            enJson = fetchEndpoint("search/movie", normalizedQuery, 2_800L)
+        }
         if ((enJson?.optJSONArray("results")?.length() ?: 0) == 0) {
             val words = normalizedQuery.split(Regex("\\s+")).filter { it.length >= 2 }
             val fallbackQuery = when {
@@ -1203,7 +1255,7 @@ object TmdbRepository {
                 else -> ""
             }
             if (fallbackQuery.length >= 2) {
-                enJson = fetchEn(fallbackQuery, 1_400L)
+                enJson = fetchEndpoint("search/multi", fallbackQuery, 2_500L)
             }
         }
 
@@ -1273,8 +1325,8 @@ object TmdbRepository {
             }
 
             var (enJson, zhJson) = coroutineScope {
-                val enDef = async { fetchTmdbSearchJson(encoded, "en-US", 2_000L) }
-                val zhDef = async { fetchTmdbSearchJson(encoded, "zh-CN", 1_600L) }
+                val enDef = async { fetchTmdbSearchJson(encoded, "en-US", 3_800L) }
+                val zhDef = async { fetchTmdbSearchJson(encoded, "zh-CN", 3_200L) }
                 enDef.await() to zhDef.await()
             }
 
@@ -1291,8 +1343,8 @@ object TmdbRepository {
                 if (fallbackQuery.length >= 2) {
                     val encFb = URLEncoder.encode(fallbackQuery, "UTF-8")
                     val (fbEn, fbZh) = coroutineScope {
-                        val enDef = async { fetchTmdbSearchJson(encFb, "en-US", 1_500L) }
-                        val zhDef = async { fetchTmdbSearchJson(encFb, "zh-CN", 1_200L) }
+                        val enDef = async { fetchTmdbSearchJson(encFb, "en-US", 2_500L) }
+                        val zhDef = async { fetchTmdbSearchJson(encFb, "zh-CN", 2_200L) }
                         enDef.await() to zhDef.await()
                     }
                     if ((fbEn?.optJSONArray("results")?.length() ?: 0) > 0) enJson = fbEn

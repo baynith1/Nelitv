@@ -126,12 +126,12 @@ fun NeliTvCinematicSplashScreen(
             )
         }
 
-        // Complete ALL catalog, TMDB, Live TV & GitHub update syncs during TV splash
+        // Complete fast catalog, TMDB, Live TV & GitHub update syncs during TV splash
         com.example.data.NeliStartupSyncManager.awaitStartupSyncForSplash(
             context = context.applicationContext,
-            minDisplayMs = 2_100L,
-            cachedMaxWaitMs = 3_200L,
-            coldStartMaxWaitMs = 6_200L
+            minDisplayMs = 1_200L,
+            cachedMaxWaitMs = 2_000L,
+            coldStartMaxWaitMs = 3_500L
         )
         progressBeam.animateTo(1f, animationSpec = tween(durationMillis = 180))
 

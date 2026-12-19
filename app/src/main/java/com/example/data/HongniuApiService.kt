@@ -102,8 +102,8 @@ object HongniuApiService {
         EndpointSpec("backup_zy3_xml", "Backup XML (hongniuzy3.com)", backupXmlUrl, "XML")
     )
 
-    private const val MIN_REQUEST_INTERVAL_MS = 1_050L
-    private const val SEARCH_REQUEST_INTERVAL_MS = 280L
+    private const val MIN_REQUEST_INTERVAL_MS = 220L
+    private const val SEARCH_REQUEST_INTERVAL_MS = 120L
     private const val PAGE_CACHE_TTL_MS = 5 * 60 * 1_000L
     private const val CATEGORY_CACHE_TTL_MS = 30 * 60 * 1_000L
     const val DEFAULT_FAILOVER_THRESHOLD = 3
@@ -147,8 +147,9 @@ object HongniuApiService {
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(6, TimeUnit.SECONDS)
+            .callTimeout(8, TimeUnit.SECONDS)
             .followRedirects(true)
             .build()
     }
@@ -615,12 +616,11 @@ object HongniuApiService {
             failedDomainLogs = (listOf(logLine) + cur.failedDomainLogs).take(20)
         )
 
-        // Never block interactive typing search with a slow 7-endpoint failover health probe loop
+        // Never block interactive typing search or stall TV sync with a slow 7-endpoint failover health probe loop
         if (!isInteractiveSearch &&
             evaluateFailoverThresholdReached(cur.consecutiveFailures, cur.failureThreshold, cur.autoFailoverEnabled)
         ) {
-            for (candidate in verifiedFailoverPool()) {
-                if (candidate.url == activeSpec.url) continue
+            for (candidate in verifiedFailoverPool().filter { it.url != activeSpec.url }.take(2)) {
                 val health = checkSingleEndpointHealth(candidate)
                 if (health.reachable) {
                     val swNow = System.currentTimeMillis()

@@ -206,7 +206,6 @@ fun NeliplayInstagramDiscoveryScreen(
     }
 
     var selectedCastTarget by remember { mutableStateOf<SelectedCastTarget?>(null) }
-    var showVoiceMicPopup by remember { mutableStateOf(false) }
 
     val cleanQuery = query.trim().trimStart('#').trim()
     val queryLower = cleanQuery.lowercase()
@@ -272,7 +271,7 @@ fun NeliplayInstagramDiscoveryScreen(
                 }
                 TmdbRepository.isInteractiveSearchActive.set(true)
                 val fetched = try {
-                    kotlinx.coroutines.withTimeoutOrNull(2_400L) {
+                    kotlinx.coroutines.withTimeoutOrNull(5_000L) {
                         runCatching {
                             TmdbRepository.searchTmdbFastEn(cleanQuery)
                         }.getOrNull()
@@ -288,7 +287,7 @@ fun NeliplayInstagramDiscoveryScreen(
 
             // Stage 2: Background stream linking (NEVER blocks UI or shows spinner!)
             launch {
-                val fullBridge = kotlinx.coroutines.withTimeoutOrNull(2_400L) {
+                val fullBridge = kotlinx.coroutines.withTimeoutOrNull(4_200L) {
                     runCatching {
                         TmdbRepository.searchTmdbAliasesAndIds(cleanQuery)
                     }.getOrNull()
@@ -772,37 +771,6 @@ fun NeliplayInstagramDiscoveryScreen(
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.clickable { commitSearch(query) }
-                    )
-                }
-            }
-
-            // YouTube-style Tap-to-Speak Voice Search Mic Button (48dp touch target)
-            IconButton(
-                onClick = {
-                    focusManager.clearFocus()
-                    showVoiceMicPopup = true
-                },
-                modifier = Modifier
-                    .size(48.dp)
-                    .testTag("discovery_voice_mic_button")
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(
-                            Brush.linearGradient(
-                                listOf(Color(0xFF231932), Color(0xFF172234))
-                            )
-                        )
-                        .border(1.dp, NeliMagenta.copy(alpha = 0.55f), CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Mic,
-                        contentDescription = "Tap to speak search",
-                        tint = Color.White,
-                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
@@ -1390,44 +1358,6 @@ fun NeliplayInstagramDiscoveryScreen(
                 onMediaSelected(targetMedia)
             },
             onDismiss = { selectedCastTarget = null }
-        )
-    }
-
-    if (showVoiceMicPopup) {
-        NeliVoiceMicPopup(
-            mediaCatalog = safeCatalog,
-            channels = liveChannels,
-            onPredictionResolved = { prediction ->
-                showVoiceMicPopup = false
-                when (prediction.action) {
-                    NeliVoiceActionType.PLAY_MEDIA -> {
-                        val target = prediction.matchedMedia
-                        if (target != null) {
-                            onMediaSelected(target)
-                        } else if (prediction.normalizedQuery.isNotBlank()) {
-                            setQuery(prediction.normalizedQuery)
-                            commitSearch(prediction.normalizedQuery)
-                        }
-                    }
-                    NeliVoiceActionType.PLAY_CHANNEL -> {
-                        val ch = prediction.matchedChannel
-                        if (ch != null) {
-                            onChannelSelected(ch)
-                        } else if (prediction.normalizedQuery.isNotBlank()) {
-                            setQuery(prediction.normalizedQuery)
-                            commitSearch(prediction.normalizedQuery)
-                        }
-                    }
-                    else -> {
-                        val resolved = prediction.normalizedQuery.ifBlank { prediction.rawTranscript }
-                        if (resolved.isNotBlank()) {
-                            setQuery(resolved)
-                            commitSearch(resolved)
-                        }
-                    }
-                }
-            },
-            onDismiss = { showVoiceMicPopup = false }
         )
     }
 }

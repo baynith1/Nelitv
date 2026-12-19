@@ -702,7 +702,7 @@ class NeliSearchCoordinator(
                     TmdbRepository.isInteractiveSearchActive.set(true)
                     try {
                         withContext(ioDispatcher) {
-                            kotlinx.coroutines.withTimeoutOrNull(4_500L) {
+                            kotlinx.coroutines.withTimeoutOrNull(5_000L) {
                                 runCatching { TmdbRepository.searchTmdbFastEn(clean) }.getOrNull()
                             } ?: TmdbSearchBridgeResult()
                         }
@@ -744,12 +744,12 @@ class NeliSearchCoordinator(
                 val (remoteItems, activeBridge) = withContext(ioDispatcher) {
                     val customProvider = remoteSearchProvider
                     if (customProvider != null) {
-                        val items = kotlinx.coroutines.withTimeoutOrNull(5_500L) {
+                        val items = kotlinx.coroutines.withTimeoutOrNull(4_200L) {
                             runCatching { customProvider(clean) }.getOrDefault(emptyList())
                         }.orEmpty()
                         items to fastBridge
                     } else {
-                        val fullBridge = kotlinx.coroutines.withTimeoutOrNull(4_000L) {
+                        val fullBridge = kotlinx.coroutines.withTimeoutOrNull(3_200L) {
                             runCatching { TmdbRepository.searchTmdbAliasesAndIds(clean) }.getOrNull()
                         }
                         val mergedBridge = if (
@@ -760,7 +760,7 @@ class NeliSearchCoordinator(
                         } else {
                             fastBridge
                         }
-                        val hongniuItems = kotlinx.coroutines.withTimeoutOrNull(6_500L) {
+                        val hongniuItems = kotlinx.coroutines.withTimeoutOrNull(4_200L) {
                             runCatching {
                                 MediaContentRepository.searchHongniuRemote(
                                     keyword = clean,
