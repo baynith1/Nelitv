@@ -1191,6 +1191,13 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 withTimeoutOrNull(10_000L) {
                     coroutineScope {
+                        val cdnSyncJob = async {
+                            withTimeoutOrNull(4_500L) {
+                                runCatching {
+                                    MediaContentRepository.syncCdnCatalogSnapshot(appContext, forceRefresh = true)
+                                }
+                            }
+                        }
                         val baseSyncJob = async {
                             withTimeoutOrNull(5_500L) {
                                 runCatching {
@@ -1227,6 +1234,7 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
                                 runCatching { NeliAppUpdateManager.checkForUpdates(appContext, triggeredByUser = false) }
                             }
                         }
+                        cdnSyncJob.await()
                         baseSyncJob.await()
                         dailyFreshJob.await()
                         morePagesJob.await()

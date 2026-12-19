@@ -52,6 +52,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
@@ -755,7 +756,7 @@ fun NeliplayInstagramDiscoveryScreen(
                             setQuery("")
                             focusManager.clearFocus()
                         },
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier.testTag("discovery_clear_search_button")
                     ) {
                         Icon(
                             imageVector = Icons.Default.Clear,
@@ -764,15 +765,19 @@ fun NeliplayInstagramDiscoveryScreen(
                             modifier = Modifier.size(18.dp)
                         )
                     }
-                } else {
-                    Text(
-                        text = "Search",
-                        color = NeliMagenta,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.clickable { commitSearch(query) }
-                    )
                 }
+                Text(
+                    text = "Search",
+                    color = NeliMagenta,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { commitSearch(query) }
+                        .padding(horizontal = 4.dp, vertical = 6.dp)
+                        .testTag("discovery_submit_search_button")
+                )
             }
         }
 

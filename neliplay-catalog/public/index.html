@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>NeliPlay Catalog CDN</title>
+  <style>
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      background: #0b0b12;
+      color: #f4f4f8;
+      font-family: system-ui, -apple-system, sans-serif;
+    }
+    .card {
+      max-width: 520px;
+      padding: 28px;
+      border-radius: 16px;
+      background: #151521;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    h1 { margin: 0 0 8px; font-size: 22px; color: #ff2e93; }
+    p { margin: 6px 0; color: #b7b7c8; line-height: 1.5; }
+    a { color: #38bdf8; text-decoration: none; font-weight: 600; }
+    code { background: #222234; padding: 2px 6px; border-radius: 6px; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <h1>NeliPlay Pre-Synced Catalog CDN</h1>
+    <p>Global Cloudflare edge cache for NeliPlay movies, series, anime, and Short TV.</p>
+    <p>Endpoints:</p>
+    <ul>
+      <li><a href="/catalog.json">/catalog.json</a> — Full enriched catalog &amp; episodes</li>
+      <li><a href="/meta.json">/meta.json</a> — Sync timestamp &amp; counts</li>
+    </ul>
+    <p id="status">Loading status...</p>
+  </main>
+  <script>
+    fetch('/meta.json')
+      .then((r) => r.json())
+      .then((m) => {
+        document.getElementById('status').textContent =
+          `Ready • ${m.totalItems || 0} titles • ${m.totalEpisodes || 0} episodes • Updated: ${m.generatedAt || 'pending'}`;
+      })
+      .catch(() => {
+        document.getElementById('status').textContent = 'Waiting for first GitHub Actions sync run.';
+      });
+  </script>
+</body>
+</html>

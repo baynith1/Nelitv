@@ -1,0 +1,13 @@
+{
+  "name": "neliplay-catalog",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Zero-cost GitHub Actions + Cloudflare CDN pre-sync pipeline for NeliPlay (Hongniu VOD API + TMDB metadata)",
+  "scripts": {
+    "sync": "node sync.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
