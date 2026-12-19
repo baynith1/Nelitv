@@ -44,10 +44,13 @@ class NeliApplication : Application(), ImageLoaderFactory {
         // Immediately kick off unified splash sync & auto-cache hydration at t=0ms
         com.example.data.NeliStartupSyncManager.startSyncIfNeeded(appCtx)
 
-        // Offload secondary SharedPreferences, keystore vault, update checks, Room DB open,
-        // and Azam CDN/token pre-warming off the main thread AFTER a short settle window so
-        // MainActivity's initial frames & SurfaceSyncGroup transactions commit with zero contention.
+        // Offload secondary non-critical warmups AFTER splash & first Home frame settle cleanly
+        // at background priority so low/mid-range phones stay silky smooth on very first launch.
         Thread({
+            try {
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+            } catch (_: Throwable) {
+            }
             try {
                 com.example.data.NeliSubscriptionManager.initialize(appCtx)
             } catch (_: Throwable) {
@@ -57,12 +60,12 @@ class NeliApplication : Application(), ImageLoaderFactory {
             } catch (_: Throwable) {
             }
             try {
-                com.example.player.TokenManager.initializeVault(appCtx)
-            } catch (_: Throwable) {
+                Thread.sleep(1_800L)
+            } catch (_: InterruptedException) {
             }
             try {
-                Thread.sleep(600L)
-            } catch (_: InterruptedException) {
+                com.example.player.TokenManager.initializeVault(appCtx)
+            } catch (_: Throwable) {
             }
             ensureWebViewCacheDir()
             try {
@@ -74,17 +77,12 @@ class NeliApplication : Application(), ImageLoaderFactory {
             } catch (_: Throwable) {
             }
             try {
-                com.example.data.NeliAppUpdateManager.initialize(appCtx)
-            } catch (_: Throwable) {
-            }
-            try {
-                com.example.data.TmdbRepository.initSearchDiskCache(appCtx)
-                com.example.data.TmdbRepository.prewarmSearchConnection()
-            } catch (_: Throwable) {
-            }
-            try {
                 com.example.data.NeliCatalogBackgroundSyncJobService.schedulePeriodicSync(appCtx)
             } catch (_: Throwable) {
+            }
+            try {
+                Thread.sleep(1_200L)
+            } catch (_: InterruptedException) {
             }
             try {
                 com.example.data.local.NeliDatabase.getInstance(appCtx)
@@ -213,14 +211,22 @@ class NeliApplication : Application(), ImageLoaderFactory {
         }
     }
 
+    private fun isLowRamPhone(): Boolean {
+        return runCatching {
+            val am = getSystemService(ACTIVITY_SERVICE) as? android.app.ActivityManager
+            am != null && (am.isLowRamDevice || am.memoryClass <= 192)
+        }.getOrDefault(false)
+    }
+
     override fun newImageLoader(): ImageLoader {
+        val lowRam = isLowRamPhone()
         val imageDispatcher = Dispatcher().apply {
-            maxRequests = 32
-            maxRequestsPerHost = 8
+            maxRequests = if (lowRam) 12 else 24
+            maxRequestsPerHost = if (lowRam) 4 else 6
         }
         val imageHttpClient = OkHttpClient.Builder()
             .dispatcher(imageDispatcher)
-            .connectionPool(ConnectionPool(12, 3, TimeUnit.MINUTES))
+            .connectionPool(ConnectionPool(if (lowRam) 6 else 10, 3, TimeUnit.MINUTES))
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(12, TimeUnit.SECONDS)
             .followRedirects(true)
@@ -252,14 +258,14 @@ class NeliApplication : Application(), ImageLoaderFactory {
             .memoryCachePolicy(CachePolicy.ENABLED)
             .memoryCache {
                 MemoryCache.Builder(this)
-                    .maxSizePercent(0.25)
+                    .maxSizePercent(if (lowRam) 0.14 else 0.22)
                     .build()
             }
             .diskCachePolicy(CachePolicy.ENABLED)
             .diskCache {
                 DiskCache.Builder()
                     .directory(cacheDir.resolve("neli_image_cache"))
-                    .maxSizeBytes(220L * 1024L * 1024L) // 220 MB persistent offline poster auto-cache
+                    .maxSizeBytes(if (lowRam) 110L * 1024L * 1024L else 200L * 1024L * 1024L)
                     .build()
             }
             .allowHardware(true)

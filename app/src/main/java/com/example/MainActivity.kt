@@ -278,17 +278,20 @@ class MainActivity : FragmentActivity() {
         com.example.data.NeliStartupSyncManager.startSyncIfNeeded(this@MainActivity)
 
         lifecycleScope.launch(Dispatchers.IO) {
+            kotlinx.coroutines.delay(350L)
             com.example.data.NeliWatchProgressManager.initialize(this@MainActivity)
             com.example.data.UserLocationManager.initialize(this@MainActivity)
         }
         if (!isTvEnvironment) {
             lifecycleScope.launch(Dispatchers.IO) {
-                kotlinx.coroutines.delay(2_200L)
+                // Defer heavy Unity Ads WebView/SDK initialization until well after Home has rendered
+                kotlinx.coroutines.delay(5_000L)
                 NeliAdManager.initialize(this@MainActivity)
             }
         }
         lifecycleScope.launch(Dispatchers.IO) {
-            kotlinx.coroutines.delay(1_200L)
+            // Defer non-urgent background maintenance until after first screen settles
+            kotlinx.coroutines.delay(3_800L)
             com.example.data.NeliFirebaseSyncManager.initialize(this@MainActivity)
             NeliNotificationScheduler.scheduleAllDailyNotifications(this@MainActivity)
             NeliNotificationScheduler.showOrRotateOngoingSpotlightBar(this@MainActivity, advanceIndex = false)

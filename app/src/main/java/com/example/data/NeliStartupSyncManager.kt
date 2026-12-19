@@ -123,16 +123,18 @@ object NeliStartupSyncManager {
                     updateCheckJob.await()
                 }
 
-                // Phase 3: Persist updated auto-cache snapshots & warm top poster images
-                _syncStatusLabel.value = "Optimizing cache..."
-                _syncProgress.value = 0.92f
-                runCatching { MediaContentRepository.saveDiskCatalogSnapshot(appCtx, force = true) }
-                prefetchTopPostersIntoAutoCache(appCtx)
-
+                // Complete splash transition immediately once catalog + channels + update check are ready;
+                // persist disk snapshot & gentle poster prefetch silently afterward so UI never stutters.
                 _syncProgress.value = 1.0f
                 _syncStatusLabel.value = "Ready"
                 _isInitialSyncCompleted.value = true
                 deferred.complete(true)
+
+                scope.launch {
+                    delay(900L)
+                    runCatching { MediaContentRepository.saveDiskCatalogSnapshot(appCtx, force = true) }
+                    prefetchTopPostersIntoAutoCache(appCtx)
+                }
             } catch (t: Throwable) {
                 Log.w(TAG, "Startup sync finished with non-fatal error: ${t.message}")
                 _syncProgress.value = 1.0f
@@ -189,6 +191,11 @@ object NeliStartupSyncManager {
 
     private fun prefetchTopPostersIntoAutoCache(context: Context) {
         runCatching {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+            val isLowRam = am != null && (am.isLowRamDevice || am.memoryClass <= 192)
+            val maxItems = if (isLowRam) 5 else 10
+            val maxUrls = if (isLowRam) 6 else 12
+
             val loader = context.imageLoader
             val catalog = MediaContentRepository.mediaCatalog.value
                 .filter { it.published && !it.isAdultContent }
@@ -198,11 +205,11 @@ object NeliStartupSyncManager {
                         .thenByDescending { it.posterUrl.contains("image.tmdb.org", ignoreCase = true) }
                 )
             val urls = buildList {
-                catalog.take(14).forEach { item ->
+                catalog.take(maxItems).forEach { item ->
                     if (item.backdropUrl.startsWith("http", ignoreCase = true)) add(item.backdropUrl)
                     if (item.posterUrl.startsWith("http", ignoreCase = true)) add(item.posterUrl)
                 }
-            }.distinct().take(20)
+            }.distinct().take(maxUrls)
             urls.forEach { url ->
                 val req = ImageRequest.Builder(context)
                     .data(url)

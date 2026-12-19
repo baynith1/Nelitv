@@ -151,12 +151,12 @@ fun NeliAnimatedSplashScreen(
             )
         }
 
-        // Wait for full catalog, TMDB, Live TV & update sync so Home opens fully populated immediately
+        // Wait for full catalog, TMDB, Live TV & update sync with snappy mobile budgets
         com.example.data.NeliStartupSyncManager.awaitStartupSyncForSplash(
             context = context.applicationContext,
-            minDisplayMs = 1_100L,
-            cachedMaxWaitMs = 2_400L,
-            coldStartMaxWaitMs = 5_800L
+            minDisplayMs = 850L,
+            cachedMaxWaitMs = 1_800L,
+            coldStartMaxWaitMs = 3_600L
         )
         loadingProgress.animateTo(1f, animationSpec = tween(durationMillis = 160))
 
