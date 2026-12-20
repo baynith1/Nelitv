@@ -1256,7 +1256,11 @@ object MediaContentRepository {
                 .get()
                 .build()
 
-            val body = highScaleHttpClient.newCall(req).execute().use { resp ->
+            val cdnClient = highScaleHttpClient.newBuilder()
+                .connectTimeout(6, TimeUnit.SECONDS)
+                .readTimeout(15, TimeUnit.SECONDS)
+                .build()
+            val body = cdnClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use ""
                 resp.body?.string().orEmpty()
             }
@@ -1305,10 +1309,10 @@ object MediaContentRepository {
                 return@withLock Result.success(_mediaCatalog.value.size)
             }
             try {
-                // Step 1 (FASTEST PATH): Try single-request pre-synced Cloudflare CDN catalog (<0.5s!)
+                // Step 1 (FASTEST PATH): Try single-request pre-synced Cloudflare CDN catalog
                 var cdnLoadedCount = 0
                 if (resolveCdnCatalogUrl().isNotBlank()) {
-                    val cdnResult = kotlinx.coroutines.withTimeoutOrNull(4_500L) {
+                    val cdnResult = kotlinx.coroutines.withTimeoutOrNull(12_000L) {
                         syncCdnCatalogSnapshot(context = context, forceRefresh = forceRefresh)
                     }
                     cdnLoadedCount = cdnResult?.getOrDefault(0) ?: 0

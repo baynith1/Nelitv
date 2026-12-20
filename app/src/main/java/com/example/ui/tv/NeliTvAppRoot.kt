@@ -343,7 +343,7 @@ fun NeliTvAppRoot(
                                         withTimeoutOrNull(10_000L) {
                                             kotlinx.coroutines.coroutineScope {
                                                 val j1 = launch {
-                                                    withTimeoutOrNull(5_500L) {
+                                                    withTimeoutOrNull(9_000L) {
                                                         runCatching { MediaContentRepository.syncLocalJsonCatalogWithTmdb(context, forceRefresh = true) }
                                                     }
                                                 }

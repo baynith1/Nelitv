@@ -40,9 +40,9 @@ const HONGNIU_ENDPOINTS = [
 
 const TMDB_API_KEY = (process.env.TMDB_API_KEY || "").trim();
 const PAGES_TO_SYNC = Math.max(2, Math.min(40, Number(process.env.PAGES_TO_SYNC || 12)));
-const MAX_CATALOG_ITEMS = Math.max(200, Math.min(2500, Number(process.env.MAX_CATALOG_ITEMS || 900)));
-const MAX_TMDB_NEW_LOOKUPS_PER_RUN = Math.max(20, Math.min(400, Number(process.env.MAX_TMDB_NEW_LOOKUPS || 180)));
-const MAX_EPISODES_PER_SERIES = 120;
+const MAX_CATALOG_ITEMS = Math.max(200, Math.min(5000, Number(process.env.MAX_CATALOG_ITEMS || 3000)));
+const MAX_TMDB_NEW_LOOKUPS_PER_RUN = Math.max(20, Math.min(500, Number(process.env.MAX_TMDB_NEW_LOOKUPS || 250)));
+const MAX_EPISODES_PER_SERIES = 60;
 
 const TMDB_GENRE_MAP = {
   28: "Action",
@@ -455,13 +455,29 @@ async function enrichWithTmdb(item) {
   };
 }
 
-async function fetchHongniuPages() {
+async function fetchHongniuPages(startBackfillPage = 5) {
+  const latestPagesCount = Math.min(4, PAGES_TO_SYNC);
+  const backfillCount = Math.max(0, PAGES_TO_SYNC - latestPagesCount);
+  const maxBackfillDepth = 180;
+  const pagesToFetch = [];
+  for (let p = 1; p <= latestPagesCount; p++) pagesToFetch.push(p);
+  let cursor = startBackfillPage;
+  for (let i = 0; i < backfillCount; i++) {
+    if (cursor > maxBackfillDepth) cursor = latestPagesCount + 1;
+    if (!pagesToFetch.includes(cursor)) pagesToFetch.push(cursor);
+    cursor++;
+  }
+  const nextBackfillPage = cursor > maxBackfillDepth ? latestPagesCount + 1 : cursor;
+
   for (const endpoint of HONGNIU_ENDPOINTS) {
-    console.log(`[Sync] Trying Hongniu endpoint: ${endpoint.label}`);
+    console.log(
+      `[Sync] Trying Hongniu endpoint: ${endpoint.label} (pages: ${pagesToFetch[0]}..${pagesToFetch[latestPagesCount - 1]} + backfill ${pagesToFetch[latestPagesCount] || "-"}..${pagesToFetch[pagesToFetch.length - 1] || "-"})`
+    );
     const collected = [];
     let okPages = 0;
 
-    for (let page = 1; page <= PAGES_TO_SYNC; page++) {
+    for (let idx = 0; idx < pagesToFetch.length; idx++) {
+      const page = pagesToFetch[idx];
       const sep = endpoint.url.includes("?") ? "&" : "?";
       const url = `${endpoint.url}${sep}ac=videolist&pg=${page}`;
       const json = await fetchJsonWithTimeout(url, {}, 14000);
@@ -472,18 +488,28 @@ async function fetchHongniuPages() {
       }
       okPages++;
       collected.push(...list);
-      if (page < PAGES_TO_SYNC) await sleep(280);
+      if (idx < pagesToFetch.length - 1) await sleep(260);
     }
 
     if (collected.length > 0) {
       console.log(`[Sync] Fetched ${collected.length} raw records across ${okPages} pages from ${endpoint.label}`);
-      return { endpoint: endpoint.label, records: collected };
+      return { endpoint: endpoint.label, records: collected, nextBackfillPage };
     }
   }
-  return { endpoint: "none", records: [] };
+  return { endpoint: "none", records: [], nextBackfillPage: startBackfillPage };
 }
 
 async function loadExistingCatalog() {
+  let nextBackfillPage = 5;
+  try {
+    const rawMeta = await fs.readFile(META_PATH, "utf8");
+    const parsedMeta = JSON.parse(rawMeta);
+    const saved = Number(parsedMeta?.nextBackfillPage || 5);
+    if (Number.isFinite(saved) && saved >= 5) nextBackfillPage = saved;
+  } catch {
+    // First run or missing meta.json
+  }
+
   try {
     const raw = await fs.readFile(CATALOG_PATH, "utf8");
     const parsed = JSON.parse(raw);
@@ -497,18 +523,20 @@ async function loadExistingCatalog() {
       if (!episodesBySeries.has(ep.sid)) episodesBySeries.set(ep.sid, []);
       episodesBySeries.get(ep.sid).push(ep);
     }
-    return { itemsById, episodesBySeries };
+    return { itemsById, episodesBySeries, nextBackfillPage };
   } catch {
-    return { itemsById: new Map(), episodesBySeries: new Map() };
+    return { itemsById: new Map(), episodesBySeries: new Map(), nextBackfillPage };
   }
 }
 
 async function main() {
   await fs.mkdir(PUBLIC_DIR, { recursive: true });
   const existing = await loadExistingCatalog();
-  console.log(`[Sync] Loaded ${existing.itemsById.size} previously cached items`);
+  console.log(
+    `[Sync] Loaded ${existing.itemsById.size} previously cached items (nextBackfillPage=${existing.nextBackfillPage})`
+  );
 
-  const { endpoint, records } = await fetchHongniuPages();
+  const { endpoint, records, nextBackfillPage } = await fetchHongniuPages(existing.nextBackfillPage);
   if (records.length === 0) {
     console.warn("[Sync] Warning: All Hongniu endpoints returned 0 records; preserving existing catalog.");
     process.exit(0);
@@ -600,7 +628,7 @@ async function main() {
     console.warn("[Sync] TMDB_API_KEY not set in environment — skipping TMDB enrichment.");
   }
 
-  // Rank & cap catalog to keep CDN download super fast (< 500 KB gzipped)
+  // Rank & cap catalog to keep CDN download super fast
   const allItems = [...mergedItems.values()]
     .sort((a, b) => {
       const aTmdb = a.tmdbId > 0 ? 1 : 0;
@@ -643,13 +671,14 @@ async function main() {
     totalItems: allItems.length,
     totalEpisodes: allEpisodes.length,
     tmdbEnrichedCount,
+    nextBackfillPage,
   };
 
   await fs.writeFile(CATALOG_PATH, JSON.stringify(catalogPayload), "utf8");
   await fs.writeFile(META_PATH, JSON.stringify(metaPayload, null, 2), "utf8");
 
   console.log(
-    `[Sync] Done! Wrote ${allItems.length} items (${tmdbEnrichedCount} TMDB-enriched) & ${allEpisodes.length} episodes to public/catalog.json`
+    `[Sync] Done! Wrote ${allItems.length} items (${tmdbEnrichedCount} TMDB-enriched) & ${allEpisodes.length} episodes to public/catalog.json (nextBackfillPage=${nextBackfillPage})`
   );
 }
 

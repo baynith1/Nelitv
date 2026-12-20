@@ -78,7 +78,7 @@ object NeliStartupSyncManager {
                     try {
                         coroutineScope {
                             val cdnAndCatalogJob = async {
-                                withTimeoutOrNull(4_500L) {
+                                withTimeoutOrNull(14_000L) {
                                     runCatching {
                                         MediaContentRepository.syncLocalJsonCatalogWithTmdb(
                                             context = appCtx,
