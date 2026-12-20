@@ -17,8 +17,8 @@ android {
     applicationId = "com.nelitv.app"
     minSdk = 24
     targetSdk = 36
-    versionCode = 210
-    versionName = "3.0"
+    versionCode = 300
+    versionName = "3.5"
 
     buildConfigField("String", "TMDB_PROXY_BASE_URL", "\"https://nelitv.online/api/v1/tmdb\"")
 

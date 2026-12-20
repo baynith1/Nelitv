@@ -46,14 +46,14 @@ data class AppUpdateReleaseInfo(
 
 object NeliAppUpdateManager {
 
-    const val CURRENT_APP_VERSION_TAG = "v3.0"
-    const val CURRENT_APP_VERSION_NAME = "3.0"
+    const val CURRENT_APP_VERSION_TAG = "v3.5"
+    const val CURRENT_APP_VERSION_NAME = "3.5"
 
     const val DEFAULT_APK_DOWNLOAD_URL =
-        "https://github.com/baynith1/Nelitv/releases/download/v3.0/Nelitv.apk"
+        "https://github.com/baynith1/Nelitv/releases/download/v3.5/Nelitv.apk"
 
     const val DEFAULT_GITHUB_RELEASE_TAG_URL =
-        "https://github.com/baynith1/Nelitv/releases/tag/v3.0"
+        "https://github.com/baynith1/Nelitv/releases/tag/v3.5"
 
     const val GITHUB_LATEST_RELEASE_API_URL =
         "https://api.github.com/repos/baynith1/Nelitv/releases/latest"
