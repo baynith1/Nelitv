@@ -4730,18 +4730,25 @@ fun AccountTabContent(
                         }
                     }
                     HorizontalDivider(color = meDivider, modifier = Modifier.padding(horizontal = 16.dp))
+                    val isUpdateDownloadedPendingInstall by com.example.data.NeliAppUpdateManager.isInAppDownloadComplete.collectAsState()
+                    LaunchedEffect(Unit) {
+                        com.example.data.NeliAppUpdateManager.reconcileInstalledPackageState(accountContext)
+                    }
                     StreamingMeMenuRow(
                         icon = Icons.Default.CloudSync,
                         title = "Check for Update",
                         trailingCount = when {
                             isCheckingUpdate -> "Checking..."
+                            releaseInfo.isNewUpdateAvailable && isUpdateDownloadedPendingInstall -> "Install"
                             releaseInfo.isNewUpdateAvailable -> "New"
                             else -> "Latest"
                         },
                         highlightTrailing = releaseInfo.isNewUpdateAvailable,
                         testTag = "me_row_check_update",
                         onClick = {
-                            if (releaseInfo.isNewUpdateAvailable) {
+                            com.example.data.NeliAppUpdateManager.reconcileInstalledPackageState(accountContext)
+                            val latestNow = com.example.data.NeliAppUpdateManager.releaseInfo.value
+                            if (latestNow.isNewUpdateAvailable) {
                                 com.example.data.NeliAppUpdateManager.openInAppUpdatePopupFromHeader()
                             } else if (!isCheckingUpdate) {
                                 isCheckingUpdate = true
@@ -4753,12 +4760,14 @@ fun AccountTabContent(
                                         )
                                     }
                                     isCheckingUpdate = false
-                                    if (com.example.data.NeliAppUpdateManager.releaseInfo.value.isNewUpdateAvailable) {
+                                    val updatedState = com.example.data.NeliAppUpdateManager.releaseInfo.value
+                                    if (updatedState.isNewUpdateAvailable) {
                                         com.example.data.NeliAppUpdateManager.openInAppUpdatePopupFromHeader()
                                     } else {
                                         android.widget.Toast.makeText(
                                             accountContext,
-                                            "NeliPlay is up to date",
+                                            com.example.data.NeliAppUpdateManager.apkDownloadStatusMessage.value
+                                                ?: "NeliPlay is up to date",
                                             android.widget.Toast.LENGTH_SHORT
                                         ).show()
                                     }

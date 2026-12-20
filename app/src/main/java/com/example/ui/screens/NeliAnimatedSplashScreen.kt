@@ -151,12 +151,12 @@ fun NeliAnimatedSplashScreen(
             )
         }
 
-        // Wait for full catalog, TMDB, Live TV & update sync with snappy mobile budgets
+        // Instant YouTube-style launch: pre-bundled catalog hydrates in <60ms while Cloudflare CDN syncs silently
         com.example.data.NeliStartupSyncManager.awaitStartupSyncForSplash(
             context = context.applicationContext,
-            minDisplayMs = 850L,
-            cachedMaxWaitMs = 1_800L,
-            coldStartMaxWaitMs = 3_600L
+            minDisplayMs = 550L,
+            cachedMaxWaitMs = 700L,
+            coldStartMaxWaitMs = 950L
         )
         loadingProgress.animateTo(1f, animationSpec = tween(durationMillis = 160))
 

@@ -1627,41 +1627,6 @@ fun PlayerScreen(
                                 }
                             }
 
-                            // System Picture-in-Picture (PiP) button for both Live TV and Movies/Series
-                            if (!isTvDevice &&
-                                onEnterPipMode != null &&
-                                activeChannel.isPipAllowedForChannel &&
-                                com.example.ui.theme.NeliThemeManager.isPipModeAllowed
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .testTag("player_pip_button")
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(Color(0x991A0D2E))
-                                        .border(1.dp, Color(0x55FFFFFF), RoundedCornerShape(14.dp))
-                                        .clickable { onEnterPipMode.invoke() }
-                                        .padding(horizontal = 8.dp, vertical = 5.dp)
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.PictureInPictureAlt,
-                                            contentDescription = "Picture in Picture",
-                                            tint = Color.White,
-                                            modifier = Modifier.size(13.dp)
-                                        )
-                                        Text(
-                                            text = "PiP",
-                                            color = Color.White,
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                }
-                            }
-
                             // Share HTTPS Web Link Pill (opens Android Share Sheet with https://neliplay.ai.studio/watch/... or /live/...)
                             if (!isTvDevice) {
                                 Box(
@@ -3932,27 +3897,6 @@ fun EmbeddedChannelWebViewPlayer(
                     tint = Color.White,
                     modifier = Modifier.size(22.dp)
                 )
-            }
-            if (!isYoutubeEmbed &&
-                channel.isPipAllowedForChannel &&
-                !com.example.ui.tv.NeliTvDetector.isTelevision(context) &&
-                com.example.ui.theme.NeliThemeManager.isPipModeAllowed
-            ) {
-                IconButton(
-                    onClick = onEnterPipMode,
-                    modifier = Modifier
-                        .size(44.dp)
-                        .background(Color.Black.copy(alpha = 0.55f), CircleShape)
-                        .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape)
-                        .testTag("embedded_player_pip_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.PictureInPictureAlt,
-                        contentDescription = "Picture in Picture",
-                        tint = Color.White,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
             }
             if (isYoutubeEmbed && showAttributionBanner && (displayTitle.isNotBlank() || displayChannelAttribution.isNotBlank())) {
                 Column(

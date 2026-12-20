@@ -1201,12 +1201,14 @@ object MediaContentRepository {
         _episodesCatalog.value = others + enrichedEpisodes
     }
 
+    private const val DEFAULT_CDN_CATALOG_URL = "https://neliplay-catalog.aibaynith.workers.dev/catalog.json"
+
     @Volatile
     private var lastCdnSyncAtMs: Long = 0L
 
     /**
      * Resolves the pre-synced Cloudflare CDN catalog URL from `BuildConfig.NELIPLAY_CDN_CATALOG_URL`
-     * (configured via AI Studio Secrets panel or `.env`).
+     * with fallback to the live production Cloudflare Workers CDN.
      */
     fun resolveCdnCatalogUrl(): String {
         val raw = try {
@@ -1214,16 +1216,18 @@ object MediaContentRepository {
         } catch (_: Exception) {
             ""
         }
-        if (raw.isBlank() ||
+        val effective = if (raw.isBlank() ||
             raw.equals("YOUR_NELIPLAY_CDN_CATALOG_URL", ignoreCase = true) ||
             raw.equals("null", ignoreCase = true)
         ) {
-            return ""
-        }
-        return if (raw.startsWith("https://", ignoreCase = true) || raw.startsWith("http://", ignoreCase = true)) {
-            if (raw.endsWith(".json", ignoreCase = true)) raw else "${raw.trimEnd('/')}/catalog.json"
+            DEFAULT_CDN_CATALOG_URL
         } else {
-            ""
+            raw
+        }
+        return if (effective.startsWith("https://", ignoreCase = true) || effective.startsWith("http://", ignoreCase = true)) {
+            if (effective.endsWith(".json", ignoreCase = true)) effective else "${effective.trimEnd('/')}/catalog.json"
+        } else {
+            DEFAULT_CDN_CATALOG_URL
         }
     }
 

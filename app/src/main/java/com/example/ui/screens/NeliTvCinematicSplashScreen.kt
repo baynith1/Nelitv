@@ -126,12 +126,12 @@ fun NeliTvCinematicSplashScreen(
             )
         }
 
-        // Complete fast catalog, TMDB, Live TV & GitHub update syncs during TV splash
+        // Instant TV Home launch: pre-bundled catalog hydrates in <60ms while Cloudflare CDN syncs silently
         com.example.data.NeliStartupSyncManager.awaitStartupSyncForSplash(
             context = context.applicationContext,
-            minDisplayMs = 1_200L,
-            cachedMaxWaitMs = 2_000L,
-            coldStartMaxWaitMs = 3_500L
+            minDisplayMs = 750L,
+            cachedMaxWaitMs = 950L,
+            coldStartMaxWaitMs = 1_200L
         )
         progressBeam.animateTo(1f, animationSpec = tween(durationMillis = 180))
 

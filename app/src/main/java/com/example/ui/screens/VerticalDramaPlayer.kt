@@ -1,10 +1,14 @@
 package com.example.ui.screens
 
 import android.view.KeyEvent
+import android.view.LayoutInflater
+import android.view.TextureView
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -429,8 +433,39 @@ fun VerticalDramaPlayerOverlay(
     var showDownloadSheet by remember { mutableStateOf(false) }
     var feedbackToast by remember { mutableStateOf<String?>(null) }
     var showPlayPausePulse by remember { mutableStateOf(false) }
+    var showSideControls by remember { mutableStateOf(true) }
+    var sideControlsTouchTick by remember { mutableIntStateOf(0) }
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubFraction by remember { mutableFloatStateOf(0f) }
+
+    // Auto-hide side controller after 5 seconds of uninterrupted playback until user taps screen
+    LaunchedEffect(
+        showSideControls,
+        sideControlsTouchTick,
+        pagerState.currentPage,
+        playbackInfo.isPlaying,
+        showQualitySheet,
+        showSoundSheet,
+        showDownloadSheet,
+        isScrubbing
+    ) {
+        if (showSideControls &&
+            playbackInfo.isPlaying &&
+            !showQualitySheet &&
+            !showSoundSheet &&
+            !showDownloadSheet &&
+            !isScrubbing
+        ) {
+            delay(5_000L)
+            showSideControls = false
+        }
+    }
+
+    // Briefly show side controls on page switch so user sees episode info, then auto-hide after 5s
+    LaunchedEffect(pagerState.currentPage) {
+        showSideControls = true
+        sideControlsTouchTick++
+    }
 
     // Short TV Ad Quota: 1st ep FREE -> watch 1 ad -> next 5 new episodes FREE -> previous/watched always FREE
     // (0 ads for Free-forever emails, Admin, VIP, and Android TV).
@@ -495,8 +530,15 @@ fun VerticalDramaPlayerOverlay(
                     }
                     pendingAdGateEpisode = null
                     val slotTitle = slot.displaySeriesTitle.ifBlank { seriesTitle }
-                    if (activeChannel.episodeId != targetId && activeChannel.id != "ep_$targetId" && activeChannel.id != targetId) {
+                    val isDifferentSlot = activeChannel.episodeId != targetId &&
+                        activeChannel.id != "ep_$targetId" &&
+                        activeChannel.id != targetId
+                    val isDifferentStream = slot.episode.streamUrl.isNotBlank() &&
+                        activeChannel.streamUrl != slot.episode.streamUrl
+                    if (isDifferentSlot || isDifferentStream) {
                         playerController.switchChannel(slot.episode.toPlayableChannel(slotTitle))
+                    } else if (!playbackInfo.isPlaying) {
+                        playerController.initializePlayer().playWhenReady = true
                     }
                 }
                 // Warm DNS/TLS & initial manifest for next 1-2 Short Drama episodes on IO thread
@@ -947,8 +989,15 @@ fun VerticalDramaPlayerOverlay(
                         playbackInfo = playbackInfo,
                         showPlayPausePulse = showPlayPausePulse,
                         onTapTogglePlay = {
-                            playerController.togglePlayPause()
-                            showPlayPausePulse = true
+                            if (!showSideControls) {
+                                // First tap reveals the auto-hidden side controls without interrupting video
+                                showSideControls = true
+                                sideControlsTouchTick++
+                            } else {
+                                playerController.togglePlayPause()
+                                showPlayPausePulse = true
+                                sideControlsTouchTick++
+                            }
                         },
                         onStartNextSeason = startNextSeason,
                         onReplaySeason = replayCurrentSeason,
@@ -1054,97 +1103,113 @@ fun VerticalDramaPlayerOverlay(
                     }
                 }
 
-                // Right-Side TikTok / Shorts Floating Action Rail (only on active Episode slot)
+                // Right-Side TikTok / Shorts Floating Action Rail (auto-hides after 5s until user taps)
                 if (currentEpisodeSlot != null) {
-                    Column(
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = showSideControls,
+                        enter = fadeIn() + slideInHorizontally(initialOffsetX = { it / 2 }),
+                        exit = fadeOut() + slideOutHorizontally(targetOffsetX = { it / 2 }),
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
-                            .padding(end = 12.dp, bottom = 108.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                            .padding(end = 12.dp, bottom = 108.dp)
+                            .testTag("vertical_side_controller_rail")
                     ) {
-                        ShortsRailAction(
-                            icon = if (playbackInfo.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            label = if (playbackInfo.isPlaying) "Pause" else "Play",
-                            tint = Color.White,
-                            tag = "vertical_play_pause_btn",
-                            onClick = {
-                                playerController.togglePlayPause()
-                                showPlayPausePulse = true
-                            }
-                        )
-                        ShortsRailAction(
-                            icon = if (isSavedToWatchLater) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                            label = if (isSavedToWatchLater) "Saved" else "Save",
-                            tint = if (isSavedToWatchLater) NeliMagenta else Color.White,
-                            tag = "vertical_save_watch_later_btn",
-                            onClick = {
-                                onToggleWatchLater()
-                                feedbackToast = if (isSavedToWatchLater) "Removed from Watch Later" else "Saved to Watch Later"
-                            }
-                        )
-                        ShortsRailAction(
-                            icon = Icons.Default.Download,
-                            label = "Download",
-                            tint = if (showDownloadSheet) NeliMagenta else Color.White,
-                            tag = "vertical_download_series_btn",
-                            onClick = {
-                                showQualitySheet = false
-                                showSoundSheet = false
-                                showDownloadSheet = true
-                            }
-                        )
-                        if (allEpisodes.size > 1) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
                             ShortsRailAction(
-                                icon = Icons.Default.VideoLibrary,
-                                label = "Episodes",
+                                icon = if (playbackInfo.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                label = if (playbackInfo.isPlaying) "Pause" else "Play",
                                 tint = Color.White,
-                                tag = "vertical_episodes_btn",
-                                onClick = onOpenEpisodesDrawer
+                                tag = "vertical_play_pause_btn",
+                                onClick = {
+                                    sideControlsTouchTick++
+                                    playerController.togglePlayPause()
+                                    showPlayPausePulse = true
+                                }
+                            )
+                            ShortsRailAction(
+                                icon = if (isSavedToWatchLater) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                                label = if (isSavedToWatchLater) "Saved" else "Save",
+                                tint = if (isSavedToWatchLater) NeliMagenta else Color.White,
+                                tag = "vertical_save_watch_later_btn",
+                                onClick = {
+                                    sideControlsTouchTick++
+                                    onToggleWatchLater()
+                                    feedbackToast = if (isSavedToWatchLater) "Removed from Watch Later" else "Saved to Watch Later"
+                                }
+                            )
+                            ShortsRailAction(
+                                icon = Icons.Default.Download,
+                                label = "Download",
+                                tint = if (showDownloadSheet) NeliMagenta else Color.White,
+                                tag = "vertical_download_series_btn",
+                                onClick = {
+                                    sideControlsTouchTick++
+                                    showQualitySheet = false
+                                    showSoundSheet = false
+                                    showDownloadSheet = true
+                                }
+                            )
+                            if (allEpisodes.size > 1) {
+                                ShortsRailAction(
+                                    icon = Icons.Default.VideoLibrary,
+                                    label = "Episodes",
+                                    tint = Color.White,
+                                    tag = "vertical_episodes_btn",
+                                    onClick = {
+                                        sideControlsTouchTick++
+                                        onOpenEpisodesDrawer()
+                                    }
+                                )
+                            }
+                            ShortsRailAction(
+                                icon = Icons.Default.HighQuality,
+                                label = "Quality",
+                                tint = if (showQualitySheet) NeliMagenta else Color.White,
+                                tag = "vertical_quality_btn",
+                                onClick = {
+                                    sideControlsTouchTick++
+                                    showSoundSheet = false
+                                    showQualitySheet = !showQualitySheet
+                                }
+                            )
+                            ShortsRailAction(
+                                icon = if (playbackInfo.isMuted) Icons.AutoMirrored.Filled.VolumeMute else Icons.AutoMirrored.Filled.VolumeUp,
+                                label = "Sound",
+                                tint = if (playbackInfo.isMuted || showSoundSheet) NeliMagenta else Color.White,
+                                tag = "vertical_sound_btn",
+                                onClick = {
+                                    sideControlsTouchTick++
+                                    showQualitySheet = false
+                                    showSoundSheet = !showSoundSheet
+                                }
+                            )
+                            ShortsRailAction(
+                                icon = Icons.Default.Share,
+                                label = "Share",
+                                tint = Color.White,
+                                tag = "vertical_share_btn",
+                                onClick = {
+                                    sideControlsTouchTick++
+                                    val ep = currentEpisodeSlot.episode
+                                    if (seriesMedia != null) {
+                                        com.example.data.NeliDeepLinkManager.shareMediaContent(
+                                            context = context,
+                                            media = seriesMedia,
+                                            episodeNumber = ep.episodeNumber,
+                                            seasonNumber = ep.seasonNumber
+                                        )
+                                    } else {
+                                        com.example.data.NeliDeepLinkManager.shareLiveChannel(
+                                            context = context,
+                                            channel = activeChannel
+                                        )
+                                    }
+                                }
                             )
                         }
-                        ShortsRailAction(
-                            icon = Icons.Default.HighQuality,
-                            label = "Quality",
-                            tint = if (showQualitySheet) NeliMagenta else Color.White,
-                            tag = "vertical_quality_btn",
-                            onClick = {
-                                showSoundSheet = false
-                                showQualitySheet = !showQualitySheet
-                            }
-                        )
-                        ShortsRailAction(
-                            icon = if (playbackInfo.isMuted) Icons.AutoMirrored.Filled.VolumeMute else Icons.AutoMirrored.Filled.VolumeUp,
-                            label = "Sound",
-                            tint = if (playbackInfo.isMuted || showSoundSheet) NeliMagenta else Color.White,
-                            tag = "vertical_sound_btn",
-                            onClick = {
-                                showQualitySheet = false
-                                showSoundSheet = !showSoundSheet
-                            }
-                        )
-                        ShortsRailAction(
-                            icon = Icons.Default.Share,
-                            label = "Share",
-                            tint = Color.White,
-                            tag = "vertical_share_btn",
-                            onClick = {
-                                val ep = currentEpisodeSlot.episode
-                                if (seriesMedia != null) {
-                                    com.example.data.NeliDeepLinkManager.shareMediaContent(
-                                        context = context,
-                                        media = seriesMedia,
-                                        episodeNumber = ep.episodeNumber,
-                                        seasonNumber = ep.seasonNumber
-                                    )
-                                } else {
-                                    com.example.data.NeliDeepLinkManager.shareLiveChannel(
-                                        context = context,
-                                        channel = activeChannel
-                                    )
-                                }
-                            }
-                        )
                     }
 
                     // Bottom Metadata & Interactive Timeline
@@ -1494,17 +1559,52 @@ private fun VerticalDramaPagerSurface(
                 ) {
                     if (isCurrentPage) {
                         val activeExo = remember(playerController) { playerController.initializePlayer() }
-                        AndroidView(
-                            factory = { ctx ->
-                                PlayerView(ctx).apply {
-                                    useController = false
-                                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                                    player = activeExo
-                                }
-                            },
-                            update = { pv ->
+                        var boundPlayerView by remember(pageIndex) { mutableStateOf<PlayerView?>(null) }
+
+                        // Re-bind TextureView cleanly after pager settles so swiping Next -> Previous
+                        // NEVER produces a black screen with audio-only!
+                        LaunchedEffect(isCurrentPage, pagerState.settledPage, boundPlayerView, uiState) {
+                            val pv = boundPlayerView ?: return@LaunchedEffect
+                            if (isCurrentPage) {
                                 if (pv.player !== activeExo) {
                                     pv.player = activeExo
+                                }
+                                (pv.videoSurfaceView as? TextureView)?.let { textureView ->
+                                    activeExo.setVideoTextureView(textureView)
+                                }
+                            }
+                        }
+
+                        AndroidView(
+                            factory = { ctx ->
+                                val pv = LayoutInflater.from(ctx).inflate(
+                                    com.example.R.layout.neli_shorts_texture_player_view,
+                                    null,
+                                    false
+                                ) as PlayerView
+                                pv.useController = false
+                                pv.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                pv.player = activeExo
+                                boundPlayerView = pv
+                                pv
+                            },
+                            update = { pv ->
+                                boundPlayerView = pv
+                                if (pv.player !== activeExo) {
+                                    pv.player = activeExo
+                                }
+                                (pv.videoSurfaceView as? TextureView)?.let { textureView ->
+                                    activeExo.setVideoTextureView(textureView)
+                                }
+                            },
+                            onRelease = { pv ->
+                                // Detach only if this view still points to activeExo; ExoPlayer's
+                                // clearVideoTextureView checks identity so it never clears a newer page's TextureView.
+                                if (pv.player === activeExo) {
+                                    pv.player = null
+                                }
+                                if (boundPlayerView === pv) {
+                                    boundPlayerView = null
                                 }
                             },
                             modifier = Modifier.fillMaxSize()

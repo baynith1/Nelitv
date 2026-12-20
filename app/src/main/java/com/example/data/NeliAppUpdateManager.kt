@@ -428,12 +428,62 @@ object NeliAppUpdateManager {
             val realInstalledTag = getPackageVersionTag(context)
             effectiveInstalledVersionTag = realInstalledTag
 
+            val pendingTag = prefs.getString(KEY_PENDING_UPDATE_TAG, "").orEmpty().trim()
+            val cachedApk = File(context.cacheDir, "Nelitv-update.apk").takeIf {
+                it.exists() && isValidApkZipFile(it, minBytes = 100 * 1024L)
+            }
+
             val currentInfo = _releaseInfo.value
-            if (!isRemoteVersionNewer(realInstalledTag, currentInfo.versionTag)) {
+            val latestKnownTag = listOf(currentInfo.versionTag, pendingTag)
+                .filter { it.isNotBlank() }
+                .firstOrNull { isRemoteVersionNewer(realInstalledTag, it) }
+                .orEmpty()
+
+            if (latestKnownTag.isNotBlank()) {
+                // User still has an OLDER APK installed — NEVER mark as installed even if APK is downloaded!
+                val apkReadyOnDisk = cachedApk != null
+                if (apkReadyOnDisk) {
+                    downloadedApkFile = cachedApk
+                    _isInAppDownloadComplete.value = true
+                    _inAppDownloadProgress.value = 1.0f
+                    _inAppDownloadStageLabel.value = "Downloaded — Tap to Install ($latestKnownTag)"
+                    _inAppDownloadBytesInfo.value = formatMegabytes(cachedApk!!.length())
+                } else {
+                    _isInAppDownloadComplete.value = false
+                }
+                _releaseInfo.value = currentInfo.copy(
+                    versionTag = latestKnownTag,
+                    apkDownloadUrl = currentInfo.apkDownloadUrl.ifBlank {
+                        "https://github.com/baynith1/Nelitv/releases/download/$latestKnownTag/Nelitv.apk"
+                    },
+                    isNewUpdateAvailable = true,
+                    statusMessage = if (apkReadyOnDisk) {
+                        "Update ($latestKnownTag) downloaded — NOT installed yet. Tap Install to finish."
+                    } else {
+                        "Update Required ($latestKnownTag)! Download and install to continue using NeliPlay."
+                    }
+                )
+                if (!isRunningOnSimulatorOrEmulator()) {
+                    _isMandatoryUpdateRequired.value = true
+                }
+            } else {
+                // Real installed APK matches or exceeds all known/pending tags -> genuinely installed!
+                if (pendingTag.isNotBlank()) {
+                    prefs.edit()
+                        .remove(KEY_PENDING_UPDATE_TAG)
+                        .remove(KEY_PENDING_UPDATE_FINGERPRINT)
+                        .apply()
+                }
+                if (cachedApk != null) {
+                    runCatching { cachedApk.delete() }
+                }
+                downloadedApkFile = null
                 _isMandatoryUpdateRequired.value = false
                 _showHomepageUpdatePopup.value = false
                 _isInAppDownloadComplete.value = false
                 _inAppDownloadProgress.value = null
+                _inAppDownloadStageLabel.value = ""
+                _inAppDownloadBytesInfo.value = ""
                 _releaseInfo.value = currentInfo.copy(
                     versionTag = realInstalledTag,
                     isNewUpdateAvailable = false,
@@ -662,37 +712,71 @@ object NeliAppUpdateManager {
 
         _isCheckingUpdate.value = false
 
-        val finalInfo = updatedInfo ?: _releaseInfo.value.copy(
-            versionTag = currentInstalledTag,
-            isNewUpdateAvailable = false,
-            lastCheckedTimestamp = System.currentTimeMillis(),
-            statusMessage = "Latest Release $currentInstalledTag Ready • Auto-Update Active"
-        )
+        val existingInfo = _releaseInfo.value
+        val existingStillNeedsInstall = existingInfo.isNewUpdateAvailable &&
+            isRemoteVersionNewer(currentInstalledTag, existingInfo.versionTag)
 
-        // If the device APK is already up to date with this GitHub release, persist the tag & fingerprint
-        if (!finalInfo.isNewUpdateAvailable) {
+        val finalInfo = updatedInfo ?: if (existingStillNeedsInstall) {
+            existingInfo.copy(lastCheckedTimestamp = System.currentTimeMillis())
+        } else {
+            existingInfo.copy(
+                versionTag = currentInstalledTag,
+                isNewUpdateAvailable = false,
+                lastCheckedTimestamp = System.currentTimeMillis(),
+                statusMessage = "Could not reach GitHub right now • Installed: $currentInstalledTag"
+            )
+        }
+
+        // Check if APK for this newer version is already downloaded on disk but NOT yet installed
+        val cachedApk = File(context.cacheDir, "Nelitv-update.apk").takeIf {
+            it.exists() && isValidApkZipFile(it, minBytes = 100 * 1024L)
+        }
+        val isDownloadedAwaitingInstall = finalInfo.isNewUpdateAvailable && cachedApk != null
+
+        // Only mark installed when GitHub explicitly responded AND confirmed current APK >= remote tag
+        if (updatedInfo != null && !finalInfo.isNewUpdateAvailable) {
             _showHomepageUpdatePopup.value = false
+            _isInAppDownloadComplete.value = false
+            _inAppDownloadProgress.value = null
             markReleaseAsInstalled(
                 context = context,
                 versionTag = finalInfo.versionTag,
                 publishedAt = finalInfo.publishedAt,
                 apkUrl = finalInfo.apkDownloadUrl
             )
-        } else {
-            _releaseInfo.value = finalInfo
+        } else if (finalInfo.isNewUpdateAvailable) {
+            if (isDownloadedAwaitingInstall) {
+                downloadedApkFile = cachedApk
+                _isInAppDownloadComplete.value = true
+                _inAppDownloadProgress.value = 1.0f
+                _inAppDownloadStageLabel.value = "Downloaded — Tap to Install (${finalInfo.versionTag})"
+                _inAppDownloadBytesInfo.value = formatMegabytes(cachedApk!!.length())
+            }
+            _releaseInfo.value = finalInfo.copy(
+                statusMessage = if (isDownloadedAwaitingInstall) {
+                    "Update (${finalInfo.versionTag}) downloaded — NOT installed yet. Tap Install to finish."
+                } else {
+                    finalInfo.statusMessage
+                }
+            )
             triggerHomepageUpdatePopupForNewRelease(finalInfo.versionTag)
         }
 
         if (triggeredByUser) {
-            _apkDownloadStatusMessage.value = if (finalInfo.isNewUpdateAvailable) {
-                "New version ${finalInfo.versionTag} found on GitHub! Downloading update..."
-            } else {
-                "Checked GitHub (${finalInfo.versionTag}): App is up to date!"
+            _apkDownloadStatusMessage.value = when {
+                isDownloadedAwaitingInstall ->
+                    "NeliPlay ${finalInfo.versionTag} is already downloaded — NOT installed yet. Tap Update Now to install!"
+                finalInfo.isNewUpdateAvailable ->
+                    "New version ${finalInfo.versionTag} found on GitHub! Tap Update Now to install."
+                updatedInfo == null ->
+                    "Could not reach GitHub right now. Please check internet and try again."
+                else ->
+                    "Checked GitHub (${finalInfo.versionTag}): App is up to date!"
             }
         }
 
-        // If a newer update appeared on GitHub and user requested check with Auto-Update enabled, download it
-        if (triggeredByUser && finalInfo.isNewUpdateAvailable && _autoUpdateEnabled.value) {
+        // If a newer update appeared on GitHub and isn't already downloaded, start in-app download when user triggered check
+        if (triggeredByUser && finalInfo.isNewUpdateAvailable && !isDownloadedAwaitingInstall && _autoUpdateEnabled.value) {
             val alreadyDownloadedTag = prefs.getString(KEY_LAST_AUTO_DOWNLOADED_TAG, null)
             if (lastAutoTriggeredTagInSession != finalInfo.versionTag &&
                 alreadyDownloadedTag != finalInfo.versionTag
@@ -909,17 +993,19 @@ object NeliAppUpdateManager {
         } catch (_: Exception) {
         }
 
-        markReleaseAsInstalled(
-            context = context,
-            versionTag = cleanTag,
-            publishedAt = _releaseInfo.value.publishedAt,
-            apkUrl = cleanUrl
-        )
-
-        _apkDownloadStatusMessage.value = if (!savedFileName.isNullOrBlank()) {
-            "Update ($cleanTag) applied seamlessly inside the app! ($savedFileName saved to Downloads)"
+        val realInstalledTag = getPackageVersionTag(context)
+        if (!isRemoteVersionNewer(realInstalledTag, cleanTag)) {
+            markReleaseAsInstalled(
+                context = context,
+                versionTag = realInstalledTag,
+                publishedAt = _releaseInfo.value.publishedAt,
+                apkUrl = cleanUrl
+            )
+            _apkDownloadStatusMessage.value =
+                "Channels and catalog synced! You are running NeliPlay $realInstalledTag."
         } else {
-            "Update ($cleanTag) applied seamlessly inside the app! All channels and catalog sources are up to date."
+            _apkDownloadStatusMessage.value =
+                "Old cache cleared. Please install NeliPlay $cleanTag to finish updating!"
         }
     }
 

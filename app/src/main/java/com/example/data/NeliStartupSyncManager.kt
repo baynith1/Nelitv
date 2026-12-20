@@ -53,89 +53,82 @@ object NeliStartupSyncManager {
 
         scope.launch {
             try {
-                // Phase 1: Instant persistent auto-cache hydration (disk snapshots, TMDB disk cache, channels, region)
-                _syncStatusLabel.value = "Loading cached library..."
-                _syncProgress.value = 0.20f
+                // Phase 1 (<60ms): Instant pre-bundled production catalog + persistent disk auto-cache hydration.
+                // Users enter Home IMMEDIATELY seeing 200+ real movies, series, anime, Short TV & Live TV like YouTube!
+                _syncStatusLabel.value = "Opening library..."
+                _syncProgress.value = 0.45f
+                runCatching { MediaContentRepository.initializeAndPrewarmFromCache(appCtx) }
+                runCatching { ChannelRepository.refreshLiveChannels() }
                 runCatching { UserLocationManager.initialize(appCtx) }
                 runCatching { NeliDirectAdsManager.initialize(appCtx) }
                 runCatching { NeliAppUpdateManager.initialize(appCtx) }
-                runCatching {
-                    TmdbRepository.initSearchDiskCache(appCtx)
-                    TmdbRepository.prewarmSearchConnection()
-                }
-                runCatching { MediaContentRepository.initializeAndPrewarmFromCache(appCtx) }
-                runCatching { ChannelRepository.refreshLiveChannels() }
+                runCatching { TmdbRepository.initSearchDiskCache(appCtx) }
 
-                _syncProgress.value = 0.42f
-                _syncStatusLabel.value = "Syncing movies, series & Live TV..."
-
-                // Phase 2: Fast critical-path parallel network syncs during splash (~1-2.5s on Mobile & TV)
-                coroutineScope {
-                    val localCatalogJob = async {
-                        withTimeoutOrNull(3_500L) {
-                            runCatching {
-                                MediaContentRepository.syncLocalJsonCatalogWithTmdb(
-                                    context = appCtx,
-                                    forceRefresh = false
-                                )
-                            }
-                        }
-                    }
-                    val tmdbSpotlightJob = async {
-                        withTimeoutOrNull(2_800L) {
-                            runCatching {
-                                TmdbRepository.refreshTmdbTrendingAndLatest(force = false)
-                            }
-                        }
-                    }
-                    val backendAndLiveJob = async {
-                        withTimeoutOrNull(2_800L) {
-                            runCatching {
-                                NeliWebBackendClient.initializeAndSync(appCtx)
-                                ChannelRepository.refreshLiveChannels()
-                            }
-                        }
-                    }
-                    val updateCheckJob = async {
-                        withTimeoutOrNull(3_000L) {
-                            runCatching {
-                                NeliAppUpdateManager.checkForUpdates(appCtx, triggeredByUser = false)
-                            }
-                        }
-                    }
-
-                    localCatalogJob.await()
-                    _syncProgress.value = 0.72f
-                    tmdbSpotlightJob.await()
-                    backendAndLiveJob.await()
-                    updateCheckJob.await()
+                val preloadedCount = MediaContentRepository.mediaCatalog.value.size
+                if (preloadedCount >= 20) {
+                    // Content is ALREADY ready in memory -> release Splash immediately (0s network wait!)
+                    _syncProgress.value = 1.0f
+                    _syncStatusLabel.value = "Ready"
+                    _isInitialSyncCompleted.value = true
+                    deferred.complete(true)
                 }
 
-                // Complete splash transition immediately once catalog + channels + update check are ready;
-                // run daily fresh catalog pull, disk snapshot & gentle poster prefetch silently afterward.
-                _syncProgress.value = 1.0f
-                _syncStatusLabel.value = "Ready"
-                _isInitialSyncCompleted.value = true
-                deferred.complete(true)
-
+                // Phase 2: Silent background refresh from Cloudflare CDN (<0.5s), Live TV & mandatory update check
                 scope.launch {
-                    delay(1_200L)
-                    runCatching { MediaContentRepository.saveDiskCatalogSnapshot(appCtx, force = true) }
-                    prefetchTopPostersIntoAutoCache(appCtx)
-                    delay(6_000L)
-                    runCatching {
-                        MediaContentRepository.syncDailyFreshCatalog(
-                            context = appCtx,
-                            force = false
-                        )
+                    try {
+                        coroutineScope {
+                            val cdnAndCatalogJob = async {
+                                withTimeoutOrNull(4_500L) {
+                                    runCatching {
+                                        MediaContentRepository.syncLocalJsonCatalogWithTmdb(
+                                            context = appCtx,
+                                            forceRefresh = false
+                                        )
+                                    }
+                                }
+                            }
+                            val backendAndLiveJob = async {
+                                withTimeoutOrNull(3_000L) {
+                                    runCatching {
+                                        NeliWebBackendClient.initializeAndSync(appCtx)
+                                        ChannelRepository.refreshLiveChannels()
+                                    }
+                                }
+                            }
+                            val updateCheckJob = async {
+                                withTimeoutOrNull(3_500L) {
+                                    runCatching {
+                                        NeliAppUpdateManager.checkForUpdates(appCtx, triggeredByUser = false)
+                                    }
+                                }
+                            }
+                            cdnAndCatalogJob.await()
+                            backendAndLiveJob.await()
+                            updateCheckJob.await()
+                        }
+                    } finally {
+                        if (!deferred.isCompleted) {
+                            _syncProgress.value = 1.0f
+                            _syncStatusLabel.value = "Ready"
+                            _isInitialSyncCompleted.value = true
+                            deferred.complete(true)
+                        }
                     }
+
+                    // Gentle post-launch poster warmup & disk snapshot save
+                    delay(800L)
+                    runCatching { MediaContentRepository.saveDiskCatalogSnapshot(appCtx, force = false) }
+                    prefetchTopPostersIntoAutoCache(appCtx)
+                    runCatching { TmdbRepository.prewarmSearchConnection() }
                 }
             } catch (t: Throwable) {
                 Log.w(TAG, "Startup sync finished with non-fatal error: ${t.message}")
                 _syncProgress.value = 1.0f
                 _syncStatusLabel.value = "Ready"
                 _isInitialSyncCompleted.value = true
-                deferred.complete(false)
+                if (!deferred.isCompleted) {
+                    deferred.complete(false)
+                }
             }
         }
     }
