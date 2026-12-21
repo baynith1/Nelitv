@@ -271,7 +271,9 @@ object NeliAppUpdateManager {
 
         val currentInfo = _releaseInfo.value
         val realPkgTag = getPackageVersionTag(context)
-        if (!isRemoteVersionNewer(realPkgTag, currentInfo.versionTag)) {
+        val stillNewerByVersion = isRemoteVersionNewer(realPkgTag, currentInfo.versionTag) ||
+            isRemoteVersionNewer(realPkgTag, currentInfo.releaseTitle)
+        if (!stillNewerByVersion) {
             _isMandatoryUpdateRequired.value = false
             _showHomepageUpdatePopup.value = false
             _releaseInfo.value = currentInfo.copy(
@@ -307,6 +309,23 @@ object NeliAppUpdateManager {
         _showHomepageUpdatePopup.value = false
     }
 
+    fun isUpdateRequiredForRelease(
+        context: Context? = cachedAppContext,
+        info: AppUpdateReleaseInfo = _releaseInfo.value,
+        overrideVersionTag: String = info.versionTag
+    ): Boolean {
+        val cleanTag = overrideVersionTag.trim()
+        val realPkgTag = getEffectiveInstalledVersionTag(context)
+        val hasNumericRemote = extractSemanticVersion(cleanTag) != null ||
+            extractSemanticVersion(info.releaseTitle) != null
+        return if (hasNumericRemote) {
+            isRemoteVersionNewer(realPkgTag, cleanTag) ||
+                isRemoteVersionNewer(realPkgTag, info.releaseTitle)
+        } else {
+            info.isNewUpdateAvailable && cleanTag.isNotBlank()
+        }
+    }
+
     fun triggerHomepageUpdatePopupForNewRelease(versionTag: String = _releaseInfo.value.versionTag) {
         if (isRunningOnSimulatorOrEmulator()) {
             _isMandatoryUpdateRequired.value = false
@@ -314,8 +333,7 @@ object NeliAppUpdateManager {
             return
         }
         val cleanTag = versionTag.trim()
-        val realPkgTag = getEffectiveInstalledVersionTag(cachedAppContext)
-        if (!isRemoteVersionNewer(realPkgTag, cleanTag)) {
+        if (!isUpdateRequiredForRelease(cachedAppContext, _releaseInfo.value, cleanTag)) {
             _isMandatoryUpdateRequired.value = false
             _showHomepageUpdatePopup.value = false
             return
@@ -327,9 +345,8 @@ object NeliAppUpdateManager {
     }
 
     fun openInAppUpdatePopupFromHeader() {
-        val currentTag = getEffectiveInstalledVersionTag(cachedAppContext)
         val info = _releaseInfo.value
-        if (!info.isNewUpdateAvailable || !isRemoteVersionNewer(currentTag, info.versionTag)) {
+        if (!info.isNewUpdateAvailable || !isUpdateRequiredForRelease(cachedAppContext, info)) {
             _isMandatoryUpdateRequired.value = false
             _showHomepageUpdatePopup.value = false
             return
@@ -348,8 +365,7 @@ object NeliAppUpdateManager {
         cachedAppContext = context.applicationContext ?: context
         reconcileInstalledPackageState(context)
         val info = _releaseInfo.value
-        val activeTag = getEffectiveInstalledVersionTag(context)
-        if (info.isNewUpdateAvailable && isRemoteVersionNewer(activeTag, info.versionTag)) {
+        if (info.isNewUpdateAvailable && isUpdateRequiredForRelease(context, info)) {
             if (isRunningOnSimulatorOrEmulator()) {
                 _isMandatoryUpdateRequired.value = false
                 _showHomepageUpdatePopup.value = false
@@ -429,6 +445,23 @@ object NeliAppUpdateManager {
             effectiveInstalledVersionTag = realInstalledTag
 
             val pendingTag = prefs.getString(KEY_PENDING_UPDATE_TAG, "").orEmpty().trim()
+            val pendingFp = prefs.getString(KEY_PENDING_UPDATE_FINGERPRINT, "").orEmpty().trim()
+            val savedPkgUpdateTime = prefs.getLong(KEY_LAST_PACKAGE_UPDATE_TIME_MS, 0L)
+            val currentPkgUpdateTime = getPackageLastUpdateTimeMs(context)
+            val packageWasJustUpdated = savedPkgUpdateTime > 0L && currentPkgUpdateTime > savedPkgUpdateTime + 5_000L
+            if (packageWasJustUpdated && pendingFp.isNotBlank()) {
+                // User actually completed Android PackageInstaller for the pending release!
+                prefs.edit()
+                    .putString(KEY_INSTALLED_RELEASE_FINGERPRINT, pendingFp)
+                    .putLong(KEY_LAST_PACKAGE_UPDATE_TIME_MS, currentPkgUpdateTime)
+                    .remove(KEY_PENDING_UPDATE_TAG)
+                    .remove(KEY_PENDING_UPDATE_FINGERPRINT)
+                    .apply()
+                installedReleaseFingerprint = pendingFp
+            } else if (savedPkgUpdateTime <= 0L && currentPkgUpdateTime > 0L) {
+                prefs.edit().putLong(KEY_LAST_PACKAGE_UPDATE_TIME_MS, currentPkgUpdateTime).apply()
+            }
+
             val cachedApk = File(context.cacheDir, "Nelitv-update.apk").takeIf {
                 it.exists() && isValidApkZipFile(it, minBytes = 100 * 1024L)
             }
@@ -437,7 +470,13 @@ object NeliAppUpdateManager {
             val latestKnownTag = listOf(currentInfo.versionTag, pendingTag)
                 .filter { it.isNotBlank() }
                 .firstOrNull { isRemoteVersionNewer(realInstalledTag, it) }
-                .orEmpty()
+                ?: if (currentInfo.isNewUpdateAvailable && !packageWasJustUpdated &&
+                    extractSemanticVersion(currentInfo.versionTag) == null
+                ) {
+                    currentInfo.versionTag
+                } else {
+                    ""
+                }
 
             if (latestKnownTag.isNotBlank()) {
                 // User still has an OLDER APK installed — NEVER mark as installed even if APK is downloaded!
@@ -519,13 +558,28 @@ object NeliAppUpdateManager {
     }
 
     /**
-     * Compares two semantic version tags (e.g. "v1.0.0" vs "v1.0.1" or "v2.0.0").
+     * Extracts a semantic version like "3.5" or "3.5.1" from tags or release titles
+     * (e.g. "v3.5", "Neliplay_v3.6", "NeliPlay 3.6 Update"). Returns null for non-numeric tags like "Neliplay_Alpha".
+     */
+    fun extractSemanticVersion(raw: String): String? {
+        val clean = raw.trim()
+        if (clean.isBlank()) return null
+        val match = Regex("""(?:^|[^0-9])v?(\d+(?:\.\d+){1,2})(?:[^0-9]|$)""", RegexOption.IGNORE_CASE)
+            .find(clean)
+        return match?.groupValues?.getOrNull(1)
+    }
+
+    /**
+     * Compares two semantic version tags (e.g. "v1.0.0" vs "v1.0.1", "v3.5" vs "v3.6", or "NeliPlay v3.6").
      * Returns true strictly when [remoteTag] is newer than [currentTag].
      */
     fun isRemoteVersionNewer(currentTag: String, remoteTag: String): Boolean {
-        val cleanCurrent = currentTag.trim().removePrefix("v").removePrefix("V").substringBefore("-")
-        val cleanRemote = remoteTag.trim().removePrefix("v").removePrefix("V").substringBefore("-")
+        val cleanCurrent = extractSemanticVersion(currentTag)
+            ?: currentTag.trim().removePrefix("v").removePrefix("V").substringBefore("-")
+        val cleanRemote = extractSemanticVersion(remoteTag)
+            ?: remoteTag.trim().removePrefix("v").removePrefix("V").substringBefore("-")
         if (cleanRemote.isBlank() || cleanCurrent.equals(cleanRemote, ignoreCase = true)) return false
+        if (cleanRemote.none { it.isDigit() }) return false
 
         val currentParts = cleanCurrent.split(".").map { it.toIntOrNull() ?: 0 }
         val remoteParts = cleanRemote.split(".").map { it.toIntOrNull() ?: 0 }
@@ -614,6 +668,7 @@ object NeliAppUpdateManager {
                 }
             }
 
+            val hasRealApkAsset = resolvedApkUrl.isNotBlank()
             if (resolvedApkUrl.isBlank()) {
                 resolvedApkUrl = if (tagName.equals(CURRENT_APP_VERSION_TAG, ignoreCase = true)) {
                     DEFAULT_APK_DOWNLOAD_URL
@@ -622,9 +677,32 @@ object NeliAppUpdateManager {
                 }
             }
 
-            // Strictly compare genuine installed PackageManager semantic version against GitHub release tag.
-            // Never suppress a genuinely newer release using cached fingerprints or download timestamps!
-            val isNewer = isRemoteVersionNewer(currentVersionTag, tagName)
+            // 1. Primary check: semantic version from tag_name OR release title (e.g. "v3.6", "NeliPlay v3.6")
+            val remoteSemantic = extractSemanticVersion(tagName) ?: extractSemanticVersion(releaseName)
+            val isNewerBySemantic = if (remoteSemantic != null) {
+                isRemoteVersionNewer(currentVersionTag, remoteSemantic)
+            } else {
+                false
+            }
+
+            // 2. Fallback for non-numeric release tags (e.g. "Neliplay_Alpha"):
+            // If GitHub has a real .apk asset published/updated strictly >10 min AFTER this device's installed APK,
+            // and this release fingerprint has not already been installed, trigger the mandatory update!
+            val releaseTimestampRaw = assetUpdatedAtRaw.ifBlank { publishedRaw }
+            val remoteReleaseEpochMs = maxOf(
+                parseIsoTimestampEpochMs(assetUpdatedAtRaw),
+                parseIsoTimestampEpochMs(publishedRaw)
+            )
+            val remoteFingerprint = buildReleaseFingerprint(tagName, releaseTimestampRaw, resolvedApkUrl)
+            val isNewerByAssetTimestamp = remoteSemantic == null &&
+                hasRealApkAsset &&
+                remoteReleaseEpochMs > 0L &&
+                installedPackageUpdateTimeMs > 0L &&
+                remoteReleaseEpochMs > (installedPackageUpdateTimeMs + 10 * 60 * 1000L) &&
+                !remoteFingerprint.equals(alreadyInstalledFingerprint, ignoreCase = true)
+
+            val isNewer = isNewerBySemantic || isNewerByAssetTimestamp
+            val displayPublishedAt = releaseTimestampRaw.ifBlank { publishedDate }
 
             val statusMsg = if (isNewer) {
                 "Update Required ($tagName)! Download and install to continue using NeliPlay."
@@ -638,7 +716,7 @@ object NeliAppUpdateManager {
                 apkDownloadUrl = resolvedApkUrl,
                 releasePageUrl = htmlUrl,
                 whatsNewNotes = bodyNotes,
-                publishedAt = publishedDate,
+                publishedAt = displayPublishedAt,
                 isNewUpdateAvailable = isNewer,
                 lastCheckedTimestamp = System.currentTimeMillis(),
                 statusMessage = statusMsg
@@ -1267,11 +1345,20 @@ object NeliAppUpdateManager {
 
         downloadedApkFile = candidateApk
 
-        // Check if the downloaded APK genuinely has a newer/matching versionName before launching installer.
+        // Check if the downloaded APK genuinely has a newer version or timestamp-newer release before launching installer.
         // NEVER falsely mark the update as installed if the user hasn't actually completed Android PackageInstaller!
         val conflict = runCatching { inspectApkPackageConflict(context, candidateApk) }.getOrNull()
         val realInstalledTag = getPackageVersionTag(context)
-        if (!isRemoteVersionNewer(realInstalledTag, cleanTag)) {
+        val hasNumericTag = extractSemanticVersion(cleanTag) != null ||
+            extractSemanticVersion(_releaseInfo.value.releaseTitle) != null
+        val isAllowedToInstall = if (hasNumericTag) {
+            isRemoteVersionNewer(realInstalledTag, cleanTag) ||
+                isRemoteVersionNewer(realInstalledTag, _releaseInfo.value.releaseTitle)
+        } else {
+            _releaseInfo.value.isNewUpdateAvailable &&
+                (conflict == null || conflict.archiveVersionCode == 0L || conflict.archiveVersionCode >= conflict.installedVersionCode)
+        }
+        if (!isAllowedToInstall) {
             _isMandatoryUpdateRequired.value = false
             _showHomepageUpdatePopup.value = false
             _inAppDownloadProgress.value = null
@@ -1291,10 +1378,16 @@ object NeliAppUpdateManager {
             _releaseInfo.value.apkDownloadUrl
         )
         try {
+            val currentPkgUpdateTime = getPackageLastUpdateTimeMs(context)
             context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .putString(KEY_PENDING_UPDATE_TAG, cleanTag)
                 .putString(KEY_PENDING_UPDATE_FINGERPRINT, pendingFp)
+                .apply {
+                    if (currentPkgUpdateTime > 0L) {
+                        putLong(KEY_LAST_PACKAGE_UPDATE_TIME_MS, currentPkgUpdateTime)
+                    }
+                }
                 .apply()
         } catch (_: Exception) {
         }
@@ -1312,8 +1405,16 @@ object NeliAppUpdateManager {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 context.startActivity(permIntent)
-            } catch (e: Exception) {
-                android.util.Log.w("NeliAppUpdateManager", "Could not open unknown sources settings: ${e.message}")
+            } catch (_: Exception) {
+                try {
+                    // Android TV fallback when OEM ROM omits package-specific Unknown Sources activity
+                    val secIntent = Intent(Settings.ACTION_SECURITY_SETTINGS).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(secIntent)
+                } catch (e2: Exception) {
+                    android.util.Log.w("NeliAppUpdateManager", "Could not open unknown sources settings: ${e2.message}")
+                }
             }
             return
         }

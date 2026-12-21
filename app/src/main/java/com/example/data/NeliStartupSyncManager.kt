@@ -96,7 +96,7 @@ object NeliStartupSyncManager {
                                 }
                             }
                             val updateCheckJob = async {
-                                withTimeoutOrNull(3_500L) {
+                                withTimeoutOrNull(10_000L) {
                                     runCatching {
                                         NeliAppUpdateManager.checkForUpdates(appCtx, triggeredByUser = false)
                                     }

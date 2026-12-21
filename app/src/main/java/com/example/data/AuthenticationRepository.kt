@@ -1126,18 +1126,32 @@ class AuthenticationRepository(
         }
 
         fun isRunningOnEmulator(): Boolean {
-            return (Build.FINGERPRINT.startsWith("generic") ||
-                Build.FINGERPRINT.lowercase().contains("vbox") ||
-                Build.FINGERPRINT.lowercase().contains("test-keys") ||
-                Build.MODEL.contains("google_sdk") ||
-                Build.MODEL.lowercase().contains("emulator") ||
-                Build.MODEL.contains("Android SDK built for") ||
-                Build.MODEL.contains("sdk_gphone") ||
-                Build.MANUFACTURER.contains("Genymotion") ||
-                Build.HARDWARE.contains("goldfish") ||
-                Build.HARDWARE.contains("ranchu") ||
-                Build.PRODUCT.contains("sdk") ||
-                Build.PRODUCT.contains("emulator"))
+            val fp = Build.FINGERPRINT.lowercase()
+            val model = Build.MODEL.lowercase()
+            val manufacturer = Build.MANUFACTURER.lowercase()
+            val hardware = Build.HARDWARE.lowercase()
+            val product = Build.PRODUCT.lowercase()
+            return (fp.startsWith("generic") ||
+                fp.startsWith("unknown") ||
+                fp.contains("vbox") ||
+                fp.contains("vsoc_") ||
+                model.contains("google_sdk") ||
+                model.contains("emulator") ||
+                model.contains("android sdk built for") ||
+                model.contains("sdk_gphone") ||
+                manufacturer.contains("genymotion") ||
+                hardware.contains("goldfish") ||
+                hardware.contains("ranchu") ||
+                hardware.contains("cuttlefish") ||
+                hardware.contains("vbox86") ||
+                product == "sdk" ||
+                product == "google_sdk" ||
+                product.startsWith("sdk_gphone") ||
+                product.startsWith("sdk_google") ||
+                product.startsWith("sdk_x86") ||
+                product.contains("vbox86") ||
+                product.contains("emulator") ||
+                product.contains("simulator"))
         }
 
         fun isRunningInRobolectricTest(): Boolean {

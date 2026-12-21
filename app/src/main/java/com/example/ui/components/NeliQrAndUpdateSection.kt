@@ -1448,14 +1448,16 @@ fun NeliHomepageAutoUpdatePopupDialog() {
     // Auto-focus the Update or Install button on Android TV so remote growing halo appears immediately
     LaunchedEffect(releaseInfo.isNewUpdateAvailable, showPopup, isDownloadComplete, inAppProgress, isTvDevice) {
         if (isTvDevice) {
-            delay(120L)
-            try {
-                if (isDownloadComplete) {
-                    installFocusRequester.requestFocus()
-                } else if (inAppProgress == null) {
-                    downloadFocusRequester.requestFocus()
+            for (waitMs in listOf(120L, 260L)) {
+                delay(waitMs)
+                try {
+                    if (isDownloadComplete) {
+                        installFocusRequester.requestFocus()
+                    } else if (inAppProgress == null) {
+                        downloadFocusRequester.requestFocus()
+                    }
+                } catch (_: Exception) {
                 }
-            } catch (_: Exception) {
             }
         }
     }
@@ -1470,13 +1472,15 @@ fun NeliHomepageAutoUpdatePopupDialog() {
         },
         properties = androidx.compose.ui.window.DialogProperties(
             dismissOnBackPress = !enforceMandatory && !isActivelyDownloading,
-            dismissOnClickOutside = false
+            dismissOnClickOutside = false,
+            usePlatformDefaultWidth = false
         )
     ) {
         Column(
             modifier = Modifier
+                .padding(horizontal = 24.dp, vertical = 16.dp)
                 .fillMaxWidth()
-                .widthIn(max = 440.dp)
+                .widthIn(max = if (isTvDevice) 520.dp else 440.dp)
                 .clip(RoundedCornerShape(22.dp))
                 .background(Color(0xFF0E1018))
                 .border(1.5.dp, NeliMagenta.copy(alpha = 0.85f), RoundedCornerShape(22.dp))

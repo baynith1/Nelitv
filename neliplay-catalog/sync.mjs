@@ -455,7 +455,7 @@ async function enrichWithTmdb(item) {
   };
 }
 
-async function fetchHongniuPages(startBackfillPage = 5) {
+async function fetchHongniuPages(startBackfillPage = 5, startMidnightPage = 1) {
   const latestPagesCount = Math.min(4, PAGES_TO_SYNC);
   const backfillCount = Math.max(0, PAGES_TO_SYNC - latestPagesCount);
   const maxBackfillDepth = 180;
@@ -469,9 +469,21 @@ async function fetchHongniuPages(startBackfillPage = 5) {
   }
   const nextBackfillPage = cursor > maxBackfillDepth ? latestPagesCount + 1 : cursor;
 
+  // Also crawl 4 pages of Hongniu's dedicated Midnight (18+ / t=21) category on every run
+  const midnightPagesCount = 4;
+  const maxMidnightDepth = 40;
+  const midnightPages = [];
+  let mCursor = startMidnightPage;
+  for (let i = 0; i < midnightPagesCount; i++) {
+    if (mCursor > maxMidnightDepth) mCursor = 1;
+    if (!midnightPages.includes(mCursor)) midnightPages.push(mCursor);
+    mCursor++;
+  }
+  const nextMidnightPage = mCursor > maxMidnightDepth ? 1 : mCursor;
+
   for (const endpoint of HONGNIU_ENDPOINTS) {
     console.log(
-      `[Sync] Trying Hongniu endpoint: ${endpoint.label} (pages: ${pagesToFetch[0]}..${pagesToFetch[latestPagesCount - 1]} + backfill ${pagesToFetch[latestPagesCount] || "-"}..${pagesToFetch[pagesToFetch.length - 1] || "-"})`
+      `[Sync] Trying Hongniu endpoint: ${endpoint.label} (pages: ${pagesToFetch[0]}..${pagesToFetch[latestPagesCount - 1]} + backfill ${pagesToFetch[latestPagesCount] || "-"}..${pagesToFetch[pagesToFetch.length - 1] || "-"} + midnight t=21 pg ${midnightPages.join(",")})`
     );
     const collected = [];
     let okPages = 0;
@@ -488,24 +500,44 @@ async function fetchHongniuPages(startBackfillPage = 5) {
       }
       okPages++;
       collected.push(...list);
-      if (idx < pagesToFetch.length - 1) await sleep(260);
+      if (idx < pagesToFetch.length - 1) await sleep(240);
     }
 
     if (collected.length > 0) {
-      console.log(`[Sync] Fetched ${collected.length} raw records across ${okPages} pages from ${endpoint.label}`);
-      return { endpoint: endpoint.label, records: collected, nextBackfillPage };
+      let midnightFetched = 0;
+      for (const mPage of midnightPages) {
+        const sep = endpoint.url.includes("?") ? "&" : "?";
+        const mUrl = `${endpoint.url}${sep}ac=videolist&t=21&pg=${mPage}`;
+        const mJson = await fetchJsonWithTimeout(mUrl, {}, 14000);
+        const mList = Array.isArray(mJson?.list) ? mJson.list : [];
+        if (mList.length > 0) {
+          for (const rec of mList) {
+            rec._forceMidnight = true;
+            collected.push(rec);
+          }
+          midnightFetched += mList.length;
+        }
+        await sleep(220);
+      }
+      console.log(
+        `[Sync] Fetched ${collected.length} raw records (${okPages} general pages + ${midnightFetched} Midnight t=21 records) from ${endpoint.label}`
+      );
+      return { endpoint: endpoint.label, records: collected, nextBackfillPage, nextMidnightPage };
     }
   }
-  return { endpoint: "none", records: [], nextBackfillPage: startBackfillPage };
+  return { endpoint: "none", records: [], nextBackfillPage: startBackfillPage, nextMidnightPage: startMidnightPage };
 }
 
 async function loadExistingCatalog() {
   let nextBackfillPage = 5;
+  let nextMidnightPage = 1;
   try {
     const rawMeta = await fs.readFile(META_PATH, "utf8");
     const parsedMeta = JSON.parse(rawMeta);
     const saved = Number(parsedMeta?.nextBackfillPage || 5);
     if (Number.isFinite(saved) && saved >= 5) nextBackfillPage = saved;
+    const savedMid = Number(parsedMeta?.nextMidnightPage || 1);
+    if (Number.isFinite(savedMid) && savedMid >= 1) nextMidnightPage = savedMid;
   } catch {
     // First run or missing meta.json
   }
@@ -523,9 +555,9 @@ async function loadExistingCatalog() {
       if (!episodesBySeries.has(ep.sid)) episodesBySeries.set(ep.sid, []);
       episodesBySeries.get(ep.sid).push(ep);
     }
-    return { itemsById, episodesBySeries, nextBackfillPage };
+    return { itemsById, episodesBySeries, nextBackfillPage, nextMidnightPage };
   } catch {
-    return { itemsById: new Map(), episodesBySeries: new Map(), nextBackfillPage };
+    return { itemsById: new Map(), episodesBySeries: new Map(), nextBackfillPage, nextMidnightPage };
   }
 }
 
@@ -533,10 +565,13 @@ async function main() {
   await fs.mkdir(PUBLIC_DIR, { recursive: true });
   const existing = await loadExistingCatalog();
   console.log(
-    `[Sync] Loaded ${existing.itemsById.size} previously cached items (nextBackfillPage=${existing.nextBackfillPage})`
+    `[Sync] Loaded ${existing.itemsById.size} previously cached items (nextBackfillPage=${existing.nextBackfillPage}, nextMidnightPage=${existing.nextMidnightPage})`
   );
 
-  const { endpoint, records, nextBackfillPage } = await fetchHongniuPages(existing.nextBackfillPage);
+  const { endpoint, records, nextBackfillPage, nextMidnightPage } = await fetchHongniuPages(
+    existing.nextBackfillPage,
+    existing.nextMidnightPage
+  );
   if (records.length === 0) {
     console.warn("[Sync] Warning: All Hongniu endpoints returned 0 records; preserving existing catalog.");
     process.exit(0);
@@ -553,12 +588,13 @@ async function main() {
 
     const cls = classifyHongniuRecord(rec);
     if (cls.skip) continue;
+    const isAdultItem = Boolean(cls.isAdult || rec._forceMidnight || Number(rec.type_id) === 21);
 
-    const id = cls.isAdult ? `adult_hn_${vodId}` : `hn_${vodId}`;
+    const id = `hn_${vodId}`;
     const { sources, episodes } = parsePlaySourcesAndEpisodes(rec, id);
     if (sources.length === 0) continue;
 
-    const isActuallySeries = cls.type === "series" || episodes.length > 1;
+    const isActuallySeries = !isAdultItem && (cls.type === "series" || episodes.length > 1);
     const genreInfo = mapChineseGenreToEnglish(rec.type_name, rec.vod_class, cls.isAnime, cls.isShortTv);
     const releaseYear = normalizeYear(rec.vod_year || rec.vod_pubdate || "");
     const prev = mergedItems.get(id);
@@ -568,16 +604,24 @@ async function main() {
       title: prev?.tmdbId > 0 ? prev.title : rawTitle,
       originalTitle: rawTitle,
       altTitle: prev?.tmdbId > 0 ? prev.altTitle : cleanHtml(rec.vod_sub || rec.vod_en || ""),
-      type: isActuallySeries ? "series" : "movie",
-      contentTypeTag: cls.isShortTv ? "shorttv" : cls.isAnime ? "anime" : isActuallySeries ? "series" : "movie",
+      type: isAdultItem ? "adult" : isActuallySeries ? "series" : "movie",
+      contentTypeTag: isAdultItem
+        ? "mature_romance"
+        : cls.isShortTv
+          ? "shorttv"
+          : cls.isAnime
+            ? "anime"
+            : isActuallySeries
+              ? "series"
+              : "movie",
       posterUrl: prev?.tmdbId > 0 && prev.posterUrl ? prev.posterUrl : sanitizeImageUrl(rec.vod_pic),
       backdropUrl: prev?.tmdbId > 0 && prev.backdropUrl ? prev.backdropUrl : sanitizeImageUrl(rec.vod_pic),
       streamUrl: sources[0].u,
       streamFormat: sources[0].f,
-      genre: prev?.tmdbId > 0 ? prev.genre : genreInfo.primary,
-      subGenres: prev?.tmdbId > 0 && prev.subGenres?.length ? prev.subGenres : genreInfo.list,
+      genre: prev?.tmdbId > 0 ? prev.genre : isAdultItem ? "Mature Drama" : genreInfo.primary,
+      subGenres: prev?.tmdbId > 0 && prev.subGenres?.length ? prev.subGenres : isAdultItem ? ["Mature Drama", "Romance"] : genreInfo.list,
       duration: cleanHtml(rec.vod_duration || rec.vod_remarks || "HD") || "HD",
-      rating: prev?.tmdbId > 0 && prev.rating ? prev.rating : String(rec.vod_score || "").trim(),
+      rating: isAdultItem ? "18+" : prev?.tmdbId > 0 && prev.rating ? prev.rating : String(rec.vod_score || "").trim(),
       production: prev?.tmdbId > 0 && prev.production ? prev.production : cleanHtml(rec.vod_area || ""),
       countries: prev?.tmdbId > 0 && prev.countries?.length ? prev.countries : [cleanHtml(rec.vod_area || "")].filter(Boolean),
       synopsis: prev?.tmdbId > 0 && prev.synopsis ? prev.synopsis : cleanHtml(rec.vod_blurb || rec.vod_content || ""),
@@ -587,8 +631,8 @@ async function main() {
       narrated: false,
       narrationLanguage: "",
       isComingSoon: false,
-      isKids: cls.isKids,
-      isAdult: cls.isAdult,
+      isKids: !isAdultItem && cls.isKids,
+      isAdult: isAdultItem,
       seasons: isActuallySeries ? Math.max(prev?.seasons || 1, 1) : 0,
       episodes: episodes.length,
       tmdbId: prev?.tmdbId || 0,
@@ -671,14 +715,16 @@ async function main() {
     totalItems: allItems.length,
     totalEpisodes: allEpisodes.length,
     tmdbEnrichedCount,
+    midnightItemsCount: allItems.filter((it) => it.isAdult).length,
     nextBackfillPage,
+    nextMidnightPage,
   };
 
   await fs.writeFile(CATALOG_PATH, JSON.stringify(catalogPayload), "utf8");
   await fs.writeFile(META_PATH, JSON.stringify(metaPayload, null, 2), "utf8");
 
   console.log(
-    `[Sync] Done! Wrote ${allItems.length} items (${tmdbEnrichedCount} TMDB-enriched) & ${allEpisodes.length} episodes to public/catalog.json (nextBackfillPage=${nextBackfillPage})`
+    `[Sync] Done! Wrote ${allItems.length} items (${tmdbEnrichedCount} TMDB-enriched, ${metaPayload.midnightItemsCount} Midnight) & ${allEpisodes.length} episodes to public/catalog.json (nextBackfillPage=${nextBackfillPage}, nextMidnightPage=${nextMidnightPage})`
   );
 }
 

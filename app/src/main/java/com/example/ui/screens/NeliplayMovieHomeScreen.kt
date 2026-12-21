@@ -196,9 +196,9 @@ fun NeliplayMovieHomeTab(
             val allMature = mediaCatalog.filter {
                 it.published && MediaContentRepository.isMidnightMedia(it)
             }
-            // Prefer real synced Midnight provider titles over local adult_* fallback seeds
+            // Prefer real synced Midnight provider titles over local adult_* fallback seeds (keep adult_hn_* CDN items!)
             val realMature = allMature.filter {
-                !it.id.startsWith("adult_") && it.id !in MediaContentRepository.FALLBACK_PLACEHOLDER_DISCOVERY_IDS
+                !MediaContentRepository.isSeededLocalMidnightId(it.id)
             }
             if (realMature.isNotEmpty()) realMature else allMature
         }
@@ -286,6 +286,20 @@ fun NeliplayMovieHomeTab(
     LaunchedEffect(selectedTopTab) {
         NeliAdManager.setMidnightContentActive(selectedTopTab == "Midnight")
         NeliMidnightSecurityManager.setMidnightSensitiveUiActive(false)
+        if (selectedTopTab == "Midnight") {
+            val realCount = mediaCatalog.count {
+                it.published && MediaContentRepository.isMidnightMedia(it) && !MediaContentRepository.isSeededLocalMidnightId(it.id)
+            }
+            if (realCount < 20) {
+                kotlinx.coroutines.withTimeoutOrNull(9_000L) {
+                    MediaContentRepository.syncMoreMidnightPages(
+                        context = movieHomeContext,
+                        pagesToFetch = 3,
+                        forceRefresh = false
+                    )
+                }
+            }
+        }
     }
 
     DisposableEffect(Unit) {
@@ -722,7 +736,7 @@ fun NeliplayMovieHomeTab(
     }
 
     var isLoadingMoreEndless by remember { mutableStateOf(false) }
-    var endlessExhausted by remember { mutableStateOf(false) }
+    var endlessExhausted by remember(selectedTopTab) { mutableStateOf(false) }
 
     val shouldLoadMoreEndless by remember(endlessRows.size, endlessExhausted, isLoadingMoreEndless, selectedTopTab) {
         derivedStateOf {
@@ -732,21 +746,46 @@ fun NeliplayMovieHomeTab(
                 val layoutInfo = homeListState.layoutInfo
                 val totalItems = layoutInfo.totalItemsCount
                 val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                totalItems > 5 && lastVisible >= totalItems - 4
+                if (selectedTopTab == "Midnight") {
+                    totalItems > 2 && lastVisible >= totalItems - 3
+                } else {
+                    totalItems > 5 && lastVisible >= totalItems - 4
+                }
             }
         }
     }
 
-    LaunchedEffect(shouldLoadMoreEndless) {
+    LaunchedEffect(shouldLoadMoreEndless, selectedTopTab) {
         if (shouldLoadMoreEndless) {
             isLoadingMoreEndless = true
             try {
-                val beforeCount = MediaContentRepository.mediaCatalog.value.size
-                MediaContentRepository.syncMoreHongniuPages(pagesToFetch = 1)
-                val metricsNow = HongniuApiService.pipelineMetrics.value
-                val afterCount = MediaContentRepository.mediaCatalog.value.size
-                if (metricsNow.apiPageCount > 0 && metricsNow.lastPageFetched >= metricsNow.apiPageCount && afterCount <= beforeCount) {
-                    endlessExhausted = true
+                if (selectedTopTab == "Midnight") {
+                    val beforeMidnight = MediaContentRepository.mediaCatalog.value.count {
+                        MediaContentRepository.isMidnightMedia(it) && !MediaContentRepository.isSeededLocalMidnightId(it.id)
+                    }
+                    val res = kotlinx.coroutines.withTimeoutOrNull(9_000L) {
+                        MediaContentRepository.syncMoreMidnightPages(
+                            context = movieHomeContext,
+                            pagesToFetch = 2,
+                            forceRefresh = false
+                        )
+                    }
+                    val afterMidnight = MediaContentRepository.mediaCatalog.value.count {
+                        MediaContentRepository.isMidnightMedia(it) && !MediaContentRepository.isSeededLocalMidnightId(it.id)
+                    }
+                    if (res == null || (res.getOrDefault(0) == 0 && afterMidnight <= beforeMidnight)) {
+                        endlessExhausted = true
+                    }
+                } else {
+                    val beforeCount = MediaContentRepository.mediaCatalog.value.size
+                    kotlinx.coroutines.withTimeoutOrNull(9_000L) {
+                        MediaContentRepository.syncMoreHongniuPages(pagesToFetch = 1)
+                    }
+                    val metricsNow = HongniuApiService.pipelineMetrics.value
+                    val afterCount = MediaContentRepository.mediaCatalog.value.size
+                    if (metricsNow.apiPageCount > 0 && metricsNow.lastPageFetched >= metricsNow.apiPageCount && afterCount <= beforeCount) {
+                        endlessExhausted = true
+                    }
                 }
             } finally {
                 isLoadingMoreEndless = false

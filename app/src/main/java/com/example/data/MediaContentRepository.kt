@@ -835,13 +835,14 @@ object MediaContentRepository {
             if (id == "mov_2026_shadow_protocol" || id == "mov_2026_crimson_horizon" || id == "mov_2026_dar_express") continue
             val isNeverAThief = title.equals("Never a Thief", ignoreCase = true) ||
                 o.optString("originalTitle", "").contains("缉盗")
+            val isSeededLocalMidnight = id.startsWith("adult_") && !id.startsWith("adult_hn_")
             val rejectPosterArt: (String) -> Boolean = { candidate ->
                 val lowerCand = candidate.lowercase(Locale.US)
                 val isMalformedNullUrl = lowerCand.endsWith("null") || lowerCand.endsWith("/null")
                 val isStolenNeverAThiefArt = !isNeverAThief &&
                     lowerCand.contains("ui5ujx256vai5jbxzetgvwmkvhs.jpg")
                 val isMidnightMismatch = isAdult && (
-                    id.startsWith("adult_") ||
+                    isSeededLocalMidnight ||
                         isGenericFallbackCinemaArtUrl(candidate) ||
                         (tmdbIdVal <= 0L && lowerCand.contains("image.tmdb.org"))
                     )
@@ -895,24 +896,25 @@ object MediaContentRepository {
                 }
             }
 
+            val parsedRating = o.optString("rating", "").trim()
             restored.add(
                 MediaContent(
                     id = id,
                     title = title,
                     originalTitle = o.optString("originalTitle", title),
                     alternativeTitle = o.optString("altTitle", ""),
-                    type = o.optString("type", "movie"),
-                    contentTypeTag = o.optString("contentTypeTag", o.optString("type", "movie")),
+                    type = if (isAdult) "adult" else o.optString("type", "movie"),
+                    contentTypeTag = if (isAdult) "mature_romance" else o.optString("contentTypeTag", o.optString("type", "movie")),
                     posterUrl = cleanPoster,
                     backdropUrl = cleanBackdrop,
                     streamUrl = primaryUrl,
                     playbackUrl = primaryUrl,
                     downloadUrl = primaryUrl,
                     streamFormat = o.optString("streamFormat", "hls"),
-                    genre = o.optString("genre", "Action"),
-                    subGenres = subGenresList.ifEmpty { listOf(o.optString("genre", "Action")) },
+                    genre = o.optString("genre", if (isAdult) "Mature Drama" else "Action"),
+                    subGenres = subGenresList.ifEmpty { listOf(o.optString("genre", if (isAdult) "Mature Drama" else "Action")) },
                     duration = o.optString("duration", "HD"),
-                    rating = o.optString("rating", ""),
+                    rating = if (isAdult && parsedRating.isBlank()) "18+" else parsedRating,
                     production = o.optString("production", ""),
                     productionCountries = prodCountries,
                     synopsis = o.optString("synopsis", ""),
@@ -1419,14 +1421,15 @@ object MediaContentRepository {
                         runCatching { saveDiskCatalogSnapshot(appCtx, force = true) }
                         runCatching { prefetchTopCatalogPostersToDisk(appCtx, maxPosters = 32, force = forceRefresh) }
                     }
-                    autoPullScope.launch {
-                        if (forceRefresh || _mediaCatalog.value.count { it.isAdult && it.providerName == HongniuApiService.PROVIDER_NAME } < 12) {
-                            runCatching {
-                                val midnightPage = HongniuApiService.fetchAllMatureMidnightPages(maxPagesSafetyCap = 2, forceRefresh = forceRefresh)
-                                if (midnightPage.items.isNotEmpty()) {
-                                    mergeProviderRecordsSafely(midnightPage.items, midnightPage.episodesBySeriesId, includeAdult = true)
-                                }
-                            }
+                }
+                // Always ensure real Midnight (18+) titles from Hongniu category t=21 are populated in background
+                autoPullScope.launch {
+                    val currentRealMidnight = _mediaCatalog.value.count {
+                        isMidnightMedia(it) && !isSeededLocalMidnightId(it.id)
+                    }
+                    if (forceRefresh || currentRealMidnight < 20) {
+                        kotlinx.coroutines.withTimeoutOrNull(9_000L) {
+                            runCatching { syncMoreMidnightPages(context = appCtx, pagesToFetch = 3, forceRefresh = forceRefresh) }
                         }
                     }
                 }
@@ -1756,6 +1759,82 @@ object MediaContentRepository {
         }
     }
 
+    private val midnightSyncMutex = Mutex()
+
+    @Volatile
+    private var lastMidnightPageFetched: Int = 0
+
+    @Volatile
+    private var maxKnownMidnightPages: Int = 200
+
+    /**
+     * Progressively fetches dedicated Midnight (18+ / t=21) pages from Hongniu,
+     * merges them with `includeAdult = true`, translates CJK titles, and caches to disk.
+     */
+    suspend fun syncMoreMidnightPages(
+        context: Context? = null,
+        pagesToFetch: Int = 2,
+        forceRefresh: Boolean = false
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        midnightSyncMutex.withLock {
+            try {
+                var imported = 0
+                val startPage = if (forceRefresh && lastMidnightPageFetched == 0) {
+                    1
+                } else {
+                    (lastMidnightPageFetched + 1).coerceAtLeast(1)
+                }
+                if (startPage > maxKnownMidnightPages) {
+                    return@withLock Result.success(0)
+                }
+                for (offset in 0 until pagesToFetch.coerceIn(1, 5)) {
+                    val targetPage = startPage + offset
+                    if (targetPage > maxKnownMidnightPages) break
+                    val pageRes = HongniuApiService.fetchCatalogPage(
+                        typeId = 21,
+                        page = targetPage,
+                        pageSize = 60,
+                        forceRefresh = forceRefresh || targetPage > 1
+                    )
+                    if (pageRes.errorMessage.isNotBlank()) break
+                    if (pageRes.pageCount > 0) {
+                        maxKnownMidnightPages = pageRes.pageCount
+                    }
+                    lastMidnightPageFetched = targetPage
+                    if (pageRes.items.isNotEmpty()) {
+                        val counts = mergeProviderRecordsSafely(
+                            pageRes.items,
+                            pageRes.episodesBySeriesId,
+                            includeAdult = true
+                        )
+                        imported += counts.savedNew + counts.updated
+                    } else {
+                        break
+                    }
+                }
+                if (imported > 0) {
+                    runCatching { translateCatalogCjkTitlesToEnglish(context = context) }
+                    _catalogSyncStatus.value = _catalogSyncStatus.value.copy(
+                        totalItems = _mediaCatalog.value.size,
+                        midnightItemsCount = _mediaCatalog.value.count { isMidnightMedia(it) && it.published }
+                    )
+                    if (context != null) {
+                        runCatching { saveDiskCatalogSnapshot(context.applicationContext ?: context, force = false) }
+                    }
+                }
+                Result.success(imported)
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+    }
+
+    fun isSeededLocalMidnightId(id: String): Boolean {
+        val clean = id.trim()
+        return clean in FALLBACK_PLACEHOLDER_DISCOVERY_IDS ||
+            (clean.startsWith("adult_") && !clean.startsWith("adult_hn_"))
+    }
+
     /**
      * Admin Sync: syncs recent updates (`h = hours`, default 24h) via `ac=videolist`.
      */
@@ -2046,25 +2125,25 @@ object MediaContentRepository {
         val directRes = hongniuResults.firstOrNull() ?: com.example.model.HongniuCatalogPage(items = emptyList())
         val combinedRaw = collectedItems.distinctBy { it.providerId.ifBlank { it.id } }
 
-        // 3. Apply TMDB bridge metadata + cached English titles in 0ms (NEVER stall search on live Google Translate!)
-        //    so "蜘蛛侠：崭新之日普通话版" -> "Spider-Man: Brand New Day" and "魔法秘境" -> "Hexed" render in <1s!
-        val resolvedPlayable = combinedRaw.map { item ->
+        // 3. Apply TMDB bridge metadata + cached English titles in 0ms; if top returned Hongniu items
+        //    are still raw Chinese (e.g. deployed APK without TMDB_API_KEY), translate top 8 quickly within 1.5s
+        //    so users immediately see readable English titles that match their search query!
+        val initialResolvedPlayable = combinedRaw.map { item ->
             applyCachedEnglishFields(TmdbRepository.applyTmdbBridgeMetadataToItem(item, tmdbBridge))
         }
-
-        // Translate any remaining uncached CJK-only titles asynchronously in the background without blocking search UI
-        val cjkSubset = resolvedPlayable.filter { TitleTranslationService.containsCjk(it.title) }.take(8)
-        if (cjkSubset.isNotEmpty()) {
-            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO).launch {
-                val translated = runCatching {
-                    kotlinx.coroutines.withTimeoutOrNull(2_500L) {
-                        translateItemListTitlesToEnglish(cjkSubset)
-                    }
-                }.getOrNull().orEmpty()
-                if (translated.isNotEmpty()) {
-                    updateEnrichedMediaBatch(translated)
-                }
+        val cjkSubset = initialResolvedPlayable.filter { TitleTranslationService.containsCjk(it.title) }.take(8)
+        val resolvedPlayable = if (cjkSubset.isNotEmpty()) {
+            val translatedNow = kotlinx.coroutines.withTimeoutOrNull(1_500L) {
+                runCatching { translateItemListTitlesToEnglish(cjkSubset) }.getOrNull()
+            }.orEmpty()
+            if (translatedNow.isNotEmpty()) {
+                val byId = translatedNow.associateBy { it.id }
+                initialResolvedPlayable.map { byId[it.id] ?: it }
+            } else {
+                initialResolvedPlayable
             }
+        } else {
+            initialResolvedPlayable
         }
 
         val canonicalPlayable = if (resolvedPlayable.isNotEmpty()) {
@@ -3484,7 +3563,7 @@ object MediaContentRepository {
         isBackdrop: Boolean = false
     ): String {
         val isMidnight = isMidnightMedia(media)
-        if (isMidnight && media.id.startsWith("adult_")) {
+        if (isMidnight && isSeededLocalMidnightId(media.id)) {
             // Seeded local fallback Midnight items have no dedicated official poster — show crisp NeliPlay logo
             return ""
         }

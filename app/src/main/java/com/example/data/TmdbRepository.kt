@@ -106,7 +106,9 @@ data class TmdbSeasonEpisodeMeta(
  */
 object TmdbRepository {
 
-    const val DEFAULT_TMDB_PROXY_BASE_URL = "https://nelitv.online/api/v1/tmdb"
+    // Empty by default: TMDB runs 100% directly inside the app via api.themoviedb.org/3 (when TMDB_API_KEY is set)
+    // with automatic 0ms-overhead fallback to zero-key IMDb public suggestion CDN (no backend server required).
+    const val DEFAULT_TMDB_PROXY_BASE_URL = ""
 
     const val TMDB_IMAGE_W500 = "https://image.tmdb.org/t/p/w500"
     const val TMDB_IMAGE_W780 = "https://image.tmdb.org/t/p/w780"
@@ -358,14 +360,15 @@ object TmdbRepository {
 
     fun resolveTmdbProxyBaseUrl(): String {
         val custom = resolveCustomTmdbProxyBaseUrl()
-        if (custom.isNotBlank()) return custom
+        if (custom.isNotBlank() && !custom.contains("nelitv.online", ignoreCase = true)) return custom
         val configured = try {
             BuildConfig.TMDB_PROXY_BASE_URL.trim().trimEnd('/')
         } catch (_: Exception) {
             ""
         }
-        return if (configured.startsWith("https://", ignoreCase = true) ||
-            configured.startsWith("http://", ignoreCase = true)
+        return if ((configured.startsWith("https://", ignoreCase = true) ||
+                configured.startsWith("http://", ignoreCase = true)) &&
+            !configured.contains("nelitv.online", ignoreCase = true)
         ) {
             configured
         } else {
@@ -374,7 +377,7 @@ object TmdbRepository {
     }
 
     fun isTmdbAvailable(): Boolean =
-        resolveTmdbProxyBaseUrl().isNotBlank() || resolveTmdbApiKey().isNotBlank()
+        resolveTmdbApiKey().isNotBlank() || resolveTmdbProxyBaseUrl().isNotBlank()
 
     fun isTmdbProxyConfigured(): Boolean = isTmdbAvailable()
 
@@ -1218,12 +1221,13 @@ object TmdbRepository {
         rawQuery: String
     ): TmdbSearchBridgeResult = withContext(Dispatchers.IO) {
         val clean = rawQuery.trim()
-        if (clean.length < 2 || !isTmdbProxyConfigured()) return@withContext TmdbSearchBridgeResult()
+        if (clean.length < 2) return@withContext TmdbSearchBridgeResult()
         val cacheKey = clean.lowercase(Locale.US)
         getCachedFastSearchSync(clean)?.let { return@withContext it }
 
         val normalizedQuery = normalizeUserSearchQueryForTmdb(clean)
         suspend fun fetchEndpoint(endpoint: String, q: String, timeoutMs: Long): JSONObject? {
+            if (!isTmdbProxyConfigured()) return null
             return withTimeoutOrNull(timeoutMs) {
                 val enc = URLEncoder.encode(q, "UTF-8")
                 val req = buildTmdbProxyRequest("$endpoint?language=en-US&query=$enc&include_adult=false&page=1")
@@ -1242,30 +1246,150 @@ object TmdbRepository {
             }
         }
 
-        var enJson = fetchEndpoint("search/multi", normalizedQuery, 4_600L)
-        if ((enJson?.optJSONArray("results")?.length() ?: 0) == 0) {
-            // Try direct movie search for exact single-word / upcoming titles like "hexed"
-            enJson = fetchEndpoint("search/movie", normalizedQuery, 2_800L)
-        }
-        if ((enJson?.optJSONArray("results")?.length() ?: 0) == 0) {
-            val words = normalizedQuery.split(Regex("\\s+")).filter { it.length >= 2 }
-            val fallbackQuery = when {
-                !normalizedQuery.equals(clean, ignoreCase = true) -> clean
-                words.size >= 3 -> words.take(2).joinToString(" ")
-                else -> ""
+        val hasDirectKeyOrCustomProxy = isTmdbAvailable()
+        var enJson: JSONObject? = null
+        if (hasDirectKeyOrCustomProxy) {
+            enJson = fetchEndpoint("search/multi", normalizedQuery, 4_200L)
+            if ((enJson?.optJSONArray("results")?.length() ?: 0) == 0) {
+                // Try direct movie search for exact single-word / upcoming titles like "hexed"
+                enJson = fetchEndpoint("search/movie", normalizedQuery, 2_500L)
             }
-            if (fallbackQuery.length >= 2) {
-                enJson = fetchEndpoint("search/multi", fallbackQuery, 2_500L)
+            if ((enJson?.optJSONArray("results")?.length() ?: 0) == 0) {
+                val words = normalizedQuery.split(Regex("\\s+")).filter { it.length >= 2 }
+                val fallbackQuery = when {
+                    !normalizedQuery.equals(clean, ignoreCase = true) -> clean
+                    words.size >= 3 -> words.take(2).joinToString(" ")
+                    else -> ""
+                }
+                if (fallbackQuery.length >= 2) {
+                    enJson = fetchEndpoint("search/multi", fallbackQuery, 2_200L)
+                }
+            }
+        }
+        // When no TMDB_API_KEY is bundled, skip dead backend proxy with 0ms delay and go straight to zero-key IMDb CDN!
+
+        var result = parseFastEnJsonToBridge(enJson)
+        if (result.discoveryItems.isEmpty()) {
+            // Zero-key global fallback (handles typos like "hexade" -> "Hexed" AND works even if TMDB proxy is 402/down!)
+            val imdbFallback = fetchImdbSuggestionFallbackBridge(normalizedQuery).let { first ->
+                if (first.discoveryItems.isEmpty() && !normalizedQuery.equals(clean, ignoreCase = true)) {
+                    fetchImdbSuggestionFallbackBridge(clean)
+                } else first
+            }
+            if (imdbFallback.discoveryItems.isNotEmpty()) {
+                result = imdbFallback
             }
         }
 
-        val result = parseFastEnJsonToBridge(enJson)
         if (result.tmdbIds.isNotEmpty() || result.discoveryItems.isNotEmpty()) {
             if (fastEnSearchCache.size > 60) fastEnSearchCache.clear()
             fastEnSearchCache[cacheKey] = System.currentTimeMillis() to result
             if (enJson != null) saveFastSearchJsonToDisk(cacheKey, enJson)
         }
         result
+    }
+
+    /**
+     * Zero-API-key global autocomplete & discovery fallback powered by IMDb's public suggestion CDN.
+     * Works on every deployed phone & TV even when `BuildConfig.TMDB_API_KEY` is unset or backend proxy is down,
+     * and naturally corrects typos (e.g. "hexade" -> "Hexed", "spiderman" -> "Spider-Man: Brand New Day").
+     */
+    internal suspend fun fetchImdbSuggestionFallbackBridge(
+        rawQuery: String
+    ): TmdbSearchBridgeResult = withContext(Dispatchers.IO) {
+        val clean = rawQuery.trim()
+        if (clean.length < 2) return@withContext TmdbSearchBridgeResult()
+        val encoded = try {
+            URLEncoder.encode(clean.lowercase(Locale.US), "UTF-8").replace("+", "%20")
+        } catch (_: Exception) {
+            return@withContext TmdbSearchBridgeResult()
+        }
+        val url = "https://v3.sg.media-imdb.com/suggestion/x/$encoded.json"
+        val json = withTimeoutOrNull(2_800L) {
+            try {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("Accept", "application/json")
+                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
+                    .get()
+                    .build()
+                searchHttpClient.executeCancellable(req).use { resp ->
+                    if (resp.isSuccessful) {
+                        resp.body?.string().orEmpty().takeIf { it.isNotBlank() }?.let(::JSONObject)
+                    } else null
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                null
+            }
+        } ?: return@withContext TmdbSearchBridgeResult()
+
+        val arr = json.optJSONArray("d") ?: return@withContext TmdbSearchBridgeResult()
+        val enTitles = linkedSetOf<String>()
+        val discoveryList = mutableListOf<MediaContent>()
+        val enMap = linkedMapOf<String, MediaContent>()
+        val nowMs = System.currentTimeMillis()
+
+        for (i in 0 until minOf(arr.length(), 10)) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val imdbId = obj.optString("id", "").trim()
+            if (!imdbId.startsWith("tt", ignoreCase = true)) continue
+            val qid = obj.optString("qid", "").lowercase(Locale.US)
+            val qLabel = obj.optString("q", "").lowercase(Locale.US)
+            val isTv = qid.contains("tv") || qLabel.contains("tv series") || qLabel.contains("mini")
+            val isMovieOrVideo = qid == "movie" || qid == "short" || qid == "video" ||
+                qLabel.contains("feature") || qLabel.contains("movie") || qLabel.contains("video")
+            if (!isTv && !isMovieOrVideo && qid.isNotBlank()) continue
+
+            val title = obj.optString("l", "").trim()
+            if (title.length < 2) continue
+            val yearInt = obj.optInt("y", 0)
+            val releaseYear = if (yearInt in 1920..2032) yearInt.toString() else ""
+            val rawImg = obj.optJSONObject("i")?.optString("imageUrl", "").orEmpty().trim()
+            // Downsize huge Amazon/IMDb CDN posters to fast mobile-friendly ~500px width
+            val posterUrl = if (rawImg.contains("._V1_")) {
+                rawImg.substringBefore("._V1_") + "._V1_UX500_.jpg"
+            } else rawImg
+            val stars = obj.optString("s", "").trim()
+
+            enTitles.add(title)
+            val item = MediaContent(
+                id = "imdb_${if (isTv) "tv" else "mov"}_$imdbId",
+                title = title,
+                originalTitle = title,
+                alternativeTitle = stars,
+                type = if (isTv) "series" else "movie",
+                contentTypeTag = if (isTv) "series" else "movie",
+                posterUrl = posterUrl,
+                backdropUrl = posterUrl,
+                streamUrl = "",
+                playbackUrl = "",
+                downloadUrl = "",
+                genre = if (isTv) "Drama" else "Action",
+                subGenres = listOf(if (isTv) "Series" else "Movie"),
+                duration = if (isTv) "Series" else "HD",
+                rating = "",
+                synopsis = if (stars.isNotBlank()) "Starring $stars" else "",
+                releaseYear = releaseYear,
+                originalLanguage = "en",
+                downloadEnabled = false,
+                allowDownload = false,
+                published = true,
+                providerName = "imdb_discovery",
+                playbackSources = emptyList(),
+                isTmdbDiscoveryOnly = true,
+                lastSyncedAtMs = nowMs
+            )
+            discoveryList.add(item)
+            enMap[normalizeForCompare(title)] = item
+        }
+
+        TmdbSearchBridgeResult(
+            englishTitles = enTitles.take(8),
+            discoveryItems = discoveryList,
+            enTitleToTmdbItem = enMap
+        )
     }
 
 
@@ -1281,7 +1405,7 @@ object TmdbRepository {
         rawQuery: String
     ): TmdbSearchBridgeResult = withContext(Dispatchers.IO) {
         val clean = rawQuery.trim()
-        if (clean.length < 2 || !isTmdbProxyConfigured()) return@withContext TmdbSearchBridgeResult()
+        if (clean.length < 2) return@withContext TmdbSearchBridgeResult()
         val cacheKey = clean.lowercase(Locale.US)
         val cached = searchBridgeCache[cacheKey]
         if (cached != null && (System.currentTimeMillis() - cached.first) < 600_000L) {
@@ -1296,7 +1420,7 @@ object TmdbRepository {
         val enMap = linkedMapOf<String, MediaContent>()
         val idMap = linkedMapOf<Long, MediaContent>()
 
-        try {
+        if (isTmdbAvailable()) try {
             // Normalize common user shorthands (e.g. "spider brand new day" -> "spider-man brand new day",
             // "spiderman ..." -> "spider-man ...") so TMDB's literal tokenizer hits on the VERY FIRST request!
             val normalizedQuery = normalizeUserSearchQueryForTmdb(clean)
@@ -1491,6 +1615,41 @@ object TmdbRepository {
             Log.w("TmdbRepository", "searchTmdbAliasesAndIds error: ${e.javaClass.simpleName}")
         }
 
+        // If TMDB returned empty (e.g. deployed APK without TMDB_API_KEY / 402 proxy / typo like "hexade"),
+        // fall back to zero-key IMDb suggestions + Google Translate Chinese bridge so Hongniu still finds playable streams!
+        if (discoveryList.isEmpty()) {
+            val imdbFallback = fetchImdbSuggestionFallbackBridge(normalizeUserSearchQueryForTmdb(clean)).let { first ->
+                if (first.discoveryItems.isEmpty()) fetchImdbSuggestionFallbackBridge(clean) else first
+            }
+            if (imdbFallback.discoveryItems.isNotEmpty()) {
+                discoveryList.addAll(imdbFallback.discoveryItems)
+                enTitles.addAll(imdbFallback.englishTitles)
+                enMap.putAll(imdbFallback.enTitleToTmdbItem)
+            }
+        }
+
+        if (zhTitles.isEmpty() && !TitleTranslationService.containsCjk(clean)) {
+            val translationCandidates = buildList {
+                enTitles.firstOrNull()?.let { topEn ->
+                    add(topEn)
+                    val root = topEn.substringBefore(":").substringBefore(" - ").trim()
+                    if (root.length >= 3 && !root.equals(topEn, ignoreCase = true)) add(root)
+                }
+                val norm = normalizeUserSearchQueryForTmdb(clean)
+                if (none { it.equals(norm, ignoreCase = true) }) add(norm)
+            }.take(2)
+            for (cand in translationCandidates) {
+                val zh = withTimeoutOrNull(1_400L) {
+                    runCatching { TitleTranslationService.translateEnglishQueryToChinese(cand) }.getOrNull()
+                }
+                if (!zh.isNullOrBlank() && TitleTranslationService.containsCjk(zh)) {
+                    zhTitles.add(zh.trim())
+                    val zhRoot = zh.substringBefore("：").substringBefore(":").trim()
+                    if (zhRoot.length >= 2 && zhRoot != zh.trim()) zhTitles.add(zhRoot)
+                }
+            }
+        }
+
         val result = TmdbSearchBridgeResult(
             tmdbIds = ids,
             chineseTitles = zhTitles.take(6),
@@ -1500,7 +1659,7 @@ object TmdbRepository {
             enTitleToTmdbItem = enMap,
             tmdbIdToItem = idMap
         )
-        // NEVER cache an empty failure result for 10 minutes — only cache when TMDB returned actual matches
+        // NEVER cache an empty failure result for 10 minutes — only cache when we returned actual matches
         if (ids.isNotEmpty() || discoveryList.isNotEmpty() || zhTitles.isNotEmpty() || enTitles.isNotEmpty()) {
             if (searchBridgeCache.size > 60) searchBridgeCache.clear()
             searchBridgeCache[cacheKey] = System.currentTimeMillis() to result
@@ -1532,7 +1691,9 @@ object TmdbRepository {
         item: MediaContent,
         bridge: TmdbSearchBridgeResult
     ): MediaContent {
-        if (item.isAdult || bridge.tmdbIdToItem.isEmpty()) return item
+        if (item.isAdult || (bridge.tmdbIdToItem.isEmpty() && bridge.enTitleToTmdbItem.isEmpty() && bridge.zhTitleToTmdbItem.isEmpty())) {
+            return item
+        }
         val match = when {
             item.tmdbId > 0L -> bridge.tmdbIdToItem[item.tmdbId]
             else -> null
@@ -1573,9 +1734,9 @@ object TmdbRepository {
             title = match.title.ifBlank { item.title },
             originalTitle = item.originalTitle.ifBlank { match.originalTitle },
             alternativeTitle = combinedAlt.ifBlank { item.alternativeTitle },
-            tmdbId = match.tmdbId,
-            tmdbUrl = match.tmdbUrl,
-            tmdbMatchStatus = TmdbMatchStatus.MATCHED,
+            tmdbId = if (match.tmdbId > 0L) match.tmdbId else item.tmdbId,
+            tmdbUrl = match.tmdbUrl.ifBlank { item.tmdbUrl },
+            tmdbMatchStatus = if (match.tmdbId > 0L) TmdbMatchStatus.MATCHED else item.tmdbMatchStatus,
             posterUrl = match.posterUrl.ifBlank { item.posterUrl },
             backdropUrl = match.backdropUrl.ifBlank { item.backdropUrl },
             rating = match.rating.ifBlank { item.rating },

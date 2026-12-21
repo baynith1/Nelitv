@@ -723,11 +723,18 @@ class NeliSearchCoordinator(
                     tmdbBridge = fastBridge
                 )
                 val stage1Channels = filterChannels(clean, latestChannels)
-                val stage1Suggestions = NeliFuzzySearchMatcher.buildSuggestions(
-                    rawQuery = clean,
-                    catalog = (fastBridge.discoveryItems + latestLocalCatalog).distinctBy { it.id },
-                    allowMature = allowMature
-                )
+                val stage1Suggestions = run {
+                    val fuzzy = NeliFuzzySearchMatcher.buildSuggestions(
+                        rawQuery = clean,
+                        catalog = (fastBridge.discoveryItems + latestLocalCatalog).distinctBy { it.id },
+                        allowMature = allowMature
+                    )
+                    val normQ = NeliFuzzySearchMatcher.normalize(clean)
+                    val directTitles = fastBridge.discoveryItems
+                        .map { it.title.trim() }
+                        .filter { it.length >= 2 && !NeliFuzzySearchMatcher.normalize(it).equals(normQ, ignoreCase = true) }
+                    (fuzzy + directTitles).distinctBy { NeliFuzzySearchMatcher.normalize(it) }.take(7)
+                }
                 if (stage1Merged.isNotEmpty() || stage1Channels.isNotEmpty()) {
                     _state.value = NeliSearchUiState(
                         query = rawQuery,
@@ -788,11 +795,18 @@ class NeliSearchCoordinator(
                     tmdbBridge = activeBridge
                 )
                 val finalChannels = filterChannels(clean, latestChannels)
-                val updatedSuggestions = NeliFuzzySearchMatcher.buildSuggestions(
-                    rawQuery = clean,
-                    catalog = (activeBridge.discoveryItems + remoteItems + latestLocalCatalog).distinctBy { it.id },
-                    allowMature = allowMature
-                )
+                val updatedSuggestions = run {
+                    val fuzzy = NeliFuzzySearchMatcher.buildSuggestions(
+                        rawQuery = clean,
+                        catalog = (activeBridge.discoveryItems + remoteItems + latestLocalCatalog).distinctBy { it.id },
+                        allowMature = allowMature
+                    )
+                    val normQ = NeliFuzzySearchMatcher.normalize(clean)
+                    val directTitles = (activeBridge.discoveryItems + remoteItems)
+                        .map { it.title.trim() }
+                        .filter { it.length >= 2 && !NeliFuzzySearchMatcher.normalize(it).equals(normQ, ignoreCase = true) }
+                    (fuzzy + directTitles).distinctBy { NeliFuzzySearchMatcher.normalize(it) }.take(7)
+                }
                 val finalPhase = if (finalMerged.isEmpty() && finalChannels.isEmpty()) {
                     SearchUiPhase.EMPTY
                 } else {
@@ -928,11 +942,16 @@ class NeliSearchCoordinator(
             .mapNotNull { NeliFuzzySearchMatcher.prepareQuery(it) }
 
         val tmdbRankById = HashMap<Long, Int>(tmdbBridge.discoveryItems.size * 2)
+        val discoveryRankByMediaId = HashMap<String, Int>(tmdbBridge.discoveryItems.size * 2)
         tmdbBridge.discoveryItems.forEachIndexed { idx, item ->
             if (item.tmdbId > 0L && !tmdbRankById.containsKey(item.tmdbId)) {
                 tmdbRankById[item.tmdbId] = idx
             }
+            if (!discoveryRankByMediaId.containsKey(item.id)) {
+                discoveryRankByMediaId[item.id] = idx
+            }
         }
+        val remoteIds = latestRemoteItems.map { it.id }.toSet()
 
         return catalog.asSequence()
             .filter { item ->
@@ -944,10 +963,16 @@ class NeliSearchCoordinator(
                     val rankBonus = ((18 - (tmdbRankById[item.tmdbId] ?: 18)).coerceAtLeast(0)) * 6
                     980 + rankBonus + if (item.hasPlayableStream) 65 else 0
                 } else 0
-                val aliasScore = if (direct < 700 && preparedAliases.isNotEmpty()) {
+                val discoveryBoost = discoveryRankByMediaId[item.id]?.let { idx ->
+                    920 + ((18 - idx).coerceAtLeast(0)) * 6
+                } ?: 0
+                val aliasScore = if (direct < 700 && tmdbIdBoost == 0 && discoveryBoost == 0 && preparedAliases.isNotEmpty()) {
                     ((preparedAliases.maxOfOrNull { NeliFuzzySearchMatcher.scoreMediaPrepared(item, it) } ?: 0) * 9) / 10
                 } else 0
-                val score = maxOf(direct, tmdbIdBoost, aliasScore)
+                val remoteFallback = if (
+                    direct == 0 && tmdbIdBoost == 0 && discoveryBoost == 0 && aliasScore == 0 && item.id in remoteIds
+                ) 480 else 0
+                val score = maxOf(direct, tmdbIdBoost, discoveryBoost, aliasScore, remoteFallback)
                 if (score > 0) item to score else null
             }
             .sortedByDescending { it.second }

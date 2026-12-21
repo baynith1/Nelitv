@@ -20,7 +20,7 @@ android {
     versionCode = 300
     versionName = "3.5"
 
-    buildConfigField("String", "TMDB_PROXY_BASE_URL", "\"https://nelitv.online/api/v1/tmdb\"")
+    buildConfigField("String", "TMDB_PROXY_BASE_URL", "\"\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
