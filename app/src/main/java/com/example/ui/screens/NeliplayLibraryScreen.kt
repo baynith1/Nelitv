@@ -616,14 +616,12 @@ private fun WatchedMovieHistoryCard(
                 .clip(RoundedCornerShape(12.dp))
                 .background(NeliSurfaceVariant)
         ) {
-            AsyncImage(
-                model = ImageRequest.Builder(context)
-                    .data(entry.posterUrl)
-                    .crossfade(true)
-                    .diskCachePolicy(CachePolicy.ENABLED)
-                    .build(),
+            NeliCinemaArtworkImage(
+                mediaId = entry.id,
+                primaryUrl = entry.posterUrl,
+                secondaryUrl = "",
+                isBackdrop = true,
                 contentDescription = entry.title,
-                contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
             Box(

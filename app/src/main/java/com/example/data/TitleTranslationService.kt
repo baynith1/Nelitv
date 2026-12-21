@@ -163,7 +163,8 @@ object TitleTranslationService {
     }
 
     /**
-     * Cleans raw translated title output so it displays like an authentic cinema title.
+     * Cleans raw translated or catalog title output so it displays like an authentic cinema title
+     * (strips messy brackets, CAM/HDTS/TS/1080P tags, and Chinese edition suffixes like 普通话版).
      */
     fun polishEnglishTitle(raw: String): String {
         val cleaned = raw
@@ -174,10 +175,23 @@ object TitleTranslationService {
             .replace("“", "\"")
             .replace("”", "\"")
             .replace("：", ": ")
-            .replace(Regex("\\s*(HD|TC|TS|CAM|1080P|720P)?\\s*(中字|双语|国语|粤语|抢先版|完整版|未删减版)\\s*", RegexOption.IGNORE_CASE), " ")
+            .replace(
+                Regex(
+                    "\\s*[\\(\\[]?(HDTS|HDTC|HDRIP|WEBRIP|BLURAY|BDRIP|DVDRIP|CAMRIP|HD|TC|TS|CAM|1080P|720P|4K)?\\s*(普通话版|国语版|粤语版|英语版|原声版|中英双字|中文字幕|中字|双语|国语|粤语|抢先版|完整版|未删减版|修正版|加长版)[\\)\\]]?\\s*",
+                    RegexOption.IGNORE_CASE
+                ),
+                " "
+            )
+            .replace(
+                Regex(
+                    "\\s*[\\(\\[]?(HDTS|HDTC|CAMRIP|WEB-DL|WEBRIP|BLURAY|1080P|720P|HDRIP|CAM|TC|TS)[\\)\\]]?\\s*$",
+                    RegexOption.IGNORE_CASE
+                ),
+                ""
+            )
             .replace(Regex("\\s+"), " ")
             .trim()
-            .trim('"', '\'', '-', '·', '|')
+            .trim('"', '\'', '-', '·', '|', ':', '/')
 
         if (cleaned.isBlank()) return ""
 
@@ -193,6 +207,76 @@ object TitleTranslationService {
                 }
             }
         }.joinToString(" ")
+    }
+
+    /**
+     * Zero-latency English title resolver used across Cloudflare Worker, Hongniu, Search, and UI cards.
+     * 1. Returns cached translated English title if available.
+     * 2. If [rawTitle] contains CJK characters, extracts the cleanest English candidate from [altTitle]
+     *    (e.g. "Spider-Man 4" from "蜘蛛侠: 英雄重生(港) / ... / Spider-Man 4") with zero network calls.
+     * 3. Strips messy CAM/HDTS/普通话版/中字 release tags from all titles while keeping clean casing.
+     */
+    fun extractBestEnglishTitle(
+        rawTitle: String,
+        altTitle: String = "",
+        originalTitle: String = ""
+    ): String {
+        val cleanRaw = rawTitle.trim()
+        if (cleanRaw.isBlank()) return ""
+
+        if (!containsCjk(cleanRaw)) {
+            val stripped = cleanRaw
+                .replace(
+                    Regex(
+                        "\\s*[\\(\\[]?(HDTS|HDTC|CAMRIP|WEB-DL|WEBRIP|BLURAY|1080P|720P|HDRIP|CAM|TC|TS)[\\)\\]]?\\s*$",
+                        RegexOption.IGNORE_CASE
+                    ),
+                    ""
+                )
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            return stripped.ifBlank { cleanRaw }
+        }
+
+        // 1. Check in-memory / disk English translation cache first
+        getCachedEnglishTitle(cleanRaw)?.takeIf { it.isNotBlank() && !containsCjk(it) }?.let { return it }
+        if (originalTitle.isNotBlank() && originalTitle != cleanRaw) {
+            getCachedEnglishTitle(originalTitle)?.takeIf { it.isNotBlank() && !containsCjk(it) }?.let { return it }
+        }
+
+        // 2. Scan altTitle / aliases for a clean Latin/English cinema title (0ms, zero network)
+        val aliasPool = listOf(altTitle, originalTitle)
+            .filter { it.isNotBlank() }
+            .joinToString(" / ")
+        if (aliasPool.isNotBlank()) {
+            val englishCandidates = aliasPool.split("/", "|", ",", ";", "／")
+                .map { it.trim() }
+                .filter { candidate ->
+                    candidate.length in 2..85 &&
+                        !containsCjk(candidate) &&
+                        candidate.any { it in 'A'..'Z' || it in 'a'..'z' } &&
+                        candidate.count { it in 'A'..'Z' || it in 'a'..'z' || it.isDigit() || it == ' ' || it == '-' || it == ':' || it == '\'' } >= (candidate.length * 7) / 10 &&
+                        !candidate.equals("HD", ignoreCase = true) &&
+                        !candidate.equals("TC", ignoreCase = true) &&
+                        !candidate.equals("TS", ignoreCase = true) &&
+                        !candidate.equals("CAM", ignoreCase = true) &&
+                        !candidate.equals("1080P", ignoreCase = true)
+                }
+            val bestCandidate = englishCandidates.maxByOrNull { cand ->
+                val wordCount = cand.split(" ").count { it.isNotBlank() }
+                (if (wordCount in 2..8) 25 else 0) + cand.length.coerceAtMost(48)
+            }
+            if (!bestCandidate.isNullOrBlank()) {
+                val polished = polishEnglishTitle(bestCandidate).ifBlank { bestCandidate }
+                if (polished.isNotBlank() && !containsCjk(polished)) {
+                    cacheTitle(cleanRaw, polished)
+                    return polished
+                }
+            }
+        }
+
+        // 3. Fallback: strip CJK release noise (普通话版, 中字, HDTS) so even untranslated titles look tidy
+        return polishEnglishTitle(cleanRaw).ifBlank { cleanRaw }
     }
 
     /**

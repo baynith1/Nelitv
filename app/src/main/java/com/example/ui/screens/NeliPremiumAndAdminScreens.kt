@@ -2967,6 +2967,7 @@ fun NeliCastModalSheet(
     val subState by NeliSubscriptionManager.subscriptionState.collectAsState()
     val lockedChannelIds by NeliAdminManager.lockedChannelIds.collectAsState()
     val lockAllForFree by NeliAdminManager.areAllChannelsLocked.collectAsState()
+    val regionInfo by com.example.data.UserLocationManager.regionInfo.collectAsState()
     var isSearchingTv by remember { mutableStateOf(true) }
 
     val selectedCastChannel = castingChannel
@@ -2977,9 +2978,11 @@ fun NeliCastModalSheet(
         currentUser,
         subState.isActiveNow,
         lockedChannelIds,
-        lockAllForFree
+        lockAllForFree,
+        regionInfo.isTanzania
     ) {
-        selectedCastChannel != null &&
+        regionInfo.isTanzania &&
+            selectedCastChannel != null &&
             selectedCastChannel.isLiveBroadcast &&
             NeliAdminManager.isChannelLockedForUser(
                 channelId = selectedCastChannel.id,

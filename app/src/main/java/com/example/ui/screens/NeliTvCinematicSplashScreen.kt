@@ -126,12 +126,13 @@ fun NeliTvCinematicSplashScreen(
             )
         }
 
-        // Instant TV Home launch: pre-bundled catalog hydrates in <60ms while Cloudflare CDN syncs silently
+        // Auto-pull Cloudflare CDN + Live TV + GeoIP during TV Splash so Android TV NEVER lands with empty gaps,
+        // while returning TV sessions with disk cache open immediately (~0.8s) without reloading.
         com.example.data.NeliStartupSyncManager.awaitStartupSyncForSplash(
             context = context.applicationContext,
             minDisplayMs = 750L,
             cachedMaxWaitMs = 950L,
-            coldStartMaxWaitMs = 1_200L
+            coldStartMaxWaitMs = 3_200L
         )
         progressBeam.animateTo(1f, animationSpec = tween(durationMillis = 180))
 

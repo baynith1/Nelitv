@@ -1460,26 +1460,11 @@ object HongniuApiService {
     }
 
     private fun extractPreferredDisplayTitle(vodName: String, vodSub: String): String {
-        // 1. Check cached auto-translated English title first so repeat loads are instant
-        TitleTranslationService.getCachedEnglishTitle(vodName)?.let { cached ->
-            if (cached.isNotBlank() && !TitleTranslationService.containsCjk(cached)) {
-                return cached
-            }
-        }
-        // 2. If vod_sub includes an English title (ASCII letters), prefer it immediately
-        if (vodSub.isNotBlank()) {
-            val englishCandidate = vodSub.split("/", ",", "|", "／")
-                .map { it.trim() }
-                .firstOrNull { candidate ->
-                    candidate.length in 3..80 &&
-                        !TitleTranslationService.containsCjk(candidate) &&
-                        candidate.count { it in 'A'..'Z' || it in 'a'..'z' } >= candidate.length / 2
-                }
-            if (!englishCandidate.isNullOrBlank()) {
-                return TitleTranslationService.polishEnglishTitle(englishCandidate).ifBlank { englishCandidate }
-            }
-        }
-        return vodName
+        return TitleTranslationService.extractBestEnglishTitle(
+            rawTitle = vodName,
+            altTitle = vodSub,
+            originalTitle = vodName
+        )
     }
 
     private fun normalizeEpisodeLabel(raw: String, fallbackIndex: Int): String {

@@ -1457,8 +1457,9 @@ private fun LiveTvHomeTab(
     val coroutineScope = rememberCoroutineScope()
     val pullToRefreshState = rememberPullToRefreshState()
     val lockAllAzamForFree by NeliAdminManager.areAllAzamChannelsLocked.collectAsState()
+    val regionInfo by com.example.data.UserLocationManager.regionInfo.collectAsState()
 
-    val allPrioritizedChannels = remember(liveChannels) {
+    val allPrioritizedChannels = remember(liveChannels, regionInfo.isTanzania) {
         ChannelRepository.getPrioritizedAllChannels(liveChannels)
     }
 
@@ -1547,9 +1548,10 @@ private fun LiveTvHomeTab(
         lockAllAzamForFree,
         lockedChannelIds,
         isPremiumActive,
-        isTvDevice
+        isTvDevice,
+        regionInfo.isTanzania
     ) {
-        if (isTvDevice) {
+        if (isTvDevice || !regionInfo.isTanzania) {
             emptySet()
         } else {
             filteredChannels.mapNotNull { ch ->

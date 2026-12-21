@@ -24,6 +24,7 @@ data class UserRegionInfo(
     val countryCode: String = "US",
     val countryName: String = "United States",
     val isSwahiliRegion: Boolean = false,
+    val isTanzania: Boolean = false,
     val source: String = "locale",
     val hasLocationPermission: Boolean = false
 )
@@ -31,11 +32,13 @@ data class UserRegionInfo(
 /**
  * Location-aware regional personalization manager for NeliPlay:
  * - Uses least-privilege ACCESS_COARSE_LOCATION + Geocoder when granted to determine user country.
- * - Falls back gracefully to Telephony network/SIM country ISO and device Locale when location is denied/unavailable.
+ * - Uses zero-permission Telephony network/SIM country ISO, Cloudflare Edge GeoIP (`loc=XX`),
+ *   TimeZone (`Africa/Dar_es_Salaam` -> TZ), and device Locale so Phones, Wi-Fi Tablets, and Android TV
+ *   all resolve the user's real country accurately without requiring any dangerous permissions.
  * - Enforces regional content rules:
+ *   * Azam TV channels are strictly Tanzania (TZ) ONLY and hidden in all other countries.
  *   * Swahili narrated content is shown ONLY for Tanzania (TZ) and Kenya (KE).
- *   * Users in other countries (e.g., US, GB, CA, IN, KR, JP, etc.) see movies matching their country first
- *     using TMDB productionCountries + provider region metadata, with Swahili narrated content hidden.
+ *   * Users in other countries see movies matching their country first.
  */
 object UserLocationManager {
 
@@ -43,6 +46,7 @@ object UserLocationManager {
     private const val KEY_COUNTRY_CODE = "country_code"
     private const val KEY_COUNTRY_NAME = "country_name"
     private const val KEY_SOURCE = "country_source"
+    private const val KEY_GEOIP_RESOLVED_AT = "geoip_resolved_at_ms"
 
     private val swahiliAllowedCountryCodes = setOf("TZ", "KE")
 
@@ -106,11 +110,15 @@ object UserLocationManager {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    private val _regionInfo = MutableStateFlow(buildRegionInfo(resolveLocaleCountryCode(), "locale", hasPermission = false))
+    private val _regionInfo = MutableStateFlow(
+        buildRegionInfo(resolveInstantFallbackCountryCode(), "initial", hasPermission = false)
+    )
     val regionInfo: StateFlow<UserRegionInfo> = _regionInfo.asStateFlow()
 
     @Volatile
     private var initialized = false
+
+    fun isTanzaniaUserNow(): Boolean = _regionInfo.value.isTanzania
 
     fun initialize(context: Context) {
         val appContext = context.applicationContext
@@ -122,11 +130,32 @@ object UserLocationManager {
                 val cachedCode = prefs.getString(KEY_COUNTRY_CODE, "").orEmpty().trim().uppercase(Locale.US)
                 val cachedSource = prefs.getString(KEY_SOURCE, "cache").orEmpty().ifBlank { "cache" }
                 if (cachedCode.length == 2) {
-                    _regionInfo.value = buildRegionInfo(cachedCode, cachedSource, hasPerm)
+                    applyResolvedRegion(buildRegionInfo(cachedCode, cachedSource, hasPerm))
+                } else {
+                    val telephonyNow = resolveCountryViaTelephony(appContext)
+                    if (telephonyNow != null) {
+                        applyResolvedRegion(buildRegionInfo(telephonyNow, "network", hasPerm))
+                    }
                 }
             }
         }
         refreshLocation(appContext)
+    }
+
+    /**
+     * Runs during Splash Screen with a strict short timeout so TZ vs non-TZ country (including Azam TV
+     * channel visibility on Android TV & Wi-Fi tablets) is resolved accurately before Home renders.
+     */
+    fun resolveRegionSyncForSplash(context: Context) {
+        val appContext = context.applicationContext
+        val hasPerm = hasCoarseLocationPermission(appContext)
+        if (!initialized) {
+            initialize(appContext)
+        }
+        val (resolvedCode, resolvedSource) = resolveCountryCodeInternal(appContext, hasPerm, allowNetworkGeoIp = true)
+        val info = buildRegionInfo(resolvedCode, resolvedSource, hasPerm)
+        applyResolvedRegion(info)
+        persistRegion(appContext, info)
     }
 
     fun hasCoarseLocationPermission(context: Context): Boolean {
@@ -140,25 +169,102 @@ object UserLocationManager {
         val appContext = context.applicationContext
         val hasPerm = hasCoarseLocationPermission(appContext)
         scope.launch {
-            val (resolvedCode, resolvedSource) = resolveCountryCodeInternal(appContext, hasPerm)
+            val (resolvedCode, resolvedSource) = resolveCountryCodeInternal(appContext, hasPerm, allowNetworkGeoIp = true)
             val info = buildRegionInfo(resolvedCode, resolvedSource, hasPerm)
-            _regionInfo.value = info
+            applyResolvedRegion(info)
             persistRegion(appContext, info)
         }
     }
 
-    private fun resolveCountryCodeInternal(context: Context, hasLocationPermission: Boolean): Pair<String, String> {
+    private fun applyResolvedRegion(info: UserRegionInfo) {
+        val previousTz = _regionInfo.value.isTanzania
+        val previousCode = _regionInfo.value.countryCode
+        _regionInfo.value = info
+        if (previousTz != info.isTanzania || previousCode != info.countryCode) {
+            runCatching { ChannelRepository.refreshLiveChannels() }
+        }
+    }
+
+    private fun resolveCountryCodeInternal(
+        context: Context,
+        hasLocationPermission: Boolean,
+        allowNetworkGeoIp: Boolean = true
+    ): Pair<String, String> {
+        // 1. Live GPS/Network Geocoder if permission is granted
         if (hasLocationPermission) {
             val geoCountry = resolveCountryViaCoarseLocation(context)
             if (geoCountry != null && geoCountry.length == 2) {
                 return geoCountry to "location"
             }
         }
-        val telephonyCountry = resolveCountryViaTelephony(context)
-        if (telephonyCountry != null && telephonyCountry.length == 2) {
-            return telephonyCountry to "network"
+        // 2. Live cellular network ISO (zero-permission, reflects current country tower)
+        val telephonyNet = resolveCountryViaTelephonyNetwork(context)
+        if (telephonyNet != null && telephonyNet.length == 2) {
+            return telephonyNet to "network"
         }
-        return resolveLocaleCountryCode() to "locale"
+        // 3. Authoritative zero-permission Cloudflare Edge GeoIP (works on Android TV, Wi-Fi tablets & phones)
+        if (allowNetworkGeoIp) {
+            val ipCountry = resolveCountryViaCloudflareGeoIp(context)
+            if (ipCountry != null && ipCountry.length == 2) {
+                return ipCountry to "geoip"
+            }
+        }
+        // 4. SIM country ISO
+        val telephonySim = resolveCountryViaTelephonySim(context)
+        if (telephonySim != null && telephonySim.length == 2) {
+            return telephonySim to "sim"
+        }
+        // 5. Cached country from previous online GeoIP/location check (survives offline launches)
+        val cachedPrefs = runCatching {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_COUNTRY_CODE, "")
+                .orEmpty()
+                .trim()
+                .uppercase(Locale.US)
+        }.getOrDefault("")
+        if (cachedPrefs.length == 2 && cachedPrefs.all { it in 'A'..'Z' }) {
+            return cachedPrefs to "cache"
+        }
+        // 6. TimeZone + Locale fallback
+        return resolveInstantFallbackCountryCode() to "timezone_locale"
+    }
+
+    private fun resolveCountryViaCloudflareGeoIp(context: Context): String? {
+        // Reuse recent GeoIP result within 6 hours to avoid redundant requests
+        val prefs = runCatching { context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }.getOrNull()
+        val lastResolvedMs = prefs?.getLong(KEY_GEOIP_RESOLVED_AT, 0L) ?: 0L
+        val lastSource = prefs?.getString(KEY_SOURCE, "").orEmpty()
+        val lastCode = prefs?.getString(KEY_COUNTRY_CODE, "").orEmpty().trim().uppercase(Locale.US)
+        if (lastSource == "geoip" && lastCode.length == 2 && (System.currentTimeMillis() - lastResolvedMs) < 6L * 60L * 60L * 1000L) {
+            return lastCode
+        }
+
+        val endpoints = listOf(
+            "https://www.cloudflare.com/cdn-cgi/trace",
+            "https://1.1.1.1/cdn-cgi/trace"
+        )
+        for (endpoint in endpoints) {
+            try {
+                val conn = (java.net.URL(endpoint).openConnection() as java.net.HttpURLConnection).apply {
+                    connectTimeout = 2_000
+                    readTimeout = 2_000
+                    requestMethod = "GET"
+                    setRequestProperty("User-Agent", "NeliPlay/3.5")
+                }
+                if (conn.responseCode in 200..299) {
+                    val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    val locLine = body.lineSequence().firstOrNull { it.startsWith("loc=", ignoreCase = true) }
+                    val iso = locLine?.substringAfter("=")?.trim()?.uppercase(Locale.US)
+                    if (!iso.isNullOrBlank() && iso.length == 2 && iso.all { it in 'A'..'Z' } && iso != "XX" && iso != "T1") {
+                        prefs?.edit()?.putLong(KEY_GEOIP_RESOLVED_AT, System.currentTimeMillis())?.apply()
+                        return iso
+                    }
+                }
+                conn.disconnect()
+            } catch (_: Throwable) {
+            }
+        }
+        return null
     }
 
     @SuppressLint("MissingPermission")
@@ -190,7 +296,6 @@ object UserLocationManager {
             val geocoder = Geocoder(context, Locale.US)
             @Suppress("DEPRECATION")
             val addresses = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                // Synchronous fallback still supported on IO dispatcher when listener is unnecessary
                 runCatching { geocoder.getFromLocation(location.latitude, location.longitude, 1) }.getOrNull()
             } else {
                 runCatching { geocoder.getFromLocation(location.latitude, location.longitude, 1) }.getOrNull()
@@ -202,21 +307,47 @@ object UserLocationManager {
         }
     }
 
-    private fun resolveCountryViaTelephony(context: Context): String? {
+    private fun resolveCountryViaTelephonyNetwork(context: Context): String? {
         return try {
             val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager ?: return null
             val netIso = tm.networkCountryIso?.trim()?.uppercase(Locale.US)
-            if (!netIso.isNullOrBlank() && netIso.length == 2 && netIso.all { it in 'A'..'Z' }) {
-                return netIso
-            }
-            val simIso = tm.simCountryIso?.trim()?.uppercase(Locale.US)
-            if (!simIso.isNullOrBlank() && simIso.length == 2 && simIso.all { it in 'A'..'Z' }) {
-                return simIso
-            }
-            null
+            netIso?.takeIf { it.length == 2 && it.all { c -> c in 'A'..'Z' } }
         } catch (_: Exception) {
             null
         }
+    }
+
+    private fun resolveCountryViaTelephonySim(context: Context): String? {
+        return try {
+            val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager ?: return null
+            val simIso = tm.simCountryIso?.trim()?.uppercase(Locale.US)
+            simIso?.takeIf { it.length == 2 && it.all { c -> c in 'A'..'Z' } }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun resolveCountryViaTelephony(context: Context): String? {
+        return resolveCountryViaTelephonyNetwork(context) ?: resolveCountryViaTelephonySim(context)
+    }
+
+    private fun resolveTimeZoneCountryCode(): String? {
+        val tzId = runCatching { java.util.TimeZone.getDefault().id.orEmpty() }.getOrDefault("")
+        return when {
+            tzId.equals("Africa/Dar_es_Salaam", ignoreCase = true) -> "TZ"
+            tzId.equals("Africa/Nairobi", ignoreCase = true) -> "KE"
+            tzId.equals("Africa/Kampala", ignoreCase = true) -> "UG"
+            tzId.equals("Africa/Kigali", ignoreCase = true) -> "RW"
+            tzId.equals("Africa/Lagos", ignoreCase = true) -> "NG"
+            tzId.equals("Africa/Johannesburg", ignoreCase = true) -> "ZA"
+            else -> null
+        }
+    }
+
+    private fun resolveInstantFallbackCountryCode(): String {
+        val tzCountry = resolveTimeZoneCountryCode()
+        if (tzCountry != null) return tzCountry
+        return resolveLocaleCountryCode()
     }
 
     private fun resolveLocaleCountryCode(): String {
@@ -251,6 +382,7 @@ object UserLocationManager {
             countryCode = normalized,
             countryName = resolveCountryDisplayName(normalized),
             isSwahiliRegion = isSwahiliRegionCode(normalized),
+            isTanzania = normalized == "TZ",
             source = source,
             hasLocationPermission = hasPermission
         )

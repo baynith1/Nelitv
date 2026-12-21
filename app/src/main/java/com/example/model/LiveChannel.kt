@@ -225,6 +225,43 @@ data class LiveChannel(
         get() = isAzamPriority
 
     /**
+     * Strictly true for Azam TV Tanzania-only channels (Azam One, Azam Two, Azam Sports 1-5,
+     * Sinema Zetu, UTV, ZBC/ZBC2, Wasafi, Crown TV, and any Azam CDN `/live/eds/` or `azamtvltd.co.tz` stream).
+     * These channels are visible ONLY in Tanzania (TZ) and hidden in all other countries.
+     */
+    val isAzamTzOnlyChannel: Boolean
+        get() {
+            val lowerName = name.trim().lowercase()
+            val lowerId = id.trim().lowercase()
+            if (lowerId == "tom_and_jerry_channel" || lowerId == "pop_kids_channel") return false
+            if (lowerName.contains("tom and jerry") || lowerName.contains("pop kids")) return false
+            return isAzam ||
+                lowerId.startsWith("azam_") ||
+                lowerId == "r17juvbcezu2etbjne74" ||
+                lowerId == "f74ba826-f031-4e64-9ec1-f7ffa4e6ec0f" ||
+                lowerId == "1c976127-e8a4-4bd6-8e73-5da0edce369b" ||
+                lowerId == "244bcd50-b3bf-4d5e-8419-08cc7bad1a7c" ||
+                lowerId == "c405ae74-c4c5-4842-9f26-130ce380b307" ||
+                lowerId == "008ffe6e-a30f-4ed1-9ddb-4033dde18576" ||
+                lowerId == "f56ca8c1-3d3f-4dd2-8d9d-b0b54b559f6e" ||
+                streamUrl.contains("/live/eds/", ignoreCase = true) ||
+                streamUrl.contains("azamtvltd.co.tz", ignoreCase = true) ||
+                streamUrl.contains("afrostream-cdn-relay", ignoreCase = true) ||
+                backupStreamUrl.contains("/live/eds/", ignoreCase = true) ||
+                backupStreamUrl.contains("azamtvltd.co.tz", ignoreCase = true) ||
+                lowerName.contains("azam") ||
+                lowerName.contains("sinema zetu") ||
+                lowerName == "utv" ||
+                lowerName.startsWith("utv ") ||
+                lowerName == "zbc" ||
+                lowerName == "zbc2" ||
+                lowerName == "zbc 2" ||
+                lowerName.contains("wasafi") ||
+                lowerName.contains("crown tv") ||
+                categories.any { it.equals("azam tv", ignoreCase = true) || it.equals("azam", ignoreCase = true) }
+        }
+
+    /**
      * True when the current channel / program is strictly in Kiswahili.
      */
     val isKiswahiliOnlyProgram: Boolean

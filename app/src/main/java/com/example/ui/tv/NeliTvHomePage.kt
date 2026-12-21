@@ -91,6 +91,12 @@ fun NeliTvHomePage(
     val directSponsorAds by NeliDirectAdsManager.ads.collectAsState()
     val regionInfo by UserLocationManager.regionInfo.collectAsState()
     val rotationSeed by com.example.data.MediaContentRepository.catalogRotationSeed.collectAsState()
+    val continueWatchingAll by com.example.data.NeliWatchProgressManager.continueWatching.collectAsState()
+    val continueWatchingRow = remember(continueWatchingAll) {
+        com.example.data.NeliWatchProgressManager
+            .filterRecentForHomeContinueWatching(continueWatchingAll)
+            .take(14)
+    }
 
     val tzTvSliderAds = remember(directSponsorAds, regionInfo.countryCode) {
         NeliDirectAdsManager.getActiveAdsForPlacement(
@@ -184,8 +190,10 @@ fun NeliTvHomePage(
     val swahiliRow = remember(safeMedia) {
         safeMedia.filter { isSwahiliItem(it) && !it.isVerticalShortDrama }.take(36)
     }
-    val liveRow = remember(channels) {
-        channels.filter { it.streamUrl.isNotBlank() }.take(32)
+    val liveRow = remember(channels, regionInfo.isTanzania) {
+        com.example.data.ChannelRepository.getPrioritizedAllChannels(channels)
+            .filter { it.streamUrl.isNotBlank() && com.example.data.ChannelRepository.isChannelAllowedInCurrentRegion(it) }
+            .take(32)
     }
     val kidsRow = remember(internationalMedia) {
         internationalMedia.filter {
@@ -212,6 +220,14 @@ fun NeliTvHomePage(
     val midnightRow = remember(mediaCatalog) {
         mediaCatalog.filter { it.published && it.isAdultContent }.take(28)
     }
+    val tvTasteProfile by com.example.data.NeliUserTasteEngine.tasteProfile.collectAsState()
+    val tvBecauseYouWatched = remember(safeMedia, continueWatchingRow, tvTasteProfile.updatedAtMs) {
+        com.example.data.NeliUserTasteEngine.buildBecauseYouWatchedRail(
+            mediaCatalog = safeMedia,
+            continueWatching = continueWatchingRow,
+            limit = 14
+        )
+    }
 
     val categoryPills = remember(
         moviesRow.size,
@@ -235,7 +251,7 @@ fun NeliTvHomePage(
             if (midnightRow.isNotEmpty()) add("Midnight")
         }
     }
-    var selectedCategory by remember { mutableStateOf("All") }
+    var selectedCategory by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("All") }
 
     BoxWithConstraints(
         modifier = modifier
@@ -424,13 +440,12 @@ fun NeliTvHomePage(
                     ) {
                         when (currentSlide) {
                             is MediaContent -> {
-                                AsyncImage(
-                                    model = ImageRequest.Builder(tvContext)
-                                        .data(currentSlide.backdropUrl.ifBlank { currentSlide.posterUrl })
-                                        .crossfade(true)
-                                        .build(),
+                                com.example.ui.screens.NeliCinemaArtworkImage(
+                                    mediaId = currentSlide.id,
+                                    primaryUrl = currentSlide.backdropUrl.ifBlank { currentSlide.posterUrl },
+                                    secondaryUrl = currentSlide.posterUrl,
+                                    isBackdrop = true,
                                     contentDescription = currentSlide.title,
-                                    contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()
                                 )
                                 // Deep Google TV dual vignette (left + bottom) so typography shines cleanly
@@ -740,6 +755,73 @@ fun NeliTvHomePage(
                     }
                 }
             } else {
+                // 2C. CONTINUE WATCHING ROW (Instant 1-click D-pad Resume on Android TV)
+                if (continueWatchingRow.isNotEmpty()) {
+                    item(key = "tv_row_continue_watching") {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            TvLandscapeRowHeader(title = "Continue Watching")
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 42.dp),
+                                horizontalArrangement = Arrangement.spacedBy(18.dp)
+                            ) {
+                                items(continueWatchingRow, key = { "tv_cw_${it.id}" }) { entry ->
+                                    val remainingMins = ((entry.durationMs - entry.lastPositionMs).coerceAtLeast(0L) / 60_000L).toInt()
+                                    val badgeLabel = if (entry.durationMs > 60_000L && remainingMins >= 1) {
+                                        "${remainingMins}m left"
+                                    } else {
+                                        "Resume • ${entry.progressPercent}%"
+                                    }
+                                    TvLandscapeCard(
+                                        title = entry.title,
+                                        subtitle = entry.subtitle.ifBlank { entry.lastLineLabel },
+                                        imageUrl = entry.posterUrl,
+                                        badgeText = badgeLabel,
+                                        badgeColor = NeliMagenta,
+                                        progressFraction = (entry.progressPercent / 100f).coerceIn(0.05f, 1f),
+                                        testTag = "tv_cw_card_${entry.id}",
+                                        onClick = {
+                                            val matched = mediaCatalog.firstOrNull {
+                                                it.id == entry.id || (entry.seriesId.isNotBlank() && it.id == entry.seriesId)
+                                            }
+                                            if (matched != null) {
+                                                onSelectMedia(matched)
+                                            } else if (entry.streamUrl.isNotBlank()) {
+                                                onSelectMedia(
+                                                    MediaContent(
+                                                        id = entry.id,
+                                                        title = entry.title,
+                                                        type = if (entry.isSeries) "series" else "movie",
+                                                        posterUrl = entry.posterUrl,
+                                                        backdropUrl = entry.posterUrl,
+                                                        streamUrl = entry.streamUrl,
+                                                        genre = entry.genre.ifBlank { "Cinema" },
+                                                        duration = "",
+                                                        rating = "",
+                                                        synopsis = "",
+                                                        published = true
+                                                    )
+                                                )
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 2D. PERSONALIZED "BECAUSE YOU WATCHED" ROW ON ANDROID TV
+                if (tvBecauseYouWatched != null) {
+                    item(key = "tv_row_because_you_watched") {
+                        TvMediaHorizontalRow(
+                            title = tvBecauseYouWatched.headerTitle,
+                            items = tvBecauseYouWatched.items,
+                            tagPrefix = "tv_byw",
+                            onSelectMedia = onSelectMedia
+                        )
+                    }
+                }
+
                 // 3. RECENTLY ADDED ROW (International New Releases)
                 if (recentlyAddedRow.isNotEmpty()) {
                     item(key = "tv_row_recently_added") {
@@ -883,16 +965,20 @@ private fun TvMediaHorizontalRow(
                 }
                 val badge = when {
                     media.isSeries && epCount > 0 -> "$epCount EPS"
-                    media.isSwahiliNarratedMovie -> "SWAHILI"
+                    media.hasSwahiliBadge -> "SWAHILI"
                     media.rating.isNotBlank() -> "★ ${media.rating}"
                     else -> null
                 }
                 TvLandscapeCard(
-                    title = media.title,
+                    title = media.cleanDisplayTitle,
                     subtitle = listOf(media.releaseYear, media.genre).filter { it.isNotBlank() }.joinToString(" • "),
                     imageUrl = media.backdropUrl.ifBlank { media.posterUrl },
                     badgeText = badge,
-                    badgeColor = if (media.isSeries) Color(0xFF7C3AED) else Color(0xCC0A0D16),
+                    badgeColor = when {
+                        media.hasSwahiliBadge -> NeliMagenta
+                        media.isSeries -> Color(0xFF7C3AED)
+                        else -> Color(0xCC0A0D16)
+                    },
                     testTag = "${tagPrefix}_card_${media.id}",
                     onClick = { onSelectMedia(media) }
                 )
@@ -951,18 +1037,14 @@ private fun TvShortDramaCard(
                 .aspectRatio(0.68f)
                 .background(Color(0xFF0A0D14))
         ) {
-            val poster = shortItem.posterUrl.ifBlank { shortItem.backdropUrl }
-            if (poster.isNotBlank()) {
-                AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(poster)
-                        .crossfade(true)
-                        .build(),
-                    contentDescription = shortItem.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
+            com.example.ui.screens.NeliCinemaArtworkImage(
+                mediaId = shortItem.id,
+                primaryUrl = shortItem.posterUrl,
+                secondaryUrl = shortItem.backdropUrl,
+                isBackdrop = false,
+                contentDescription = shortItem.title,
+                modifier = Modifier.fillMaxSize()
+            )
             Box(
                 modifier = Modifier
                     .align(Alignment.TopStart)
@@ -1025,6 +1107,7 @@ fun TvLandscapeCard(
     onClick: () -> Unit,
     badgeText: String? = null,
     badgeColor: Color = Color(0xCC0A0D16),
+    progressFraction: Float? = null,
     cardWidth: androidx.compose.ui.unit.Dp? = 256.dp,
     modifier: Modifier = Modifier
 ) {
@@ -1049,17 +1132,14 @@ fun TvLandscapeCard(
                 .aspectRatio(16f / 9f)
                 .background(Color(0xFF0A0D14))
         ) {
-            if (imageUrl.isNotBlank()) {
-                AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(imageUrl)
-                        .crossfade(true)
-                        .build(),
-                    contentDescription = title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
+            com.example.ui.screens.NeliCinemaArtworkImage(
+                mediaId = testTag,
+                primaryUrl = imageUrl,
+                secondaryUrl = "",
+                isBackdrop = true,
+                contentDescription = title,
+                modifier = Modifier.fillMaxSize()
+            )
             if (!badgeText.isNullOrBlank()) {
                 Box(
                     modifier = Modifier
@@ -1074,6 +1154,22 @@ fun TvLandscapeCard(
                         color = Color.White,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.ExtraBold
+                    )
+                }
+            }
+            if (progressFraction != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .background(Color.White.copy(alpha = 0.25f))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(progressFraction.coerceIn(0.04f, 1f))
+                            .height(4.dp)
+                            .background(Brush.horizontalGradient(listOf(NeliMagenta, NeliGenreCyan)))
                     )
                 }
             }

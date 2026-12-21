@@ -188,14 +188,27 @@ object ChannelRepository {
     }
 
     /**
+     * Enforces geo-availability: Azam TV bouquet channels are visible ONLY in Tanzania (TZ)
+     * and hidden in all other countries across Phone, Tablet, and Android TV.
+     */
+    fun isChannelAllowedInCurrentRegion(channel: LiveChannel): Boolean {
+        return !channel.isAzamTzOnlyChannel || UserLocationManager.isTanzaniaUserNow()
+    }
+
+    /**
      * Refreshes the Live TV channel feed in-place without restarting the app:
      * re-applies the latest Azam CDN host/token to all stream URLs and re-sorts
-     * strictly by priority (Azam One -> Azam Two -> Sinema Zetu -> Tom & Jerry -> Azam Sports).
+     * strictly by priority, enforcing TZ-only visibility for Azam TV channels.
      */
     fun refreshLiveChannels(): List<LiveChannel> {
         val adminChannels = NeliAdminManager.customAddedChannels.value
         val current = (adminChannels + channels + _liveChannelsFlow.value).distinctBy { it.id }
-            .filter { !NeliAdminManager.isChannelHidden(it.id) && !isExcludedChannel(it.name, it.id) && it.priorityTier >= 0 }
+            .filter {
+                !NeliAdminManager.isChannelHidden(it.id) &&
+                    !isExcludedChannel(it.name, it.id) &&
+                    it.priorityTier >= 0 &&
+                    isChannelAllowedInCurrentRegion(it)
+            }
         val merged = mergeWithBackupChannels(
             getPrioritizedAllChannels(current).map { ch ->
                 ch.copy(
@@ -203,9 +216,20 @@ object ChannelRepository {
                     backupStreamUrl = if (ch.backupStreamUrl.isNotBlank()) normalizeDashStreamUrl(ch.backupStreamUrl) else ""
                 )
             },
-            cachedBackupApiChannels.filter { !NeliAdminManager.isChannelHidden(it.id) && !isExcludedChannel(it.name, it.id) && it.priorityTier >= 0 }
-        ).filter { !NeliAdminManager.isChannelHidden(it.id) && !isExcludedChannel(it.name, it.id) && it.priorityTier >= 0 }
+            cachedBackupApiChannels.filter {
+                !NeliAdminManager.isChannelHidden(it.id) &&
+                    !isExcludedChannel(it.name, it.id) &&
+                    it.priorityTier >= 0 &&
+                    isChannelAllowedInCurrentRegion(it)
+            }
+        ).filter {
+            !NeliAdminManager.isChannelHidden(it.id) &&
+                !isExcludedChannel(it.name, it.id) &&
+                it.priorityTier >= 0 &&
+                isChannelAllowedInCurrentRegion(it)
+        }
         val refreshed = AzamResolverRepository.overlayManagedAzamChannels(merged)
+            .filter { isChannelAllowedInCurrentRegion(it) }
         _liveChannelsFlow.value = refreshed
         lastRefreshedEpochMs = System.currentTimeMillis()
         return refreshed
@@ -1549,7 +1573,9 @@ object ChannelRepository {
         )
     ) + StreamZoneEmbeddedCatalog.newPlayableChannels
 
-    private val _liveChannelsFlow = MutableStateFlow(channels)
+    private val _liveChannelsFlow = MutableStateFlow(
+        channels.filter { isChannelAllowedInCurrentRegion(it) }
+    )
     val liveChannelsFlow: StateFlow<List<LiveChannel>> = _liveChannelsFlow.asStateFlow()
 
     private val homepageChannelIds = listOf(
@@ -1588,7 +1614,11 @@ object ChannelRepository {
      * All Azam TV priority channels placed first for the Live TV screen and slider.
      */
     val azamPriorityChannels: List<LiveChannel>
-        get() = _liveChannelsFlow.value.filter { it.isAzamPriority }.ifEmpty { channels.filter { it.isAzamPriority } }
+        get() = if (!UserLocationManager.isTanzaniaUserNow()) {
+            emptyList()
+        } else {
+            _liveChannelsFlow.value.filter { it.isAzamPriority }.ifEmpty { channels.filter { it.isAzamPriority } }
+        }
 
     /**
      * Strictly the hardcoded AZAM TV live channels defined in [channels].
@@ -1674,8 +1704,22 @@ object ChannelRepository {
     fun getPrioritizedAllChannels(source: List<LiveChannel> = _liveChannelsFlow.value): List<LiveChannel> {
         val combinedSource = (NeliAdminManager.customAddedChannels.value + source.ifEmpty { channels }).distinctBy { it.id }
         val active = combinedSource
-            .filter { it.enabled && it.published && !NeliAdminManager.isChannelHidden(it.id) && !isExcludedChannel(it.name, it.id) && it.priorityTier >= 0 }
-            .ifEmpty { channels.filter { !NeliAdminManager.isChannelHidden(it.id) && !isExcludedChannel(it.name, it.id) && it.priorityTier >= 0 } }
+            .filter {
+                it.enabled &&
+                    it.published &&
+                    !NeliAdminManager.isChannelHidden(it.id) &&
+                    !isExcludedChannel(it.name, it.id) &&
+                    it.priorityTier >= 0 &&
+                    isChannelAllowedInCurrentRegion(it)
+            }
+            .ifEmpty {
+                channels.filter {
+                    !NeliAdminManager.isChannelHidden(it.id) &&
+                        !isExcludedChannel(it.name, it.id) &&
+                        it.priorityTier >= 0 &&
+                        isChannelAllowedInCurrentRegion(it)
+                }
+            }
         return active
             .map { ch ->
                 val resolvedLogo = resolveGuaranteedChannelLogoUrl(ch)
@@ -2280,8 +2324,9 @@ object ChannelRepository {
             }
         }).sortedByDescending { it.priorityTier }
 
-        // Strictly order: 17 Azam priority channels -> Tanzania Live TV -> Featured -> Other Live TV
+        // Strictly order: Azam priority channels (TZ only) -> Tanzania Live TV -> Featured -> Other Live TV
         _liveChannelsFlow.value = mergeWithBackupChannels(azamFirst + combinedRemaining, cachedBackupApiChannels)
+            .filter { isChannelAllowedInCurrentRegion(it) }
     }
 
     fun getCachedBackupApiChannels(): List<LiveChannel> = cachedBackupApiChannels
@@ -3372,6 +3417,7 @@ object ChannelRepository {
             matchesCategory && matchesName && channel.enabled && channel.published &&
                 !NeliAdminManager.isChannelHidden(channel.id) &&
                 !isExcludedChannel(channel.name, channel.id) &&
+                isChannelAllowedInCurrentRegion(channel) &&
                 channel.priorityTier >= 0
         }
 

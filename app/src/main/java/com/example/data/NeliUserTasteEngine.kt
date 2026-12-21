@@ -125,6 +125,12 @@ data class DownloadsRecommendationBundle(
     val shelves: List<PersonalizedGenreShelf>
 )
 
+data class BecauseYouWatchedRail(
+    val headerTitle: String,
+    val subtitle: String,
+    val items: List<MediaContent>
+)
+
 /**
  * On-device User Taste & Preference Detection Engine.
  *
@@ -842,6 +848,95 @@ object NeliUserTasteEngine {
             }
             .take(limit)
             .toList()
+    }
+
+    /**
+     * Builds a Netflix-style "Because You Watched <Title>" (or "Picked For Your Taste") rail
+     * for Phone, Tablet, and Android TV Home screens using live watch history + taste signals.
+     */
+    fun buildBecauseYouWatchedRail(
+        mediaCatalog: List<MediaContent>,
+        continueWatching: List<ContinueWatchingEntry>,
+        limit: Int = 14
+    ): BecauseYouWatchedRail? {
+        val safePool = mediaCatalog.filter { item ->
+            item.published &&
+                !item.isAdult &&
+                !item.isSportsCategory &&
+                !item.isVerticalShortDrama &&
+                item.hasPlayableStream &&
+                (item.posterUrl.isNotBlank() || item.backdropUrl.isNotBlank())
+        }
+        if (safePool.size < 4) return null
+
+        val watchedVod = continueWatching.filterNot { it.isLiveBroadcast }
+        val watchedIds = watchedVod.flatMap { listOfNotNull(it.id, it.seriesId.takeIf { s -> s.isNotBlank() }) }.toSet()
+        val anchorEntry = watchedVod.firstOrNull()
+        val profile = _tasteProfile.value
+
+        val anchorMedia = anchorEntry?.let { entry ->
+            mediaCatalog.firstOrNull { it.id == entry.id || (entry.seriesId.isNotBlank() && it.id == entry.seriesId) }
+        }
+
+        val targetBuckets: Set<TasteBucket> = when {
+            anchorMedia != null -> classifyMedia(anchorMedia)
+            anchorEntry != null -> classifyTextSignals("${anchorEntry.title} ${anchorEntry.genre}", isSeriesHint = anchorEntry.isSeries)
+            profile.topBuckets.isNotEmpty() -> profile.topBuckets.take(2).toSet()
+            else -> emptySet()
+        }
+        if (targetBuckets.isEmpty()) return null
+
+        val anchorGenreLower = (anchorMedia?.primaryGenre ?: anchorEntry?.genre.orEmpty()).lowercase(Locale.ROOT)
+        val anchorIsSeries = anchorMedia?.isSeries ?: anchorEntry?.isSeries ?: false
+        val recentKeywords = profile.recentKeywords
+
+        val scored = safePool.asSequence()
+            .filter { it.id !in watchedIds && it.id != anchorMedia?.id }
+            .mapNotNull { candidate ->
+                val candBuckets = classifyMedia(candidate)
+                val sharedBuckets = candBuckets.count { it in targetBuckets }
+                val sameGenre = anchorGenreLower.isNotBlank() &&
+                    (candidate.primaryGenre.equals(anchorGenreLower, ignoreCase = true) ||
+                        candidate.genre.contains(anchorGenreLower, ignoreCase = true))
+                if (sharedBuckets == 0 && !sameGenre) return@mapNotNull null
+
+                var score = sharedBuckets * 140 + if (sameGenre) 90 else 0
+                if (candidate.isSeries == anchorIsSeries) score += 25
+                if (candidate.posterUrl.contains("image.tmdb.org", ignoreCase = true)) score += 65
+                if (candidate.releaseYear.startsWith("2026")) score += 45
+                else if (candidate.releaseYear.startsWith("2025")) score += 25
+                score += (candidate.rating.toDoubleOrNull()?.times(6)?.toInt() ?: 0)
+                if (recentKeywords.isNotEmpty()) {
+                    val lower = "${candidate.cleanDisplayTitle} ${candidate.genre}".lowercase(Locale.ROOT)
+                    if (recentKeywords.any { kw -> kw.length >= 3 && lower.contains(kw) }) score += 40
+                }
+                candidate to score
+            }
+            .sortedByDescending { it.second }
+            .map { it.first }
+            .take(limit)
+            .toList()
+
+        if (scored.size < 3) return null
+
+        val cleanAnchorTitle = (anchorMedia?.cleanDisplayTitle ?: anchorEntry?.title.orEmpty()).trim()
+        val header = if (cleanAnchorTitle.isNotBlank()) {
+            val clipped = if (cleanAnchorTitle.length > 26) cleanAnchorTitle.take(25).trimEnd() + "…" else cleanAnchorTitle
+            "Because You Watched $clipped"
+        } else {
+            val topBucket = targetBuckets.first()
+            "Picked For You • ${topBucket.shortLabel}"
+        }
+        val subtitle = if (cleanAnchorTitle.isNotBlank()) {
+            "Similar ${targetBuckets.first().shortLabel} picks tuned to your taste"
+        } else {
+            "Based on your searches & viewing taste"
+        }
+        return BecauseYouWatchedRail(
+            headerTitle = header,
+            subtitle = subtitle,
+            items = scored
+        )
     }
 
     private fun addSignalWeights(

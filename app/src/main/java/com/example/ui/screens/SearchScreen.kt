@@ -88,14 +88,56 @@ import com.example.ui.theme.NeliTextPrimary
 import com.example.ui.theme.NeliTextSecondary
 import com.example.ui.theme.NeliThemeManager
 
+import android.content.Context
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.NorthWest
+import androidx.compose.material.icons.filled.TrendingUp
+import androidx.compose.material3.minimumInteractiveComponentSize
+import com.example.data.NeliUserTasteEngine
+
+private const val SEARCH_HISTORY_PREFS = "neli_search_history_v1"
+private const val KEY_RECENT_SEARCHES = "recent_queries_pipe"
+
+private fun loadNeliSearchHistory(context: Context): List<String> {
+    return runCatching {
+        val raw = context.getSharedPreferences(SEARCH_HISTORY_PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_RECENT_SEARCHES, "")
+            .orEmpty()
+        raw.split("|||").map { it.trim() }.filter { it.length >= 2 }.distinct().take(8)
+    }.getOrDefault(emptyList())
+}
+
+private fun saveNeliSearchHistory(context: Context, query: String): List<String> {
+    val clean = query.trim()
+    if (clean.length < 2) return loadNeliSearchHistory(context)
+    val updated = (listOf(clean) + loadNeliSearchHistory(context).filterNot { it.equals(clean, ignoreCase = true) }).take(8)
+    runCatching {
+        context.getSharedPreferences(SEARCH_HISTORY_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_RECENT_SEARCHES, updated.joinToString("|||"))
+            .apply()
+    }
+    return updated
+}
+
+private fun clearNeliSearchHistory(context: Context) {
+    runCatching {
+        context.getSharedPreferences(SEARCH_HISTORY_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .remove(KEY_RECENT_SEARCHES)
+            .apply()
+    }
+}
+
 private enum class SearchCategoryFilter(val label: String) {
     ALL("All"),
-    LIVE_TV("Live TV"),
     MOVIES("Movies"),
     SERIES("Series"),
-    SWAHILI_DJ("DJ Swahili"),
-    SPORTS("Sports"),
-    KIDS("Kids")
+    SWAHILI_DJ("Swahili"),
+    ANIME("Anime"),
+    LIVE_TV("Live TV"),
+    KIDS("Kids"),
+    SPORTS("Sports")
 }
 
 @Composable
@@ -111,6 +153,10 @@ fun SearchScreen(
     val isLightMode = NeliThemeManager.isLightMode
     var query by rememberSaveable { mutableStateOf("") }
     var selectedFilter by rememberSaveable { mutableStateOf(SearchCategoryFilter.ALL) }
+    var recentSearches by remember { mutableStateOf(loadNeliSearchHistory(context)) }
+    val trendingChips = remember {
+        listOf("Spider-Man", "Swahili", "Action", "K-Drama", "Anime", "Series", "2026", "Comedy")
+    }
     val resultsGridState = rememberLazyGridState()
     val idleListState = rememberLazyListState()
 
@@ -120,6 +166,16 @@ fun SearchScreen(
     }
     val searchUiState by searchCoordinator.state.collectAsState()
     val cleanQuery = query.trim().lowercase()
+
+    val commitSearchQuery: (String) -> Unit = { chosen ->
+        val trimmed = chosen.trim()
+        query = trimmed
+        if (trimmed.length >= 2) {
+            recentSearches = saveNeliSearchHistory(context, trimmed)
+            NeliUserTasteEngine.recordSearchInterest(context, trimmed)
+        }
+        focusManager.clearFocus()
+    }
 
     LaunchedEffect(query) {
         searchCoordinator.updateQuery(
@@ -145,7 +201,10 @@ fun SearchScreen(
     // Filtered Live Channels from Coordinator
     val filteredChannels by remember(searchUiState.channelResults, selectedFilter) {
         derivedStateOf {
-            if (selectedFilter == SearchCategoryFilter.MOVIES || selectedFilter == SearchCategoryFilter.SERIES) {
+            if (selectedFilter == SearchCategoryFilter.MOVIES ||
+                selectedFilter == SearchCategoryFilter.SERIES ||
+                selectedFilter == SearchCategoryFilter.ANIME
+            ) {
                 emptyList()
             } else {
                 searchUiState.channelResults.filter { ch ->
@@ -173,8 +232,10 @@ fun SearchScreen(
                         SearchCategoryFilter.ALL -> true
                         SearchCategoryFilter.MOVIES -> !media.isSeries
                         SearchCategoryFilter.SERIES -> media.isSeries
-                        SearchCategoryFilter.SWAHILI_DJ -> media.narrated
-                        SearchCategoryFilter.KIDS -> media.genre.contains("Animation", ignoreCase = true) ||
+                        SearchCategoryFilter.SWAHILI_DJ -> media.hasSwahiliBadge
+                        SearchCategoryFilter.ANIME -> media.isAnime
+                        SearchCategoryFilter.KIDS -> media.isKids ||
+                            media.genre.contains("Animation", ignoreCase = true) ||
                             media.genre.contains("Family", ignoreCase = true)
                         else -> false
                     }
@@ -240,7 +301,7 @@ fun SearchScreen(
                 },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
+                keyboardActions = KeyboardActions(onSearch = { commitSearchQuery(query) }),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = Color.Transparent,
                     unfocusedBorderColor = Color.Transparent,
@@ -251,11 +312,11 @@ fun SearchScreen(
             )
         }
 
-        // Category Filter Chips Row
+        // Category Filter Chips Row (48.dp minimum touch target)
         LazyRow(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 4.dp),
+                .padding(vertical = 2.dp),
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -272,6 +333,7 @@ fun SearchScreen(
 
                 Box(
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .clip(RoundedCornerShape(16.dp))
                         .background(chipBg)
                         .border(
@@ -280,7 +342,7 @@ fun SearchScreen(
                             RoundedCornerShape(16.dp)
                         )
                         .clickable { selectedFilter = filter }
-                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                        .padding(horizontal = 14.dp, vertical = 9.dp)
                         .testTag("filter_chip_${filter.name.lowercase()}"),
                     contentAlignment = Alignment.Center
                 ) {
@@ -290,6 +352,48 @@ fun SearchScreen(
                         fontSize = 12.sp,
                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
                     )
+                }
+            }
+        }
+
+        // Live Autocomplete Suggestion Pills while typing
+        if (isSearchActive && searchUiState.suggestions.isNotEmpty()) {
+            LazyRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 4.dp)
+                    .testTag("search_live_suggestions_row"),
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(searchUiState.suggestions.take(6), key = { "sug_$it" }) { suggestion ->
+                    Row(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (isLightMode) Color(0xFFEFF6FF) else Color(0xFF101935))
+                            .border(1.dp, NeliGenreCyan.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                            .clickable { commitSearchQuery(suggestion) }
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                            .testTag("search_suggestion_${suggestion.lowercase().replace(" ", "_")}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.NorthWest,
+                            contentDescription = null,
+                            tint = NeliGenreCyan,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = suggestion,
+                            color = NeliTextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }
@@ -464,7 +568,13 @@ fun SearchScreen(
                             items(chunk, key = { "media_${it.id}" }) { media ->
                                 SearchMediaCard(
                                     media = media,
-                                    onClick = { onMediaSelected(media) }
+                                    onClick = {
+                                        if (query.trim().length >= 2) {
+                                            recentSearches = saveNeliSearchHistory(context, query)
+                                            NeliUserTasteEngine.recordSearchInterest(context, query)
+                                        }
+                                        onMediaSelected(media)
+                                    }
                                 )
                             }
                             if (chunkIdx < mediaChunks.lastIndex || filteredMedia.size >= adInterval) {
@@ -512,6 +622,144 @@ fun SearchScreen(
                 contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
+                // 0. Recent Searches (Persisted with 1-tap search & clear)
+                if (recentSearches.isNotEmpty()) {
+                    item(key = "recent_searches_block") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("search_recent_section"),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.History,
+                                        contentDescription = null,
+                                        tint = NeliGenreCyan,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Recent Searches",
+                                        color = NeliTextPrimary,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            clearNeliSearchHistory(context)
+                                            recentSearches = emptyList()
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                        .testTag("search_clear_recent_button"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "Clear",
+                                        color = NeliMagenta,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                items(recentSearches, key = { "recent_$it" }) { item ->
+                                    Box(
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .background(if (isLightMode) Color(0xFFF1F5F9) else Color(0xFF141D36))
+                                            .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(16.dp))
+                                            .clickable { commitSearchQuery(item) }
+                                            .padding(horizontal = 14.dp, vertical = 9.dp)
+                                            .testTag("recent_chip_${item.lowercase().replace(" ", "_")}"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = item,
+                                            color = NeliTextPrimary,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 0B. Trending Quick Searches (English & Swahili)
+                item(key = "trending_chips_block") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("search_trending_chips_section"),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.TrendingUp,
+                                contentDescription = null,
+                                tint = NeliMagenta,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Popular Searches",
+                                color = NeliTextPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(trendingChips, key = { "trend_$it" }) { chip ->
+                                Box(
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .background(if (isLightMode) Color(0xFFFFF1F6) else Color(0xFF1B122B))
+                                        .border(1.dp, NeliMagenta.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+                                        .clickable { commitSearchQuery(chip) }
+                                        .padding(horizontal = 14.dp, vertical = 9.dp)
+                                        .testTag("trending_chip_${chip.lowercase().replace(" ", "_")}"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = chip,
+                                        color = if (isLightMode) Color(0xFFBE123C) else Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // 1. Recommended Live TV Channels
                 item {
                     Column(modifier = Modifier.fillMaxWidth()) {
@@ -687,49 +935,64 @@ private fun SearchMediaCard(
                     .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
                     .background(Color(0xFF1E293B))
             ) {
-                val posterContext = LocalContext.current
-                AsyncImage(
-                    model = remember(media.posterUrl) {
-                        ImageRequest.Builder(posterContext)
-                            .data(media.posterUrl)
-                            .size(220, 330)
-                            .crossfade(false)
-                            .build()
-                    },
+                NeliCinemaArtworkImage(
+                    mediaId = media.id,
+                    primaryUrl = media.posterUrl,
+                    secondaryUrl = media.backdropUrl,
+                    isBackdrop = false,
                     contentDescription = media.title,
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop
+                    widthPx = 220,
+                    heightPx = 330,
+                    modifier = Modifier.fillMaxSize()
                 )
 
-                // Badge top right (HD / DJ SWAHILI)
-                if (media.narrated) {
+                // Top-right badge: SWAHILI / ANIME / SERIES
+                val topBadgeText = when {
+                    media.hasSwahiliBadge -> "SWAHILI"
+                    media.isAnime -> "ANIME"
+                    media.isSeries -> "SERIES"
+                    else -> ""
+                }
+                if (topBadgeText.isNotBlank()) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .padding(4.dp)
+                            .padding(5.dp)
                             .clip(RoundedCornerShape(6.dp))
-                            .background(Color(0xFFFF2E7E))
-                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                            .background(
+                                when (topBadgeText) {
+                                    "SWAHILI" -> Color(0xFFFF2E7E)
+                                    "ANIME" -> Color(0xFF7C3AED)
+                                    else -> Color(0xCC0A1128)
+                                }
+                            )
+                            .padding(horizontal = 5.dp, vertical = 2.dp)
                     ) {
-                        Text("DJ SWAHILI", color = Color.White, fontSize = 7.sp, fontWeight = FontWeight.Bold)
+                        Text(topBadgeText, color = Color.White, fontSize = 8.sp, fontWeight = FontWeight.ExtraBold)
                     }
                 }
             }
 
-            Column(modifier = Modifier.padding(6.dp)) {
+            Column(modifier = Modifier.padding(7.dp)) {
                 Text(
-                    text = media.title,
+                    text = media.cleanDisplayTitle,
                     color = NeliTextPrimary,
-                    fontSize = 11.sp,
+                    fontSize = 11.5.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
 
                 Text(
-                    text = if (media.isSeries) "Series • Free" else "Movie • Free",
+                    text = listOfNotNull(
+                        media.releaseYear.takeIf { it.isNotBlank() },
+                        if (media.isSeries) "Series" else "Movie",
+                        media.primaryGenre.takeIf { it.isNotBlank() }
+                    ).take(2).joinToString(" • "),
                     color = NeliTextSecondary,
-                    fontSize = 9.sp
+                    fontSize = 9.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }

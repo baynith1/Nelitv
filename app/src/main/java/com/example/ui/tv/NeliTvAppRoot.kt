@@ -81,7 +81,8 @@ data class TvPlayableTarget(
     val episodeNumber: Int = 0,
     val seriesEpisodes: List<TvEpisodeEntry> = emptyList(),
     val currentEpisodeIndex: Int = 0,
-    val shouldAutoSkipSwahiliIntro: Boolean = false
+    val shouldAutoSkipSwahiliIntro: Boolean = false,
+    val posterUrl: String = ""
 ) {
     val hasNextEpisode: Boolean get() = seriesEpisodes.size > 1 && currentEpisodeIndex + 1 < seriesEpisodes.size
     val hasPreviousEpisode: Boolean get() = seriesEpisodes.size > 1 && currentEpisodeIndex > 0
@@ -181,7 +182,8 @@ fun NeliTvAppRoot(
                 episodeNumber = chosenEp.episodeNumber,
                 seriesEpisodes = episodes,
                 currentEpisodeIndex = safeIdx,
-                shouldAutoSkipSwahiliIntro = false
+                shouldAutoSkipSwahiliIntro = false,
+                posterUrl = media.backdropUrl.ifBlank { media.posterUrl }
             )
         }
 
@@ -229,7 +231,8 @@ fun NeliTvAppRoot(
             episodeNumber = if (media.isSeries) 1 else 0,
             seriesEpisodes = episodes,
             currentEpisodeIndex = 0,
-            shouldAutoSkipSwahiliIntro = shouldSkipSwahiliIntro
+            shouldAutoSkipSwahiliIntro = shouldSkipSwahiliIntro,
+            posterUrl = media.backdropUrl.ifBlank { media.posterUrl }
         )
     }
 

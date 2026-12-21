@@ -77,6 +77,12 @@ object HarakaPayRepository {
     fun resolveApiKey(): String = PaymentService.resolveConfiguredApiKey()
 
     /**
+     * HarakaPay mobile money checkout works ONLY in Tanzania (TZ).
+     * Other countries will use a separate international payment provider when added.
+     */
+    fun isAvailableInCurrentRegion(): Boolean = UserLocationManager.isTanzaniaUserNow()
+
+    /**
      * Normalizes Tanzanian mobile phone numbers into the `07XXXXXXXX` / `06XXXXXXXX` format expected by HarakaPay.
      */
     fun normalizeTzPhoneNumber(rawPhone: String): String =
@@ -87,18 +93,24 @@ object HarakaPayRepository {
 
     /**
      * Sends a USSD push payment collection request to the customer's phone (`POST /api/v1/collect`)
-     * via [PaymentService].
+     * via [PaymentService]. Strictly restricted to Tanzania users.
      */
     suspend fun collectPayment(
         phone: String,
         amount: Int,
         description: String
-    ): Result<HarakaPayCollectResponse> =
-        paymentService.initiateUssdPushPayment(
+    ): Result<HarakaPayCollectResponse> {
+        if (testCollectInterceptor == null && !isAvailableInCurrentRegion()) {
+            return Result.failure(
+                IllegalStateException("HarakaPay is only available in Tanzania.")
+            )
+        }
+        return paymentService.initiateUssdPushPayment(
             phone = phone,
             amount = amount,
             description = description
         )
+    }
 
     /**
      * Checks payment verification status on HarakaPay (`GET /api/v1/status/{order_id}`)

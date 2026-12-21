@@ -85,219 +85,11 @@ object MediaContentRepository {
         "Kids"
     )
 
-    // Real production episodes from neliplay database
-    private val initialProductionEpisodes: List<EpisodeItem> = listOf(
-        EpisodeItem(
-            id = "ep_1788988797380_5vlc5",
-            seriesId = "ser_1788988691994_5tt72",
-            seasonNumber = 3,
-            episodeNumber = 1,
-            name = "Keys and Knives",
-            overview = "No-eul infiltrates a dangerous operation with a risky plan. A new game is announced: hide-and-seek, where one group holds a key and the other a knife.",
-            stillPath = "https://image.tmdb.org/t/p/w500/3sUdP791SMnEQuJNIpRCT49pkxe.jpg",
-            streamUrl = "https://vz-1bb50f2e-8ea.b-cdn.net/9af12e30-1b3f-469f-9bfe-db895030c77a/playlist.m3u8",
-            playbackType = "m3u8",
-            runtime = 58,
-            airDate = "2025-06-27",
-            narrated = true,
-            narrationLanguage = "Swahili",
-            downloadEnabled = true,
-            published = true,
-            viewsCount = 0
-        ),
-        EpisodeItem(
-            id = "ep_1788988994281_e0gsc",
-            seriesId = "ser_1788988691994_5tt72",
-            seasonNumber = 3,
-            episodeNumber = 2,
-            name = "The Starry Night",
-            overview = "Alliances fracture inside the dormitory as players prepare for the next round under the watch of the Front Man.",
-            stillPath = "https://image.tmdb.org/t/p/w500/2meX1nMdScFOoV4370rqHWKmXhY.jpg",
-            streamUrl = "https://vz-1bb50f2e-8ea.b-cdn.net/9af12e30-1b3f-469f-9bfe-db895030c77a/playlist.m3u8",
-            playbackType = "m3u8",
-            runtime = 61,
-            airDate = "2025-06-27",
-            narrated = true,
-            narrationLanguage = "Swahili",
-            downloadEnabled = true,
-            published = true
-        ),
-        EpisodeItem(
-            id = "ep_1788989040738_l2swm",
-            seriesId = "ser_1788988691994_5tt72",
-            seasonNumber = 2,
-            episodeNumber = 1,
-            name = "Bread and Lottery",
-            overview = "Driven by revenge, Gi-hun tracks down the recruiter in Seoul while Detective Jun-ho follows a new lead.",
-            stillPath = "https://image.tmdb.org/t/p/w500/yEB6bMYgNu6qEQWoBvlkg6Ea5P.jpg",
-            streamUrl = "https://vz-1bb50f2e-8ea.b-cdn.net/9af12e30-1b3f-469f-9bfe-db895030c77a/playlist.m3u8",
-            playbackType = "m3u8",
-            runtime = 65,
-            airDate = "2024-12-26",
-            narrated = true,
-            narrationLanguage = "Swahili",
-            downloadEnabled = true,
-            published = true
-        ),
-        EpisodeItem(
-            id = "ep_1788989088681_ndzhk",
-            seriesId = "ser_1788988691994_5tt72",
-            seasonNumber = 1,
-            episodeNumber = 1,
-            name = "Red Light, Green Light",
-            overview = "Hoping to win easy money, a broke and desperate Gi-hun agrees to take part in an enigmatic game.",
-            stillPath = "https://image.tmdb.org/t/p/w500/oSk0j4yeDOqXNHIjYehgSJ2WujM.jpg",
-            streamUrl = "https://vz-1bb50f2e-8ea.b-cdn.net/9af12e30-1b3f-469f-9bfe-db895030c77a/playlist.m3u8",
-            playbackType = "m3u8",
-            runtime = 60,
-            airDate = "2021-09-17",
-            narrated = true,
-            narrationLanguage = "Swahili",
-            downloadEnabled = true,
-            published = true
-        )
-    )
+    // Episodes are hydrated dynamically from saved disk cache, bundled offline catalog, CDN, and Firebase
+    private val initialProductionEpisodes: List<EpisodeItem> = emptyList()
 
-    // Real production items from neliplay database (used before/during live cloud sync; no fake demo entries)
+    // Midnight baseline items (all mainstream movies & series hydrate from disk cache, offline bootstrap, CDN, and Firebase)
     private val initialProductionCatalog: List<MediaContent> = listOf(
-        MediaContent(
-            id = "mov_1788911132603_wdgav",
-            title = "Never a Thief",
-            originalTitle = "缉盗",
-            originalLanguage = "zh",
-            type = "movie",
-            posterUrl = "https://image.tmdb.org/t/p/w500/ui5Ujx256vAI5JbXzeTGVwMkVhs.jpg",
-            backdropUrl = "https://image.tmdb.org/t/p/original/vuq5EfA9ED9vnxQgEV4zWEAFmKJ.jpg",
-            streamUrl = "https://vz-1bb50f2e-8ea.b-cdn.net/9d14eb59-d3a0-4b01-9010-ba9bc5492865/play_480p.mp4",
-            streamFormat = "mp4",
-            genre = "Crime",
-            subGenres = listOf("Popular", "Crime", "Action", "Movies", "Swahili"),
-            duration = "2h 00m",
-            rating = "5.3",
-            director = "Action Cinema",
-            screenplay = "Swahili Narrated",
-            production = "China • Hong Kong",
-            synopsis = "An insurance investigator infiltrates a Pacific island relic-smuggling gang with his lock-picking skills, navigates perilous heists to help police bust the syndicate, and unravels the mystery behind his father's disappearance.",
-            cast = listOf(
-                CastMember(
-                    id = "cast_nat_1",
-                    name = "Archie Kao",
-                    role = "Lead Investigator",
-                    avatarUrl = "https://image.tmdb.org/t/p/w500/ui5Ujx256vAI5JbXzeTGVwMkVhs.jpg"
-                ),
-                CastMember(
-                    id = "cast_nat_2",
-                    name = "Clara Lee",
-                    role = "Syndicate Insider",
-                    avatarUrl = "https://image.tmdb.org/t/p/original/vuq5EfA9ED9vnxQgEV4zWEAFmKJ.jpg"
-                ),
-                CastMember(
-                    id = "cast_nat_3",
-                    name = "DJ Afro / Swahili Cast",
-                    role = "Swahili Narration",
-                    avatarUrl = "https://image.tmdb.org/t/p/w500/ui5Ujx256vAI5JbXzeTGVwMkVhs.jpg"
-                )
-            ),
-            isTrending = true,
-            isComingSoon = false,
-            isKids = false,
-            releaseYear = "2025",
-            narrated = true,
-            narrationLanguage = "Swahili",
-            downloadEnabled = true,
-            featured = true,
-            published = true,
-            runtimeMinutes = 120,
-            tmdbId = 1500522L,
-            voteCount = 5L,
-            productionCountries = listOf("China", "Hong Kong")
-        ),
-        MediaContent(
-            id = "ser_1788988691994_5tt72",
-            title = "Squid Game",
-            originalTitle = "오징어 게임",
-            originalLanguage = "ko",
-            type = "series",
-            posterUrl = "https://image.tmdb.org/t/p/w500/1QdXdRYfktUSONkl1oD5gc6Be0s.jpg",
-            backdropUrl = "https://image.tmdb.org/t/p/original/2meX1nMdScFOoV4370rqHWKmXhY.jpg",
-            streamUrl = "https://vz-1bb50f2e-8ea.b-cdn.net/9af12e30-1b3f-469f-9bfe-db895030c77a/playlist.m3u8",
-            streamFormat = "hls",
-            genre = "Action & Adventure",
-            subGenres = listOf("Popular", "Action & Adventure", "Action", "Mystery", "Drama", "Series", "Swahili"),
-            duration = "3 Seasons • 22 Eps",
-            rating = "7.9",
-            director = "Hwang Dong-hyuk",
-            screenplay = "Swahili Narrated",
-            production = "Siren Pictures",
-            synopsis = "Hundreds of cash-strapped players accept a strange invitation to compete in children's games. Inside, a tempting prize awaits — with deadly high stakes.",
-            cast = listOf(
-                CastMember(
-                    id = "cast_sg_1",
-                    name = "Lee Jung-jae",
-                    role = "Seong Gi-hun (Player 456)",
-                    avatarUrl = "https://image.tmdb.org/t/p/w500/1QdXdRYfktUSONkl1oD5gc6Be0s.jpg"
-                ),
-                CastMember(
-                    id = "cast_sg_2",
-                    name = "Lee Byung-hun",
-                    role = "Hwang In-ho (Front Man)",
-                    avatarUrl = "https://image.tmdb.org/t/p/w500/2meX1nMdScFOoV4370rqHWKmXhY.jpg"
-                ),
-                CastMember(
-                    id = "cast_sg_3",
-                    name = "Wi Ha-jun",
-                    role = "Detective Hwang Jun-ho",
-                    avatarUrl = "https://image.tmdb.org/t/p/w500/3sUdP791SMnEQuJNIpRCT49pkxe.jpg"
-                ),
-                CastMember(
-                    id = "cast_sg_4",
-                    name = "Yim Si-wan",
-                    role = "Lee Myung-gi (Player 333)",
-                    avatarUrl = "https://image.tmdb.org/t/p/w500/yEB6bMYgNu6qEQWoBvlkg6Ea5P.jpg"
-                )
-            ),
-            isTrending = true,
-            isComingSoon = false,
-            isKids = false,
-            releaseYear = "2021",
-            narrated = true,
-            narrationLanguage = "Swahili",
-            downloadEnabled = true,
-            featured = true,
-            published = true,
-            tmdbId = 93405L,
-            voteCount = 17732L,
-            numberOfSeasons = 3,
-            numberOfEpisodes = 22,
-            firstAirDate = "2021-09-17",
-            lastAirDate = "2025-06-27",
-            seasons = listOf(
-                SeriesSeason(
-                    seasonNumber = 1,
-                    name = "Season 1",
-                    episodeCount = 9,
-                    airDate = "2021-09-17",
-                    overview = "Hundreds of cash-strapped players accept a strange invitation to compete in children's games. Inside, a tempting prize awaits — with deadly high stakes.",
-                    posterPath = "https://image.tmdb.org/t/p/w500/oSk0j4yeDOqXNHIjYehgSJ2WujM.jpg"
-                ),
-                SeriesSeason(
-                    seasonNumber = 2,
-                    name = "Season 2",
-                    episodeCount = 7,
-                    airDate = "2024-12-26",
-                    overview = "Ready to run for your lives? Player 456 returns for more heart-pounding children's games, facing deadly new challenges — but armed with a hidden agenda.",
-                    posterPath = "https://image.tmdb.org/t/p/w500/yEB6bMYgNu6qEQWoBvlkg6Ea5P.jpg"
-                ),
-                SeriesSeason(
-                    seasonNumber = 3,
-                    name = "Season 3",
-                    episodeCount = 6,
-                    airDate = "2025-06-27",
-                    overview = "Gi-hun is devastated by the loss of his best friend and sinks into deep despair after discovering that the Game Master had hidden his true identity to secretly infiltrate the game.",
-                    posterPath = "https://image.tmdb.org/t/p/w500/okJESjE3wqN4qDNFOM8TecUVfHX.jpg"
-                )
-            )
-        ),
         MediaContent(
             id = "adult_midnight_desire_hd",
             title = "Midnight Velvet (18+)",
@@ -728,7 +520,7 @@ object MediaContentRepository {
     @Volatile
     private var hasLoadedSwahiliMoviesJson = false
 
-    private const val DISK_CATALOG_SNAPSHOT_FILE = "neli_instant_catalog_snapshot_v1.json"
+    internal const val DISK_CATALOG_SNAPSHOT_FILE = "neli_instant_catalog_snapshot_v1.json"
     private const val BUNDLED_OFFLINE_BOOTSTRAP_ASSET = "neli_offline_bootstrap_catalog.json"
 
     @Volatile
@@ -757,8 +549,12 @@ object MediaContentRepository {
             val restoredDiskCount = restoreDiskCatalogSnapshotIfNeeded(appCtx)
             loadSwahiliMoviesFromAssetIfNeeded(appCtx)
             // Always ensure rich multi-category international/series/anime/kids/short-drama items exist
-            // on frame 1 even on a brand-new install or completely offline launch.
-            if (restoredDiskCount < 40) {
+            // on frame 1 even on a brand-new install, partial cache, or completely offline launch.
+            val currentItems = _mediaCatalog.value
+            val hasMoviesGap = currentItems.count { !it.isAdult && it.isMovie && !it.isSeries && !it.narrated } < 12
+            val hasSeriesGap = currentItems.count { !it.isAdult && it.isSeries && !it.isVerticalShortDrama } < 8
+            val hasAnimeOrKidsGap = currentItems.count { !it.isAdult && (it.isAnime || it.isKids) } < 6
+            if (restoredDiskCount < 120 || hasMoviesGap || hasSeriesGap || hasAnimeOrKidsGap) {
                 loadBundledOfflineBootstrapIfNeeded(appCtx)
             }
             ensureMidnightCatalogSeeded()
@@ -832,21 +628,34 @@ object MediaContentRepository {
             val rawPoster = o.optString("posterUrl", "").trim()
             val rawBackdrop = o.optString("backdropUrl", "").trim()
             if (id.startsWith("boot_") && rawPoster.isBlank()) continue
-            if (id == "mov_2026_shadow_protocol" || id == "mov_2026_crimson_horizon" || id == "mov_2026_dar_express") continue
+            if (id == "mov_2026_shadow_protocol" ||
+                id == "mov_2026_crimson_horizon" ||
+                id == "mov_2026_dar_express" ||
+                id == "mov_1788911132603_wdgav" ||
+                id == "ser_1788988691994_5tt72"
+            ) continue
             val isNeverAThief = title.equals("Never a Thief", ignoreCase = true) ||
                 o.optString("originalTitle", "").contains("缉盗")
+            val isSquidGame = title.contains("Squid Game", ignoreCase = true) ||
+                o.optString("originalTitle", "").contains("오징어")
             val isSeededLocalMidnight = id.startsWith("adult_") && !id.startsWith("adult_hn_")
             val rejectPosterArt: (String) -> Boolean = { candidate ->
                 val lowerCand = candidate.lowercase(Locale.US)
                 val isMalformedNullUrl = lowerCand.endsWith("null") || lowerCand.endsWith("/null")
-                val isStolenNeverAThiefArt = !isNeverAThief &&
-                    lowerCand.contains("ui5ujx256vai5jbxzetgvwmkvhs.jpg")
+                val isStolenNeverAThiefArt = !isNeverAThief && (
+                    lowerCand.contains("ui5ujx256vai5jbxzetgvwmkvhs.jpg") ||
+                        lowerCand.contains("vuq5efa9ed9vnxqgev4zweafmkj.jpg")
+                    )
+                val isStolenSquidGameArt = !isSquidGame && (
+                    lowerCand.contains("1qdxdryfktusonkl1od5gc6be0s.jpg") ||
+                        lowerCand.contains("2mex1nmdscfoov4370rqhwkmxhy.jpg")
+                    )
                 val isMidnightMismatch = isAdult && (
                     isSeededLocalMidnight ||
                         isGenericFallbackCinemaArtUrl(candidate) ||
                         (tmdbIdVal <= 0L && lowerCand.contains("image.tmdb.org"))
                     )
-                isMalformedNullUrl || isStolenNeverAThiefArt || isMidnightMismatch
+                isMalformedNullUrl || isStolenNeverAThiefArt || isStolenSquidGameArt || isMidnightMismatch
             }
             val cleanPoster = if (rejectPosterArt(rawPoster)) "" else rawPoster
             val cleanBackdrop = if (rejectPosterArt(rawBackdrop)) "" else rawBackdrop
@@ -897,12 +706,19 @@ object MediaContentRepository {
             }
 
             val parsedRating = o.optString("rating", "").trim()
+            val rawOriginalTitle = o.optString("originalTitle", title)
+            val rawAltTitle = o.optString("altTitle", "")
+            val resolvedDisplayTitle = TitleTranslationService.extractBestEnglishTitle(
+                rawTitle = title,
+                altTitle = rawAltTitle,
+                originalTitle = rawOriginalTitle
+            ).ifBlank { title }
             restored.add(
                 MediaContent(
                     id = id,
-                    title = title,
-                    originalTitle = o.optString("originalTitle", title),
-                    alternativeTitle = o.optString("altTitle", ""),
+                    title = resolvedDisplayTitle,
+                    originalTitle = rawOriginalTitle,
+                    alternativeTitle = rawAltTitle,
                     type = if (isAdult) "adult" else o.optString("type", "movie"),
                     contentTypeTag = if (isAdult) "mature_romance" else o.optString("contentTypeTag", o.optString("type", "movie")),
                     posterUrl = cleanPoster,
@@ -989,22 +805,23 @@ object MediaContentRepository {
                 .thenByDescending { it.rating.toDoubleOrNull() ?: 0.0 }
 
             val valid = current.filter { it.published && it.title.isNotBlank() }
-            val picked = LinkedHashMap<String, MediaContent>(620)
+            val maxDiskItems = 1200
+            val picked = LinkedHashMap<String, MediaContent>(maxDiskItems + 32)
             fun addBucket(list: List<MediaContent>, limit: Int) {
                 list.sortedWith(qualityRank).take(limit).forEach { m ->
-                    if (picked.size < 600) picked.putIfAbsent(m.id, m)
+                    if (picked.size < maxDiskItems) picked.putIfAbsent(m.id, m)
                 }
             }
             // Balanced category quotas so EVERY tab (Trending, Movies, TV, Anime, K-Drama, C-Drama,
-            // ShortTV, Kids, Swahili, Midnight) is always richly populated offline.
-            addBucket(valid.filter { !it.isAdult && it.isMovie && !it.isSeries && !it.narrated }, 180)
-            addBucket(valid.filter { !it.isAdult && it.isSeries && !it.isVerticalShortDrama && !it.isAnime }, 120)
-            addBucket(valid.filter { !it.isAdult && it.isAnime }, 60)
-            addBucket(valid.filter { !it.isAdult && (it.isVerticalShortDrama || it.isShortDrama) }, 50)
-            addBucket(valid.filter { !it.isAdult && (it.isKids || it.genre.contains("Animation", true) || it.genre.contains("Family", true)) }, 45)
-            addBucket(valid.filter { !it.isAdult && it.narrated }, 85)
-            addBucket(valid.filter { it.isAdult }, 40)
-            addBucket(valid, 600)
+            // ShortTV, Kids, Swahili, Midnight) is always richly populated instantly on reopen or offline.
+            addBucket(valid.filter { !it.isAdult && it.isMovie && !it.isSeries && !it.narrated }, 380)
+            addBucket(valid.filter { !it.isAdult && it.isSeries && !it.isVerticalShortDrama && !it.isAnime }, 260)
+            addBucket(valid.filter { !it.isAdult && it.isAnime }, 120)
+            addBucket(valid.filter { !it.isAdult && (it.isVerticalShortDrama || it.isShortDrama) }, 100)
+            addBucket(valid.filter { !it.isAdult && (it.isKids || it.genre.contains("Animation", true) || it.genre.contains("Family", true)) }, 90)
+            addBucket(valid.filter { !it.isAdult && it.narrated }, 120)
+            addBucket(valid.filter { it.isAdult }, 90)
+            addBucket(valid, maxDiskItems)
 
             val prioritized = picked.values.toList()
             val savedIds = prioritized.map { it.id }.toHashSet()

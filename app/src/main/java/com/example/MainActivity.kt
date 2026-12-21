@@ -35,6 +35,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -338,7 +339,9 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
-            var showSplash by remember { mutableStateOf(true) }
+            var showSplash by rememberSaveable {
+                mutableStateOf(!com.example.data.NeliStartupSyncManager.isInitialSyncCompleted.value)
+            }
 
             LaunchedEffect(tvConfig.isTelevision) {
                 if (tvConfig.isTelevision) {
@@ -504,6 +507,13 @@ class MainActivity : FragmentActivity() {
 
         if (!isChangingConfigurations && !isInPictureInPictureMode) {
             wasInBackground = true
+            // Persist latest synced movies/series snapshot to disk when user leaves the app
+            // so returning later (even after OS kills the process) restores content instantaneously.
+            lifecycleScope.launch(Dispatchers.IO) {
+                runCatching {
+                    MediaContentRepository.saveDiskCatalogSnapshot(applicationContext, force = true)
+                }
+            }
         }
         if (isFinishing) {
             wasInPipMode = false

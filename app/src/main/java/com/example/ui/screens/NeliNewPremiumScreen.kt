@@ -110,6 +110,8 @@ fun NeliNewPremiumScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val subState by NeliSubscriptionManager.subscriptionState.collectAsState()
+    val regionInfo by com.example.data.UserLocationManager.regionInfo.collectAsState()
+    val isHarakaPayAvailable = regionInfo.isTanzania
 
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
@@ -122,13 +124,13 @@ fun NeliNewPremiumScreen(
         }
     }
 
-    // Real-time cloud sync with Supabase across ALL people & ALL devices (by phone or logged-in email)
-    LaunchedEffect(subState.phoneNumber, currentUser?.email) {
+    // Real-time cloud sync with Supabase across ALL people & ALL devices (by phone in TZ or logged-in email)
+    LaunchedEffect(subState.phoneNumber, currentUser?.email, isHarakaPayAvailable) {
         if (NeliSubscriptionManager.isNumberManuallyRemoved(context)) return@LaunchedEffect
         val candidatePhone = subState.phoneNumber.trim()
         val candidateEmail = currentUser?.email?.trim().orEmpty()
         val record = when {
-            candidatePhone.isNotBlank() && HarakaPayRepository.isValidTzPhoneNumber(
+            isHarakaPayAvailable && candidatePhone.isNotBlank() && HarakaPayRepository.isValidTzPhoneNumber(
                 HarakaPayRepository.normalizeTzPhoneNumber(candidatePhone)
             ) -> NeliSupabaseSyncManager.querySubscriptionByPhone(candidatePhone).getOrNull()
             candidateEmail.isNotBlank() -> NeliSupabaseSyncManager.querySubscriptionByEmail(candidateEmail).getOrNull()
@@ -232,11 +234,16 @@ fun NeliNewPremiumScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "VIP • Bila Matangazo • Kasi Zaidi",
+                            text = if (isHarakaPayAvailable) {
+                                "VIP • Bila Matangazo • Kasi Zaidi"
+                            } else {
+                                "All Live TV Unlocked • ${regionInfo.countryName}"
+                            },
                             color = Color(0xFFFFD54F),
                             fontSize = 10.5.sp,
                             fontWeight = FontWeight.SemiBold,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -244,17 +251,23 @@ fun NeliNewPremiumScreen(
                 Box(
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(if (isActiveVip) Color(0x3310B981) else Color(0x2EFFD54F))
+                        .background(
+                            if (isActiveVip || !isHarakaPayAvailable) Color(0x3310B981) else Color(0x2EFFD54F)
+                        )
                         .border(
                             1.dp,
-                            if (isActiveVip) Color(0xFF34D399) else Color(0xFFFFD54F),
+                            if (isActiveVip || !isHarakaPayAvailable) Color(0xFF34D399) else Color(0xFFFFD54F),
                             CircleShape
                         )
                         .padding(horizontal = 10.dp, vertical = 4.dp)
                 ) {
                     Text(
-                        text = if (isActiveVip) "VIP ACTIVE" else "BURE",
-                        color = if (isActiveVip) Color(0xFF34D399) else Color(0xFFFFE57F),
+                        text = when {
+                            isActiveVip -> "VIP ACTIVE"
+                            !isHarakaPayAvailable -> "UNLOCKED"
+                            else -> "BURE"
+                        },
+                        color = if (isActiveVip || !isHarakaPayAvailable) Color(0xFF34D399) else Color(0xFFFFE57F),
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Black
                     )
@@ -276,6 +289,96 @@ fun NeliNewPremiumScreen(
                         .widthIn(max = 540.dp),
                     verticalArrangement = Arrangement.spacedBy(9.dp)
                 ) {
+                    if (!isHarakaPayAvailable) {
+                        // Outside Tanzania: HarakaPay is Tanzania-only and ALL Live TV channels are unlocked
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(Color(0xFF102432), Color(0xFF0B1120))
+                                    )
+                                )
+                                .border(1.2.dp, Color(0x6634D399), RoundedCornerShape(18.dp))
+                                .padding(horizontal = 18.dp, vertical = 20.dp)
+                                .testTag("premium_international_region_card"),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(56.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0x2834D399))
+                                    .border(1.2.dp, Color(0x9934D399), CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.LockOpen,
+                                    contentDescription = "Live TV Unlocked",
+                                    tint = Color(0xFF34D399),
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
+
+                            Text(
+                                text = "All Live TV Channels Unlocked",
+                                color = Color.White,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Black,
+                                textAlign = TextAlign.Center
+                            )
+
+                            Text(
+                                text = "You are watching from ${regionInfo.countryName}. Every available Live TV channel is unlocked for free in your country.",
+                                color = NeliTextPrimary,
+                                fontSize = 13.sp,
+                                lineHeight = 19.sp,
+                                textAlign = TextAlign.Center
+                            )
+
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color(0x18FFD54F))
+                                    .border(1.dp, Color(0x55FFD54F), RoundedCornerShape(12.dp))
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                            ) {
+                                Text(
+                                    text = "HarakaPay mobile money payments currently work in Tanzania only. International payment options for your country will be added soon.",
+                                    color = Color(0xFFFFE57F),
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.sp,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+
+                            Button(
+                                onClick = onBackToHome,
+                                colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent),
+                                contentPadding = PaddingValues(0.dp),
+                                shape = RoundedCornerShape(13.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(13.dp))
+                                    .background(
+                                        Brush.horizontalGradient(listOf(Color(0xFF10B981), NeliGenreCyan))
+                                    )
+                                    .testTag("premium_international_back_home_button")
+                            ) {
+                                Text(
+                                    text = "Back to Live TV & Movies",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Black,
+                                    fontSize = 14.5.sp
+                                )
+                            }
+                        }
+                    } else {
                     // 1) Compact Active VIP Dashboard + Real-Time Countdown + Remove Number
                     if (isActiveVip) {
                         Column(
@@ -923,14 +1026,15 @@ fun NeliNewPremiumScreen(
                             modifier = Modifier.weight(1f)
                         )
                     }
+                    }
                 }
             }
         }
 
-        // Live Payment Verification Popup (USSD Push, Dual HarakaPay+Supabase Check, Animated Green Tick -> Auto-Home)
+        // Live Payment Verification Popup (Tanzania HarakaPay ONLY)
         val popupPhone = activePaymentPopupPhone
         val popupPlan = activePaymentPopupPlan
-        if (popupPhone != null && popupPlan != null) {
+        if (isHarakaPayAvailable && popupPhone != null && popupPlan != null) {
             com.example.ui.components.NeliPaymentVerificationPopup(
                 normalizedPhone = popupPhone,
                 selectedPlan = popupPlan,

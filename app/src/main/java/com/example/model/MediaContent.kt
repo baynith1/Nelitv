@@ -487,6 +487,30 @@ data class MediaContent(
         get() = isAdult
 
     /**
+     * Always prefers a clean English cinema title (extracting from alternativeTitle when raw title
+     * arrives in Chinese/CJK and stripping CAM/HDTS/普通话版 tags).
+     */
+    val cleanDisplayTitle: String by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        com.example.data.TitleTranslationService.extractBestEnglishTitle(
+            rawTitle = title,
+            altTitle = alternativeTitle,
+            originalTitle = originalTitle
+        ).ifBlank { title }
+    }
+
+    /**
+     * True whenever this title has Swahili narration, Swahili audio, or Bongo/Kiswahili tagging.
+     */
+    val hasSwahiliBadge: Boolean by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        isSwahiliNarratedMovie ||
+            narrated ||
+            originalLanguage.equals("sw", ignoreCase = true) ||
+            originalLanguage.contains("swahili", ignoreCase = true) ||
+            narrationLanguage.contains("swahili", ignoreCase = true) ||
+            audioTracks.any { it.lang.equals("sw", ignoreCase = true) || it.label.contains("swahili", ignoreCase = true) }
+    }
+
+    /**
      * Strictly returns ONLY the first primary genre for this media item so movies are never duplicated across genres.
      */
     val primaryGenre: String by lazy(LazyThreadSafetyMode.PUBLICATION) {

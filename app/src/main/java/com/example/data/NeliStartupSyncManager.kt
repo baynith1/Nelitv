@@ -21,11 +21,14 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Unified Startup Sync & Auto-Cache Coordinator for Mobile & Android TV:
- * - Runs during the Splash Screen (starting at Application.onCreate t=0ms) so users NEVER enter Home
- *   seeing only Swahili titles while Movies, Series, Short TV, Live TV, TMDB posters, and Updates trickle in.
- * - Restores persistent disk auto-caches first (<50ms), then runs all remote syncs in parallel,
- *   saves updated disk snapshots, and prefetches hero/row posters into Coil's 220 MB disk cache.
+ * Unified Startup Sync & Auto-Cache Coordinator for Mobile, Tablet & Android TV:
+ * - Starts at Application.onCreate (t=0ms) and runs during the Splash Screen so users NEVER enter
+ *   Home seeing empty gaps on Phone, Tablet, or Android TV.
+ * - Phase 1 (<60ms): Hydrates persistent disk auto-cache (up to 1,200 balanced titles + episodes)
+ *   plus bundled fallback bootstrap, region cache, and Live TV channels.
+ * - Phase 2 (during Splash on cold start, silent in background when already cached): Auto-pulls
+ *   Cloudflare CDN `catalog.json`, resolves authoritative GeoIP region (for TZ-only Azam TV filtering),
+ *   syncs Live TV & TMDB trending, saves the updated disk snapshot, and prefetches top posters into Coil cache.
  */
 object NeliStartupSyncManager {
     private const val TAG = "NeliStartupSync"
@@ -36,10 +39,13 @@ object NeliStartupSyncManager {
     @Volatile
     private var syncDeferred: CompletableDeferred<Boolean> = CompletableDeferred()
 
+    @Volatile
+    private var hadRichDiskCacheOnLaunch: Boolean = false
+
     private val _syncStatusLabel = MutableStateFlow("Preparing movies, series & Live TV...")
     val syncStatusLabel: StateFlow<String> = _syncStatusLabel.asStateFlow()
 
-    private val _syncProgress = MutableStateFlow(0.12f)
+    private val _syncProgress = MutableStateFlow(0.15f)
     val syncProgress: StateFlow<Float> = _syncProgress.asStateFlow()
 
     private val _isInitialSyncCompleted = MutableStateFlow(false)
@@ -53,32 +59,74 @@ object NeliStartupSyncManager {
 
         scope.launch {
             try {
-                // Phase 1 (<60ms): Instant pre-bundled production catalog + persistent disk auto-cache hydration.
-                // Users enter Home IMMEDIATELY seeing 200+ real movies, series, anime, Short TV & Live TV like YouTube!
-                _syncStatusLabel.value = "Opening library..."
-                _syncProgress.value = 0.45f
+                // Phase 1 (<60ms): Instant persistent disk auto-cache + bundled gap-fill hydration
+                _syncStatusLabel.value = "Loading cached library..."
+                _syncProgress.value = 0.35f
+                runCatching { UserLocationManager.initialize(appCtx) }
                 runCatching { MediaContentRepository.initializeAndPrewarmFromCache(appCtx) }
                 runCatching { ChannelRepository.refreshLiveChannels() }
-                runCatching { UserLocationManager.initialize(appCtx) }
                 runCatching { NeliDirectAdsManager.initialize(appCtx) }
                 runCatching { NeliAppUpdateManager.initialize(appCtx) }
                 runCatching { TmdbRepository.initSearchDiskCache(appCtx) }
 
+                // Check if user already has a rich saved disk snapshot from a prior session (or is offline)
+                val diskSnapshotFile = java.io.File(appCtx.filesDir, MediaContentRepository.DISK_CATALOG_SNAPSHOT_FILE)
+                val hasSavedDiskSnapshot = diskSnapshotFile.exists() && diskSnapshotFile.length() > 30_000L
+                val isOnline = runCatching { OfflineDownloadManager.isDeviceOnline(appCtx) }.getOrDefault(true)
                 val preloadedCount = MediaContentRepository.mediaCatalog.value.size
-                if (preloadedCount >= 20) {
-                    // Content is ALREADY ready in memory -> release Splash immediately (0s network wait!)
+                hadRichDiskCacheOnLaunch = hasSavedDiskSnapshot && preloadedCount >= 120
+
+                // Start warming hero/top-row posters immediately from cached/bundled items during Splash!
+                launch { prefetchTopPostersIntoAutoCache(appCtx) }
+
+                if (!isOnline && preloadedCount >= 20) {
+                    // Offline launch: release Splash immediately with full cached/bundled catalog
                     _syncProgress.value = 1.0f
-                    _syncStatusLabel.value = "Ready"
+                    _syncStatusLabel.value = "Ready (Offline)"
                     _isInitialSyncCompleted.value = true
                     deferred.complete(true)
+                    return@launch
                 }
 
-                // Phase 2: Silent background refresh from Cloudflare CDN (<0.5s), Live TV & mandatory update check
+                // Phase 2: Auto-pull Cloudflare CDN catalog, authoritative GeoIP (for TZ-only Azam TV),
+                // Live TV channels, TMDB trending, and mandatory update check IN PARALLEL during Splash!
+                _syncStatusLabel.value = if (hadRichDiskCacheOnLaunch) {
+                    "Opening your library..."
+                } else {
+                    "Syncing movies, series & Live TV..."
+                }
+                _syncProgress.value = 0.62f
+
+                // If user already has a rich disk snapshot from prior launch, let Splash release swiftly
+                // once GeoIP/quick check runs (<=550ms) without blocking on full network download!
+                if (hadRichDiskCacheOnLaunch) {
+                    launch {
+                        withTimeoutOrNull(450L) {
+                            runCatching { UserLocationManager.resolveRegionSyncForSplash(appCtx) }
+                        }
+                        if (!deferred.isCompleted) {
+                            _syncProgress.value = 1.0f
+                            _syncStatusLabel.value = "Ready"
+                            _isInitialSyncCompleted.value = true
+                            deferred.complete(true)
+                        }
+                    }
+                }
+
+                // Full parallel auto-pull (completes Splash on first cold install once CDN + GeoIP + Live TV finish!)
                 scope.launch {
                     try {
                         coroutineScope {
+                            val geoJob = async {
+                                withTimeoutOrNull(2_200L) {
+                                    runCatching { UserLocationManager.resolveRegionSyncForSplash(appCtx) }
+                                }
+                            }
                             val cdnAndCatalogJob = async {
-                                withTimeoutOrNull(14_000L) {
+                                withTimeoutOrNull(12_000L) {
+                                    runCatching {
+                                        MediaContentRepository.syncCdnCatalogSnapshot(appCtx, forceRefresh = false)
+                                    }
                                     runCatching {
                                         MediaContentRepository.syncLocalJsonCatalogWithTmdb(
                                             context = appCtx,
@@ -87,8 +135,16 @@ object NeliStartupSyncManager {
                                     }
                                 }
                             }
+                            val tmdbTrendingJob = async {
+                                withTimeoutOrNull(2_400L) {
+                                    runCatching { TmdbRepository.refreshTmdbTrendingAndLatest(force = false) }
+                                }
+                            }
                             val backendAndLiveJob = async {
-                                withTimeoutOrNull(3_000L) {
+                                withTimeoutOrNull(2_600L) {
+                                    runCatching {
+                                        NeliTvRepository.fetchAppBootstrap(forceRefresh = false)
+                                    }
                                     runCatching {
                                         NeliWebBackendClient.initializeAndSync(appCtx)
                                         ChannelRepository.refreshLiveChannels()
@@ -96,14 +152,33 @@ object NeliStartupSyncManager {
                                 }
                             }
                             val updateCheckJob = async {
-                                withTimeoutOrNull(10_000L) {
+                                withTimeoutOrNull(8_000L) {
                                     runCatching {
                                         NeliAppUpdateManager.checkForUpdates(appCtx, triggeredByUser = false)
                                     }
                                 }
                             }
+
+                            // Wait for GeoIP + CDN + Live TV + TMDB (critical for zero-gap Home on Phone, Tablet & TV)
+                            geoJob.await()
+                            runCatching { ChannelRepository.refreshLiveChannels() }
                             cdnAndCatalogJob.await()
+                            tmdbTrendingJob.await()
                             backendAndLiveJob.await()
+
+                            _syncProgress.value = 0.92f
+                            _syncStatusLabel.value = "Ready"
+                            if (!deferred.isCompleted) {
+                                _syncProgress.value = 1.0f
+                                _isInitialSyncCompleted.value = true
+                                deferred.complete(true)
+                            }
+
+                            // Save persistent disk cache immediately so leaving & returning is instant!
+                            runCatching { MediaContentRepository.saveDiskCatalogSnapshot(appCtx, force = true) }
+                            prefetchTopPostersIntoAutoCache(appCtx)
+                            runCatching { TmdbRepository.prewarmSearchConnection() }
+
                             updateCheckJob.await()
                         }
                     } finally {
@@ -114,12 +189,6 @@ object NeliStartupSyncManager {
                             deferred.complete(true)
                         }
                     }
-
-                    // Gentle post-launch poster warmup & disk snapshot save
-                    delay(800L)
-                    runCatching { MediaContentRepository.saveDiskCatalogSnapshot(appCtx, force = false) }
-                    prefetchTopPostersIntoAutoCache(appCtx)
-                    runCatching { TmdbRepository.prewarmSearchConnection() }
                 }
             } catch (t: Throwable) {
                 Log.w(TAG, "Startup sync finished with non-fatal error: ${t.message}")
@@ -136,9 +205,9 @@ object NeliStartupSyncManager {
     /**
      * Awaits startup sync cleanly during the Splash Screen.
      * - Guarantees at least [minDisplayMs] for smooth branding.
-     * - If international (non-Swahili) movies/series are not yet cached from a previous run,
-     *   waits up to [coldStartMaxWaitMs] so Home NEVER opens with Swahili-only items.
-     * - If already cached on disk, exits promptly once [cachedMaxWaitMs] or full sync finishes.
+     * - If the user already has a rich disk cache (returning user), exits promptly within [cachedMaxWaitMs].
+     * - On first cold install (no rich disk cache yet), waits up to [coldStartMaxWaitMs] while Cloudflare CDN
+     *   auto-pulls fresh movies, series, Live TV, and region data so Home NEVER opens with empty gaps.
      */
     suspend fun awaitStartupSyncForSplash(
         context: Context,
@@ -150,7 +219,6 @@ object NeliStartupSyncManager {
         val startedAt = System.currentTimeMillis()
         val deferred = syncDeferred
 
-        // First wait for the minimum splash brand reveal duration
         val firstWaitDone = withTimeoutOrNull(minDisplayMs) {
             deferred.await()
             true
@@ -163,12 +231,15 @@ object NeliStartupSyncManager {
 
         if (firstWaitDone || deferred.isCompleted) return
 
-        // Check if international movies & series are already present in memory/disk auto-cache
         val currentCatalog = MediaContentRepository.mediaCatalog.value
         val nonSwahiliCount = currentCatalog.count {
             it.published && !it.isAdultContent && !it.isSwahiliNarratedMovie && !it.narrated
         }
-        val targetMaxWait = if (nonSwahiliCount >= 20) cachedMaxWaitMs else coldStartMaxWaitMs
+        val targetMaxWait = if (hadRichDiskCacheOnLaunch && nonSwahiliCount >= 80) {
+            cachedMaxWaitMs
+        } else {
+            coldStartMaxWaitMs
+        }
         val remainingBudget = (targetMaxWait - (System.currentTimeMillis() - startedAt)).coerceAtLeast(0L)
         if (remainingBudget > 0L) {
             withTimeoutOrNull(remainingBudget) {
@@ -181,8 +252,8 @@ object NeliStartupSyncManager {
         runCatching {
             val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
             val isLowRam = am != null && (am.isLowRamDevice || am.memoryClass <= 192)
-            val maxItems = if (isLowRam) 5 else 10
-            val maxUrls = if (isLowRam) 6 else 12
+            val maxItems = if (isLowRam) 8 else 16
+            val maxUrls = if (isLowRam) 10 else 20
 
             val loader = context.imageLoader
             val catalog = MediaContentRepository.mediaCatalog.value

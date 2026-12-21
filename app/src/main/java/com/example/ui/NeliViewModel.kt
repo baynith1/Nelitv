@@ -515,6 +515,11 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 withTimeoutOrNull(6_000L) {
                     coroutineScope {
+                        val regionJob = async {
+                            runCatching {
+                                com.example.data.UserLocationManager.resolveRegionSyncForSplash(appContext)
+                            }
+                        }
                         val cdnJob = async {
                             runCatching {
                                 MediaContentRepository.syncCdnCatalogSnapshot(appContext, forceRefresh = true).getOrDefault(0)
@@ -526,11 +531,12 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
                         val azamJob = async {
                             runCatching { com.example.data.AzamResolverRepository.syncResolver(forceRefresh = true) }
                         }
-                        val liveJob = async {
-                            runCatching { ChannelRepository.refreshLiveChannels() }
-                        }
                         val updateJob = async {
                             runCatching { NeliAppUpdateManager.checkForUpdates(appContext, triggeredByUser = false) }
+                        }
+                        regionJob.await()
+                        val liveJob = async {
+                            runCatching { ChannelRepository.refreshLiveChannels() }
                         }
                         cdnSyncedCount = cdnJob.await()
                         tmdbJob.await()

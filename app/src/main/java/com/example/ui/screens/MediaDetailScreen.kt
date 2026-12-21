@@ -61,10 +61,12 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -90,6 +92,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -447,6 +450,23 @@ fun MediaDetailScreen(
         null
     }
 
+    // Track exact playback position to restore seamlessly on Continue Watching resume OR mid-stream server switch/failover
+    var pendingResumePositionMs by remember(media.id, currentVodEpisode?.id) {
+        val targetId = currentVodEpisode?.id?.takeIf { it.isNotBlank() } ?: media.id
+        val savedEntry = NeliWatchProgressManager.continueWatching.value.firstOrNull {
+            it.id == targetId || it.id == media.id || (media.isSeries && it.seriesId == media.id)
+        }
+        val initialPos = if (savedEntry != null &&
+            savedEntry.lastPositionMs > 10_000L &&
+            savedEntry.progressPercent in 2..94
+        ) {
+            savedEntry.lastPositionMs
+        } else {
+            0L
+        }
+        mutableLongStateOf(initialPos)
+    }
+
     // Switch channel whenever the actual streamUrl changes (hydration, episode change, audio/server switch) —
     // never skip switchChannel just because media.id stayed identical!
     LaunchedEffect(inlinePlayerController, activePlayableChannel.id, activePlayableChannel.streamUrl) {
@@ -455,14 +475,38 @@ fun MediaDetailScreen(
         val alreadyLoadedSame = cur.streamUrl.isNotBlank() &&
             cur.streamUrl == activePlayableChannel.streamUrl
         if (!alreadyLoadedSame && activePlayableChannel.streamUrl.isNotBlank()) {
+            val prevPos = ctrl.playbackInfo.value.currentPosition
+            if (prevPos > 5_000L && cur.id == activePlayableChannel.id) {
+                pendingResumePositionMs = prevPos
+            }
             ctrl.switchChannel(activePlayableChannel)
         }
     }
 
     // Automatic playback fallback across available language/server versions if the current source errors out
     val inlinePlayerUiState = inlinePlayerController?.uiState?.collectAsState()?.value
+
+    // Seek seamlessly to saved Continue Watching or mid-stream server-switch position once Ready
+    LaunchedEffect(inlinePlayerController, inlinePlayerUiState, pendingResumePositionMs) {
+        val ctrl = inlinePlayerController ?: return@LaunchedEffect
+        val resumeTarget = pendingResumePositionMs
+        if (resumeTarget > 5_000L && inlinePlayerUiState is PlayerUiState.Ready) {
+            val dur = ctrl.playbackInfo.value.duration
+            val curPos = ctrl.playbackInfo.value.currentPosition
+            val withinDuration = dur <= 0L || resumeTarget < dur - 8_000L
+            if (withinDuration && kotlin.math.abs(curPos - resumeTarget) > 4_000L) {
+                runCatching { ctrl.seekTo(resumeTarget) }
+            }
+            pendingResumePositionMs = 0L
+        }
+    }
+
     LaunchedEffect(inlinePlayerUiState, activePlaybackSources, selectedPlaybackSource?.streamUrl) {
         if (inlinePlayerUiState is PlayerUiState.Error) {
+            val prevPos = inlinePlayerController?.playbackInfo?.value?.currentPosition ?: 0L
+            if (prevPos > 5_000L) {
+                pendingResumePositionMs = prevPos
+            }
             val failingUrl = selectedPlaybackSource?.streamUrl?.takeIf { it.isNotBlank() }
                 ?: activePlayableChannel.streamUrl
             val updatedFailed = if (failingUrl.isNotBlank()) failedSourceUrls + failingUrl else failedSourceUrls
@@ -482,7 +526,7 @@ fun MediaDetailScreen(
     }
 
     // Automatic stall failover: if a server stays stuck Loading/Buffering at 00:00 for 6.5s
-    // (common on Chinese audio mirrors), automatically switch to the next working server (e.g. English)
+    // (common on slow/congested mirrors), automatically switch to the next working server
     LaunchedEffect(inlinePlayerController, inlinePlayerUiState, activePlayableChannel.streamUrl, activePlaybackSources) {
         val ctrl = inlinePlayerController ?: return@LaunchedEffect
         val currentUrl = activePlayableChannel.streamUrl
@@ -611,11 +655,41 @@ fun MediaDetailScreen(
                         .background(Color.Black)
                         .padding(top = safeTop)
                 ) {
+                    val nextVodEpisode = if (media.isSeries && activeEpisodeIndex + 1 < filteredEpisodes.size) {
+                        filteredEpisodes[activeEpisodeIndex + 1]
+                    } else null
+                    val nextVodEpisodeLabel = nextVodEpisode?.let { ep ->
+                        val base = "S${ep.seasonNumber} E${ep.episodeNumber}"
+                        val extra = ep.name.trim().takeIf { it.isNotBlank() && !it.contains("Episode", ignoreCase = true) }
+                        if (extra != null) "$base • $extra" else base
+                    }
                     MovieBoxCleanPortraitVideoPlayer(
-                        mediaKey = media.id,
+                        mediaKey = "${media.id}_${currentVodEpisode?.id.orEmpty()}",
                         isMidnightProtected = isMidnightProtected,
                         playerController = inlinePlayerController!!,
                         posterBackdropUrl = backdropImageUrl,
+                        hasMultipleServers = activePlaybackSources.size > 1,
+                        versionFallbackNotice = versionFallbackNotice,
+                        nextEpisodeLabel = nextVodEpisodeLabel,
+                        onPlayNextEpisode = {
+                            if (activeEpisodeIndex + 1 < filteredEpisodes.size) {
+                                activeEpisodeIndex += 1
+                            }
+                        },
+                        onSwitchNextServer = {
+                            if (activePlaybackSources.size > 1) {
+                                val prevPos = inlinePlayerController?.playbackInfo?.value?.currentPosition ?: 0L
+                                if (prevPos > 5_000L) pendingResumePositionMs = prevPos
+                                val curIdx = activePlaybackSources.indexOfFirst {
+                                    it.streamUrl == selectedPlaybackSource?.streamUrl
+                                }
+                                val nextIdx = if (curIdx >= 0) (curIdx + 1) % activePlaybackSources.size else 0
+                                val nextSource = activePlaybackSources[nextIdx]
+                                failedSourceUrls = emptySet()
+                                selectedPlaybackSource = nextSource
+                                versionFallbackNotice = "Switched to ${nextSource.resolvedVersionDisplayLabel}"
+                            }
+                        },
                         onBack = onBack,
                         onEnterFullscreen = launchFullscreenPlayer
                     )
@@ -1703,6 +1777,11 @@ private fun MovieBoxCleanPortraitVideoPlayer(
     isMidnightProtected: Boolean,
     playerController: LivePlayerController,
     posterBackdropUrl: String,
+    hasMultipleServers: Boolean = false,
+    versionFallbackNotice: String? = null,
+    nextEpisodeLabel: String? = null,
+    onPlayNextEpisode: () -> Unit = {},
+    onSwitchNextServer: () -> Unit = {},
     onBack: () -> Unit,
     onEnterFullscreen: () -> Unit
 ) {
@@ -1759,6 +1838,26 @@ private fun MovieBoxCleanPortraitVideoPlayer(
         (currentPosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
     } else {
         0f
+    }
+
+    var upNextDismissed by remember(mediaKey, nextEpisodeLabel) { mutableStateOf(false) }
+    var upNextCountdownSec by remember(mediaKey, nextEpisodeLabel) { mutableIntStateOf(6) }
+    val showUpNextOverlay = !nextEpisodeLabel.isNullOrBlank() &&
+        !upNextDismissed &&
+        uiState !is PlayerUiState.Error &&
+        durationMs > 30_000L &&
+        currentPosMs >= (durationMs - 10_000L)
+
+    LaunchedEffect(showUpNextOverlay, mediaKey, nextEpisodeLabel) {
+        if (!showUpNextOverlay) {
+            upNextCountdownSec = 6
+            return@LaunchedEffect
+        }
+        for (sec in 6 downTo 1) {
+            upNextCountdownSec = sec
+            delay(1_000L)
+        }
+        onPlayNextEpisode()
     }
 
     var portraitPlayerView by remember { mutableStateOf<PlayerView?>(null) }
@@ -1835,9 +1934,151 @@ private fun MovieBoxCleanPortraitVideoPlayer(
                 )
             }
 
+            // Subtle failover / server-switch status pill
+            if (!versionFallbackNotice.isNullOrBlank() && uiState !is PlayerUiState.Error) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 10.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color(0xCC0D101B))
+                        .border(0.8.dp, NeliNeonCyan.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                        .padding(horizontal = 12.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        text = versionFallbackNotice,
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            // Instant 1-Tap Recovery Overlay on Stream Error (Retry + Switch Server)
+            if (uiState is PlayerUiState.Error) {
+                val errorMsg = (uiState as PlayerUiState.Error).userFriendlyMessage
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(horizontal = 20.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xE610131E))
+                        .border(1.dp, NeliMagenta.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                        .testTag("portrait_player_error_recovery"),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = errorMsg.ifBlank { "Stream interrupted. Tap Retry or switch server." },
+                        color = Color.White,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Button(
+                            onClick = { playerController.retry() },
+                            colors = ButtonDefaults.buttonColors(containerColor = NeliMagenta),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("portrait_player_retry_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = "Retry stream",
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Retry", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                        if (hasMultipleServers) {
+                            OutlinedButton(
+                                onClick = onSwitchNextServer,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, NeliNeonCyan.copy(alpha = 0.7f)),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("portrait_player_switch_server_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.SwapHoriz,
+                                    contentDescription = "Switch server",
+                                    tint = NeliNeonCyan,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Switch Server", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Netflix-Style Auto-Play Next Episode Countdown Card (bottom-right)
+            if (showUpNextOverlay && !nextEpisodeLabel.isNullOrBlank()) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 10.dp, bottom = 46.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xEB0C1020))
+                        .border(1.dp, NeliNeonCyan.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .testTag("portrait_up_next_card"),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "UP NEXT IN ${upNextCountdownSec}s",
+                        color = NeliNeonCyan,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 0.6.sp
+                    )
+                    Text(
+                        text = nextEpisodeLabel,
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = onPlayNextEpisode,
+                            colors = ButtonDefaults.buttonColors(containerColor = NeliMagenta),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("portrait_up_next_play_button")
+                        ) {
+                            Text("Play Now", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
+                        }
+                        OutlinedButton(
+                            onClick = { upNextDismissed = true },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.35f)),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("portrait_up_next_cancel_button")
+                        ) {
+                            Text("Cancel", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+
             // Minimal Clean Overlay Controls
             AnimatedVisibility(
-                visible = controlsVisible || !playbackInfo.isPlaying,
+                visible = (controlsVisible || !playbackInfo.isPlaying) && uiState !is PlayerUiState.Error,
                 enter = fadeIn(),
                 exit = fadeOut(),
                 modifier = Modifier.fillMaxSize()

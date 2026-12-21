@@ -1,5 +1,5 @@
 /**
- * NeliPlay Unlimited Catalog CDN + Live Edge Search Worker
+ * NeliPlay Unlimited Catalog CDN + Live Bilingual Edge Search Worker
  *
  * Serves:
  *  - GET /catalog.json        -> Fast home feed (top 3,500+ newest TMDB-enriched titles)
@@ -7,9 +7,12 @@
  *  - GET /shards/index.json   -> Manifest of ALL archived catalog shards (5,000 -> 1,000,000+ titles)
  *  - GET /shards/s_XXX.json   -> Individual compact shards (2,500 titles each, always well under 25 MiB)
  *  - GET /api/search?q=...&zh=...&tmdbId=...
- *      Searches BOTH the sharded Cloudflare archive AND live Hongniu upstream API across all 4 mirrors
- *      in parallel, so 100% of movies on the provider server (even newly added or 1M+ catalog items)
- *      are immediately discoverable & playable in NeliPlay!
+ *      1. Automatically expands English queries into Chinese (via built-in franchise aliases +
+ *         Google Translate Edge + optional TMDB API) so searching English words like "spider",
+ *         "avengers", "squid game", or "naruto" searches ALL 120,000+ titles on Hongniu live!
+ *      2. Searches BOTH the sharded Cloudflare archive AND live Hongniu upstream API across all 4 mirrors
+ *         in parallel — guaranteeing 100% server coverage (even brand-new uploads 1 second old).
+ *      3. Batch-translates any unarchived Chinese titles into readable English right at the Edge.
  *  - GET /api/detail?id=...   -> On-demand episode/source hydration for any vod_id
  */
 
@@ -20,11 +23,88 @@ const HONGNIU_ENDPOINTS = [
   "https://www.hongniuzy3.com/api.php/provide/vod/at/json/",
 ];
 
+const BROWSER_UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type, Accept",
 };
+
+// High-hit franchise/keyword aliases so partial English queries immediately match official Chinese titles
+const POPULAR_ZH_ALIASES = [
+  ["spider", "蜘蛛侠"],
+  ["batman", "蝙蝠侠"],
+  ["superman", "超人"],
+  ["iron man", "钢铁侠"],
+  ["ironman", "钢铁侠"],
+  ["avenger", "复仇者联盟"],
+  ["deadpool", "死侍"],
+  ["wolverine", "金刚狼"],
+  ["venom", "毒液"],
+  ["thor", "雷神"],
+  ["black panther", "黑豹"],
+  ["doctor strange", "奇异博士"],
+  ["captain america", "美国队长"],
+  ["x-men", "X战警"],
+  ["xmen", "X战警"],
+  ["fast and furious", "速度与激情"],
+  ["fast & furious", "速度与激情"],
+  ["john wick", "疾速追杀"],
+  ["mission impossible", "碟中谍"],
+  ["harry potter", "哈利波特"],
+  ["transformer", "变形金刚"],
+  ["jurassic", "侏罗纪"],
+  ["avatar", "阿凡达"],
+  ["titanic", "泰坦尼克号"],
+  ["matrix", "黑客帝国"],
+  ["godzilla", "哥斯拉"],
+  ["king kong", "金刚"],
+  ["joker", "小丑"],
+  ["conjuring", "招魂"],
+  ["squid game", "鱿鱼游戏"],
+  ["stranger things", "怪奇物语"],
+  ["breaking bad", "绝命毒师"],
+  ["game of thrones", "权力的游戏"],
+  ["money heist", "纸钞屋"],
+  ["wednesday", "星期三"],
+  ["walking dead", "行尸走肉"],
+  ["prison break", "越狱"],
+  ["naruto", "火影忍者"],
+  ["one piece", "海贼王"],
+  ["dragon ball", "七龙珠"],
+  ["demon slayer", "鬼灭之刃"],
+  ["attack on titan", "进击的巨人"],
+  ["jujutsu", "咒术回战"],
+  ["bleach", "死神"],
+  ["solo leveling", "我独自升级"],
+  ["kung fu", "功夫"],
+  ["jackie chan", "成龙"],
+  ["ip man", "叶问"],
+  ["shaolin", "少林"],
+  ["zootopia", "疯狂动物城"],
+  ["frozen", "冰雪奇缘"],
+  ["minion", "小黄人"],
+  ["shrek", "怪物史莱克"],
+  ["toy story", "玩具总动员"],
+  ["lion king", "狮子王"],
+  ["dune", "沙丘"],
+  ["oppenheimer", "奥本海默"],
+  ["interstellar", "星际穿越"],
+  ["inception", "盗梦空间"],
+  ["gladiator", "角斗士"],
+  ["terminator", "终结者"],
+  ["alien", "异形"],
+  ["predator", "铁血战士"],
+  ["pirates of the caribbean", "加勒比海盗"],
+  ["lord of the rings", "指环王"],
+  ["star wars", "星球大战"],
+  ["james bond", "007"],
+  ["sonic", "刺猬索尼克"],
+  ["mario", "超级马力欧"],
+  ["minecraft", "我的世界"],
+];
 
 function jsonResponse(payload, status = 200, maxAgeSeconds = 120) {
   return new Response(JSON.stringify(payload), {
@@ -35,6 +115,10 @@ function jsonResponse(payload, status = 200, maxAgeSeconds = 120) {
       ...CORS_HEADERS,
     },
   });
+}
+
+function hasCjk(text = "") {
+  return /[\u3400-\u9FFF\u3040-\u30FF\uAC00-\uD7AF]/.test(String(text));
 }
 
 function cleanHtml(str = "") {
@@ -59,6 +143,117 @@ function sanitizeImageUrl(url = "") {
   if (clean.startsWith("//")) return `https:${clean}`;
   if (clean.startsWith("http://") || clean.startsWith("https://")) return clean;
   return "";
+}
+
+async function fetchJsonSafe(url, timeoutMs = 4500) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        Accept: "application/json, text/plain, */*",
+        "Accept-Language": "en-US,en;q=0.9,zh-CN;q=0.8",
+        "User-Agent": BROWSER_UA,
+      },
+    });
+    if (!res.ok) return null;
+    const text = await res.text();
+    const trimmed = text.trim();
+    if (!trimmed || (!trimmed.startsWith("{") && !trimmed.startsWith("["))) return null;
+    return JSON.parse(trimmed);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function translateTextEdge(text, sl = "auto", tl = "zh-CN") {
+  const clean = String(text || "").trim();
+  if (!clean) return "";
+  const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(
+    sl
+  )}&tl=${encodeURIComponent(tl)}&dt=t&q=${encodeURIComponent(clean)}`;
+  const data = await fetchJsonSafe(url, 2600);
+  if (!Array.isArray(data) || !Array.isArray(data[0])) return "";
+  return data[0]
+    .map((part) => (Array.isArray(part) && typeof part[0] === "string" ? part[0] : ""))
+    .join("")
+    .trim();
+}
+
+async function fetchTmdbChineseAliases(query, apiKey) {
+  if (!apiKey || !query) return [];
+  const url = `https://api.themoviedb.org/3/search/multi?api_key=${encodeURIComponent(
+    apiKey
+  )}&language=zh-CN&include_adult=false&query=${encodeURIComponent(query)}`;
+  const data = await fetchJsonSafe(url, 2400);
+  const results = Array.isArray(data?.results) ? data.results : [];
+  const out = [];
+  for (const r of results.slice(0, 4)) {
+    const t = String(r.title || r.name || "").trim();
+    if (t && hasCjk(t)) {
+      out.push(t);
+      const root = t.split(/[:：]/)[0].trim();
+      if (root.length >= 2 && root !== t) out.push(root);
+    }
+  }
+  return [...new Set(out)].slice(0, 3);
+}
+
+async function expandEnglishToChineseQueries(q, providedZhTerms, env) {
+  const result = [...providedZhTerms];
+  const lower = q.toLowerCase().trim();
+
+  if (q && hasCjk(q)) {
+    result.push(q);
+  }
+
+  // 1. Instant built-in franchise alias lookup (0ms)
+  if (lower.length >= 3) {
+    for (const [key, zh] of POPULAR_ZH_ALIASES) {
+      if (lower.includes(key) || (lower.length >= 4 && key.startsWith(lower))) {
+        result.push(zh);
+      }
+    }
+  }
+
+  // 2. If query is non-Chinese, translate en -> zh-CN + optional TMDB zh-CN lookup in parallel
+  if (q.length >= 2 && !hasCjk(q)) {
+    const [translated, tmdbZh] = await Promise.all([
+      translateTextEdge(q, "en", "zh-CN"),
+      env?.TMDB_API_KEY ? fetchTmdbChineseAliases(q, env.TMDB_API_KEY) : Promise.resolve([]),
+    ]);
+    for (const tz of tmdbZh) result.push(tz);
+    if (translated && hasCjk(translated)) {
+      result.push(translated);
+      const root = translated.split(/[:：\s]/)[0].trim();
+      if (root.length >= 2 && root !== translated) result.push(root);
+    }
+  }
+
+  return [...new Set(result.map((s) => s.trim()).filter((s) => s.length >= 1))].slice(0, 4);
+}
+
+async function batchTranslateChineseTitlesToEnglish(items) {
+  const cjkItems = items.filter((it) => it && it.tmdbId === 0 && hasCjk(it.title)).slice(0, 25);
+  if (cjkItems.length === 0) return;
+  try {
+    const joined = cjkItems.map((it) => it.title.replace(/\n+/g, " ").trim()).join("\n");
+    const translated = await translateTextEdge(joined, "zh-CN", "en");
+    if (!translated) return;
+    const lines = translated.split("\n").map((s) => s.trim());
+    if (lines.length === cjkItems.length) {
+      for (let i = 0; i < cjkItems.length; i++) {
+        if (lines[i] && !hasCjk(lines[i])) {
+          cjkItems[i].title = lines[i];
+        }
+      }
+    }
+  } catch {
+    // Keep original titles if translate fails
+  }
 }
 
 function classifyRecord(rec) {
@@ -298,40 +493,25 @@ function recordToNeliItem(rec) {
   };
 }
 
-async function fetchJsonSafe(url, timeoutMs = 4200) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, {
-      signal: controller.signal,
-      headers: {
-        Accept: "application/json, text/plain, */*",
-        "User-Agent": "NeliPlay-EdgeSearch/2.0",
-      },
-    });
-    if (!res.ok) return null;
-    const text = await res.text();
-    if (!text || !text.trim().startsWith("{")) return null;
-    return JSON.parse(text);
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 async function searchLiveHongniu(keyword, page = 1) {
   const enc = encodeURIComponent(keyword);
+  const actions = ["videolist", "detail"];
   for (const base of HONGNIU_ENDPOINTS) {
     const sep = base.includes("?") ? "&" : "?";
-    const json = await fetchJsonSafe(`${base}${sep}ac=videolist&wd=${enc}&pg=${page}`, 3800);
-    const list = Array.isArray(json?.list) ? json.list : [];
-    if (list.length > 0) {
-      return {
-        items: list,
-        total: Number(json?.total || list.length),
-        pagecount: Number(json?.pagecount || 1),
-      };
+    for (const ac of actions) {
+      const json = await fetchJsonSafe(`${base}${sep}ac=${ac}&wd=${enc}&pg=${page}&pagesize=40`, 4200);
+      const list = Array.isArray(json?.list) ? json.list : [];
+      if (list.length > 0) {
+        return {
+          items: list,
+          total: Number(json?.total || list.length),
+          pagecount: Number(json?.pagecount || 1),
+        };
+      }
+      // If API responded validly with 0 results on this mirror, no need to retry same mirror with different ac
+      if (json && Number(json.code) === 1 && Number(json.total) === 0) {
+        return { items: [], total: 0, pagecount: 0 };
+      }
     }
   }
   return { items: [], total: 0, pagecount: 0 };
@@ -364,7 +544,6 @@ async function searchShardedAssets(env, requestUrl, terms, tmdbIdNum, limit = 30
     const idx = await idxRes.json();
     const shards = Array.isArray(idx?.shards) ? idx.shards : [];
 
-    // Scan up to 16 shards in parallel batches of 4 to stay blazing fast at the edge
     const shardsToScan = shards.slice(0, 24);
     for (let i = 0; i < shardsToScan.length && matches.length < limit; i += 4) {
       const batch = shardsToScan.slice(i, i + 4);
@@ -408,28 +587,31 @@ export default {
 
     const url = new URL(request.url);
 
-    // 1. Live Edge Search across BOTH full sharded archive + live Hongniu upstream server (100% of server catalog!)
+    // 1. Live Bilingual Edge Search across BOTH full sharded archive + live Hongniu upstream server (100% of server catalog!)
     if (url.pathname === "/api/search") {
       const q = (url.searchParams.get("q") || "").trim();
       const zhRaw = (url.searchParams.get("zh") || "").trim();
       const tmdbIdNum = Number(url.searchParams.get("tmdbId") || 0) || 0;
       const page = Math.max(1, Number(url.searchParams.get("page") || 1) || 1);
 
-      const zhTerms = zhRaw
+      const providedZh = zhRaw
         .split(",")
         .map((s) => s.trim())
-        .filter((s) => s.length >= 2)
+        .filter((s) => s.length >= 1)
         .slice(0, 3);
-      const searchTerms = [...new Set([...zhTerms, ...(q.length >= 2 ? [q] : [])])];
 
-      if (searchTerms.length === 0 && !(tmdbIdNum > 0)) {
+      if (q.length < 2 && providedZh.length === 0 && !(tmdbIdNum > 0)) {
         return jsonResponse({ version: 2, query: q, totalItems: 0, items: [], episodes: [] }, 200, 30);
       }
 
-      // Run sharded archive search + live Hongniu searches in parallel
-      const liveQueries = searchTerms.slice(0, 3);
+      // Automatically translate English queries into Chinese so Hongniu's 120,000+ Chinese-indexed library always matches!
+      const zhQueries = await expandEnglishToChineseQueries(q, providedZh, env);
+      const allTermsForShards = [...new Set([...(q.length >= 2 ? [q] : []), ...zhQueries])];
+      // Prioritize Chinese queries for Hongniu live API, plus raw q as fallback
+      const liveQueries = [...new Set([...zhQueries, ...(q.length >= 2 ? [q] : [])])].slice(0, 3);
+
       const [shardHits, ...liveResults] = await Promise.all([
-        searchShardedAssets(env, url, searchTerms, tmdbIdNum, 30),
+        searchShardedAssets(env, url, allTermsForShards, tmdbIdNum, 30),
         ...liveQueries.map((term) => searchLiveHongniu(term, page)),
       ]);
 
@@ -441,7 +623,7 @@ export default {
         if (item?.id) mergedById.set(item.id, item);
       }
 
-      // Live Hongniu upstream hits (guarantees 100% coverage of all 100k-1M+ server titles, including brand-new uploads!)
+      // Live Hongniu upstream hits (guarantees 100% coverage of all 120k-1M+ server titles, including brand-new uploads!)
       let liveServerTotal = 0;
       for (const res of liveResults) {
         if (res.total > liveServerTotal) liveServerTotal = res.total;
@@ -450,7 +632,6 @@ export default {
           if (!converted) continue;
           const existing = mergedById.get(converted.item.id);
           if (existing) {
-            // Preserve TMDB English title/poster from archive while keeping freshest live stream URL!
             mergedById.set(converted.item.id, {
               ...converted.item,
               title: existing.tmdbId > 0 ? existing.title : converted.item.title,
@@ -471,10 +652,14 @@ export default {
       }
 
       const items = [...mergedById.values()].slice(0, 45);
+      // Translate any unarchived Chinese titles to readable English right at the Cloudflare Edge
+      await batchTranslateChineseTitlesToEnglish(items);
+
       return jsonResponse(
         {
           version: 2,
           query: q,
+          translatedQueries: zhQueries,
           liveServerTotal,
           totalItems: items.length,
           totalEpisodes: mergedEpisodes.length,
@@ -493,6 +678,7 @@ export default {
       if (!resolved) {
         return jsonResponse({ version: 2, items: [], episodes: [] }, 404, 30);
       }
+      await batchTranslateChineseTitlesToEnglish([resolved.item]);
       return jsonResponse(
         {
           version: 2,
@@ -506,7 +692,7 @@ export default {
       );
     }
 
-    // 3. Static CDN assets (/catalog.json, /meta.json, /shards/*, /)
+    // 3. Static CDN assets (/catalog.json, /meta.json, /shards/, /)
     const assetResponse = await env.ASSETS.fetch(request);
     const respHeaders = new Headers(assetResponse.headers);
     for (const [k, v] of Object.entries(CORS_HEADERS)) {

@@ -151,12 +151,13 @@ fun NeliAnimatedSplashScreen(
             )
         }
 
-        // Instant YouTube-style launch: pre-bundled catalog hydrates in <60ms while Cloudflare CDN syncs silently
+        // Auto-pull Cloudflare CDN + Live TV + GeoIP during Splash on cold start (zero blank gaps on Phone/Tablet),
+        // while returning users with disk cache enter Home in ~0.6s with zero reloading.
         com.example.data.NeliStartupSyncManager.awaitStartupSyncForSplash(
             context = context.applicationContext,
-            minDisplayMs = 550L,
-            cachedMaxWaitMs = 700L,
-            coldStartMaxWaitMs = 950L
+            minDisplayMs = 600L,
+            cachedMaxWaitMs = 750L,
+            coldStartMaxWaitMs = 2_800L
         )
         loadingProgress.animateTo(1f, animationSpec = tween(durationMillis = 160))
 

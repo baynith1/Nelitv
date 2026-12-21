@@ -22,17 +22,22 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -119,6 +124,24 @@ fun NeliTvPlayerPage(
             .distinct()
     }
     var activeUrlIndex by remember(target.id, target.streamUrl) { mutableIntStateOf(0) }
+    var retryTick by remember(target.id, target.streamUrl) { mutableIntStateOf(0) }
+    var hasStreamError by remember(target.id, activeUrlIndex, retryTick) { mutableStateOf(false) }
+    var subtitlesEnabled by remember { mutableStateOf(true) }
+    var pendingResumePositionMs by remember(target.id, target.seasonNumber, target.episodeNumber) {
+        val savedEntry = com.example.data.NeliWatchProgressManager.continueWatching.value.firstOrNull {
+            it.id == target.id || (target.isSeries && it.seriesId == target.id)
+        }
+        val initialPos = if (!target.isLive &&
+            savedEntry != null &&
+            savedEntry.lastPositionMs > 10_000L &&
+            savedEntry.progressPercent in 2..94
+        ) {
+            savedEntry.lastPositionMs
+        } else {
+            0L
+        }
+        mutableLongStateOf(initialPos)
+    }
     val activeStreamUrl = orderedUrls.getOrElse(activeUrlIndex) { target.streamUrl }
 
     // 5-Second Auto-Skip TZ-only Classic Brand Overlay (strictly non-VIP/Admin, non-Midnight, unclickable on TV)
@@ -145,13 +168,16 @@ fun NeliTvPlayerPage(
     var showOverlay by remember { mutableStateOf(true) }
     var showEpisodeSelector by remember(target.id) { mutableStateOf(false) }
     var isPlaying by remember { mutableStateOf(true) }
-    var isBuffering by remember(target.id, activeStreamUrl) { mutableStateOf(true) }
+    var isBuffering by remember(target.id, activeStreamUrl, retryTick) { mutableStateOf(true) }
     var seekLoaderLabel by remember { mutableStateOf<String?>(null) }
     var currentPosMs by remember(target.id) { mutableLongStateOf(0L) }
     var durationMs by remember(target.id) { mutableLongStateOf(0L) }
     var bufferedPosMs by remember(target.id) { mutableLongStateOf(0L) }
     var lastInteractionMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    var statusNotice by remember(target.id, activeStreamUrl) {
+    var episodeEndedForUpNext by remember(target.id, target.currentEpisodeIndex) { mutableStateOf(false) }
+    var upNextDismissed by remember(target.id, target.currentEpisodeIndex) { mutableStateOf(false) }
+    var upNextCountdownSec by remember(target.id, target.currentEpisodeIndex) { mutableIntStateOf(6) }
+    var statusNotice by remember(target.id, activeStreamUrl, retryTick) {
         mutableStateOf(
             if (target.shouldAutoSkipSwahiliIntro) "Swahili Intro Skipped • Starting at 05:30" else ""
         )
@@ -169,22 +195,44 @@ fun NeliTvPlayerPage(
         }
     }
 
-    // YouTube-style Forward Buffer Cache (3 mins ahead) + Back-Seek Offline RAM Cache (3 mins behind)
-    val exoPlayer = remember(target.id, activeStreamUrl) {
+    val trackSelector = remember(target.id, activeStreamUrl, retryTick) {
+        androidx.media3.exoplayer.trackselection.DefaultTrackSelector(context).apply {
+            setParameters(
+                buildUponParameters()
+                    .setPreferredAudioLanguages("en", "eng", "sw", "swa")
+                    .setPreferredTextLanguages("en", "sw")
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !subtitlesEnabled)
+            )
+        }
+    }
+
+    // Apply live CC On/Off changes immediately without restarting stream
+    LaunchedEffect(trackSelector, subtitlesEnabled) {
+        runCatching {
+            trackSelector.setParameters(
+                trackSelector.buildUponParameters()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !subtitlesEnabled)
+            )
+        }
+    }
+
+    // Fast-Start + YouTube-style Forward Buffer Cache (3 mins ahead) + Back-Seek Offline RAM Cache (3 mins behind)
+    val exoPlayer = remember(target.id, activeStreamUrl, retryTick) {
         val renderersFactory = com.example.player.SafeMedia3RenderersFactory(context)
         val httpFactory = DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(10_000)
-            .setReadTimeoutMs(15_000)
+            .setConnectTimeoutMs(8_500)
+            .setReadTimeoutMs(14_000)
             .setUserAgent("Mozilla/5.0 (Linux; Android 14; Android TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
         val mediaSourceFactory = DefaultMediaSourceFactory(DefaultDataSource.Factory(context, httpFactory))
+            .setLoadErrorHandlingPolicy(androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy(4))
 
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ if (target.isShortTv) 12_000 else 30_000,
+                /* minBufferMs = */ if (target.isShortTv) 10_000 else 28_000,
                 /* maxBufferMs = */ if (target.isShortTv) 60_000 else 180_000,
-                /* bufferForPlaybackMs = */ if (target.isShortTv) 600 else 1_500,
-                /* bufferForPlaybackAfterRebufferMs = */ if (target.isShortTv) 1_200 else 3_000
+                /* bufferForPlaybackMs = */ if (target.isShortTv) 400 else 650,
+                /* bufferForPlaybackAfterRebufferMs = */ if (target.isShortTv) 900 else 1_500
             )
             // Keep 3 full minutes of already-watched frames in RAM so back-seek works even without internet!
             .setBackBuffer(
@@ -195,6 +243,7 @@ fun NeliTvPlayerPage(
             .build()
 
         ExoPlayer.Builder(context, renderersFactory)
+            .setTrackSelector(trackSelector)
             .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(loadControl)
             .build()
@@ -292,14 +341,58 @@ fun NeliTvPlayerPage(
         }
     }
 
-    // Poll playback timeline + clear seek loader once frame renders
-    LaunchedEffect(exoPlayer) {
+    // Poll playback timeline + persist TV Continue Watching progress every ~6 seconds
+    LaunchedEffect(exoPlayer, target.id) {
+        var tickCount = 0
         while (true) {
             currentPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
             durationMs = exoPlayer.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
             bufferedPosMs = exoPlayer.bufferedPosition.coerceAtLeast(0L)
             isPlaying = exoPlayer.isPlaying
+            tickCount += 1
+            if (!target.isLive && !target.isAdult && currentPosMs > 5_000L && tickCount % 14 == 0) {
+                com.example.data.NeliWatchProgressManager.recordPlaybackProgress(
+                    context = context,
+                    id = target.id,
+                    title = target.title,
+                    subtitle = target.subtitle,
+                    posterUrl = target.posterUrl,
+                    genre = if (target.isSeries) "Series" else if (target.isShortTv) "Short TV" else "Movie",
+                    isLiveBroadcast = false,
+                    positionMs = currentPosMs,
+                    durationMs = durationMs,
+                    streamUrl = activeStreamUrl,
+                    seriesId = if (target.isSeries) target.id else "",
+                    isSeries = target.isSeries
+                )
+            }
             delay(450L)
+        }
+    }
+
+    // 7-Second Automatic Stall Failover Watchdog on Android TV (prevents infinite spinner on slow/dead servers)
+    LaunchedEffect(exoPlayer, isBuffering, showTvDirectAd, activeUrlIndex, retryTick) {
+        if (!isBuffering || showTvDirectAd || hasStreamError) return@LaunchedEffect
+        val posBeforeWait = exoPlayer.currentPosition.coerceAtLeast(0L)
+        delay(7_000L)
+        val posAfterWait = exoPlayer.currentPosition.coerceAtLeast(0L)
+        val stillStuck = isBuffering && !exoPlayer.isPlaying && (posAfterWait - posBeforeWait) < 800L
+        if (stillStuck) {
+            if (posAfterWait > 5_000L && !target.isLive) {
+                pendingResumePositionMs = posAfterWait
+            }
+            if (activeUrlIndex + 1 < orderedUrls.size) {
+                statusNotice = "Server slow — switching to Server ${activeUrlIndex + 2}/${orderedUrls.size}..."
+                activeUrlIndex += 1
+            } else if (retryTick == 0) {
+                statusNotice = "Reconnecting stream..."
+                retryTick += 1
+            } else {
+                isBuffering = false
+                hasStreamError = true
+                statusNotice = "Stream timed out. Press Retry or switch server."
+                showOverlay = true
+            }
         }
     }
 
@@ -310,14 +403,25 @@ fun NeliTvPlayerPage(
         }
     }
 
-    DisposableEffect(exoPlayer, target.shouldAutoSkipSwahiliIntro, activeUrlIndex, orderedUrls) {
+    DisposableEffect(exoPlayer, target.shouldAutoSkipSwahiliIntro, activeUrlIndex, orderedUrls, retryTick) {
         var appliedSwahiliSkip = false
+        var appliedSavedResume = false
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING || playbackState == Player.STATE_IDLE
                 if (playbackState == Player.STATE_READY) {
+                    hasStreamError = false
                     seekLoaderLabel = null
-                    if (target.shouldAutoSkipSwahiliIntro && !appliedSwahiliSkip && !target.isLive) {
+                    val resumeMs = pendingResumePositionMs
+                    if (!appliedSavedResume && resumeMs > 5_000L && !target.isLive) {
+                        appliedSavedResume = true
+                        val dur = exoPlayer.duration
+                        if (exoPlayer.isCurrentMediaItemSeekable && (dur == C.TIME_UNSET || resumeMs < dur - 8_000L)) {
+                            exoPlayer.seekTo(resumeMs)
+                            statusNotice = "Resumed at ${formatTvTime(resumeMs)}"
+                        }
+                        pendingResumePositionMs = 0L
+                    } else if (target.shouldAutoSkipSwahiliIntro && !appliedSwahiliSkip && !target.isLive) {
                         appliedSwahiliSkip = true
                         val dur = exoPlayer.duration
                         val skipMs = LivePlayerController.SWAHILI_MOVIE_INTRO_SKIP_MS
@@ -332,21 +436,26 @@ fun NeliTvPlayerPage(
                 if (playbackState == Player.STATE_ENDED) {
                     if (target.isShortTv) {
                         onNavigateShortDelta(1)
-                    } else if (target.hasNextEpisode) {
-                        onSelectEpisodeIndex(target.currentEpisodeIndex + 1)
+                    } else if (target.hasNextEpisode && !upNextDismissed) {
+                        episodeEndedForUpNext = true
                     }
                 }
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                val posBeforeFail = exoPlayer.currentPosition.coerceAtLeast(0L)
+                if (posBeforeFail > 5_000L && !target.isLive) {
+                    pendingResumePositionMs = posBeforeFail
+                }
                 if (activeUrlIndex + 1 < orderedUrls.size) {
-                    statusNotice = "Switching to backup server..."
+                    statusNotice = "Switching to backup Server ${activeUrlIndex + 2}/${orderedUrls.size}..."
                     isBuffering = true
                     activeUrlIndex += 1
                 } else {
                     isBuffering = false
+                    hasStreamError = true
                     seekLoaderLabel = null
-                    statusNotice = "Unable to play this stream right now."
+                    statusNotice = "Unable to play this stream right now. Select Retry or Switch Server."
                     showOverlay = true
                 }
             }
@@ -354,6 +463,24 @@ fun NeliTvPlayerPage(
         exoPlayer.addListener(listener)
         onDispose {
             runCatching {
+                val finalPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                val finalDur = exoPlayer.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
+                if (!target.isLive && !target.isAdult && finalPos > 5_000L) {
+                    com.example.data.NeliWatchProgressManager.recordPlaybackProgress(
+                        context = context,
+                        id = target.id,
+                        title = target.title,
+                        subtitle = target.subtitle,
+                        posterUrl = target.posterUrl,
+                        genre = if (target.isSeries) "Series" else if (target.isShortTv) "Short TV" else "Movie",
+                        isLiveBroadcast = false,
+                        positionMs = finalPos,
+                        durationMs = finalDur,
+                        streamUrl = activeStreamUrl,
+                        seriesId = if (target.isSeries) target.id else "",
+                        isSeries = target.isSeries
+                    )
+                }
                 exoPlayer.removeListener(listener)
                 exoPlayer.release()
             }
@@ -745,8 +872,49 @@ fun NeliTvPlayerPage(
 
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
+                            if (hasStreamError) {
+                                TvPlayerActionPill(
+                                    label = "Retry",
+                                    icon = Icons.Default.Refresh,
+                                    highlighted = true,
+                                    onClick = {
+                                        hasStreamError = false
+                                        isBuffering = true
+                                        statusNotice = "Retrying stream..."
+                                        retryTick += 1
+                                    }
+                                )
+                            }
+                            if (orderedUrls.size > 1) {
+                                TvPlayerActionPill(
+                                    label = "Server ${activeUrlIndex + 1}/${orderedUrls.size}",
+                                    icon = Icons.Default.SwapHoriz,
+                                    highlighted = hasStreamError,
+                                    onClick = {
+                                        if (currentPosMs > 5_000L && !target.isLive) {
+                                            pendingResumePositionMs = currentPosMs
+                                        }
+                                        val nextIdx = (activeUrlIndex + 1) % orderedUrls.size
+                                        hasStreamError = false
+                                        isBuffering = true
+                                        statusNotice = "Switching to Server ${nextIdx + 1}/${orderedUrls.size}..."
+                                        activeUrlIndex = nextIdx
+                                    }
+                                )
+                            }
+                            if (!target.isLive) {
+                                TvPlayerActionPill(
+                                    label = if (subtitlesEnabled) "CC On" else "CC Off",
+                                    icon = Icons.Default.Subtitles,
+                                    highlighted = subtitlesEnabled,
+                                    onClick = {
+                                        subtitlesEnabled = !subtitlesEnabled
+                                        statusNotice = if (subtitlesEnabled) "Subtitles Enabled" else "Subtitles Off"
+                                    }
+                                )
+                            }
                             if (target.hasPreviousEpisode) {
                                 TvPlayerActionPill(
                                     label = "Prev Ep",
@@ -770,18 +938,18 @@ fun NeliTvPlayerPage(
                                 TvPlayerActionPill(
                                     label = "Next Ep",
                                     icon = Icons.Default.SkipNext,
-                                    highlighted = true,
+                                    highlighted = !hasStreamError,
                                     onClick = { onSelectEpisodeIndex(target.currentEpisodeIndex + 1) }
                                 )
                             }
                             Text(
                                 text = when {
-                                    target.isShortTv -> "▲ Prev  •  ▼ Next Short  •  Back to Home"
-                                    target.seriesEpisodes.size > 1 -> "▼ Episodes (${target.seriesEpisodes.size})  •  Back to Home"
-                                    else -> "◀ -10s  •  +10s ▶  •  Back to Home"
+                                    target.isShortTv -> "▲ Prev • ▼ Next"
+                                    target.seriesEpisodes.size > 1 -> "▼ Episodes (${target.seriesEpisodes.size})"
+                                    else -> "◀ -10s • +10s ▶"
                                 },
                                 color = Color(0xFFCBD5E1),
-                                fontSize = 12.5.sp
+                                fontSize = 12.sp
                             )
                         }
                     }
@@ -857,6 +1025,129 @@ fun NeliTvPlayerPage(
                             }
                         }
                     }
+                }
+            }
+        }
+
+        // Netflix-TV "Skip Intro" Pill during opening 3 minutes of a Series episode
+        val showTvSkipIntro = target.isSeries &&
+            !target.isShortTv &&
+            !target.isLive &&
+            !hasStreamError &&
+            currentPosMs in 5_000L..165_000L &&
+            (durationMs == 0L || durationMs > 300_000L)
+        if (showTvSkipIntro) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 36.dp, bottom = if (showOverlay) 126.dp else 36.dp)
+                    .tvButtonGrow(
+                        shape = RoundedCornerShape(12.dp),
+                        focusScale = 1.08f,
+                        onClick = {
+                            triggerSeek(85_000L)
+                            statusNotice = "Skipped Intro (+85s)"
+                        }
+                    )
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xE614192B))
+                    .border(1.5.dp, Color.White.copy(alpha = 0.85f), RoundedCornerShape(12.dp))
+                    .clickable {
+                        triggerSeek(85_000L)
+                        statusNotice = "Skipped Intro (+85s)"
+                    }
+                    .padding(horizontal = 18.dp, vertical = 11.dp)
+                    .testTag("tv_skip_intro_button"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.SkipNext,
+                    contentDescription = "Skip Intro",
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = "Skip Intro",
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+            }
+        }
+
+        // Netflix-TV Auto-Play Next Episode Countdown Card (triggers at final 12s or episode end)
+        val nextTvEpisode = if (!target.isShortTv && target.hasNextEpisode) {
+            target.seriesEpisodes.getOrNull(target.currentEpisodeIndex + 1)
+        } else null
+        val showTvUpNextCard = nextTvEpisode != null &&
+            !upNextDismissed &&
+            !hasStreamError &&
+            (episodeEndedForUpNext || (durationMs > 30_000L && currentPosMs >= (durationMs - 12_000L)))
+
+        LaunchedEffect(showTvUpNextCard, target.id, target.currentEpisodeIndex) {
+            if (!showTvUpNextCard) {
+                upNextCountdownSec = 6
+                return@LaunchedEffect
+            }
+            for (sec in 6 downTo 1) {
+                upNextCountdownSec = sec
+                delay(1_000L)
+            }
+            onSelectEpisodeIndex(target.currentEpisodeIndex + 1)
+        }
+
+        if (showTvUpNextCard && nextTvEpisode != null) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 36.dp, bottom = if (showOverlay) 126.dp else 36.dp)
+                    .widthIn(min = 280.dp, max = 380.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xF00B0F1D))
+                    .border(1.5.dp, NeliGenreCyan.copy(alpha = 0.7f), RoundedCornerShape(16.dp))
+                    .padding(horizontal = 18.dp, vertical = 14.dp)
+                    .testTag("tv_up_next_card"),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "UP NEXT IN ${upNextCountdownSec}s",
+                    color = NeliGenreCyan,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = 0.9.sp
+                )
+                Text(
+                    text = buildString {
+                        append("Season ${nextTvEpisode.seasonNumber} • Episode ${nextTvEpisode.episodeNumber}")
+                        val cleanTitle = nextTvEpisode.title.trim()
+                        if (cleanTitle.isNotBlank() && !cleanTitle.contains("Episode", ignoreCase = true)) {
+                            append(" — ")
+                            append(cleanTitle)
+                        }
+                    },
+                    color = Color.White,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    TvPlayerActionPill(
+                        label = "Play Next Now",
+                        icon = Icons.Default.SkipNext,
+                        highlighted = true,
+                        onClick = { onSelectEpisodeIndex(target.currentEpisodeIndex + 1) }
+                    )
+                    TvPlayerActionPill(
+                        label = "Cancel",
+                        icon = Icons.AutoMirrored.Filled.ArrowBack,
+                        highlighted = false,
+                        onClick = {
+                            upNextDismissed = true
+                            episodeEndedForUpNext = false
+                        }
+                    )
                 }
             }
         }

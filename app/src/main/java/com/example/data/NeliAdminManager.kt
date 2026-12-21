@@ -321,6 +321,10 @@ object NeliAdminManager {
         if (context != null && com.example.ui.tv.NeliTvDetector.isTelevision(context)) {
             return false
         }
+        // Live TV channel locks apply ONLY in Tanzania; unlock ALL Live TV channels in all other countries
+        if (!UserLocationManager.isTanzaniaUserNow()) {
+            return false
+        }
         val cleanId = channelId.trim()
         if (cleanId.startsWith("dl_", ignoreCase = true) || cleanId.startsWith("vod_", ignoreCase = true)) {
             return false

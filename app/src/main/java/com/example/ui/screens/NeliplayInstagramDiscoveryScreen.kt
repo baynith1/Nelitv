@@ -59,6 +59,7 @@ import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -178,6 +179,7 @@ fun NeliplayInstagramDiscoveryScreen(
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
+    val regionInfo by com.example.data.UserLocationManager.regionInfo.collectAsState()
     val isFamilyMode = NeliThemeManager.isFamilyModeEnabled
     val cutoutTop = WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
@@ -588,14 +590,16 @@ fun NeliplayInstagramDiscoveryScreen(
         }
     }
 
-    val searchResultsLive = remember(liveChannels, queryLower, resultFilterTab) {
+    val searchResultsLive = remember(liveChannels, queryLower, resultFilterTab, regionInfo.isTanzania) {
         if (queryLower.isBlank() || resultFilterTab == "Movie" || resultFilterTab == "Series") {
             emptyList()
         } else {
             liveChannels.filter { ch ->
-                ch.name.contains(queryLower, ignoreCase = true) ||
-                    ch.description.contains(queryLower, ignoreCase = true) ||
-                    ch.categories.any { it.contains(queryLower, ignoreCase = true) }
+                com.example.data.ChannelRepository.isChannelAllowedInCurrentRegion(ch) && (
+                    ch.name.contains(queryLower, ignoreCase = true) ||
+                        ch.description.contains(queryLower, ignoreCase = true) ||
+                        ch.categories.any { it.contains(queryLower, ignoreCase = true) }
+                    )
             }
         }
     }

@@ -103,19 +103,31 @@ fun NeliAccountSubscriptionSection(
     nowMs: Long,
     modifier: Modifier = Modifier
 ) {
+    val regionInfo by com.example.data.UserLocationManager.regionInfo.collectAsState()
+    val isTanzaniaRegion = regionInfo.isTanzania
+
     val tierTitle = when {
         isSpecialAdFree -> "Special VIP Ad-Free"
         isFreeForeverVip -> "VIP Forever (No Ads)"
         isVerifiedPremiumMember -> subState.planTitle.ifBlank { "Premium Streaming Tier" }
+        !isTanzaniaRegion -> "All Live TV Unlocked (${regionInfo.countryName})"
         else -> "Free Streaming Tier"
     }
-    val renewalLabel = remember(subState.expiresAtMs, isVerifiedPremiumMember, isFreeForeverVip, isSpecialAdFree) {
+    val renewalLabel = remember(
+        subState.expiresAtMs,
+        isVerifiedPremiumMember,
+        isFreeForeverVip,
+        isSpecialAdFree,
+        isTanzaniaRegion,
+        regionInfo.countryName
+    ) {
         when {
             isSpecialAdFree || isFreeForeverVip -> "Lifetime Active • No Renewal Needed"
             isVerifiedPremiumMember && subState.expiresAtMs > 0L -> {
                 val fmt = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault())
                 "Renews / Expires: ${fmt.format(Date(subState.expiresAtMs))}"
             }
+            !isTanzaniaRegion -> "All available Live TV channels are unlocked in ${regionInfo.countryName}."
             else -> "Upgrade anytime for Ad-Free HD & VIP channels"
         }
     }
@@ -177,17 +189,21 @@ fun NeliAccountSubscriptionSection(
             Box(
                 modifier = Modifier
                     .clip(CircleShape)
-                    .background(if (isVerifiedPremiumMember) Color(0x2E10B981) else Color(0x2EFF2E7E))
+                    .background(if (isVerifiedPremiumMember || !isTanzaniaRegion) Color(0x2E10B981) else Color(0x2EFF2E7E))
                     .border(
                         1.dp,
-                        if (isVerifiedPremiumMember) Color(0xFF34D399) else NeliMagenta,
+                        if (isVerifiedPremiumMember || !isTanzaniaRegion) Color(0xFF34D399) else NeliMagenta,
                         CircleShape
                     )
                     .padding(horizontal = 10.dp, vertical = 4.dp)
             ) {
                 Text(
-                    text = if (isVerifiedPremiumMember) "ACTIVE" else "FREE",
-                    color = if (isVerifiedPremiumMember) Color(0xFF34D399) else NeliMagenta,
+                    text = when {
+                        isVerifiedPremiumMember -> "ACTIVE"
+                        !isTanzaniaRegion -> "UNLOCKED"
+                        else -> "FREE"
+                    },
+                    color = if (isVerifiedPremiumMember || !isTanzaniaRegion) Color(0xFF34D399) else NeliMagenta,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Black
                 )
@@ -204,52 +220,78 @@ fun NeliAccountSubscriptionSection(
             fontSize = 12.sp
         )
 
-        // Step-by-Step Payment Instructions (Mobile Money SMS confirmation & auto-reopen)
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(NeliSurfaceVariant)
-                .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(14.dp))
-                .padding(12.dp)
-                .testTag("account_payment_guide_box"),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text(
-                text = "How to Pay & Activate Your Plan",
-                color = NeliTextPrimary,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.ExtraBold
-            )
+        if (isTanzaniaRegion) {
+            // Step-by-Step Payment Instructions (Tanzania Mobile Money SMS confirmation & auto-reopen)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(NeliSurfaceVariant)
+                    .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(14.dp))
+                    .padding(12.dp)
+                    .testTag("account_payment_guide_box"),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "How to Pay & Activate Your Plan",
+                    color = NeliTextPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
 
-            val steps = listOf(
-                "1. Choose your preferred streaming plan.",
-                "2. Enter your mobile phone number.",
-                "3. Tap the Pay button to submit your request.",
-                "4. Wait for the confirmation SMS prompt on your mobile phone and approve it.",
-                "5. The app will automatically reopen and activate your subscription right away."
-            )
-            steps.forEach { stepText ->
-                Row(
-                    verticalAlignment = Alignment.Top,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.CheckCircle,
-                        contentDescription = null,
-                        tint = NeliGenreCyan,
-                        modifier = Modifier
-                            .padding(top = 2.dp)
-                            .size(14.dp)
-                    )
-                    Text(
-                        text = stepText,
-                        color = NeliTextSecondary,
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp,
-                        modifier = Modifier.weight(1f)
-                    )
+                val steps = listOf(
+                    "1. Choose your preferred streaming plan.",
+                    "2. Enter your mobile phone number.",
+                    "3. Tap the Pay button to submit your request.",
+                    "4. Wait for the confirmation SMS prompt on your mobile phone and approve it.",
+                    "5. The app will automatically reopen and activate your subscription right away."
+                )
+                steps.forEach { stepText ->
+                    Row(
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CheckCircle,
+                            contentDescription = null,
+                            tint = NeliGenreCyan,
+                            modifier = Modifier
+                                .padding(top = 2.dp)
+                                .size(14.dp)
+                        )
+                        Text(
+                            text = stepText,
+                            color = NeliTextSecondary,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(NeliSurfaceVariant)
+                    .border(1.dp, Color(0x4434D399), RoundedCornerShape(14.dp))
+                    .padding(12.dp)
+                    .testTag("account_international_payment_notice"),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "Regional Access (${regionInfo.countryName})",
+                    color = Color(0xFF34D399),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+                Text(
+                    text = "All available Live TV channels are unlocked in your country. Mobile money payments are currently supported in Tanzania only; international payment methods will be added soon.",
+                    color = NeliTextSecondary,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp
+                )
             }
         }
     }

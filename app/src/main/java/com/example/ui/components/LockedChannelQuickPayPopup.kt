@@ -107,6 +107,15 @@ fun LockedChannelQuickPayPopup(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val subState by NeliSubscriptionManager.subscriptionState.collectAsState()
+    val regionInfo by com.example.data.UserLocationManager.regionInfo.collectAsState()
+
+    // Live TV channels are unlocked outside Tanzania and HarakaPay is Tanzania-only
+    if (!regionInfo.isTanzania) {
+        androidx.compose.runtime.LaunchedEffect(channel.id) {
+            onPaymentUnlockedChannel(channel)
+        }
+        return
+    }
 
     var currentStep by remember(channel.id) { mutableStateOf(QuickPayPopupStep.SELECT_PLAN) }
     var selectedPlan by remember(channel.id) { mutableStateOf(SubscriptionPlanType.DAILY) }

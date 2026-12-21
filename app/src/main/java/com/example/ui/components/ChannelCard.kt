@@ -78,6 +78,7 @@ fun ChannelCard(
         val lockAllForFree by NeliAdminManager.areAllChannelsLocked.collectAsState()
         val lockAllAzamForFree by NeliAdminManager.areAllAzamChannelsLocked.collectAsState()
         val subState by NeliSubscriptionManager.subscriptionState.collectAsState()
+        val regionInfo by com.example.data.UserLocationManager.regionInfo.collectAsState()
         val isPremiumActive = subState.isActiveNow
         remember(
             channel.id,
@@ -85,9 +86,10 @@ fun ChannelCard(
             lockAllAzamForFree,
             lockedChannelIds,
             isPremiumActive,
-            isTvDevice
+            isTvDevice,
+            regionInfo.isTanzania
         ) {
-            !isTvDevice && NeliAdminManager.isChannelLockedForUser(
+            regionInfo.isTanzania && !isTvDevice && NeliAdminManager.isChannelLockedForUser(
                 channelId = channel.id,
                 channelObj = channel,
                 isPremiumActive = isPremiumActive,

@@ -1793,15 +1793,15 @@ class LivePlayerController(
         val loadControl = if (channel.isLiveBroadcast) {
             if (isTvDevice) {
                 // Smart TV Fast-Start + Deep Anti-Jitter Cushion:
-                // - Starts playback in ~0.8s (bufferForPlaybackMs = 800ms) on normal quality
+                // - Starts playback in ~0.55s (bufferForPlaybackMs = 550ms) on normal quality
                 // - Continuously builds a 15s-42s safety cushion so unstable TV Wi-Fi dips never pause playback
-                // - After any real rebuffer, collects a solid 2.8s cushion before resuming to prevent stutter loops
+                // - After any real rebuffer, collects a solid 2.2s cushion before resuming to prevent stutter loops
                 DefaultLoadControl.Builder()
                     .setBufferDurationsMs(
                         /* minBufferMs = */ 15_000,
                         /* maxBufferMs = */ 42_000,
-                        /* bufferForPlaybackMs = */ 800,
-                        /* bufferForPlaybackAfterRebufferMs = */ 2_800
+                        /* bufferForPlaybackMs = */ 550,
+                        /* bufferForPlaybackAfterRebufferMs = */ 2_200
                     )
                     .setBackBuffer(
                         /* backBufferDurationMs = */ 3_000,
@@ -1815,8 +1815,8 @@ class LivePlayerController(
                     .setBufferDurationsMs(
                         /* minBufferMs = */ 10_000,
                         /* maxBufferMs = */ 30_000,
-                        /* bufferForPlaybackMs = */ 800,
-                        /* bufferForPlaybackAfterRebufferMs = */ 2_000
+                        /* bufferForPlaybackMs = */ 550,
+                        /* bufferForPlaybackAfterRebufferMs = */ 1_800
                     )
                     .setBackBuffer(
                         /* backBufferDurationMs = */ 2_000,
@@ -1841,14 +1841,14 @@ class LivePlayerController(
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .build()
         } else {
-            // YouTube-style VOD LoadControl: fast start (<0.6s) + deep forward pre-cache (up to 150s)
+            // YouTube-style VOD LoadControl: ultra-fast start (~0.45s) + deep forward pre-cache (up to 150s)
             // + offline Back-Seek RAM cache (retains up to 3 minutes of already-watched video for instant offline rewind!)
             DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
                     /* minBufferMs = */ 24_000,
                     /* maxBufferMs = */ 150_000,
-                    /* bufferForPlaybackMs = */ if (isTvDevice) 550 else 700,
-                    /* bufferForPlaybackAfterRebufferMs = */ 1_500
+                    /* bufferForPlaybackMs = */ if (isTvDevice) 400 else 450,
+                    /* bufferForPlaybackAfterRebufferMs = */ 1_200
                 )
                 .setBackBuffer(
                     /* backBufferDurationMs = */ 180_000,

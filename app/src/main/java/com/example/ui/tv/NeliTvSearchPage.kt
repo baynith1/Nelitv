@@ -67,10 +67,15 @@ import com.example.model.MediaContent
 import com.example.ui.theme.NeliGenreCyan
 import com.example.ui.theme.NeliMagenta
 
+import androidx.compose.ui.platform.LocalContext
+import com.example.data.NeliUserTasteEngine
+
 private enum class TvSearchFilterTab(val label: String) {
     ALL("All"),
     MOVIES("Movies"),
     SERIES("Series"),
+    SWAHILI("Swahili"),
+    ANIME("Anime"),
     LIVE_TV("Live TV")
 }
 
@@ -84,6 +89,7 @@ fun NeliTvSearchPage(
     onSelectChannel: (LiveChannel) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
     val searchFieldFocusRequester = remember { FocusRequester() }
@@ -132,6 +138,7 @@ fun NeliTvSearchPage(
     val filteredChannels = remember(uiState.channelResults, activeFilter) {
         when (activeFilter) {
             TvSearchFilterTab.ALL, TvSearchFilterTab.LIVE_TV -> uiState.channelResults
+            TvSearchFilterTab.SWAHILI -> uiState.channelResults.filter { it.language.equals("sw", ignoreCase = true) }
             else -> emptyList()
         }
     }
@@ -140,6 +147,8 @@ fun NeliTvSearchPage(
             TvSearchFilterTab.ALL -> uiState.visibleMedia
             TvSearchFilterTab.MOVIES -> uiState.visibleMedia.filter { !it.isSeries }
             TvSearchFilterTab.SERIES -> uiState.visibleMedia.filter { it.isSeries }
+            TvSearchFilterTab.SWAHILI -> uiState.visibleMedia.filter { it.hasSwahiliBadge }
+            TvSearchFilterTab.ANIME -> uiState.visibleMedia.filter { it.isAnime }
             TvSearchFilterTab.LIVE_TV -> emptyList()
         }
     }
@@ -313,6 +322,49 @@ fun NeliTvSearchPage(
                     }
                 }
             }
+            if (uiState.suggestions.isNotEmpty()) {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.testTag("tv_search_suggestions_row")
+                ) {
+                    items(uiState.suggestions.take(6), key = { "tv_sug_$it" }) { suggestion ->
+                        var sugFocused by remember { mutableStateOf(false) }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(if (sugFocused) NeliGenreCyan.copy(alpha = 0.28f) else Color(0xFF101626))
+                                .border(
+                                    width = if (sugFocused) 2.dp else 1.dp,
+                                    color = if (sugFocused) NeliGenreCyan else NeliGenreCyan.copy(alpha = 0.35f),
+                                    shape = RoundedCornerShape(18.dp)
+                                )
+                                .onFocusChanged { sugFocused = it.isFocused }
+                                .focusable()
+                                .clickable {
+                                    query = suggestion
+                                    NeliUserTasteEngine.recordSearchInterest(context, suggestion)
+                                    coordinator.updateQuery(
+                                        rawQuery = suggestion,
+                                        localCatalog = mediaCatalog,
+                                        channels = channels,
+                                        allowMature = false,
+                                        immediate = true
+                                    )
+                                }
+                                .padding(horizontal = 16.dp, vertical = 8.dp)
+                                .testTag("tv_sug_chip_${suggestion.lowercase().replace(" ", "_")}")
+                        ) {
+                            Text(
+                                text = suggestion,
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         when (uiState.phase) {
@@ -393,10 +445,18 @@ fun NeliTvSearchPage(
                             verticalArrangement = Arrangement.spacedBy(18.dp)
                         ) {
                             items(idlePopularPicks, key = { "tv_idle_pick_${it.id}" }) { media ->
+                                val cardBadge = when {
+                                    media.hasSwahiliBadge -> "SWAHILI"
+                                    media.isAnime -> "ANIME"
+                                    media.isSeries -> "SERIES"
+                                    else -> ""
+                                }
                                 TvLandscapeCard(
-                                    title = media.title,
+                                    title = media.cleanDisplayTitle,
                                     subtitle = listOf(media.releaseYear, media.genre).filter { it.isNotBlank() }.joinToString(" • "),
                                     imageUrl = media.backdropUrl.ifBlank { media.posterUrl },
+                                    badgeText = cardBadge,
+                                    badgeColor = if (cardBadge == "SWAHILI") NeliMagenta else Color(0xCC0A0D16),
                                     testTag = "tv_search_idle_card_${media.id}",
                                     onClick = { onSelectMedia(media) }
                                 )
@@ -514,12 +574,25 @@ fun NeliTvSearchPage(
                             )
                         }
                         items(filteredMedia, key = { "tv_s_media_${it.id}" }) { media ->
+                            val cardBadge = when {
+                                media.hasSwahiliBadge -> "SWAHILI"
+                                media.isAnime -> "ANIME"
+                                media.isSeries -> "SERIES"
+                                else -> ""
+                            }
                             TvLandscapeCard(
-                                title = media.title,
+                                title = media.cleanDisplayTitle,
                                 subtitle = listOf(media.releaseYear, media.genre).filter { it.isNotBlank() }.joinToString(" • "),
                                 imageUrl = media.backdropUrl.ifBlank { media.posterUrl },
+                                badgeText = cardBadge,
+                                badgeColor = if (cardBadge == "SWAHILI") NeliMagenta else Color(0xCC0A0D16),
                                 testTag = "tv_search_media_${media.id}",
-                                onClick = { onSelectMedia(media) }
+                                onClick = {
+                                    if (query.trim().length >= 2) {
+                                        NeliUserTasteEngine.recordSearchInterest(context, query)
+                                    }
+                                    onSelectMedia(media)
+                                }
                             )
                         }
                         if (uiState.hasMore && activeFilter != TvSearchFilterTab.LIVE_TV) {

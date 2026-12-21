@@ -9,6 +9,7 @@ import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -289,10 +291,12 @@ fun PlayerScreen(
             ?: activeChannel.name.substringBefore(" •").trim()
     }
 
-    // Wire Auto-Next Episode on natural VOD completion (zero 15-min or end-roll ad interruptions)
-    LaunchedEffect(isSeriesVod, nextEpisode, seriesTitlePrefix, activeChannel.id) {
+    var upNextDismissedForChannel by remember(activeChannel.id) { mutableStateOf(false) }
+
+    // Wire Auto-Next Episode on natural VOD completion (respects manual Cancel on countdown card)
+    LaunchedEffect(isSeriesVod, nextEpisode, seriesTitlePrefix, activeChannel.id, upNextDismissedForChannel) {
         playerController.onEpisodeEndedAutoNext = {
-            if (isSeriesVod && nextEpisode != null) {
+            if (isSeriesVod && nextEpisode != null && !upNextDismissedForChannel) {
                 nextEpisode.toPlayableChannel(seriesTitlePrefix)
             } else null
         }
@@ -2708,6 +2712,87 @@ fun PlayerScreen(
                 if (showFullscreenDirectOverlay) {
                     com.example.ads.NeliDirectAdsManager.markPlayerOverlayShown(playerOverlayDedupKey)
                     runCatching { playerController.pause() }
+                }
+            }
+
+            // Netflix-Style Auto-Play Next Episode Countdown Overlay (Fullscreen Mobile/Tablet)
+            val showFullscreenUpNext = isSeriesVod &&
+                nextEpisode != null &&
+                !upNextDismissedForChannel &&
+                uiState !is PlayerUiState.Error &&
+                playbackInfo.duration > 30_000L &&
+                playbackInfo.currentPosition >= (playbackInfo.duration - 10_000L)
+            var fullscreenUpNextSec by remember(activeChannel.id) { mutableIntStateOf(6) }
+            LaunchedEffect(showFullscreenUpNext, activeChannel.id) {
+                if (!showFullscreenUpNext) {
+                    fullscreenUpNextSec = 6
+                    return@LaunchedEffect
+                }
+                for (sec in 6 downTo 1) {
+                    fullscreenUpNextSec = sec
+                    delay(1_000L)
+                }
+                nextEpisode?.let { ep ->
+                    playerController.switchChannel(ep.toPlayableChannel(seriesTitlePrefix))
+                }
+            }
+            if (showFullscreenUpNext && nextEpisode != null) {
+                val epLabel = buildString {
+                    append("S${nextEpisode.seasonNumber} E${nextEpisode.episodeNumber}")
+                    val cleanName = nextEpisode.name.trim()
+                    if (cleanName.isNotBlank() && !cleanName.contains("Episode", ignoreCase = true)) {
+                        append(" • ")
+                        append(cleanName)
+                    }
+                }
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 18.dp, bottom = 74.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color(0xEB0C1020))
+                        .border(1.dp, Color(0xFF00E5FF).copy(alpha = 0.6f), RoundedCornerShape(16.dp))
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                        .testTag("fullscreen_up_next_card"),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "UP NEXT IN ${fullscreenUpNextSec}s",
+                        color = Color(0xFF00E5FF),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 0.8.sp
+                    )
+                    Text(
+                        text = epLabel,
+                        color = Color.White,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = {
+                                playerController.switchChannel(nextEpisode.toPlayableChannel(seriesTitlePrefix))
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = NeliMagenta),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("fullscreen_up_next_play_button")
+                        ) {
+                            Text("Play Next", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 12.5.sp)
+                        }
+                        OutlinedButton(
+                            onClick = { upNextDismissedForChannel = true },
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.4f)),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("fullscreen_up_next_cancel_button")
+                        ) {
+                            Text("Cancel", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
+                        }
+                    }
                 }
             }
 

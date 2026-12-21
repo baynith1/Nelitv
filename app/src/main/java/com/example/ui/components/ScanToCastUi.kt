@@ -180,6 +180,7 @@ fun ScanToCastAzamGridTabContent(
     val hardcodedAzamChannels = remember { ChannelRepository.hardcodedAzamChannels }
     val lockedChannelIds by NeliAdminManager.lockedChannelIds.collectAsState()
     val lockAllForFree by NeliAdminManager.areAllChannelsLocked.collectAsState()
+    val regionInfo by com.example.data.UserLocationManager.regionInfo.collectAsState()
 
     Column(
         modifier = modifier
@@ -323,9 +324,10 @@ fun ScanToCastAzamGridTabContent(
                     currentUser,
                     isPremiumActive,
                     lockedChannelIds,
-                    lockAllForFree
+                    lockAllForFree,
+                    regionInfo.isTanzania
                 ) {
-                    NeliAdminManager.isChannelLockedForUser(
+                    regionInfo.isTanzania && NeliAdminManager.isChannelLockedForUser(
                         channelId = azamChannel.id,
                         currentUser = currentUser,
                         isPremiumActive = isPremiumActive,
@@ -493,6 +495,7 @@ fun ScanToCastCastedDevicePlayerScreen(
     val sessionState by ScanToCastManager.sessionState.collectAsState()
     val lockedChannelIds by NeliAdminManager.lockedChannelIds.collectAsState()
     val lockAllForFree by NeliAdminManager.areAllChannelsLocked.collectAsState()
+    val regionInfo by com.example.data.UserLocationManager.regionInfo.collectAsState()
     val hardcodedAzamChannels = remember { ChannelRepository.hardcodedAzamChannels }
 
     var preferredLang by remember { mutableStateOf("sw") }
@@ -503,9 +506,10 @@ fun ScanToCastCastedDevicePlayerScreen(
         currentUser,
         isPremiumActive,
         lockedChannelIds,
-        lockAllForFree
+        lockAllForFree,
+        regionInfo.isTanzania
     ) {
-        NeliAdminManager.isChannelLockedForUser(
+        regionInfo.isTanzania && NeliAdminManager.isChannelLockedForUser(
             channelId = channel.id,
             currentUser = currentUser,
             isPremiumActive = isPremiumActive,

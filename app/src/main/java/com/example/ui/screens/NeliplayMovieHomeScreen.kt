@@ -79,6 +79,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -166,11 +167,23 @@ fun NeliplayMovieHomeTab(
     val tmdbSpotlight by TmdbRepository.tmdbTrendingSpotlight.collectAsState()
     val userInterests by MediaContentRepository.userInterests.collectAsState()
     val directSponsorAds by com.example.ads.NeliDirectAdsManager.ads.collectAsState()
+    val subState by com.example.data.NeliSubscriptionManager.subscriptionState.collectAsState()
+    val isAdminSession by com.example.data.NeliAdminManager.isAdminSessionActive.collectAsState()
+    val isAdInventoryPaused by com.example.ads.NeliAdManager.isInventoryPaused.collectAsState()
+    val adPlacementCfg by com.example.ads.NeliAdManager.placementConfig.collectAsState()
     val isFamilyMode = NeliThemeManager.isFamilyModeEnabled
     val isLightMode = NeliThemeManager.isLightMode
     val screenProfile = rememberNeliScreenProfile()
     val movieHomeContext = LocalContext.current
     val categoryTabScope = rememberCoroutineScope()
+    val canEmitAdsBase = !isTvDevice &&
+        !subState.isActiveNow &&
+        !isAdminSession &&
+        !isAdInventoryPaused &&
+        !com.example.ads.NeliAdManager.isRunningOnEmulator() &&
+        com.example.ads.NeliAdManager.isAdsAllowed(movieHomeContext)
+    val canEmitHomeBannerItem = canEmitAdsBase && adPlacementCfg.homepageBannerEnabled
+    val canEmitShortsBannerItem = canEmitAdsBase && adPlacementCfg.shortsPlayerBannerEnabled
 
     var selectedCastTarget by remember { mutableStateOf<SelectedCastTarget?>(null) }
 
@@ -188,6 +201,7 @@ fun NeliplayMovieHomeTab(
     val continueMovies = remember(continueWatchingAll) {
         NeliWatchProgressManager.filterRecentForHomeContinueWatching(continueWatchingAll)
     }
+    val userTasteProfile by com.example.data.NeliUserTasteEngine.tasteProfile.collectAsState()
 
     val matureCatalog = remember(mediaCatalog, isFamilyMode) {
         if (isFamilyMode) {
@@ -219,6 +233,14 @@ fun NeliplayMovieHomeTab(
         } else {
             base.filter { !isSwahiliNarratedItem(it) }.ifEmpty { base }
         }
+    }
+
+    val becauseYouWatchedRail = remember(safeCatalog, continueMovies, userTasteProfile.updatedAtMs) {
+        com.example.data.NeliUserTasteEngine.buildBecauseYouWatchedRail(
+            mediaCatalog = safeCatalog,
+            continueWatching = continueMovies,
+            limit = 14
+        )
     }
 
     // Build top MovieBox tabs strictly from real NeliPlay catalog sections (Midnight placed next to ShortTV)
@@ -678,7 +700,10 @@ fun NeliplayMovieHomeTab(
         }.take(12)
     }
 
-    val livePreviewChannels by com.example.data.ChannelRepository.liveChannelsFlow.collectAsState()
+    val livePreviewChannelsRaw by com.example.data.ChannelRepository.liveChannelsFlow.collectAsState()
+    val livePreviewChannels = remember(livePreviewChannelsRaw, regionInfo.isTanzania) {
+        livePreviewChannelsRaw.filter { com.example.data.ChannelRepository.isChannelAllowedInCurrentRegion(it) }
+    }
     var remindedMediaIds by rememberSaveable { mutableStateOf(emptySet<String>()) }
 
     // Categories visual quick tiles (MovieBox style: All, Hollywood, Bollywood, Nollywood, K-Drama, C-Drama, Anime, Action, Sci-Fi, Swahili)
@@ -928,8 +953,8 @@ fun NeliplayMovieHomeTab(
                             onSelectShort = onMediaSelected
                         )
                     }
-                    // Ad Banner directly below Latest / Hottest / All buttons
-                    if (!isTvDevice) {
+                    // Ad Banner directly below Latest / Hottest / All buttons (omitted when ads disabled to prevent blank vertical gap)
+                    if (canEmitShortsBannerItem) {
                         item(key = "shorts_below_filters_banner", contentType = "ad_banner") {
                             NeliUnityBannerAd(
                                 adTag = "shorts_below_filters_banner",
@@ -972,13 +997,59 @@ fun NeliplayMovieHomeTab(
                     }
                 }
 
-                // ── Unity Ads Banner directly below Hero Slider (Mobile/Tablet ONLY — zero ads on TV) ──
-                if (!isTvDevice && selectedTopTab != "ShortTV") {
+                // ── Unity Ads Banner directly below Hero Slider (Mobile/Tablet ONLY — zero ads on TV & zero blank gaps when suppressed) ──
+                if (canEmitHomeBannerItem && selectedTopTab != "ShortTV" && selectedTopTab != "Midnight") {
                     item(key = "unity_home_hero_banner", contentType = "ad_banner") {
                         NeliUnityBannerAd(
                             adTag = "home_hero_banner_$selectedTopTab",
                             modifier = Modifier.padding(horizontal = 14.dp)
                         )
+                    }
+                }
+
+                // ── 1B. Continue Watching Rail (Instant 1-Tap Resume right below Hero on Phone & Tablet) ──
+                if (continueMovies.isNotEmpty() && (selectedTopTab == "Trending" || selectedTopTab == "Movie" || selectedTopTab == "TV")) {
+                    item(key = "home_continue_watching_section", contentType = "continue_watching") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("home_continue_watching_rail"),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            MovieSectionHeader(
+                                title = "Continue Watching",
+                                actionLabel = "History >",
+                                onActionClick = onOpenLibrary
+                            )
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 14.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                items(continueMovies.take(12), key = { "cw_${it.id}" }) { entry ->
+                                    ContinueWatchingMovieCard(
+                                        entry = entry,
+                                        onClick = { onResumeContinueWatching(entry) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ── 1C. Netflix-Style Personalized "Because You Watched" Rail ──
+                if (becauseYouWatchedRail != null &&
+                    (selectedTopTab == "Trending" || selectedTopTab == "Movie" || selectedTopTab == "TV")
+                ) {
+                    item(key = "home_because_you_watched_section", contentType = "because_you_watched") {
+                        Box(modifier = Modifier.testTag("home_because_you_watched_rail")) {
+                            MoviePosterCarouselSection(
+                                title = becauseYouWatchedRail.headerTitle,
+                                items = becauseYouWatchedRail.items,
+                                actionLabel = "More >",
+                                onActionClick = { onOpenGenre("Movies") },
+                                onMediaSelected = onMediaSelected
+                            )
+                        }
                     }
                 }
 
@@ -995,7 +1066,7 @@ fun NeliplayMovieHomeTab(
                             onMediaSelected = onMediaSelected
                         )
                     }
-                    if (!isTvDevice) {
+                    if (canEmitHomeBannerItem && selectedTopTab != "Midnight") {
                         item(key = "unity_home_after_movies_banner", contentType = "ad_banner") {
                             NeliUnityBannerAd(
                                 adTag = "home_after_movies_banner",
@@ -1018,7 +1089,7 @@ fun NeliplayMovieHomeTab(
                             onMediaSelected = onMediaSelected
                         )
                     }
-                    if (!isTvDevice) {
+                    if (canEmitHomeBannerItem && selectedTopTab != "Midnight") {
                         item(key = "unity_home_after_series_banner", contentType = "ad_banner") {
                             NeliUnityBannerAd(
                                 adTag = "home_after_series_banner",
@@ -1033,12 +1104,7 @@ fun NeliplayMovieHomeTab(
                     item(key = "categories_quick_tiles", contentType = "categories") {
                         MovieBoxCategoriesQuickStrip(
                             tiles = quickCategoryTiles,
-                            onSelectCategory = { cat ->
-                                when (cat) {
-                                    "K-Drama", "C-Drama", "Hollywood", "Bollywood", "Nollywood" -> onOpenGenre("Popular")
-                                    else -> onOpenGenre(cat)
-                                }
-                            }
+                            onSelectCategory = { cat -> onOpenGenre(cat) }
                         )
                     }
                 }
@@ -1095,7 +1161,7 @@ fun NeliplayMovieHomeTab(
                             onMediaSelected = onMediaSelected
                         )
                     }
-                    if (!isTvDevice) {
+                    if (canEmitHomeBannerItem && selectedTopTab != "Midnight") {
                         item(key = "unity_home_after_recent_banner", contentType = "ad_banner") {
                             NeliUnityBannerAd(
                                 adTag = "home_after_recent_banner_$selectedTopTab",
@@ -1131,7 +1197,7 @@ fun NeliplayMovieHomeTab(
                             onMediaSelected = onMediaSelected
                         )
                     }
-                    if (!isTvDevice) {
+                    if (canEmitHomeBannerItem && selectedTopTab != "Midnight") {
                         item(key = "unity_home_after_picked_banner", contentType = "ad_banner") {
                             NeliUnityBannerAd(
                                 adTag = "home_after_picked_banner_$selectedTopTab",
@@ -1154,7 +1220,7 @@ fun NeliplayMovieHomeTab(
                             onMediaSelected = onMediaSelected
                         )
                     }
-                    if (!isTvDevice) {
+                    if (canEmitHomeBannerItem && selectedTopTab != "Midnight") {
                         item(key = "unity_home_after_anime_banner", contentType = "ad_banner") {
                             NeliUnityBannerAd(
                                 adTag = "home_after_anime_banner",
@@ -1181,7 +1247,7 @@ fun NeliplayMovieHomeTab(
                             title = "K-Drama",
                             items = kDramaItems,
                             actionLabel = "All >",
-                            onActionClick = { onOpenGenre("Drama") },
+                            onActionClick = { onOpenGenre("K-Drama") },
                             onMediaSelected = onMediaSelected
                         )
                     }
@@ -1194,7 +1260,7 @@ fun NeliplayMovieHomeTab(
                             title = "C-Drama",
                             items = cDramaItems,
                             actionLabel = "All >",
-                            onActionClick = { onOpenGenre("Drama") },
+                            onActionClick = { onOpenGenre("C-Drama") },
                             onMediaSelected = onMediaSelected
                         )
                     }
@@ -1257,7 +1323,7 @@ fun NeliplayMovieHomeTab(
                             onMediaSelected = onMediaSelected
                         )
                     }
-                    if (!isTvDevice) {
+                    if (canEmitHomeBannerItem && selectedTopTab != "Midnight") {
                         item(key = "unity_home_after_swahili_banner", contentType = "ad_banner") {
                             NeliUnityBannerAd(
                                 adTag = "home_after_swahili_banner",
@@ -1276,7 +1342,7 @@ fun NeliplayMovieHomeTab(
                             onSelectCast = { target -> selectedCastTarget = target }
                         )
                     }
-                    if (!isTvDevice) {
+                    if (canEmitHomeBannerItem) {
                         item(key = "unity_home_after_cast_banner", contentType = "ad_banner") {
                             NeliUnityBannerAd(
                                 adTag = "home_after_cast_banner_$selectedTopTab",
@@ -1289,7 +1355,7 @@ fun NeliplayMovieHomeTab(
                 // ── 9. Endless 3/4/5-Column Poster Feed (Explore More / All ShortTV / All Midnight) ──
                 if (endlessRows.isNotEmpty()) {
                     // Dedicated Ad Banner above "All ShortTV" header
-                    if (!isTvDevice && selectedTopTab == "ShortTV") {
+                    if (canEmitShortsBannerItem && selectedTopTab == "ShortTV") {
                         item(key = "shorts_above_all_short_tv_banner", contentType = "ad_banner") {
                             NeliUnityBannerAd(
                                 adTag = "shorts_above_all_short_tv",
@@ -1338,8 +1404,8 @@ fun NeliplayMovieHomeTab(
                                     Spacer(modifier = Modifier.weight(1f))
                                 }
                             }
-                            // Ad Banner after every 2 grid rows (Explore More, All Short TV, Midnight, etc. — 0 ads on TV)
-                            if (!isTvDevice && (rowIdx + 1) % 2 == 0) {
+                            // Ad Banner after every 2 grid rows (Explore More, All Short TV — 0 ads on TV/Midnight/VIP/Emulator)
+                            if (canEmitHomeBannerItem && selectedTopTab != "Midnight" && (rowIdx + 1) % 2 == 0) {
                                 NeliUnityBannerAd(
                                     adTag = "home_endless_banner_${selectedTopTab}_$rowIdx",
                                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
@@ -2287,24 +2353,30 @@ private fun MovieBoxCategoriesQuickStrip(
 private fun HeroLoadingSkeleton(modifier: Modifier = Modifier) {
     val infiniteTransition = rememberInfiniteTransition(label = "hero_skeleton")
     val alpha by infiniteTransition.animateFloat(
-        initialValue = 0.25f,
-        targetValue = 0.6f,
+        initialValue = 0.72f,
+        targetValue = 1.0f,
         animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Reverse),
         label = "skeleton_alpha"
     )
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .background(Color(0xFF14141A).copy(alpha = alpha))
-    )
+            .graphicsLayer { this.alpha = alpha }
+    ) {
+        NeliAppLogoArtPlaceholder(
+            contentDescription = "Loading NeliPlay movies",
+            isBackdrop = true,
+            modifier = Modifier.fillMaxSize()
+        )
+    }
 }
 
 @Composable
 private fun HomePosterSkeletonRow(title: String) {
     val infiniteTransition = rememberInfiniteTransition(label = "row_skeleton")
     val alpha by infiniteTransition.animateFloat(
-        initialValue = 0.25f,
-        targetValue = 0.55f,
+        initialValue = 0.72f,
+        targetValue = 1.0f,
         animationSpec = infiniteRepeatable(tween(850, easing = LinearEasing), RepeatMode.Reverse),
         label = "row_skeleton_alpha"
     )
@@ -2328,8 +2400,14 @@ private fun HomePosterSkeletonRow(title: String) {
                         .weight(1f)
                         .aspectRatio(2f / 3f)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF1A1A22).copy(alpha = alpha))
-                )
+                        .graphicsLayer { this.alpha = alpha }
+                ) {
+                    NeliAppLogoArtPlaceholder(
+                        contentDescription = title,
+                        isBackdrop = false,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             }
         }
     }
@@ -2405,18 +2483,14 @@ private fun ContinueWatchingMovieCard(
                 .clip(RoundedCornerShape(10.dp))
                 .background(Color(0xFF16161C))
         ) {
-            AsyncImage(
-                model = remember(entry.id, entry.posterUrl) {
-                    ImageRequest.Builder(context)
-                        .data(entry.posterUrl)
-                        .size(320, 200)
-                        .crossfade(false)
-                        .diskCachePolicy(CachePolicy.ENABLED)
-                        .memoryCachePolicy(CachePolicy.ENABLED)
-                        .build()
-                },
+            NeliCinemaArtworkImage(
+                mediaId = entry.id,
+                primaryUrl = entry.posterUrl,
+                secondaryUrl = "",
+                isBackdrop = true,
                 contentDescription = entry.title,
-                contentScale = ContentScale.Crop,
+                widthPx = 320,
+                heightPx = 200,
                 modifier = Modifier.fillMaxSize()
             )
             Box(
@@ -2434,6 +2508,27 @@ private fun ContinueWatchingMovieCard(
                     modifier = Modifier.size(20.dp)
                 )
             }
+            val remainingMins = ((entry.durationMs - entry.lastPositionMs).coerceAtLeast(0L) / 60_000L).toInt()
+            val badgeLabel = when {
+                entry.durationMs > 60_000L && remainingMins >= 1 -> "${remainingMins}m left"
+                else -> "${entry.progressPercent.coerceIn(1, 99)}%"
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(Color.Black.copy(alpha = 0.72f))
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = badgeLabel,
+                    color = NeliNeonCyan,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+            }
             LinearProgressIndicator(
                 progress = { (entry.progressPercent / 100f).coerceIn(0.05f, 1f) },
                 color = NeliMagenta,
@@ -2449,6 +2544,13 @@ private fun ContinueWatchingMovieCard(
             color = NeliTextPrimary,
             fontSize = 12.5.sp,
             fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = entry.subtitle.ifBlank { entry.genre.ifBlank { "Resume watching" } },
+            color = NeliTextSecondary,
+            fontSize = 10.5.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
@@ -2632,6 +2734,25 @@ fun NeliplayMoviePosterCard(
                 }
             }
 
+            if (media.hasSwahiliBadge && !isMidnightCard) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(5.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(NeliMagenta.copy(alpha = 0.92f))
+                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "SWAHILI",
+                        color = Color.White,
+                        fontSize = 8.sp,
+                        fontWeight = FontWeight.Black
+                    )
+                }
+            }
+
             val ratingNum = media.rating.toDoubleOrNull()
             if (ratingNum != null && ratingNum > 0.0) {
                 Row(
@@ -2660,7 +2781,7 @@ fun NeliplayMoviePosterCard(
             }
         }
         Text(
-            text = media.title,
+            text = media.cleanDisplayTitle,
             color = NeliTextPrimary,
             fontSize = 12.5.sp,
             fontWeight = FontWeight.SemiBold,
@@ -3420,13 +3541,15 @@ internal fun NeliCinemaArtworkImage(
         if (clean.isBlank() || (useAppLogoFallback && MediaContentRepository.isGenericFallbackCinemaArtUrl(clean))) "" else clean
     }
     var stage by remember(mediaId, safePrimary, safeSecondary) { mutableIntStateOf(0) }
+    var isPosterLoaded by remember(mediaId, safePrimary, safeSecondary, stage) { mutableStateOf(false) }
     val candidateUrl = when (stage) {
         0 -> safePrimary.ifBlank { safeSecondary }
         1 -> safeSecondary.takeIf { it.isNotBlank() && it != safePrimary }.orEmpty()
         else -> ""
     }
 
-    // Never show another movie's poster as a fallback — always show the crisp NeliPlay app logo
+    // Always show the crisp NeliPlay app logo first (while offline or loading online),
+    // then smoothly transition into the real movie poster once loaded.
     if (candidateUrl.isBlank()) {
         NeliAppLogoArtPlaceholder(
             contentDescription = contentDescription,
@@ -3436,13 +3559,14 @@ internal fun NeliCinemaArtworkImage(
         return
     }
 
-    Box(
-        modifier = modifier.background(
-            Brush.verticalGradient(
-                listOf(Color(0xFF1A1625), Color(0xFF0E0D14))
+    Box(modifier = modifier) {
+        if (!isPosterLoaded) {
+            NeliAppLogoArtPlaceholder(
+                contentDescription = contentDescription,
+                isBackdrop = isBackdrop,
+                modifier = Modifier.fillMaxSize()
             )
-        )
-    ) {
+        }
         AsyncImage(
             model = remember(mediaId, candidateUrl, widthPx, heightPx) {
                 ImageRequest.Builder(context)
@@ -3452,12 +3576,16 @@ internal fun NeliCinemaArtworkImage(
                             size(widthPx, heightPx)
                         }
                     }
-                    .crossfade(false)
+                    .crossfade(280)
                     .diskCachePolicy(CachePolicy.ENABLED)
                     .memoryCachePolicy(CachePolicy.ENABLED)
                     .build()
             },
+            onSuccess = {
+                isPosterLoaded = true
+            },
             onError = {
+                isPosterLoaded = false
                 if (stage < 2) {
                     stage += 1
                 }
