@@ -186,6 +186,7 @@ fun NeliplayMovieHomeTab(
     val canEmitShortsBannerItem = canEmitAdsBase && adPlacementCfg.shortsPlayerBannerEnabled
 
     var selectedCastTarget by remember { mutableStateOf<SelectedCastTarget?>(null) }
+    var previewTrailerMedia by remember { mutableStateOf<MediaContent?>(null) }
 
     LaunchedEffect(Unit) {
         MediaContentRepository.loadUserInterests(movieHomeContext)
@@ -241,6 +242,33 @@ fun NeliplayMovieHomeTab(
             continueWatching = continueMovies,
             limit = 14
         )
+    }
+
+    val topTenTodayItems = remember(safeCatalog, regionInfo.countryCode, tmdbSpotlight, rotationSeed) {
+        val pool = safeCatalog
+            .filter {
+                !it.isVerticalShortDrama &&
+                    !isSwahiliNarratedItem(it) &&
+                    MediaContentRepository.resolveMediaImageUrlForContent(it, isBackdrop = false).isNotBlank()
+            }
+            .sortedWith(
+                compareByDescending<MediaContent> { it.hasPlayableStream }
+                    .thenByDescending { item ->
+                        TmdbRepository.tmdbLatestAndTrendingBoost(item, tmdbSpotlight) +
+                            UserLocationManager.countryAffinityScore(item, regionInfo.countryCode) +
+                            ((item.rating.toDoubleOrNull() ?: 6.5) * 8.0).toInt() +
+                            (if (item.releaseYear.startsWith("2026")) 45 else if (item.releaseYear.startsWith("2025")) 25 else 0)
+                    }
+            )
+            .distinctBy { item ->
+                val poster = MediaContentRepository.resolveMediaImageUrlForContent(item, isBackdrop = false)
+                if (poster.isNotBlank()) "p:$poster" else "id:${item.id}"
+            }
+            .take(18)
+        val rotated = if (rotationSeed > 0L && pool.size > 10) {
+            MediaContentRepository.rotateMediaListForSeed(pool, rotationSeed, "top10_today")
+        } else pool
+        rotated.take(10)
     }
 
     // Build top MovieBox tabs strictly from real NeliPlay catalog sections (Midnight placed next to ShortTV)
@@ -855,6 +883,27 @@ fun NeliplayMovieHomeTab(
         )
     }
 
+    previewTrailerMedia?.let { trailerMedia ->
+        com.example.ui.components.NeliTrailerPreviewDialog(
+            media = trailerMedia,
+            isTvMode = isTvDevice,
+            showMoreInfoButton = true,
+            onWatchNow = { target ->
+                previewTrailerMedia = null
+                if (target.hasPlayableStream && !target.isSeries) {
+                    onPlayMedia(target)
+                } else {
+                    onMediaSelected(target)
+                }
+            },
+            onOpenDetails = { target ->
+                previewTrailerMedia = null
+                onMediaSelected(target)
+            },
+            onDismiss = { previewTrailerMedia = null }
+        )
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -982,7 +1031,8 @@ fun NeliplayMovieHomeTab(
                             isTvDevice = isTvDevice,
                             isInitialLoading = safeCatalog.isEmpty() && (syncStatus.isSyncing || isRefreshing),
                             onMediaSelected = onMediaSelected,
-                            onPlayMedia = onPlayMedia
+                            onPlayMedia = onPlayMedia,
+                            onPreviewTrailer = { previewTrailerMedia = it }
                         )
                     }
                 }
@@ -1050,6 +1100,20 @@ fun NeliplayMovieHomeTab(
                                 onMediaSelected = onMediaSelected
                             )
                         }
+                    }
+                }
+
+                // ── 1D. Netflix-Style "TOP 10 TODAY" Ranked Row with Oversized Rank Numerals (1..10) ──
+                if (topTenTodayItems.isNotEmpty() &&
+                    (selectedTopTab == "Trending" || selectedTopTab == "Movie" || selectedTopTab == "TV")
+                ) {
+                    item(key = "home_top_10_today_section", contentType = "top_10_today") {
+                        com.example.ui.components.NeliTopTenTodayRail(
+                            items = topTenTodayItems,
+                            countryName = regionInfo.countryName,
+                            isTvMode = isTvDevice,
+                            onMediaSelected = onMediaSelected
+                        )
                     }
                 }
 
@@ -1690,7 +1754,8 @@ private fun MovieBoxHeroCarouselSection(
     isTvDevice: Boolean,
     isInitialLoading: Boolean,
     onMediaSelected: (MediaContent) -> Unit,
-    onPlayMedia: (MediaContent) -> Unit
+    onPlayMedia: (MediaContent) -> Unit,
+    onPreviewTrailer: (MediaContent) -> Unit = {}
 ) {
     val context = LocalContext.current
     val screenProfile = rememberNeliScreenProfile()
@@ -1860,6 +1925,7 @@ private fun MovieBoxHeroCarouselSection(
                                     onMediaSelected(activeHero)
                                 }
                             },
+                            onPreviewTrailer = { onPreviewTrailer(activeHero) },
                             modifier = Modifier.weight(if (nextSlide != null && !isTvDevice) 0.84f else 1f)
                         )
                     }
@@ -1960,6 +2026,7 @@ private fun MovieBoxHeroFloatingStripCard(
     media: MediaContent,
     onClick: () -> Unit,
     onQuickAction: () -> Unit,
+    onPreviewTrailer: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val isMidnightStrip = MediaContentRepository.isMidnightMedia(media)
@@ -1974,14 +2041,14 @@ private fun MovieBoxHeroFloatingStripCard(
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         NeliCinemaArtworkImage(
             mediaId = media.id,
             primaryUrl = posterUrl,
             secondaryUrl = MediaContentRepository.resolveMediaImageUrlForContent(media, isBackdrop = true),
             isBackdrop = false,
-            contentDescription = media.title,
+            contentDescription = media.cleanDisplayTitle,
             widthPx = 180,
             heightPx = 270,
             useAppLogoFallback = isMidnightStrip,
@@ -1996,7 +2063,7 @@ private fun MovieBoxHeroFloatingStripCard(
             verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
             Text(
-                text = media.title,
+                text = media.cleanDisplayTitle,
                 color = Color.White,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Bold,
@@ -2025,9 +2092,33 @@ private fun MovieBoxHeroFloatingStripCard(
             }
         }
 
-        // Brand-colored circular Play button
+        // Quick Trailer Preview pill (48.dp minimum touch target)
+        if (!isMidnightStrip) {
+            Box(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0x3300E5FF))
+                    .border(0.8.dp, NeliNeonCyan.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
+                    .clickable(onClick = onPreviewTrailer)
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                    .testTag("hero_trailer_preview_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "Trailer",
+                    color = NeliNeonCyan,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1
+                )
+            }
+        }
+
+        // Brand-colored circular Play button (48.dp minimum touch target)
         Box(
             modifier = Modifier
+                .minimumInteractiveComponentSize()
                 .size(34.dp)
                 .clip(CircleShape)
                 .background(NeliLogoButtonBrush)
@@ -2037,7 +2128,7 @@ private fun MovieBoxHeroFloatingStripCard(
         ) {
             Icon(
                 imageVector = Icons.Default.PlayArrow,
-                contentDescription = "Watch ${media.title}",
+                contentDescription = "Watch ${media.cleanDisplayTitle}",
                 tint = Color.White,
                 modifier = Modifier.size(20.dp)
             )

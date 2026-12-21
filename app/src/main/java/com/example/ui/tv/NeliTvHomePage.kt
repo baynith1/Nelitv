@@ -228,6 +228,22 @@ fun NeliTvHomePage(
             limit = 14
         )
     }
+    val tvTopTenItems = remember(internationalMedia, rotationSeed) {
+        val pool = internationalMedia
+            .filter { !it.isVerticalShortDrama && it.posterUrl.isNotBlank() }
+            .sortedWith(
+                compareByDescending<MediaContent> { it.hasPlayableStream }
+                    .thenByDescending { (it.rating.toDoubleOrNull() ?: 6.5) * 10.0 }
+                    .thenByDescending { it.releaseYear.take(4).toIntOrNull() ?: 0 }
+            )
+            .distinctBy { it.posterUrl.ifBlank { it.id } }
+            .take(18)
+        val rotated = if (rotationSeed > 0L && pool.size > 10) {
+            com.example.data.MediaContentRepository.rotateMediaListForSeed(pool, rotationSeed, "tv_top10")
+        } else pool
+        rotated.take(10)
+    }
+    var tvPreviewTrailerMedia by remember { mutableStateOf<MediaContent?>(null) }
 
     val categoryPills = remember(
         moviesRow.size,
@@ -252,6 +268,23 @@ fun NeliTvHomePage(
         }
     }
     var selectedCategory by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("All") }
+
+    tvPreviewTrailerMedia?.let { trailerMedia ->
+        com.example.ui.components.NeliTrailerPreviewDialog(
+            media = trailerMedia,
+            isTvMode = true,
+            showMoreInfoButton = false,
+            onWatchNow = { target ->
+                tvPreviewTrailerMedia = null
+                onSelectMedia(target)
+            },
+            onOpenDetails = { target ->
+                tvPreviewTrailerMedia = null
+                onSelectMedia(target)
+            },
+            onDismiss = { tvPreviewTrailerMedia = null }
+        )
+    }
 
     BoxWithConstraints(
         modifier = modifier
@@ -520,26 +553,37 @@ fun NeliTvHomePage(
                                     }
                                     Spacer(modifier = Modifier.height(4.dp))
                                     Row(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .background(
-                                                Brush.horizontalGradient(listOf(NeliMagenta, Color(0xFF9333EA)))
-                                            )
-                                            .padding(horizontal = 24.dp, vertical = 12.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(14.dp)
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Default.PlayArrow,
-                                            contentDescription = null,
-                                            tint = Color.White,
-                                            modifier = Modifier.size(22.dp)
-                                        )
-                                        Text(
-                                            text = "Watch Now",
-                                            color = Color.White,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            fontSize = 15.5.sp
+                                        Row(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .background(
+                                                    Brush.horizontalGradient(listOf(NeliMagenta, Color(0xFF9333EA)))
+                                                )
+                                                .padding(horizontal = 24.dp, vertical = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.PlayArrow,
+                                                contentDescription = null,
+                                                tint = Color.White,
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                            Text(
+                                                text = "Watch Now",
+                                                color = Color.White,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                fontSize = 15.5.sp
+                                            )
+                                        }
+
+                                        com.example.ui.components.NeliTrailerChipButton(
+                                            onClick = { tvPreviewTrailerMedia = currentSlide },
+                                            isTvMode = true,
+                                            modifier = Modifier.testTag("tv_home_hero_trailer_button")
                                         )
                                     }
                                 }
@@ -818,6 +862,18 @@ fun NeliTvHomePage(
                             items = tvBecauseYouWatched.items,
                             tagPrefix = "tv_byw",
                             onSelectMedia = onSelectMedia
+                        )
+                    }
+                }
+
+                // 2E. NETFLIX-STYLE "TOP 10 TODAY" RANKED ROW ON ANDROID TV (Oversized Numerals 1..10)
+                if (tvTopTenItems.isNotEmpty()) {
+                    item(key = "tv_row_top_10_today") {
+                        com.example.ui.components.NeliTopTenTodayRail(
+                            items = tvTopTenItems,
+                            countryName = regionInfo.countryName,
+                            isTvMode = true,
+                            onMediaSelected = onSelectMedia
                         )
                     }
                 }

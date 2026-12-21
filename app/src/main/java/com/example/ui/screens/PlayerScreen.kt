@@ -62,6 +62,7 @@ import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NetworkCell
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PhotoCamera
@@ -74,7 +75,9 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -148,12 +151,14 @@ import com.example.ui.components.DoubleTapSeekOverlay
 import com.example.ui.components.DoubleTapZone
 import com.example.ui.components.GestureControlFeedback
 import com.example.ui.components.GestureControlType
+import com.example.ui.components.HoldTwoXSpeedOverlay
 import com.example.ui.components.LiveIndicatorBadge
 import com.example.ui.components.OrientationLockStatusBadge
 import com.example.ui.components.PlayerGestureHelper
 import com.example.ui.components.PlayerGestureQuickBar
 import com.example.ui.components.PlayerGestureTouchSurface
 import com.example.ui.components.PlayerOrientationMode
+import com.example.ui.components.PlayerScreenLockOverlay
 import com.example.ui.components.PlayerSettingsDrawer
 import com.example.ui.components.resolveOrientationModeIcon
 import com.example.ui.theme.NeliBackground
@@ -607,6 +612,61 @@ fun PlayerScreen(
         )
     }
 
+    // Cinema Screen Lock, Hold-for-2x Speed, and Playback Speed controls
+    val playbackSpeedOptions = remember { listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f) }
+    var isScreenLocked by remember(activeChannel.id) { mutableStateOf(false) }
+    var showUnlockHintWhileLocked by remember(activeChannel.id) { mutableStateOf(false) }
+    var selectedPlaybackSpeed by remember(activeChannel.id) { mutableFloatStateOf(1.0f) }
+    var isHoldingTwoXSpeed by remember(activeChannel.id) { mutableStateOf(false) }
+    var speedChangeToastLabel by remember(activeChannel.id) { mutableStateOf<String?>(null) }
+    var lastUnmutedVolume by remember { mutableFloatStateOf(0.8f) }
+
+    val formatSpeedLabel: (Float) -> String = { speed ->
+        when (speed) {
+            0.5f -> "0.5×"
+            0.75f -> "0.75×"
+            1.0f -> "1×"
+            1.25f -> "1.25×"
+            1.5f -> "1.5×"
+            2.0f -> "2×"
+            else -> String.format(Locale.US, "%.2g×", speed)
+        }
+    }
+
+    val cyclePlaybackSpeed: (Int) -> Unit = { step ->
+        if (!activeChannel.isLiveBroadcast) {
+            val currentIdx = playbackSpeedOptions.indexOfFirst { kotlin.math.abs(it - selectedPlaybackSpeed) < 0.05f }
+                .takeIf { it >= 0 } ?: 2
+            val nextIdx = (currentIdx + step + playbackSpeedOptions.size) % playbackSpeedOptions.size
+            val nextSpeed = playbackSpeedOptions[nextIdx]
+            selectedPlaybackSpeed = nextSpeed
+            speedChangeToastLabel = "Speed ${formatSpeedLabel(nextSpeed)}"
+        }
+    }
+
+    LaunchedEffect(activeChannel.id, activeChannel.isLiveBroadcast, selectedPlaybackSpeed, isHoldingTwoXSpeed, activeExoPlayer) {
+        val effectiveSpeed = when {
+            activeChannel.isLiveBroadcast -> 1.0f
+            isHoldingTwoXSpeed -> 2.0f
+            else -> selectedPlaybackSpeed
+        }
+        runCatching { activeExoPlayer.setPlaybackSpeed(effectiveSpeed) }
+    }
+
+    LaunchedEffect(showUnlockHintWhileLocked, isScreenLocked) {
+        if (isScreenLocked && showUnlockHintWhileLocked) {
+            delay(3_200L)
+            showUnlockHintWhileLocked = false
+        }
+    }
+
+    LaunchedEffect(speedChangeToastLabel) {
+        if (speedChangeToastLabel != null) {
+            delay(1_400L)
+            speedChangeToastLabel = null
+        }
+    }
+
     // Show temporary badge ONLY when 5m 30s Swahili Movie intro skip is active for the current server
     var showSwahiliSkipBadge by remember(
         activeChannel.id,
@@ -833,6 +893,9 @@ fun PlayerScreen(
 
     val handleExit: () -> Unit = {
         when {
+            isScreenLocked -> {
+                showUnlockHintWhileLocked = true
+            }
             showVodQualityCard -> showVodQualityCard = false
             showVodSoundCard -> showVodSoundCard = false
             isSettingsDrawerOpen -> isSettingsDrawerOpen = false
@@ -979,15 +1042,13 @@ fun PlayerScreen(
     val tvRetryFocusRequester = remember { FocusRequester() }
 
     LaunchedEffect(isTvDevice, activeChannel.id, uiState is PlayerUiState.Error) {
-        if (isTvDevice) {
-            try {
-                if (uiState is PlayerUiState.Error) {
-                    tvRetryFocusRequester.requestFocus()
-                } else {
-                    tvPlayerRootFocusRequester.requestFocus()
-                }
-            } catch (_: Exception) {
+        try {
+            if (isTvDevice && uiState is PlayerUiState.Error) {
+                tvRetryFocusRequester.requestFocus()
+            } else {
+                tvPlayerRootFocusRequester.requestFocus()
             }
+        } catch (_: Exception) {
         }
     }
 
@@ -1017,8 +1078,85 @@ fun PlayerScreen(
             .focusRequester(tvPlayerRootFocusRequester)
             .focusable()
             .onPreviewKeyEvent { keyEvent ->
+                // Desktop / PC / External Keyboard shortcuts for Phone, Tablet, Chromebook & PC Emulators
                 if (!isTvDevice) {
-                    return@onPreviewKeyEvent false
+                    if (keyEvent.type != KeyEventType.KeyUp) {
+                        return@onPreviewKeyEvent false
+                    }
+                    return@onPreviewKeyEvent when (keyEvent.key) {
+                        Key.Escape -> {
+                            if (isScreenLocked) {
+                                isScreenLocked = false
+                                showUnlockHintWhileLocked = false
+                                areControlsVisible = true
+                            } else {
+                                handleExit()
+                            }
+                            true
+                        }
+                        Key.Spacebar, Key.K, Key.MediaPlayPause -> {
+                            if (!activeChannel.isLiveBroadcast) {
+                                triggerDoubleTapSeek(DoubleTapZone.CENTER_TOGGLE, 0.5f, 0.5f)
+                                areControlsVisible = true
+                                true
+                            } else false
+                        }
+                        Key.DirectionLeft, Key.J, Key.MediaRewind -> {
+                            if (!activeChannel.isLiveBroadcast) {
+                                triggerDoubleTapSeek(DoubleTapZone.LEFT_REWIND, 0.25f, 0.5f)
+                                true
+                            } else false
+                        }
+                        Key.DirectionRight, Key.L, Key.MediaFastForward -> {
+                            if (!activeChannel.isLiveBroadcast) {
+                                triggerDoubleTapSeek(DoubleTapZone.RIGHT_FORWARD, 0.75f, 0.5f)
+                                true
+                            } else false
+                        }
+                        Key.DirectionUp -> {
+                            val nextVol = (volumeLevel + 0.1f).coerceIn(0f, 1f)
+                            if (nextVol > 0.02f) lastUnmutedVolume = nextVol
+                            applyVolumeGestureLevel(nextVol, false)
+                            true
+                        }
+                        Key.DirectionDown -> {
+                            val nextVol = (volumeLevel - 0.1f).coerceIn(0f, 1f)
+                            if (nextVol > 0.02f) lastUnmutedVolume = nextVol
+                            applyVolumeGestureLevel(nextVol, false)
+                            true
+                        }
+                        Key.M -> {
+                            val nextVol = if (volumeLevel > 0.02f) {
+                                lastUnmutedVolume = volumeLevel
+                                0f
+                            } else {
+                                lastUnmutedVolume.coerceIn(0.35f, 1f)
+                            }
+                            applyVolumeGestureLevel(nextVol, false)
+                            true
+                        }
+                        Key.LeftBracket -> {
+                            if (!activeChannel.isLiveBroadcast) {
+                                cyclePlaybackSpeed(-1)
+                                true
+                            } else false
+                        }
+                        Key.RightBracket -> {
+                            if (!activeChannel.isLiveBroadcast) {
+                                cyclePlaybackSpeed(1)
+                                true
+                            } else false
+                        }
+                        Key.F -> {
+                            resizeMode = when (resizeMode) {
+                                AspectRatioFrameLayout.RESIZE_MODE_FILL -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                AspectRatioFrameLayout.RESIZE_MODE_FIT -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                else -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                            }
+                            true
+                        }
+                        else -> false
+                    }
                 }
                 // While the 5-second TV sponsor overlay is showing, make it 100% unclickable/non-interactive:
                 // only Back/Escape exits the player; OK/Enter/Play/Seek/D-pad do nothing until auto-skip completes.
@@ -1309,6 +1447,19 @@ fun PlayerScreen(
             PlayerGestureTouchSurface(
                 isLiveBroadcast = activeChannel.isLiveBroadcast,
                 activeSeekFeedback = doubleTapSeekFeedback,
+                isScreenLocked = isScreenLocked,
+                onLockedScreenTap = {
+                    showUnlockHintWhileLocked = !showUnlockHintWhileLocked
+                },
+                onLongPressSpeedStart = {
+                    if (!activeChannel.isLiveBroadcast && !isScreenLocked) {
+                        isHoldingTwoXSpeed = true
+                        areControlsVisible = false
+                    }
+                },
+                onLongPressSpeedEnd = {
+                    isHoldingTwoXSpeed = false
+                },
                 onSingleTapToggleControls = {
                     when {
                         isSettingsDrawerOpen -> isSettingsDrawerOpen = false
@@ -1397,9 +1548,9 @@ fun PlayerScreen(
                 }
             }
 
-            // Overlay Controls (Small & Responsive across all devices, no PiP button, no Live button)
+            // Overlay Controls (Hidden cleanly while Screen Lock is active)
             androidx.compose.animation.AnimatedVisibility(
-                visible = areControlsVisible || uiState !is PlayerUiState.Ready,
+                visible = !isScreenLocked && (areControlsVisible || uiState !is PlayerUiState.Ready),
                 enter = fadeIn(),
                 exit = fadeOut()
             ) {
@@ -1626,6 +1777,80 @@ fun PlayerScreen(
                                             color = Color.White,
                                             fontSize = 10.sp,
                                             fontWeight = FontWeight.ExtraBold
+                                        )
+                                    }
+                                }
+                            }
+
+                            // VOD Playback Speed Cycle Pill (0.5x..2x; Hold screen anywhere for temporary 2x)
+                            if (isVodPlayback) {
+                                Box(
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("player_playback_speed_button")
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(if (selectedPlaybackSpeed != 1.0f) NeliMagenta.copy(alpha = 0.85f) else Color(0x991A0D2E))
+                                        .border(
+                                            1.dp,
+                                            if (selectedPlaybackSpeed != 1.0f) NeliMagenta else Color(0x55FFFFFF),
+                                            RoundedCornerShape(14.dp)
+                                        )
+                                        .clickable { cyclePlaybackSpeed(1) }
+                                        .padding(horizontal = 8.dp, vertical = 5.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Speed,
+                                            contentDescription = "Playback Speed",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                        Text(
+                                            text = formatSpeedLabel(selectedPlaybackSpeed),
+                                            color = Color.White,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Screen Lock Pill (Blocks accidental touches & swipes; tap screen to reveal Unlock)
+                            if (!isTvDevice) {
+                                Box(
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("player_screen_lock_button")
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(Color(0x991A0D2E))
+                                        .border(1.dp, NeliGenreCyan.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                                        .clickable {
+                                            isScreenLocked = true
+                                            showUnlockHintWhileLocked = true
+                                            areControlsVisible = false
+                                            isSettingsDrawerOpen = false
+                                            isEpisodeDrawerOpen = false
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 5.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Lock,
+                                            contentDescription = "Lock screen controls",
+                                            tint = NeliGenreCyan,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                        Text(
+                                            text = "Lock",
+                                            color = Color.White,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold
                                         )
                                     }
                                 }
@@ -2513,9 +2738,57 @@ fun PlayerScreen(
                 feedback = gestureControlFeedback
             )
 
+            // Hold-for-2x Speed Floating Top-Center Pill
+            HoldTwoXSpeedOverlay(
+                visible = isHoldingTwoXSpeed && !activeChannel.isLiveBroadcast,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 24.dp)
+            )
+
+            // Brief Speed Change Feedback Pill (when tapping speed pill or pressing [ / ])
+            androidx.compose.animation.AnimatedVisibility(
+                visible = speedChangeToastLabel != null && !isHoldingTwoXSpeed,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 24.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(Color(0xEB120426))
+                        .border(1.2.dp, NeliGenreCyan.copy(alpha = 0.8f), RoundedCornerShape(20.dp))
+                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                        .testTag("player_speed_toast_pill")
+                ) {
+                    Text(
+                        text = speedChangeToastLabel.orEmpty(),
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Black
+                    )
+                }
+            }
+
+            // Screen Lock Unlock Pill Overlay
+            PlayerScreenLockOverlay(
+                isLocked = isScreenLocked,
+                showUnlockButton = showUnlockHintWhileLocked,
+                onUnlock = {
+                    isScreenLocked = false
+                    showUnlockHintWhileLocked = false
+                    areControlsVisible = true
+                },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 28.dp)
+            )
+
             // Floating Orientation Lock Status Pill
             OrientationLockStatusBadge(
-                visible = showOrientationStatusBadge && gestureControlFeedback == null,
+                visible = showOrientationStatusBadge && gestureControlFeedback == null && !isHoldingTwoXSpeed,
                 orientationMode = orientationMode,
                 modifier = Modifier
                     .align(Alignment.TopCenter)

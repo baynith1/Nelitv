@@ -637,6 +637,21 @@ fun MediaDetailScreen(
     val backdropImageUrl = remember(media.id, media.backdropUrl, media.posterUrl, media.streamUrl, isMidnightProtected) {
         MediaContentRepository.resolveMediaImageUrlForContent(media, isBackdrop = true)
     }
+    var showTrailerPreviewDialog by remember(media.id) { mutableStateOf(false) }
+
+    if (showTrailerPreviewDialog) {
+        com.example.ui.components.NeliTrailerPreviewDialog(
+            media = media,
+            isTvMode = isTvDevice,
+            showMoreInfoButton = false,
+            onWatchNow = {
+                showTrailerPreviewDialog = false
+                launchFullscreenPlayer()
+            },
+            onOpenDetails = { showTrailerPreviewDialog = false },
+            onDismiss = { showTrailerPreviewDialog = false }
+        )
+    }
 
     Box(
         modifier = modifier
@@ -1034,6 +1049,20 @@ fun MediaDetailScreen(
                         contentPadding = PaddingValues(horizontal = 14.dp),
                         horizontalArrangement = Arrangement.spacedBy(9.dp)
                     ) {
+                        if (!isMidnightProtected) {
+                            item(key = "pill_trailer") {
+                                MovieBoxActionPill(
+                                    icon = Icons.Default.PlayArrow,
+                                    label = "Trailer",
+                                    isActive = false,
+                                    onClick = {
+                                        runCatching { inlinePlayerController?.pause() }
+                                        showTrailerPreviewDialog = true
+                                    },
+                                    tag = "detail_trailer_button"
+                                )
+                            }
+                        }
                         item(key = "pill_add_list") {
                             MovieBoxActionPill(
                                 icon = if (isInWatchlist) Icons.Default.Check else Icons.AutoMirrored.Filled.PlaylistAdd,

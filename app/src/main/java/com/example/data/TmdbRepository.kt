@@ -118,6 +118,7 @@ object TmdbRepository {
     private val enrichmentCache = ConcurrentHashMap<String, TmdbEnrichmentResult>()
     private val seasonEpisodesCache = ConcurrentHashMap<String, Map<Int, TmdbSeasonEpisodeMeta>>()
     private val personFilmographyCache = ConcurrentHashMap<String, CastFilmographyResult>()
+    private val trailerKeyCache = ConcurrentHashMap<String, String>()
     private val personAvatarCache = ConcurrentHashMap<String, String>()
     private val searchBridgeCache = ConcurrentHashMap<String, Pair<Long, TmdbSearchBridgeResult>>()
 
@@ -2409,5 +2410,92 @@ object TmdbRepository {
         } catch (_: Exception) {
             ""
         }
+    }
+
+    /**
+     * Fetches the best official YouTube trailer/teaser key from TMDB (`/{movie|tv}/{id}/videos`)
+     * for [media], caching the result (including empty misses) so repeat taps are instant.
+     */
+    suspend fun fetchTrailerYoutubeKey(media: MediaContent): String? = withContext(Dispatchers.IO) {
+        val directYoutube = com.example.player.NeliEmbedPlayerHelper.extractYoutubeVideoId(
+            media.youtubeVideoId.ifBlank { media.youtubeUrl }
+        )
+        if (directYoutube.length == 11) return@withContext directYoutube
+
+        val cacheKey = if (media.tmdbId > 0L) {
+            "${if (media.isSeries) "tv" else "movie"}_${media.tmdbId}"
+        } else {
+            "${if (media.isSeries) "tv" else "movie"}_${media.cleanDisplayTitle.lowercase(Locale.US)}"
+        }
+        trailerKeyCache[cacheKey]?.let { cached ->
+            return@withContext cached.ifBlank { null }
+        }
+
+        if (!isTmdbProxyConfigured()) {
+            return@withContext null
+        }
+
+        val mediaType = if (media.isSeries) "tv" else "movie"
+        var resolvedTmdbId = media.tmdbId.toInt()
+        if (resolvedTmdbId <= 0) {
+            val cleanQuery = media.cleanDisplayTitle.trim()
+            if (cleanQuery.isNotBlank()) {
+                resolvedTmdbId = runCatching {
+                    val encoded = URLEncoder.encode(cleanQuery, "UTF-8")
+                    val yearSuffix = media.releaseYear.take(4).toIntOrNull()?.let { yr ->
+                        if (mediaType == "tv") "&first_air_date_year=$yr" else "&year=$yr"
+                    }.orEmpty()
+                    val searchReq = buildTmdbProxyRequest("search/$mediaType?language=en-US&query=$encoded$yearSuffix&include_adult=false")
+                        ?: return@runCatching 0
+                    httpClient.newCall(searchReq).execute().use { resp ->
+                        if (!resp.isSuccessful) return@use 0
+                        val results = JSONObject(resp.body?.string().orEmpty()).optJSONArray("results")
+                            ?: return@use 0
+                        if (results.length() > 0) results.optJSONObject(0)?.optInt("id", 0) ?: 0 else 0
+                    }
+                }.getOrDefault(0)
+            }
+        }
+
+        if (resolvedTmdbId <= 0) {
+            trailerKeyCache[cacheKey] = ""
+            return@withContext null
+        }
+
+        val foundKey = runCatching {
+            val req = buildTmdbProxyRequest("$mediaType/$resolvedTmdbId/videos?language=en-US")
+                ?: return@runCatching ""
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use ""
+                val results = JSONObject(resp.body?.string().orEmpty()).optJSONArray("results")
+                    ?: return@use ""
+                var bestKey = ""
+                var bestPriority = -1
+                for (i in 0 until results.length()) {
+                    val obj = results.optJSONObject(i) ?: continue
+                    if (!obj.optString("site", "").equals("YouTube", ignoreCase = true)) continue
+                    val key = obj.optString("key", "").trim()
+                    if (key.length != 11) continue
+                    val type = obj.optString("type", "")
+                    val official = obj.optBoolean("official", false)
+                    val priority = when {
+                        type.equals("Trailer", true) && official -> 100
+                        type.equals("Trailer", true) -> 85
+                        type.equals("Teaser", true) && official -> 70
+                        type.equals("Teaser", true) -> 55
+                        type.equals("Clip", true) -> 30
+                        else -> 10
+                    }
+                    if (priority > bestPriority) {
+                        bestPriority = priority
+                        bestKey = key
+                    }
+                }
+                bestKey
+            }
+        }.getOrDefault("")
+
+        trailerKeyCache[cacheKey] = foundKey
+        foundKey.ifBlank { null }
     }
 }

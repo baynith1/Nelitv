@@ -395,22 +395,51 @@ fun PlayerGestureTouchSurface(
     onVerticalGestureStart: (GestureControlType) -> Unit,
     onVerticalGestureDelta: (GestureControlType, Float, Float) -> Unit,
     onVerticalGestureEnd: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isScreenLocked: Boolean = false,
+    onLockedScreenTap: () -> Unit = {},
+    onLongPressSpeedStart: () -> Unit = {},
+    onLongPressSpeedEnd: () -> Unit = {}
 ) {
-    // Always read the latest gesture lambdas so pointerInput(Unit) never captures stale brightness/volume levels!
+    // Always read the latest gesture lambdas so pointerInput(Unit) never captures stale state!
     val latestOnSingleTap by androidx.compose.runtime.rememberUpdatedState(onSingleTapToggleControls)
     val latestOnDoubleTap by androidx.compose.runtime.rememberUpdatedState(onDoubleTapSeek)
     val latestOnVerticalStart by androidx.compose.runtime.rememberUpdatedState(onVerticalGestureStart)
     val latestOnVerticalDelta by androidx.compose.runtime.rememberUpdatedState(onVerticalGestureDelta)
     val latestOnVerticalEnd by androidx.compose.runtime.rememberUpdatedState(onVerticalGestureEnd)
+    val latestIsScreenLocked by androidx.compose.runtime.rememberUpdatedState(isScreenLocked)
+    val latestOnLockedTap by androidx.compose.runtime.rememberUpdatedState(onLockedScreenTap)
+    val latestOnLongPressStart by androidx.compose.runtime.rememberUpdatedState(onLongPressSpeedStart)
+    val latestOnLongPressEnd by androidx.compose.runtime.rememberUpdatedState(onLongPressSpeedEnd)
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .testTag("player_gesture_touch_surface")
             .pointerInput(isLiveBroadcast, activeSeekFeedback) {
+                var isHoldingTwoXSpeed = false
                 detectTapGestures(
+                    onPress = {
+                        try {
+                            tryAwaitRelease()
+                        } finally {
+                            if (isHoldingTwoXSpeed) {
+                                isHoldingTwoXSpeed = false
+                                latestOnLongPressEnd()
+                            }
+                        }
+                    },
+                    onLongPress = {
+                        if (!latestIsScreenLocked && !isLiveBroadcast) {
+                            isHoldingTwoXSpeed = true
+                            latestOnLongPressStart()
+                        }
+                    },
                     onDoubleTap = { offset ->
+                        if (latestIsScreenLocked) {
+                            latestOnLockedTap()
+                            return@detectTapGestures
+                        }
                         val width = size.width.toFloat().coerceAtLeast(1f)
                         val height = size.height.toFloat().coerceAtLeast(1f)
                         val zone = PlayerGestureHelper.resolveDoubleTapZone(offset.x, width)
@@ -421,6 +450,10 @@ fun PlayerGestureTouchSurface(
                         )
                     },
                     onTap = { offset ->
+                        if (latestIsScreenLocked) {
+                            latestOnLockedTap()
+                            return@detectTapGestures
+                        }
                         val width = size.width.toFloat().coerceAtLeast(1f)
                         val height = size.height.toFloat().coerceAtLeast(1f)
                         val tappedZone = PlayerGestureHelper.resolveDoubleTapZone(offset.x, width)
@@ -447,6 +480,11 @@ fun PlayerGestureTouchSurface(
 
                 detectVerticalDragGestures(
                     onDragStart = { startOffset ->
+                        if (latestIsScreenLocked) {
+                            ignoreCurrentDrag = true
+                            activeGestureType = null
+                            return@detectVerticalDragGestures
+                        }
                         val width = size.width.toFloat().coerceAtLeast(1f)
                         val height = size.height.toFloat().coerceAtLeast(1f)
                         // Avoid top status bar swipe-down and bottom seekbar scrub zone
@@ -464,7 +502,7 @@ fun PlayerGestureTouchSurface(
                     },
                     onVerticalDrag = { change, dragAmount ->
                         val gestureType = activeGestureType
-                        if (!ignoreCurrentDrag && gestureType != null) {
+                        if (!ignoreCurrentDrag && !latestIsScreenLocked && gestureType != null) {
                             change.consume()
                             val height = size.height.toFloat().coerceAtLeast(1f)
                             latestOnVerticalDelta(gestureType, dragAmount, height)
@@ -900,6 +938,111 @@ fun BrightnessVolumeGestureOverlay(
                     color = Color.White,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.ExtraBold
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Floating top-center pill shown while the user holds anywhere on a VOD video for 2x fast-forward playback.
+ */
+@Composable
+fun HoldTwoXSpeedOverlay(
+    visible: Boolean,
+    modifier: Modifier = Modifier
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(110)) + scaleIn(initialScale = 0.9f, animationSpec = tween(130)),
+        exit = fadeOut(tween(160)) + scaleOut(targetScale = 0.94f, animationSpec = tween(150)),
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(22.dp))
+                .background(Color(0xEB120426))
+                .border(1.4.dp, NeliMagenta.copy(alpha = 0.9f), RoundedCornerShape(22.dp))
+                .padding(horizontal = 16.dp, vertical = 9.dp)
+                .testTag("player_hold_2x_speed_pill"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.FastForward,
+                contentDescription = "2x Speed",
+                tint = NeliGenreCyan,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = "2× Speed",
+                color = Color.White,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Black
+            )
+            Text(
+                text = "• Release for normal",
+                color = NeliTextSecondary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+    }
+}
+
+/**
+ * Floating Screen Lock overlay that blocks accidental taps/swipes while providing a clean 48.dp+ Unlock button.
+ */
+@Composable
+fun PlayerScreenLockOverlay(
+    isLocked: Boolean,
+    showUnlockButton: Boolean,
+    onUnlock: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    AnimatedVisibility(
+        visible = isLocked && showUnlockButton,
+        enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.92f, animationSpec = tween(160)),
+        exit = fadeOut(tween(220)),
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(26.dp))
+                .background(Color(0xEB101424))
+                .border(1.4.dp, NeliGenreCyan.copy(alpha = 0.85f), RoundedCornerShape(26.dp))
+                .clickable(onClick = onUnlock)
+                .padding(horizontal = 18.dp, vertical = 12.dp)
+                .testTag("player_screen_unlock_button"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(NeliGenreCyan.copy(alpha = 0.2f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.LockOpen,
+                    contentDescription = "Unlock player controls",
+                    tint = NeliGenreCyan,
+                    modifier = Modifier.size(17.dp)
+                )
+            }
+            Column {
+                Text(
+                    text = "Screen Locked",
+                    color = Color.White,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Black
+                )
+                Text(
+                    text = "Tap here to unlock controls",
+                    color = NeliGenreCyan,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.SemiBold
                 )
             }
         }
