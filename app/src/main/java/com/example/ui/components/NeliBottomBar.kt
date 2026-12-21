@@ -2,6 +2,7 @@ package com.example.ui.components
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,7 +21,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Home
@@ -225,10 +228,11 @@ fun NeliTabletNavigationRail(
     val railBgColor = if (isLightMode) Color(0xFFFFFFFF) else Color(0xFF0A0A10)
     val dividerColor = if (isLightMode) Color(0x1A000000) else Color(0xFF1F1F29)
     val activePillBg = NeliMagenta.copy(alpha = if (isLightMode) 0.14f else 0.18f)
-    val railWidth = if (isExpanded) 208.dp else 84.dp
+    val railWidth = if (isExpanded) 204.dp else 84.dp
 
     Row(
         modifier = modifier
+            .width(railWidth)
             .fillMaxHeight()
             .background(railBgColor)
             .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Start))
@@ -237,6 +241,7 @@ fun NeliTabletNavigationRail(
     ) {
         Column(
             modifier = Modifier
+                .width(railWidth - 1.dp)
                 .fillMaxHeight()
                 .padding(top = 24.dp, bottom = 16.dp, start = 10.dp, end = 10.dp),
             horizontalAlignment = if (isExpanded) Alignment.Start else Alignment.CenterHorizontally,
@@ -252,7 +257,7 @@ fun NeliTabletNavigationRail(
                 Box(
                     modifier = Modifier
                         .size(40.dp)
-                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .background(
                             androidx.compose.ui.graphics.Brush.linearGradient(
                                 listOf(NeliMagenta, Color(0xFF7B2FF7))
@@ -288,7 +293,9 @@ fun NeliTabletNavigationRail(
             HorizontalDivider(
                 color = dividerColor,
                 thickness = 0.75.dp,
-                modifier = Modifier.padding(vertical = 4.dp)
+                modifier = Modifier
+                    .width(railWidth - 24.dp)
+                    .padding(vertical = 4.dp)
             )
 
             BottomNavTab.entries.forEach { tab ->
@@ -396,4 +403,107 @@ fun NeliTabletNavigationRail(
         )
     }
 }
+
+/**
+ * Floating Centered Pill Navigation Bar for Tablet Portrait mode:
+ * Groups all 5 navigation items together in a sleek centered floating capsule above the system bar
+ * (never stretched edge-to-edge like a phone bottom bar).
+ */
+@Composable
+fun NeliTabletFloatingBottomNav(
+    selectedTab: BottomNavTab,
+    onTabSelected: (BottomNavTab) -> Unit,
+    activeDownloadCount: Int = 0,
+    hasAppUpdateAvailable: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val isLightMode = NeliThemeManager.isLightMode
+    val pillBgColor = if (isLightMode) Color(0xF7FFFFFF) else Color(0xEB11121A)
+    val pillBorderColor = if (isLightMode) Color(0x22000000) else Color(0x2BFFFFFF)
+    val activePillBg = NeliMagenta.copy(alpha = if (isLightMode) 0.14f else 0.22f)
+
+    Box(
+        modifier = modifier
+            .windowInsetsPadding(WindowInsets.navigationBars)
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            color = pillBgColor,
+            shape = RoundedCornerShape(34.dp),
+            tonalElevation = 6.dp,
+            shadowElevation = 14.dp,
+            modifier = Modifier
+                .wrapContentWidth()
+                .border(1.dp, pillBorderColor, RoundedCornerShape(34.dp))
+                .testTag("neli_tablet_floating_nav")
+        ) {
+            Row(
+                modifier = Modifier
+                    .wrapContentWidth()
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                BottomNavTab.entries.forEach { tab ->
+                    val isSelected = selectedTab == tab
+                    val showDot = when (tab) {
+                        BottomNavTab.LIBRARY -> activeDownloadCount > 0
+                        BottomNavTab.ACCOUNT -> hasAppUpdateAvailable
+                        else -> false
+                    }
+                    val itemColor by animateColorAsState(
+                        targetValue = when {
+                            isSelected -> NeliMagenta
+                            isLightMode -> Color(0xFF5D5068)
+                            else -> Color(0xFFB4B6C7)
+                        },
+                        label = "tablet_floating_tint_${tab.name}"
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(if (isSelected) activePillBg else Color.Transparent)
+                            .clickable { onTabSelected(tab) }
+                            .padding(horizontal = 16.dp)
+                            .testTag("tablet_floating_${tab.tag}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (isSelected) tab.selectedIcon else tab.unselectedIcon,
+                                contentDescription = tab.label,
+                                tint = itemColor,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            if (showDot) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .offset(x = 2.dp, y = (-1).dp)
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(NeliLiveRed)
+                                )
+                            }
+                        }
+                        Text(
+                            text = tab.label,
+                            color = itemColor,
+                            fontSize = 13.sp,
+                            fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 

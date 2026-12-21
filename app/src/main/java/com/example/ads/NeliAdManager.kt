@@ -401,6 +401,40 @@ object NeliAdManager {
         return Build.FINGERPRINT.equals("robolectric", ignoreCase = true)
     }
 
+    /**
+     * Detects genuine Android Emulators (e.g., Cuttlefish/Goldfish/Ranchu/AVD) without false positives
+     * on real phones, tablets, or Android TVs. Unity Ads production placements reject emulator traffic
+     * with PUBLIC_ERROR_CODE_LOAD_NO_FILL, so live ad requests are skipped on emulators.
+     */
+    fun isRunningOnEmulator(): Boolean {
+        if (isRunningInRobolectricTest()) return false
+        val fingerprint = Build.FINGERPRINT.orEmpty().lowercase(Locale.US)
+        val model = Build.MODEL.orEmpty().lowercase(Locale.US)
+        val product = Build.PRODUCT.orEmpty().lowercase(Locale.US)
+        val hardware = Build.HARDWARE.orEmpty().lowercase(Locale.US)
+        val manufacturer = Build.MANUFACTURER.orEmpty().lowercase(Locale.US)
+        val brand = Build.BRAND.orEmpty().lowercase(Locale.US)
+        val device = Build.DEVICE.orEmpty().lowercase(Locale.US)
+        return hardware.contains("goldfish") ||
+            hardware.contains("ranchu") ||
+            hardware.contains("cutf") ||
+            hardware.contains("vsoc") ||
+            product.contains("sdk_gphone") ||
+            product.contains("emulator") ||
+            product.contains("simulator") ||
+            product.contains("vbox86") ||
+            product.contains("cf_x86") ||
+            product.contains("cf_arm") ||
+            product.contains("aosp_cf") ||
+            model.contains("emulator") ||
+            model.contains("android sdk built for") ||
+            model.contains("cuttlefish") ||
+            fingerprint.startsWith("generic") ||
+            fingerprint.contains("emulator") ||
+            manufacturer.contains("genymotion") ||
+            (brand.startsWith("generic") && device.startsWith("generic"))
+    }
+
     internal fun findActivity(context: Context): Activity? {
         var ctx: Context? = context
         while (ctx is ContextWrapper) {
@@ -413,7 +447,7 @@ object NeliAdManager {
     fun initialize(context: Context) {
         val appContext = context.applicationContext
         ensureQuotaDayFresh(appContext)
-        if (NeliTvDetector.isTelevision(appContext) || isRunningInRobolectricTest()) {
+        if (NeliTvDetector.isTelevision(appContext) || isRunningInRobolectricTest() || isRunningOnEmulator()) {
             _isSdkReady.value = false
             return
         }
@@ -469,7 +503,7 @@ object NeliAdManager {
 
     fun onNetworkRestored(context: Context) {
         val appContext = context.applicationContext
-        if (NeliTvDetector.isTelevision(appContext) || !isAdsAllowed(appContext)) return
+        if (NeliTvDetector.isTelevision(appContext) || isRunningOnEmulator() || !isAdsAllowed(appContext)) return
         globalNoFillPausedUntilMs = 0L
         interstitialNoFillUntilMs = 0L
         interstitialConsecutiveNoFillCount = 0
@@ -760,7 +794,7 @@ object NeliAdManager {
         val appContext = context.applicationContext
         val nowMs = System.currentTimeMillis()
         if (!_isSdkReady.value || isInterstitialReady || !isAdsAllowed(appContext) || !isDeviceOnline(appContext)) return
-        if (isRunningInRobolectricTest()) return
+        if (isRunningInRobolectricTest() || isRunningOnEmulator()) return
         if (nowMs < interstitialNoFillUntilMs) return
         if (!isInterstitialLoading.compareAndSet(false, true)) return
 
@@ -811,7 +845,7 @@ object NeliAdManager {
         val appContext = context.applicationContext
         val nowMs = System.currentTimeMillis()
         if (!_isSdkReady.value || isRewardedReady || !isAdsAllowed(appContext) || !isDeviceOnline(appContext)) return
-        if (isRunningInRobolectricTest()) return
+        if (isRunningInRobolectricTest() || isRunningOnEmulator()) return
         if (nowMs < rewardedNoFillUntilMs) return
         if (!isRewardedLoading.compareAndSet(false, true)) return
 
@@ -882,7 +916,7 @@ object NeliAdManager {
         nowMs: Long = System.currentTimeMillis(),
         onProceed: () -> Unit = {}
     ) {
-        if (activity == null || isRunningInRobolectricTest() || activity.isFinishing || activity.isDestroyed) {
+        if (activity == null || isRunningInRobolectricTest() || isRunningOnEmulator() || activity.isFinishing || activity.isDestroyed) {
             onProceed()
             return
         }
@@ -991,6 +1025,7 @@ object NeliAdManager {
             _isMidnightContentActive.value ||
             activity == null ||
             isRunningInRobolectricTest() ||
+            isRunningOnEmulator() ||
             activity.isFinishing ||
             activity.isDestroyed
         ) {
@@ -1101,6 +1136,7 @@ object NeliAdManager {
     ) {
         if (activity == null ||
             isRunningInRobolectricTest() ||
+            isRunningOnEmulator() ||
             activity.isFinishing ||
             activity.isDestroyed ||
             !isAdsAllowed(activity)
@@ -1144,7 +1180,7 @@ object NeliAdManager {
             onProceed()
             return
         }
-        if (activity == null || isRunningInRobolectricTest() || activity.isFinishing || activity.isDestroyed) {
+        if (activity == null || isRunningInRobolectricTest() || isRunningOnEmulator() || activity.isFinishing || activity.isDestroyed) {
             onProceed()
             return
         }
@@ -1219,6 +1255,7 @@ fun NeliUnityBannerAd(
         NeliTvDetector.isTelevision(context) ||
         !NeliAdManager.isAdsAllowed(context) ||
         NeliAdManager.isRunningInRobolectricTest() ||
+        NeliAdManager.isRunningOnEmulator() ||
         (!hasLoadedOnce && (isCatalogBlocked || !NeliAdManager.isDeviceOnline(context)))
     ) {
         return

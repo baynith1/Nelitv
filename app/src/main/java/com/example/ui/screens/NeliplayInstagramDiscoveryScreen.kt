@@ -173,6 +173,7 @@ fun NeliplayInstagramDiscoveryScreen(
     onMediaSelected: (MediaContent) -> Unit,
     onChannelSelected: (LiveChannel) -> Unit,
     onOpenGenre: (String) -> Unit = {},
+    networkRestoredTick: Long = 0L,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -238,7 +239,7 @@ fun NeliplayInstagramDiscoveryScreen(
     // 2. Single fast TMDB en-US pull on pre-warmed HTTP/2 socket completes in ~180ms -> updates
     //    tmdbBridgeState BEFORE clearing isSearchingRemote so results appear in ONE atomic frame.
     // 3. Stage 2 (bilingual aliases + Hongniu stream linking) runs silently in background (never blocks UI).
-    LaunchedEffect(cleanQuery, searchTriggerTick) {
+    LaunchedEffect(cleanQuery, searchTriggerTick, networkRestoredTick) {
         val targetKey = cleanQuery.lowercase()
         if (cleanQuery.length >= 2) {
             val instantCached = TmdbRepository.getCachedFastSearchSync(cleanQuery)
@@ -840,7 +841,7 @@ fun NeliplayInstagramDiscoveryScreen(
                 LazyColumn(
                     state = exploreListState,
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 36.dp),
+                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 104.dp),
                     verticalArrangement = Arrangement.spacedBy(18.dp)
                 ) {
                     if (recentSearches.isNotEmpty()) {

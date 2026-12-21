@@ -68,6 +68,19 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
     private val _isOfflineMode = MutableStateFlow(false)
     val isOfflineMode: StateFlow<Boolean> = _isOfflineMode.asStateFlow()
 
+    private val _refreshFeedbackMessage = MutableStateFlow<String?>(null)
+    val refreshFeedbackMessage: StateFlow<String?> = _refreshFeedbackMessage.asStateFlow()
+
+    fun clearRefreshFeedback() {
+        _refreshFeedbackMessage.value = null
+    }
+
+    private val _networkRestoredTick = MutableStateFlow(0L)
+    val networkRestoredTick: StateFlow<Long> = _networkRestoredTick.asStateFlow()
+
+    @Volatile
+    private var autoRedirectedToDownloadsForOffline = false
+
     // Navigation state: always start on Homepage (Azam TV Live Streaming)
     private val _selectedTab = MutableStateFlow(BottomNavTab.HOME)
     val selectedTab: StateFlow<BottomNavTab> = _selectedTab.asStateFlow()
@@ -278,16 +291,13 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            val wasOffline = _isOfflineMode.value
-            updateOfflineState(false)
-            // Automatically resume any downloads that were interrupted by network loss
-            OfflineDownloadManager.resumeInterruptedDownloads(appContext, dao)
-            // Only reload Unity Ads inventory when actually recovering from an offline state
-            if (wasOffline) {
-                com.example.ads.NeliAdManager.onNetworkRestored(appContext)
+            if (_isOfflineMode.value) {
+                handleNetworkRestored()
+            } else {
+                _isOfflineMode.value = false
+                OfflineDownloadManager.resumeInterruptedDownloads(appContext, dao)
+                triggerAutomaticBackgroundSync()
             }
-            // Automatically sync Azam TV Cloud Token, catalog, and GitHub app updates when internet returns
-            triggerAutomaticBackgroundSync()
         }
 
         override fun onLost(network: Network) {
@@ -304,10 +314,18 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-            val hasInternet = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            val hasInternet = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+                networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
+                networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
+                networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
             val nowOffline = !hasInternet
             if (nowOffline != _isOfflineMode.value) {
-                updateOfflineState(nowOffline)
+                if (!nowOffline) {
+                    handleNetworkRestored()
+                } else {
+                    updateOfflineState(true)
+                }
             }
         }
     }
@@ -315,11 +333,15 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
     init {
         com.example.data.NeliTvRepository.preloadOnStartup(appContext)
         com.example.data.AzamResolverRepository.init(appContext)
+        // Immediately detect startup offline state on frame 0 so offline users land straight on Downloads
+        val initialOffline = !OfflineDownloadManager.isDeviceOnline(appContext)
+        if (initialOffline) {
+            updateOfflineState(true)
+        }
+        registerConnectivityMonitor()
 
         viewModelScope.launch(Dispatchers.IO) {
-            val startupOffline = !OfflineDownloadManager.isDeviceOnline(appContext)
-            updateOfflineState(startupOffline)
-            registerConnectivityMonitor()
+            refreshConnectivityState()
             MediaContentRepository.initializeAndPrewarmFromCache(appContext)
             MediaContentRepository.loadUserInterests(appContext)
             com.example.data.NeliUserTasteEngine.initialize(appContext)
@@ -447,11 +469,22 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun registerConnectivityMonitor() {
         try {
-            val request = NetworkRequest.Builder()
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                .build()
-            connectivityManager?.registerNetworkCallback(request, networkCallback)
-        } catch (_: Exception) {}
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
+                connectivityManager?.registerDefaultNetworkCallback(networkCallback)
+            } else {
+                val request = NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build()
+                connectivityManager?.registerNetworkCallback(request, networkCallback)
+            }
+        } catch (_: Exception) {
+            try {
+                val request = NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build()
+                connectivityManager?.registerNetworkCallback(request, networkCallback)
+            } catch (_: Exception) {}
+        }
     }
 
     override fun onCleared() {
@@ -461,12 +494,86 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
         } catch (_: Exception) {}
     }
 
+    private fun handleNetworkRestored() {
+        val wasOffline = _isOfflineMode.value
+        _isOfflineMode.value = false
+        _networkRestoredTick.value = _networkRestoredTick.value + 1L
+        if (autoRedirectedToDownloadsForOffline && _selectedTab.value == BottomNavTab.LIBRARY) {
+            _selectedTab.value = BottomNavTab.HOME
+        }
+        autoRedirectedToDownloadsForOffline = false
+
+        if (wasOffline) {
+            _refreshFeedbackMessage.value = "Back online • Syncing movies & Live TV..."
+        }
+        OfflineDownloadManager.resumeInterruptedDownloads(appContext, dao)
+        com.example.ads.NeliAdManager.onNetworkRestored(appContext)
+
+        // Immediately sync CDN catalog, TMDB trending, Live TV & updates (bypassing 15s throttle, with 1 retry if Wi-Fi DHCP is warming up)
+        viewModelScope.launch(Dispatchers.IO) {
+            var cdnSyncedCount = 0
+            try {
+                withTimeoutOrNull(6_000L) {
+                    coroutineScope {
+                        val cdnJob = async {
+                            runCatching {
+                                MediaContentRepository.syncCdnCatalogSnapshot(appContext, forceRefresh = true).getOrDefault(0)
+                            }.getOrDefault(0)
+                        }
+                        val tmdbJob = async {
+                            runCatching { TmdbRepository.refreshTmdbTrendingAndLatest(force = true) }
+                        }
+                        val azamJob = async {
+                            runCatching { com.example.data.AzamResolverRepository.syncResolver(forceRefresh = true) }
+                        }
+                        val liveJob = async {
+                            runCatching { ChannelRepository.refreshLiveChannels() }
+                        }
+                        val updateJob = async {
+                            runCatching { NeliAppUpdateManager.checkForUpdates(appContext, triggeredByUser = false) }
+                        }
+                        cdnSyncedCount = cdnJob.await()
+                        tmdbJob.await()
+                        azamJob.await()
+                        liveJob.await()
+                        updateJob.await()
+                    }
+                }
+                if (cdnSyncedCount <= 0 && OfflineDownloadManager.isDeviceOnline(appContext)) {
+                    delay(1_800L)
+                    withTimeoutOrNull(5_500L) {
+                        coroutineScope {
+                            async { runCatching { MediaContentRepository.syncCdnCatalogSnapshot(appContext, forceRefresh = true) } }
+                            async { runCatching { TmdbRepository.refreshTmdbTrendingAndLatest(force = true) } }
+                            async { runCatching { ChannelRepository.refreshLiveChannels() } }
+                        }
+                    }
+                }
+                runCatching { MediaContentRepository.saveDiskCatalogSnapshot(appContext, force = false) }
+                if (wasOffline && !_isOfflineMode.value) {
+                    val count = MediaContentRepository.mediaCatalog.value.size
+                    _refreshFeedbackMessage.value = "Online • $count titles ready"
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     fun updateOfflineState(isOffline: Boolean) {
-        _isOfflineMode.value = isOffline
-        if (isOffline && MediaContentRepository.mediaCatalog.value.isEmpty()) {
+        val previous = _isOfflineMode.value
+        if (isOffline) {
+            _isOfflineMode.value = true
             _selectedMediaId.value = null
             _activeGenrePage.value = null
+            autoRedirectedToDownloadsForOffline = true
             _selectedTab.value = BottomNavTab.LIBRARY
+            if (!previous) {
+                _refreshFeedbackMessage.value = "Offline mode • Showing your Downloads"
+            }
+        } else if (previous) {
+            handleNetworkRestored()
+        } else {
+            _isOfflineMode.value = false
         }
     }
 
@@ -474,6 +581,9 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
         val currentlyOffline = !OfflineDownloadManager.isDeviceOnline(appContext)
         if (currentlyOffline != _isOfflineMode.value) {
             updateOfflineState(currentlyOffline)
+        } else if (!currentlyOffline && autoRedirectedToDownloadsForOffline && _selectedTab.value == BottomNavTab.LIBRARY) {
+            autoRedirectedToDownloadsForOffline = false
+            _selectedTab.value = BottomNavTab.HOME
         }
     }
 
@@ -528,6 +638,9 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectTab(tab: BottomNavTab) {
         _selectedMediaId.value = null
+        if (!_isOfflineMode.value) {
+            autoRedirectedToDownloadsForOffline = false
+        }
         _selectedTab.value = tab
     }
 
@@ -1167,17 +1280,17 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Pull-to-refresh / live sync handler:
-     * - Strictly capped at 10 seconds max so pull-to-refresh NEVER gets stuck in endless loading.
-     * - Pulls latest Hongniu pages, fresh 24h releases, TMDB trending, Live TV channels & update checks in parallel.
-     * - Rotates the shelf order so newly synced and fresh content visibly refreshes right away.
+     * Fast, responsive Pull-to-Refresh handler:
+     * - Detects offline immediately and informs user without stalling.
+     * - Syncs Cloudflare CDN catalog, TMDB Trending, Live TV channels & App updates in parallel (no mutex stalls).
+     * - Rotates visible shelf ordering so fresh titles surface right away, with a clear status confirmation.
      */
     fun refreshDiscoveryCatalog(forceNetworkSync: Boolean = true) {
         if (!forceNetworkSync) {
             viewModelScope.launch(Dispatchers.IO) {
                 try {
-                    withTimeoutOrNull(10_000L) {
-                        MediaContentRepository.syncLocalJsonCatalogWithTmdb(appContext, forceRefresh = false)
+                    withTimeoutOrNull(6_000L) {
+                        MediaContentRepository.syncCdnCatalogSnapshot(appContext, forceRefresh = false)
                     }
                 } catch (_: Exception) {
                 }
@@ -1188,65 +1301,64 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
         _isRefreshingDiscovery.value = true
         refreshConnectivityState()
         viewModelScope.launch(Dispatchers.IO) {
+            val startedAt = System.currentTimeMillis()
             try {
-                withTimeoutOrNull(10_000L) {
+                if (!OfflineDownloadManager.isDeviceOnline(appContext)) {
+                    delay(350L)
+                    updateOfflineState(true)
+                    _refreshFeedbackMessage.value = "You're offline • Connect Wi-Fi or Data to refresh"
+                    return@launch
+                }
+
+                var cdnItemsSynced = 0
+                withTimeoutOrNull(5_500L) {
                     coroutineScope {
                         val cdnSyncJob = async {
                             withTimeoutOrNull(4_500L) {
                                 runCatching {
-                                    MediaContentRepository.syncCdnCatalogSnapshot(appContext, forceRefresh = true)
-                                }
-                            }
-                        }
-                        val baseSyncJob = async {
-                            withTimeoutOrNull(5_500L) {
-                                runCatching {
-                                    MediaContentRepository.syncLocalJsonCatalogWithTmdb(appContext, forceRefresh = true)
-                                }
-                            }
-                        }
-                        val dailyFreshJob = async {
-                            withTimeoutOrNull(6_500L) {
-                                runCatching {
-                                    MediaContentRepository.syncDailyFreshCatalog(appContext, force = true)
-                                }
-                            }
-                        }
-                        val morePagesJob = async {
-                            withTimeoutOrNull(5_500L) {
-                                runCatching {
-                                    MediaContentRepository.syncMoreHongniuPages(pagesToFetch = 1, pageSize = 60)
-                                }
-                            }
+                                    MediaContentRepository.syncCdnCatalogSnapshot(appContext, forceRefresh = true).getOrDefault(0)
+                                }.getOrDefault(0)
+                            } ?: 0
                         }
                         val tmdbJob = async {
-                            withTimeoutOrNull(4_500L) {
+                            withTimeoutOrNull(3_500L) {
                                 runCatching { TmdbRepository.refreshTmdbTrendingAndLatest(force = true) }
                             }
                         }
                         val channelsJob = async {
-                            withTimeoutOrNull(4_500L) {
+                            withTimeoutOrNull(3_500L) {
                                 runCatching { ChannelRepository.refreshLiveChannels() }
                             }
                         }
                         val updateJob = async {
-                            withTimeoutOrNull(4_000L) {
+                            withTimeoutOrNull(3_500L) {
                                 runCatching { NeliAppUpdateManager.checkForUpdates(appContext, triggeredByUser = false) }
                             }
                         }
-                        cdnSyncJob.await()
-                        baseSyncJob.await()
-                        dailyFreshJob.await()
-                        morePagesJob.await()
+                        cdnItemsSynced = cdnSyncJob.await()
                         tmdbJob.await()
                         channelsJob.await()
                         updateJob.await()
                     }
                 }
+
+                if (cdnItemsSynced <= 0) {
+                    withTimeoutOrNull(3_500L) {
+                        runCatching {
+                            MediaContentRepository.syncMoreHongniuPages(pagesToFetch = 1, pageSize = 40)
+                        }
+                    }
+                }
+
                 MediaContentRepository.rotateMovieCatalogOrder()
                 runCatching { MediaContentRepository.saveDiskCatalogSnapshot(appContext, force = false) }
                 runCatching { com.example.widget.NeliHomeWidgetProvider.updateAllWidgets(appContext) }
+
+                val elapsed = System.currentTimeMillis() - startedAt
+                if (elapsed < 450L) delay(450L - elapsed)
+                _refreshFeedbackMessage.value = "Updated • ${MediaContentRepository.mediaCatalog.value.size} titles ready"
             } catch (_: Exception) {
+                MediaContentRepository.rotateMovieCatalogOrder()
             } finally {
                 _isRefreshingDiscovery.value = false
             }
@@ -1254,8 +1366,7 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Pull-to-refresh handler for the Homepage Live TV list.
-     * Strictly capped at 10 seconds max so it NEVER gets stuck in endless loading.
+     * Fast Pull-to-Refresh handler for the Live TV screen (never stalls on dead legacy hosts).
      */
     fun refreshLiveTvFeed() {
         if (_isRefreshingLiveTv.value) return
@@ -1263,24 +1374,34 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
         refreshConnectivityState()
 
         viewModelScope.launch(Dispatchers.IO) {
+            val startedAt = System.currentTimeMillis()
             try {
-                withTimeoutOrNull(10_000L) {
+                if (!OfflineDownloadManager.isDeviceOnline(appContext)) {
+                    delay(350L)
+                    updateOfflineState(true)
+                    _refreshFeedbackMessage.value = "You're offline • Live TV needs internet"
+                    return@launch
+                }
+
+                withTimeoutOrNull(5_000L) {
                     coroutineScope {
-                        val bootstrapJob = async {
-                            withTimeoutOrNull(6_000L) {
-                                runCatching { com.example.data.NeliTvRepository.fetchAppBootstrap(forceRefresh = true) }
-                            }
-                        }
                         val azamJob = async {
-                            withTimeoutOrNull(6_000L) {
+                            withTimeoutOrNull(3_500L) {
                                 runCatching { com.example.data.AzamResolverRepository.syncResolver(forceRefresh = true) }
                             }
                         }
-                        bootstrapJob.await()
+                        val liveJob = async {
+                            withTimeoutOrNull(3_500L) {
+                                runCatching { ChannelRepository.refreshLiveChannels() }
+                            }
+                        }
                         azamJob.await()
+                        liveJob.await()
                     }
-                    runCatching { ChannelRepository.refreshLiveChannels() }
                 }
+                val elapsed = System.currentTimeMillis() - startedAt
+                if (elapsed < 450L) delay(450L - elapsed)
+                _refreshFeedbackMessage.value = "Live TV updated • ${ChannelRepository.liveChannelsFlow.value.size} channels"
             } catch (_: Exception) {
             } finally {
                 _isRefreshingLiveTv.value = false

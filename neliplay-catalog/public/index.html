@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>NeliPlay Catalog CDN</title>
+  <title>NeliPlay Unlimited Catalog CDN</title>
   <style>
     body {
       margin: 0;
@@ -15,7 +15,7 @@
       font-family: system-ui, -apple-system, sans-serif;
     }
     .card {
-      max-width: 520px;
+      max-width: 580px;
       padding: 28px;
       border-radius: 16px;
       background: #151521;
@@ -29,12 +29,14 @@
 </head>
 <body>
   <main class="card">
-    <h1>NeliPlay Pre-Synced Catalog CDN</h1>
-    <p>Global Cloudflare edge cache for NeliPlay movies, series, anime, and Short TV.</p>
+    <h1>NeliPlay Unlimited Catalog CDN &amp; Edge Search</h1>
+    <p>Global Cloudflare edge cache + live upstream search for 100% of NeliPlay movies, series, anime, and Short TV.</p>
     <p>Endpoints:</p>
     <ul>
-      <li><a href="/catalog.json">/catalog.json</a> — Full enriched catalog &amp; episodes</li>
-      <li><a href="/meta.json">/meta.json</a> — Sync timestamp &amp; counts</li>
+      <li><a href="/catalog.json">/catalog.json</a> — Fast Home Feed (top 3,500 TMDB-enriched titles)</li>
+      <li><a href="/shards/index.json">/shards/index.json</a> — Unlimited Sharded Full Archive</li>
+      <li><a href="/api/search?q=Spider-Man">/api/search?q=...</a> — Live Edge Search across 100% of upstream &amp; archive</li>
+      <li><a href="/meta.json">/meta.json</a> — Sync progress &amp; server counts</li>
     </ul>
     <p id="status">Loading status...</p>
   </main>
@@ -42,8 +44,11 @@
     fetch('/meta.json')
       .then((r) => r.json())
       .then((m) => {
+        const archived = m.totalArchivedItems || m.totalItems || 0;
+        const serverTotal = m.totalServerItems || archived;
+        const shards = m.totalShards || 1;
         document.getElementById('status').textContent =
-          `Ready • ${m.totalItems || 0} titles • ${m.totalEpisodes || 0} episodes • Updated: ${m.generatedAt || 'pending'}`;
+          `Ready • Fast Feed: ${m.totalItems || 0} • Sharded Archive: ${archived} (${shards} shards) • Full Upstream Server: ${serverTotal} titles • Updated: ${m.generatedAt || 'pending'}`;
       })
       .catch(() => {
         document.getElementById('status').textContent = 'Waiting for first GitHub Actions sync run.';

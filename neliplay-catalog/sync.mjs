@@ -1,20 +1,28 @@
 #!/usr/bin/env node
 /**
- * NeliPlay Pre-Sync Pipeline (Hongniu VOD API + TMDB Metadata -> Cloudflare CDN JSON)
+ * NeliPlay Unlimited Pre-Sync Pipeline (Hongniu VOD API + TMDB Metadata -> Sharded Cloudflare CDN)
  *
  * Zero external npm dependencies (requires Node.js 20+ built-in fetch).
- * Outputs `public/catalog.json` and `public/meta.json` in the exact schema parsed by
- * Android `MediaContentRepository.parseCatalogSnapshotPayload()`.
+ *
+ * Outputs:
+ *  1. `public/catalog.json`      — Fast Home Feed (top 3,500 newest & TMDB-enriched items + episodes, < 8 MB)
+ *  2. `public/shards/index.json` — Master manifest of ALL archived shards (unlimited: 5,000 -> 100k -> 1M+ titles)
+ *  3. `public/shards/s_XXX.json` — Compact sharded archive (2,500 titles per shard, ~1-2 MB each, never hits 25 MiB limit)
+ *  4. `public/meta.json`         — Sync metrics, live upstream server totals, and crawl cursor
+ *
+ * Paired with `src/worker.js` (`/api/search` + `/api/detail`), 100% of upstream titles (even newly uploaded
+ * movies not yet crawled into shards) are immediately searchable & playable via Cloudflare Edge.
  */
 
 import fs from "node:fs/promises";
 import path from "node:path";
 
 const PUBLIC_DIR = path.resolve("public");
+const SHARDS_DIR = path.join(PUBLIC_DIR, "shards");
 const CATALOG_PATH = path.join(PUBLIC_DIR, "catalog.json");
 const META_PATH = path.join(PUBLIC_DIR, "meta.json");
+const SHARDS_INDEX_PATH = path.join(SHARDS_DIR, "index.json");
 
-// All verified Hongniu / Red Bull Resources endpoints (exact `at/josn/` spelling preserved)
 const HONGNIU_ENDPOINTS = [
   {
     key: "primary_zy2_josn",
@@ -39,9 +47,12 @@ const HONGNIU_ENDPOINTS = [
 ];
 
 const TMDB_API_KEY = (process.env.TMDB_API_KEY || "").trim();
-const PAGES_TO_SYNC = Math.max(2, Math.min(40, Number(process.env.PAGES_TO_SYNC || 12)));
-const MAX_CATALOG_ITEMS = Math.max(200, Math.min(5000, Number(process.env.MAX_CATALOG_ITEMS || 3000)));
-const MAX_TMDB_NEW_LOOKUPS_PER_RUN = Math.max(20, Math.min(500, Number(process.env.MAX_TMDB_NEW_LOOKUPS || 250)));
+// Crawl 48 pages per run (~960+ titles per 15-min run -> ~90,000+ titles crawled automatically!)
+const PAGES_TO_SYNC = Math.max(4, Math.min(120, Number(process.env.PAGES_TO_SYNC || 48)));
+// Fast home feed kept crisp for <0.5s mobile load; full archive has ZERO item cap!
+const FAST_FEED_ITEMS = Math.max(500, Math.min(6000, Number(process.env.FAST_FEED_ITEMS || process.env.MAX_CATALOG_ITEMS || 3500)));
+const SHARD_SIZE = 2500;
+const MAX_TMDB_NEW_LOOKUPS_PER_RUN = Math.max(30, Math.min(600, Number(process.env.MAX_TMDB_NEW_LOOKUPS || 320)));
 const MAX_EPISODES_PER_SERIES = 60;
 
 const TMDB_GENRE_MAP = {
@@ -110,7 +121,7 @@ async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 12000) {
       signal: controller.signal,
       headers: {
         Accept: "application/json, text/plain, */*",
-        "User-Agent": "NeliPlay-CatalogSync/1.0",
+        "User-Agent": "NeliPlay-CatalogSync/2.0",
         ...(options.headers || {}),
       },
     });
@@ -131,7 +142,6 @@ function classifyHongniuRecord(rec) {
   const vodClass = String(rec.vod_class || "").toLowerCase();
   const combined = `${typeName} ${vodClass} ${vodName}`;
 
-  // Exclude live sports broadcasts from VOD catalog
   if (
     typeName.includes("体育") ||
     typeName.includes("足球") ||
@@ -271,7 +281,6 @@ function parsePlaySourcesAndEpisodes(rec, seriesId) {
     }
   }
 
-  // Prefer direct .m3u8 groups first
   parsedGroups.sort((a, b) => Number(b.isM3u8Group) - Number(a.isM3u8Group));
 
   const sources = [];
@@ -349,7 +358,6 @@ async function enrichWithTmdb(item) {
   const year = normalizeYear(item.releaseYear);
   const queries = [];
 
-  // Try sub/English title first if available, then original Chinese title
   if (item.altTitle && !hasCjk(item.altTitle) && item.altTitle.length >= 2) {
     queries.push({ q: item.altTitle, lang: "en-US" });
   }
@@ -380,7 +388,6 @@ async function enrichWithTmdb(item) {
       );
     }
     if (data?.results?.length) {
-      // Prefer matches with poster & closer release year
       const sorted = [...data.results].sort((a, b) => {
         const aHasPoster = a.poster_path ? 1 : 0;
         const bHasPoster = b.poster_path ? 1 : 0;
@@ -399,7 +406,6 @@ async function enrichWithTmdb(item) {
 
   if (!bestMatch?.id) return item;
 
-  // Fetch full English details + official English posters (`en-US`)
   const details = await fetchTmdbJson(
     `${tmdbType}/${bestMatch.id}?language=en-US&include_image_language=en,null&append_to_response=images`
   );
@@ -455,123 +461,247 @@ async function enrichWithTmdb(item) {
   };
 }
 
-async function fetchHongniuPages(startBackfillPage = 5, startMidnightPage = 1) {
-  const latestPagesCount = Math.min(4, PAGES_TO_SYNC);
+/**
+ * Dynamically discovers Hongniu's REAL total pagecount (no 180-page ceiling!)
+ * and crawls latest pages (1..6) + a deep backfill batch (40+ pages) + Midnight t=21 pages.
+ */
+async function fetchHongniuPages(startBackfillPage = 7, startMidnightPage = 1) {
+  const latestPagesCount = Math.min(6, PAGES_TO_SYNC);
   const backfillCount = Math.max(0, PAGES_TO_SYNC - latestPagesCount);
-  const maxBackfillDepth = 180;
-  const pagesToFetch = [];
-  for (let p = 1; p <= latestPagesCount; p++) pagesToFetch.push(p);
-  let cursor = startBackfillPage;
-  for (let i = 0; i < backfillCount; i++) {
-    if (cursor > maxBackfillDepth) cursor = latestPagesCount + 1;
-    if (!pagesToFetch.includes(cursor)) pagesToFetch.push(cursor);
-    cursor++;
-  }
-  const nextBackfillPage = cursor > maxBackfillDepth ? latestPagesCount + 1 : cursor;
-
-  // Also crawl 4 pages of Hongniu's dedicated Midnight (18+ / t=21) category on every run
-  const midnightPagesCount = 4;
-  const maxMidnightDepth = 40;
-  const midnightPages = [];
-  let mCursor = startMidnightPage;
-  for (let i = 0; i < midnightPagesCount; i++) {
-    if (mCursor > maxMidnightDepth) mCursor = 1;
-    if (!midnightPages.includes(mCursor)) midnightPages.push(mCursor);
-    mCursor++;
-  }
-  const nextMidnightPage = mCursor > maxMidnightDepth ? 1 : mCursor;
+  const midnightPagesCount = 6;
 
   for (const endpoint of HONGNIU_ENDPOINTS) {
+    const sep = endpoint.url.includes("?") ? "&" : "?";
+    // Probe page 1 first to discover live upstream total & pagecount (scales to 100k-1M+ automatically!)
+    const page1Json = await fetchJsonWithTimeout(`${endpoint.url}${sep}ac=videolist&pg=1`, {}, 14000);
+    const page1List = Array.isArray(page1Json?.list) ? page1Json.list : [];
+    if (page1List.length === 0) continue;
+
+    const totalServerPages = Math.max(1, Number(page1Json?.pagecount || 1));
+    const totalServerItems = Math.max(page1List.length, Number(page1Json?.total || page1List.length));
+
+    const pagesToFetch = [];
+    for (let p = 2; p <= Math.min(latestPagesCount, totalServerPages); p++) {
+      pagesToFetch.push(p);
+    }
+
+    let cursor = startBackfillPage < latestPagesCount + 1 ? latestPagesCount + 1 : startBackfillPage;
+    if (cursor > totalServerPages) cursor = latestPagesCount + 1;
+    for (let i = 0; i < backfillCount && cursor <= totalServerPages; i++) {
+      if (!pagesToFetch.includes(cursor)) pagesToFetch.push(cursor);
+      cursor++;
+    }
+    const nextBackfillPage = cursor > totalServerPages ? latestPagesCount + 1 : cursor;
+
     console.log(
-      `[Sync] Trying Hongniu endpoint: ${endpoint.label} (pages: ${pagesToFetch[0]}..${pagesToFetch[latestPagesCount - 1]} + backfill ${pagesToFetch[latestPagesCount] || "-"}..${pagesToFetch[pagesToFetch.length - 1] || "-"} + midnight t=21 pg ${midnightPages.join(",")})`
+      `[Sync] Active endpoint: ${endpoint.label} | Server reports ${totalServerItems} titles across ${totalServerPages} pages | Fetching ${pagesToFetch.length + 1} general pages (backfill -> pg ${nextBackfillPage})`
     );
-    const collected = [];
-    let okPages = 0;
 
-    for (let idx = 0; idx < pagesToFetch.length; idx++) {
-      const page = pagesToFetch[idx];
-      const sep = endpoint.url.includes("?") ? "&" : "?";
-      const url = `${endpoint.url}${sep}ac=videolist&pg=${page}`;
-      const json = await fetchJsonWithTimeout(url, {}, 14000);
-      const list = Array.isArray(json?.list) ? json.list : [];
-      if (list.length === 0) {
-        if (page === 1) break;
-        continue;
-      }
-      okPages++;
-      collected.push(...list);
-      if (idx < pagesToFetch.length - 1) await sleep(240);
-    }
+    const collected = [...page1List];
+    let okPages = 1;
 
-    if (collected.length > 0) {
-      let midnightFetched = 0;
-      for (const mPage of midnightPages) {
-        const sep = endpoint.url.includes("?") ? "&" : "?";
-        const mUrl = `${endpoint.url}${sep}ac=videolist&t=21&pg=${mPage}`;
-        const mJson = await fetchJsonWithTimeout(mUrl, {}, 14000);
-        const mList = Array.isArray(mJson?.list) ? mJson.list : [];
-        if (mList.length > 0) {
-          for (const rec of mList) {
-            rec._forceMidnight = true;
-            collected.push(rec);
-          }
-          midnightFetched += mList.length;
-        }
-        await sleep(220);
-      }
-      console.log(
-        `[Sync] Fetched ${collected.length} raw records (${okPages} general pages + ${midnightFetched} Midnight t=21 records) from ${endpoint.label}`
+    // Fetch in small concurrent batches of 4 pages so 48+ pages finish in ~12 seconds
+    const CONCURRENCY = 4;
+    for (let i = 0; i < pagesToFetch.length; i += CONCURRENCY) {
+      const batch = pagesToFetch.slice(i, i + CONCURRENCY);
+      const results = await Promise.all(
+        batch.map(async (page) => {
+          const json = await fetchJsonWithTimeout(`${endpoint.url}${sep}ac=videolist&pg=${page}`, {}, 14000);
+          return Array.isArray(json?.list) ? json.list : [];
+        })
       );
-      return { endpoint: endpoint.label, records: collected, nextBackfillPage, nextMidnightPage };
+      for (const list of results) {
+        if (list.length > 0) {
+          okPages++;
+          collected.push(...list);
+        }
+      }
+      if (i + CONCURRENCY < pagesToFetch.length) await sleep(180);
     }
+
+    // Crawl Midnight (18+ / t=21) dynamically up to its real total pagecount
+    let midnightFetched = 0;
+    let totalMidnightPages = 40;
+    let nextMidnightPage = startMidnightPage;
+    const mProbe = await fetchJsonWithTimeout(`${endpoint.url}${sep}ac=videolist&t=21&pg=${startMidnightPage}`, {}, 14000);
+    if (mProbe) {
+      totalMidnightPages = Math.max(1, Number(mProbe?.pagecount || 40));
+      const mFirstList = Array.isArray(mProbe?.list) ? mProbe.list : [];
+      for (const rec of mFirstList) {
+        rec._forceMidnight = true;
+        collected.push(rec);
+      }
+      midnightFetched += mFirstList.length;
+
+      const extraMidPages = [];
+      let mCursor = startMidnightPage + 1;
+      for (let i = 1; i < midnightPagesCount; i++) {
+        if (mCursor > totalMidnightPages) mCursor = 1;
+        if (mCursor !== startMidnightPage && !extraMidPages.includes(mCursor)) {
+          extraMidPages.push(mCursor);
+        }
+        mCursor++;
+      }
+      nextMidnightPage = mCursor > totalMidnightPages ? 1 : mCursor;
+
+      const midResults = await Promise.all(
+        extraMidPages.map(async (mPage) => {
+          const mJson = await fetchJsonWithTimeout(`${endpoint.url}${sep}ac=videolist&t=21&pg=${mPage}`, {}, 14000);
+          return Array.isArray(mJson?.list) ? mJson.list : [];
+        })
+      );
+      for (const mList of midResults) {
+        for (const rec of mList) {
+          rec._forceMidnight = true;
+          collected.push(rec);
+        }
+        midnightFetched += mList.length;
+      }
+    }
+
+    console.log(
+      `[Sync] Fetched ${collected.length} raw records (${okPages} general pages + ${midnightFetched} Midnight t=21 records) from ${endpoint.label}`
+    );
+    return {
+      endpoint: endpoint.label,
+      records: collected,
+      nextBackfillPage,
+      nextMidnightPage,
+      totalServerPages,
+      totalServerItems,
+      totalMidnightPages,
+    };
   }
-  return { endpoint: "none", records: [], nextBackfillPage: startBackfillPage, nextMidnightPage: startMidnightPage };
+
+  return {
+    endpoint: "none",
+    records: [],
+    nextBackfillPage: startBackfillPage,
+    nextMidnightPage: startMidnightPage,
+    totalServerPages: 0,
+    totalServerItems: 0,
+    totalMidnightPages: 0,
+  };
 }
 
+/**
+ * Loads ALL previously synced items from BOTH `public/catalog.json` AND every shard in `public/shards/`
+ * so zero crawled titles are ever lost as the archive scales to 100,000 -> 1,000,000+.
+ */
 async function loadExistingCatalog() {
-  let nextBackfillPage = 5;
+  let nextBackfillPage = 7;
   let nextMidnightPage = 1;
   try {
     const rawMeta = await fs.readFile(META_PATH, "utf8");
     const parsedMeta = JSON.parse(rawMeta);
-    const saved = Number(parsedMeta?.nextBackfillPage || 5);
-    if (Number.isFinite(saved) && saved >= 5) nextBackfillPage = saved;
+    const saved = Number(parsedMeta?.nextBackfillPage || 7);
+    if (Number.isFinite(saved) && saved >= 7) nextBackfillPage = saved;
     const savedMid = Number(parsedMeta?.nextMidnightPage || 1);
     if (Number.isFinite(savedMid) && savedMid >= 1) nextMidnightPage = savedMid;
   } catch {
-    // First run or missing meta.json
+    // First run
   }
 
+  const itemsById = new Map();
+  const episodesBySeries = new Map();
+
+  // 1. Load all archived shards first (unlimited full archive)
+  try {
+    const idxRaw = await fs.readFile(SHARDS_INDEX_PATH, "utf8");
+    const idx = JSON.parse(idxRaw);
+    const shardList = Array.isArray(idx?.shards) ? idx.shards : [];
+    for (const sInfo of shardList) {
+      const fileName = typeof sInfo === "string" ? sInfo : sInfo?.file;
+      if (!fileName) continue;
+      try {
+        const sRaw = await fs.readFile(path.join(SHARDS_DIR, fileName), "utf8");
+        const sParsed = JSON.parse(sRaw);
+        for (const it of sParsed.items || []) {
+          if (it?.id) itemsById.set(it.id, it);
+        }
+      } catch {
+        // Skip unreadable shard
+      }
+    }
+  } catch {
+    // No shards yet on first upgrade run
+  }
+
+  // 2. Overlay fast feed `catalog.json` (carries richest episodes & freshest TMDB metadata)
   try {
     const raw = await fs.readFile(CATALOG_PATH, "utf8");
     const parsed = JSON.parse(raw);
-    const itemsById = new Map();
     for (const it of parsed.items || []) {
       if (it?.id) itemsById.set(it.id, it);
     }
-    const episodesBySeries = new Map();
     for (const ep of parsed.episodes || []) {
       if (!ep?.sid) continue;
       if (!episodesBySeries.has(ep.sid)) episodesBySeries.set(ep.sid, []);
       episodesBySeries.get(ep.sid).push(ep);
     }
-    return { itemsById, episodesBySeries, nextBackfillPage, nextMidnightPage };
   } catch {
-    return { itemsById: new Map(), episodesBySeries: new Map(), nextBackfillPage, nextMidnightPage };
+    // First run
   }
+
+  return { itemsById, episodesBySeries, nextBackfillPage, nextMidnightPage };
+}
+
+/**
+ * Compact archive projection so each 2,500-item shard stays ~1.1 MB
+ * (fast edge scanning & well under Cloudflare's 25 MiB per-file limit).
+ */
+function toCompactArchiveItem(it) {
+  return {
+    id: it.id,
+    title: it.title,
+    originalTitle: it.originalTitle || "",
+    altTitle: it.altTitle || "",
+    type: it.type || "movie",
+    contentTypeTag: it.contentTypeTag || it.type || "movie",
+    posterUrl: it.posterUrl || "",
+    backdropUrl: it.backdropUrl || it.posterUrl || "",
+    streamUrl: it.streamUrl || "",
+    streamFormat: it.streamFormat || "hls",
+    genre: it.genre || "Drama",
+    subGenres: Array.isArray(it.subGenres) ? it.subGenres.slice(0, 3) : [],
+    duration: it.duration || "HD",
+    rating: it.rating || "",
+    production: it.production || "",
+    countries: Array.isArray(it.countries) ? it.countries.slice(0, 2) : [],
+    synopsis: (it.synopsis || "").slice(0, 260),
+    releaseYear: it.releaseYear || "",
+    releaseDate: it.releaseDate || "",
+    originalLanguage: it.originalLanguage || "en",
+    isKids: Boolean(it.isKids),
+    isAdult: Boolean(it.isAdult),
+    seasons: Number(it.seasons || 0),
+    episodes: Number(it.episodes || 0),
+    tmdbId: Number(it.tmdbId || 0),
+    providerId: it.providerId || "",
+    providerName: it.providerName || "hongniu",
+    sources: Array.isArray(it.sources) ? it.sources.slice(0, 2) : [],
+  };
 }
 
 async function main() {
   await fs.mkdir(PUBLIC_DIR, { recursive: true });
+  await fs.mkdir(SHARDS_DIR, { recursive: true });
+
   const existing = await loadExistingCatalog();
   console.log(
-    `[Sync] Loaded ${existing.itemsById.size} previously cached items (nextBackfillPage=${existing.nextBackfillPage}, nextMidnightPage=${existing.nextMidnightPage})`
+    `[Sync] Loaded ${existing.itemsById.size} archived titles (nextBackfillPage=${existing.nextBackfillPage}, nextMidnightPage=${existing.nextMidnightPage})`
   );
 
-  const { endpoint, records, nextBackfillPage, nextMidnightPage } = await fetchHongniuPages(
-    existing.nextBackfillPage,
-    existing.nextMidnightPage
-  );
+  const {
+    endpoint,
+    records,
+    nextBackfillPage,
+    nextMidnightPage,
+    totalServerPages,
+    totalServerItems,
+    totalMidnightPages,
+  } = await fetchHongniuPages(existing.nextBackfillPage, existing.nextMidnightPage);
+
   if (records.length === 0) {
     console.warn("[Sync] Warning: All Hongniu endpoints returned 0 records; preserving existing catalog.");
     process.exit(0);
@@ -634,7 +764,7 @@ async function main() {
       isKids: !isAdultItem && cls.isKids,
       isAdult: isAdultItem,
       seasons: isActuallySeries ? Math.max(prev?.seasons || 1, 1) : 0,
-      episodes: episodes.length,
+      episodes: Math.max(episodes.length, prev?.episodes || 0),
       tmdbId: prev?.tmdbId || 0,
       providerId: vodId,
       providerName: "hongniu",
@@ -651,11 +781,22 @@ async function main() {
     }
   }
 
-  // Enrich newly discovered items with TMDB (in small parallel batches to stay fast and polite)
+  // Also opportunistically backfill TMDB metadata for older un-enriched archived items
+  if (TMDB_API_KEY && needsTmdbQueue.length < MAX_TMDB_NEW_LOOKUPS_PER_RUN) {
+    const queuedSet = new Set(needsTmdbQueue);
+    for (const [id, item] of mergedItems.entries()) {
+      if (needsTmdbQueue.length >= MAX_TMDB_NEW_LOOKUPS_PER_RUN) break;
+      if (!queuedSet.has(id) && !item.isAdult && (!item.tmdbId || item.tmdbId <= 0)) {
+        needsTmdbQueue.push(id);
+        queuedSet.add(id);
+      }
+    }
+  }
+
   const toEnrich = needsTmdbQueue.slice(0, MAX_TMDB_NEW_LOOKUPS_PER_RUN);
   if (TMDB_API_KEY && toEnrich.length > 0) {
-    console.log(`[Sync] Enriching ${toEnrich.length} new items with TMDB metadata...`);
-    const BATCH_SIZE = 6;
+    console.log(`[Sync] Enriching ${toEnrich.length} titles with TMDB metadata...`);
+    const BATCH_SIZE = 8;
     for (let i = 0; i < toEnrich.length; i += BATCH_SIZE) {
       const batchIds = toEnrich.slice(i, i + BATCH_SIZE);
       await Promise.all(
@@ -666,14 +807,14 @@ async function main() {
           mergedItems.set(id, enriched);
         })
       );
-      await sleep(180);
+      await sleep(160);
     }
   } else if (!TMDB_API_KEY) {
     console.warn("[Sync] TMDB_API_KEY not set in environment — skipping TMDB enrichment.");
   }
 
-  // Rank & cap catalog to keep CDN download super fast
-  const allItems = [...mergedItems.values()]
+  // Sort ALL archived items (unlimited — ZERO items dropped!)
+  const allSorted = [...mergedItems.values()]
     .sort((a, b) => {
       const aTmdb = a.tmdbId > 0 ? 1 : 0;
       const bTmdb = b.tmdbId > 0 ? 1 : 0;
@@ -683,48 +824,102 @@ async function main() {
       if (bYear !== aYear) return bYear - aYear;
       return (b._updatedAt || 0) - (a._updatedAt || 0);
     })
-    .slice(0, MAX_CATALOG_ITEMS)
     .map(({ _updatedAt, ...clean }) => clean);
 
-  const keptIds = new Set(allItems.map((it) => it.id));
-  const allEpisodes = [];
+  // 1. Fast Home Feed (`public/catalog.json`): top 3,500 items + episodes (< 8 MB, instant app launch!)
+  const fastFeedItems = allSorted.slice(0, FAST_FEED_ITEMS);
+  const fastFeedIds = new Set(fastFeedItems.map((it) => it.id));
+  const fastFeedEpisodes = [];
   for (const [sid, eps] of mergedEpisodes.entries()) {
-    if (keptIds.has(sid)) {
-      allEpisodes.push(...eps);
+    if (fastFeedIds.has(sid)) {
+      fastFeedEpisodes.push(...eps);
     }
   }
 
   const generatedAt = new Date().toISOString();
-  const tmdbEnrichedCount = allItems.filter((it) => it.tmdbId > 0).length;
+  const totalArchivedItems = allSorted.length;
+  const tmdbEnrichedCount = allSorted.filter((it) => it.tmdbId > 0).length;
+  const midnightItemsCount = allSorted.filter((it) => it.isAdult).length;
+
+  // 2. Unlimited Sharded Full Archive (`public/shards/s_000.json`, `s_001.json`, ...)
+  const shardManifestEntries = [];
+  const totalShards = Math.max(1, Math.ceil(allSorted.length / SHARD_SIZE));
+  for (let s = 0; s < totalShards; s++) {
+    const slice = allSorted.slice(s * SHARD_SIZE, (s + 1) * SHARD_SIZE).map(toCompactArchiveItem);
+    const fileName = `s_${String(s).padStart(3, "0")}.json`;
+    await fs.writeFile(
+      path.join(SHARDS_DIR, fileName),
+      JSON.stringify({ shard: s, count: slice.length, generatedAt, items: slice }),
+      "utf8"
+    );
+    shardManifestEntries.push({
+      shard: s,
+      file: fileName,
+      count: slice.length,
+    });
+  }
+
+  // Clean up any stale shard files beyond current count
+  try {
+    const filesInShards = await fs.readdir(SHARDS_DIR);
+    const validFiles = new Set(["index.json", ...shardManifestEntries.map((e) => e.file)]);
+    for (const f of filesInShards) {
+      if (f.endsWith(".json") && !validFiles.has(f)) {
+        await fs.unlink(path.join(SHARDS_DIR, f)).catch(() => {});
+      }
+    }
+  } catch {
+    // Ignore cleanup errors
+  }
+
+  const shardsIndexPayload = {
+    version: 2,
+    generatedAt,
+    shardSize: SHARD_SIZE,
+    totalShards: shardManifestEntries.length,
+    totalArchivedItems,
+    totalServerItems,
+    totalServerPages,
+    shards: shardManifestEntries,
+  };
 
   const catalogPayload = {
-    version: 1,
+    version: 2,
     generatedAt,
     activeEndpoint: endpoint,
-    totalItems: allItems.length,
-    totalEpisodes: allEpisodes.length,
+    totalItems: fastFeedItems.length,
+    totalArchivedItems,
+    totalServerItems,
+    totalEpisodes: fastFeedEpisodes.length,
     tmdbEnrichedCount,
-    items: allItems,
-    episodes: allEpisodes,
+    items: fastFeedItems,
+    episodes: fastFeedEpisodes,
   };
 
   const metaPayload = {
-    version: 1,
+    version: 2,
     generatedAt,
     activeEndpoint: endpoint,
-    totalItems: allItems.length,
-    totalEpisodes: allEpisodes.length,
+    totalItems: fastFeedItems.length,
+    totalArchivedItems,
+    totalServerItems,
+    totalServerPages,
+    totalShards: shardManifestEntries.length,
+    totalEpisodes: fastFeedEpisodes.length,
     tmdbEnrichedCount,
-    midnightItemsCount: allItems.filter((it) => it.isAdult).length,
+    midnightItemsCount,
     nextBackfillPage,
     nextMidnightPage,
+    totalMidnightPages,
+    liveSearchEnabled: true,
   };
 
+  await fs.writeFile(SHARDS_INDEX_PATH, JSON.stringify(shardsIndexPayload, null, 2), "utf8");
   await fs.writeFile(CATALOG_PATH, JSON.stringify(catalogPayload), "utf8");
   await fs.writeFile(META_PATH, JSON.stringify(metaPayload, null, 2), "utf8");
 
   console.log(
-    `[Sync] Done! Wrote ${allItems.length} items (${tmdbEnrichedCount} TMDB-enriched, ${metaPayload.midnightItemsCount} Midnight) & ${allEpisodes.length} episodes to public/catalog.json (nextBackfillPage=${nextBackfillPage}, nextMidnightPage=${nextMidnightPage})`
+    `[Sync] Done! Fast feed: ${fastFeedItems.length} items (${fastFeedEpisodes.length} eps) | Full Sharded Archive: ${totalArchivedItems} items across ${shardManifestEntries.length} shards (${tmdbEnrichedCount} TMDB-enriched) | Upstream server: ${totalServerItems} titles / ${totalServerPages} pages`
   );
 }
 

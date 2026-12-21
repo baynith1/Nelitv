@@ -490,8 +490,8 @@ fun NeliplayMovieHomeTab(
             if (allSeries.any { it.genre.contains("Crime", true) }) add("Crime")
         }
     }
-    val rankedSeries = remember(allSeries, selectedSeriesFilter) {
-        when (selectedSeriesFilter) {
+    val rankedSeries = remember(allSeries, selectedSeriesFilter, rotationSeed) {
+        val base = when (selectedSeriesFilter) {
             "TOP100" -> allSeries.sortedWith(
                 compareByDescending<MediaContent> {
                     MediaContentRepository.resolveMediaImageUrlForContent(it, isBackdrop = false).isNotBlank()
@@ -503,7 +503,11 @@ fun NeliplayMovieHomeTab(
             "Black Drama" -> allSeries.filter { it.production.contains("Nigeria", true) || it.production.contains("South Africa", true) || it.production.contains("Africa", true) || it.genre.contains("Drama", true) }
             "Popular" -> allSeries
             else -> allSeries.filter { it.genre.contains(selectedSeriesFilter, true) }
-        }.ifEmpty { allSeries }.take(12)
+        }.ifEmpty { allSeries }.take(24)
+        val rotated = if (rotationSeed > 0L) {
+            MediaContentRepository.rotateMediaListForSeed(base, rotationSeed, "ranked_series_$selectedSeriesFilter")
+        } else base
+        rotated.take(12)
     }
 
     val allMovies = remember(safeCatalog, regionInfo.countryCode, tmdbSpotlight) {
@@ -536,12 +540,16 @@ fun NeliplayMovieHomeTab(
             }
         }
     }
-    val rankedMovies = remember(allMovies, selectedMovieFilter) {
-        when (selectedMovieFilter) {
+    val rankedMovies = remember(allMovies, selectedMovieFilter, rotationSeed) {
+        val base = when (selectedMovieFilter) {
             "Popular" -> allMovies
             "Nollywood" -> allMovies.filter { it.production.contains("Nigeria", true) || it.productionCountries.any { c -> c.contains("Nigeria", true) } }
             else -> allMovies.filter { it.genre.contains(selectedMovieFilter, true) || it.primaryGenre.equals(selectedMovieFilter, true) }
-        }.ifEmpty { allMovies }.take(12)
+        }.ifEmpty { allMovies }.take(24)
+        val rotated = if (rotationSeed > 0L) {
+            MediaContentRepository.rotateMediaListForSeed(base, rotationSeed, "ranked_movies_$selectedMovieFilter")
+        } else base
+        rotated.take(12)
     }
 
     val allAnime = remember(safeCatalog) {
@@ -567,13 +575,17 @@ fun NeliplayMovieHomeTab(
             }
         }
     }
-    val rankedAnime = remember(allAnime, selectedAnimeFilter) {
-        when (selectedAnimeFilter) {
+    val rankedAnime = remember(allAnime, selectedAnimeFilter, rotationSeed) {
+        val base = when (selectedAnimeFilter) {
             "Trending" -> allAnime
             "TOP100" -> allAnime.sortedByDescending { (it.rating.toDoubleOrNull() ?: 7.0) * 10 + (if (it.releaseYear.startsWith("2026")) 6 else 0) }
             "Super Power" -> allAnime.filter { it.genre.contains("Action", true) || it.subGenres.any { sg -> sg.contains("Fantasy", true) || sg.contains("Sci-Fi", true) } }
             else -> allAnime.filter { it.genre.contains(selectedAnimeFilter, true) || it.subGenres.any { sg -> sg.contains(selectedAnimeFilter, true) } }
-        }.ifEmpty { allAnime }.take(12)
+        }.ifEmpty { allAnime }.take(24)
+        val rotated = if (rotationSeed > 0L) {
+            MediaContentRepository.rotateMediaListForSeed(base, rotationSeed, "ranked_anime_$selectedAnimeFilter")
+        } else base
+        rotated.take(12)
     }
 
     val swahiliItems = remember(safeCatalog, regionInfo.isSwahiliRegion, monthlyEffectiveSeed) {
@@ -893,7 +905,7 @@ fun NeliplayMovieHomeTab(
             LazyColumn(
                 state = homeListState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 36.dp),
+                contentPadding = PaddingValues(bottom = if (screenProfile.isTablet) 108.dp else 86.dp),
                 verticalArrangement = Arrangement.spacedBy(20.dp)
             ) {
                 // Optional Admin Notice Banner

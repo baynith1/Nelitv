@@ -75,10 +75,13 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -87,6 +90,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -125,6 +131,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import com.example.ui.components.NeliBottomBar
+import com.example.ui.components.NeliTabletFloatingBottomNav
 import com.example.ui.components.NeliTabletNavigationRail
 import com.example.ui.components.NeliHomepageAutoUpdatePopupDialog
 import com.example.ui.components.TopNavBar
@@ -187,6 +194,14 @@ fun HomeScreen(
     }
     val isOfflineMode by neliViewModel.isOfflineMode.collectAsState()
     val selectedTab by neliViewModel.selectedTab.collectAsState()
+    val refreshFeedbackMessage by neliViewModel.refreshFeedbackMessage.collectAsState()
+    val networkRestoredTick by neliViewModel.networkRestoredTick.collectAsState()
+    LaunchedEffect(refreshFeedbackMessage) {
+        if (!refreshFeedbackMessage.isNullOrBlank()) {
+            delay(2_600L)
+            neliViewModel.clearRefreshFeedback()
+        }
+    }
 
     var previousTab by remember { mutableStateOf(selectedTab) }
     LaunchedEffect(selectedTab) {
@@ -409,13 +424,31 @@ fun HomeScreen(
         }
     }
 
+    // Offline → ALWAYS open Downloads immediately, and poll every 2s while offline so turning Wi-Fi/Data ON is detected immediately on all devices
     LaunchedEffect(isOfflineMode) {
-        if (isOfflineMode && mediaCatalog.isEmpty()) {
+        if (isOfflineMode) {
             isSearchOpen = false
             neliViewModel.closeGenrePage()
             neliViewModel.navigateBackFromMediaDetails()
             activeLibrarySection = LibrarySectionTab.DOWNLOADS
             neliViewModel.selectTab(BottomNavTab.LIBRARY)
+            while (isOfflineMode) {
+                delay(2_000L)
+                neliViewModel.refreshConnectivityState()
+            }
+        }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                neliViewModel.refreshConnectivityState()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
 
@@ -836,7 +869,8 @@ fun HomeScreen(
                             onChannelSelected = { ch -> handleChannelSelection(ch) },
                             onOpenGenre = { genre ->
                                 neliViewModel.openGenrePage(genre)
-                            }
+                            },
+                            networkRestoredTick = networkRestoredTick
                         )
                     }
 
@@ -928,6 +962,9 @@ fun HomeScreen(
                                 runCatching {
                                     localVideoPickerLauncher.launch(arrayOf("video/*"))
                                 }
+                            },
+                            onRetryOnline = {
+                                neliViewModel.refreshConnectivityState()
                             },
                             downloadsListState = neliViewModel.libraryDownloadsListState
                         )
@@ -1090,10 +1127,13 @@ fun HomeScreen(
                 .background(if (NeliThemeManager.isLightMode) Color(0xFFFFF7F6) else Color(0xFF000000))
                 .testTag("home_screen")
         ) {
-            val isTabletLayout = maxWidth >= 600.dp
-            val isExpandedTablet = maxWidth >= 900.dp
+            val isTabletDeviceLayout = maxWidth >= 600.dp || (maxHeight >= 600.dp && minOf(maxWidth, maxHeight) >= 580.dp)
+            val isLandscapeLayout = maxWidth > maxHeight
+            val useTabletSideRail = isTabletDeviceLayout && isLandscapeLayout
+            val useTabletFloatingBottomNav = isTabletDeviceLayout && !isLandscapeLayout
+            val isExpandedTablet = maxWidth >= 960.dp
 
-            if (isTabletLayout) {
+            if (useTabletSideRail) {
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
@@ -1171,6 +1211,7 @@ fun HomeScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .nestedScroll(bottomBarScrollConnection)
+                        .testTag(if (useTabletFloatingBottomNav) "home_screen_tablet_portrait_layout" else "home_screen_phone_layout")
                 ) {
                     Column(
                         modifier = Modifier.fillMaxSize()
@@ -1227,22 +1268,73 @@ fun HomeScreen(
                         }
                     }
 
-                    // Auto-hiding bottom navigation bar: glides down out of view on scroll down, glides back up on scroll up
+                    // Tablet Portrait: centered floating pill grouped neatly together; Phone: sleek docked bar
                     AnimatedVisibility(
                         visible = isBottomBarVisible,
                         enter = slideInVertically(animationSpec = tween(220)) { it } + fadeIn(animationSpec = tween(180)),
                         exit = slideOutVertically(animationSpec = tween(220)) { it } + fadeOut(animationSpec = tween(160)),
                         modifier = Modifier.align(Alignment.BottomCenter)
                     ) {
-                        NeliBottomBar(
-                            selectedTab = selectedTab,
-                            onTabSelected = { tab ->
-                                isSearchOpen = false
-                                neliViewModel.selectTab(tab)
-                            },
-                            activeDownloadCount = downloadingIds.size
-                        )
+                        if (useTabletFloatingBottomNav) {
+                            NeliTabletFloatingBottomNav(
+                                selectedTab = selectedTab,
+                                onTabSelected = { tab ->
+                                    isSearchOpen = false
+                                    neliViewModel.selectTab(tab)
+                                },
+                                activeDownloadCount = downloadingIds.size
+                            )
+                        } else {
+                            NeliBottomBar(
+                                selectedTab = selectedTab,
+                                onTabSelected = { tab ->
+                                    isSearchOpen = false
+                                    neliViewModel.selectTab(tab)
+                                },
+                                activeDownloadCount = downloadingIds.size
+                            )
+                        }
                     }
+                }
+            }
+
+            // Sleek floating Pull-to-Refresh & Online/Offline status pill
+            AnimatedVisibility(
+                visible = !refreshFeedbackMessage.isNullOrBlank(),
+                enter = slideInVertically(animationSpec = tween(220)) { -it } + fadeIn(animationSpec = tween(180)),
+                exit = slideOutVertically(animationSpec = tween(220)) { -it } + fadeOut(animationSpec = tween(160)),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 48.dp, start = 20.dp, end = 20.dp)
+            ) {
+                val msg = refreshFeedbackMessage.orEmpty()
+                val isOfflineMsg = msg.contains("offline", ignoreCase = true)
+                val accentColor = if (isOfflineMsg) Color(0xFFFFB74D) else NeliGenreCyan
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(NeliSurface.copy(alpha = 0.96f))
+                        .border(1.dp, accentColor.copy(alpha = 0.7f), RoundedCornerShape(50))
+                        .clickable { neliViewModel.clearRefreshFeedback() }
+                        .padding(horizontal = 16.dp, vertical = 9.dp)
+                        .testTag("refresh_feedback_pill"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isOfflineMsg) Icons.Default.CloudOff else if (msg.contains("online", true)) Icons.Default.Wifi else Icons.Default.CheckCircle,
+                        contentDescription = null,
+                        tint = accentColor,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = msg,
+                        color = NeliTextPrimary,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
 
