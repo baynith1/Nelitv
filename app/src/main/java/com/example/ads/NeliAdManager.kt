@@ -128,8 +128,8 @@ object NeliAdManager {
     const val FREE_SERIES_PER_DAY: Int = 5
     const val MAX_EXTRA_DOWNLOAD_TOKENS_PER_DAY: Int = 50 // Unlimited extra downloads via 1 rewarded ad each
 
-    private const val NO_FILL_COOLDOWN_MS: Long = 180_000L // 3-minute base cooldown on NO_FILL
-    private const val MAX_NO_FILL_COOLDOWN_MS: Long = 15 * 60_000L // 15-minute max exponential backoff
+    private const val NO_FILL_COOLDOWN_MS: Long = 45_000L // 45-second base cooldown on transient NO_FILL
+    private const val MAX_NO_FILL_COOLDOWN_MS: Long = 3 * 60_000L // 3-minute max exponential backoff
     private const val INLINE_SERIAL_GAP_MS: Long = 800L
     private const val PREFS_NAME = "neli_unity_ads_quota_prefs"
 
@@ -476,6 +476,7 @@ object NeliAdManager {
                                 lastErrorReason = ""
                             )
                             preloadInterstitialAd(appContext)
+                            preloadRewardedVideoAd(appContext)
                         }
 
                         override fun onInitializationFailed(
@@ -517,6 +518,7 @@ object NeliAdManager {
             initialize(appContext)
         } else if (_isSdkReady.value) {
             preloadInterstitialAd(appContext)
+            preloadRewardedVideoAd(appContext)
         }
     }
 
@@ -1268,6 +1270,12 @@ fun NeliUnityBannerAd(
 
     LaunchedEffect(adTag, isSdkReady, isInventoryPaused, retryAttempt) {
         NeliAdManager.initialize(context.applicationContext)
+        if (!hasLoadedOnce && isFailed && !isInventoryPaused && NeliAdManager.canRequestInlineAd(bannerKey)) {
+            isFailed = false
+            slotTurnGranted = false
+            retryAttempt += 1
+            return@LaunchedEffect
+        }
         if (!hasLoadedOnce && isSdkReady && !isInventoryPaused && !slotTurnGranted && !isFailed) {
             if (!NeliAdManager.canRequestInlineAd(bannerKey)) {
                 isFailed = true

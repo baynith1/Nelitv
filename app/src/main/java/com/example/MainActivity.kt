@@ -286,8 +286,8 @@ class MainActivity : FragmentActivity() {
         }
         if (!isTvEnvironment) {
             lifecycleScope.launch(Dispatchers.IO) {
-                // Defer heavy Unity Ads WebView/SDK initialization until well after Home has rendered
-                kotlinx.coroutines.delay(5_000L)
+                // Initialize Unity Ads shortly after first Home frame settles (0 ads on TV)
+                kotlinx.coroutines.delay(1_800L)
                 NeliAdManager.initialize(this@MainActivity)
             }
         }
