@@ -5940,7 +5940,6 @@ object MediaContentRepository {
 
         flagshipList.forEach { (starName, starTmdbId, starAvatar) ->
             val key = starName.lowercase(Locale.US)
-            val inAppCount = findPlayableCatalogMoviesByPerson(starName, catalog).size
             val existing = aggregated[key]
             if (existing == null) {
                 aggregated[key] = CategoryCastProfile(
@@ -5949,13 +5948,12 @@ object MediaContentRepository {
                     categoryLabel = categoryKey,
                     avatarUrl = starAvatar,
                     tmdbPersonId = starTmdbId,
-                    inAppPlayableCount = inAppCount
+                    inAppPlayableCount = 0
                 )
             } else {
                 aggregated[key] = existing.copy(
                     avatarUrl = existing.avatarUrl.ifBlank { starAvatar },
-                    tmdbPersonId = if (existing.tmdbPersonId > 0) existing.tmdbPersonId else starTmdbId,
-                    inAppPlayableCount = maxOf(existing.inAppPlayableCount, inAppCount)
+                    tmdbPersonId = if (existing.tmdbPersonId > 0) existing.tmdbPersonId else starTmdbId
                 )
             }
         }

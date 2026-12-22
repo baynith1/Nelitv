@@ -221,12 +221,12 @@ class NeliApplication : Application(), ImageLoaderFactory {
     override fun newImageLoader(): ImageLoader {
         val lowRam = isLowRamPhone()
         val imageDispatcher = Dispatcher().apply {
-            maxRequests = if (lowRam) 12 else 24
-            maxRequestsPerHost = if (lowRam) 4 else 6
+            maxRequests = if (lowRam) 6 else 10
+            maxRequestsPerHost = if (lowRam) 3 else 4
         }
         val imageHttpClient = OkHttpClient.Builder()
             .dispatcher(imageDispatcher)
-            .connectionPool(ConnectionPool(if (lowRam) 6 else 10, 3, TimeUnit.MINUTES))
+            .connectionPool(ConnectionPool(if (lowRam) 4 else 6, 2, TimeUnit.MINUTES))
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(12, TimeUnit.SECONDS)
             .followRedirects(true)
@@ -258,14 +258,14 @@ class NeliApplication : Application(), ImageLoaderFactory {
             .memoryCachePolicy(CachePolicy.ENABLED)
             .memoryCache {
                 MemoryCache.Builder(this)
-                    .maxSizePercent(if (lowRam) 0.14 else 0.22)
+                    .maxSizePercent(if (lowRam) 0.10 else 0.14)
                     .build()
             }
             .diskCachePolicy(CachePolicy.ENABLED)
             .diskCache {
                 DiskCache.Builder()
                     .directory(cacheDir.resolve("neli_image_cache"))
-                    .maxSizeBytes(if (lowRam) 110L * 1024L * 1024L else 200L * 1024L * 1024L)
+                    .maxSizeBytes(if (lowRam) 60L * 1024L * 1024L else 100L * 1024L * 1024L)
                     .build()
             }
             .allowHardware(true)

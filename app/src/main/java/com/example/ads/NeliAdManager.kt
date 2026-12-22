@@ -1503,9 +1503,10 @@ fun NeliUnityBannerAd(
                     container
                 },
                 update = { container ->
-                    // Re-measure & lay out Unity's dynamically added WebView whenever load/show completes
-                    // so Compose's AndroidViewHolder never leaves the WebView with 0x0 or stale touch bounds.
-                    if (bannerLayoutVersion > 0 || hasLoadedOnce) {
+                    // Re-measure & lay out Unity's dynamically added WebView ONLY when load/show
+                    // version actually advances — NEVER on every Compose scroll/recomposition!
+                    if (bannerLayoutVersion > 0 && container.lastRelayoutVersion != bannerLayoutVersion) {
+                        container.lastRelayoutVersion = bannerLayoutVersion
                         container.post { container.forceRelayoutBannerChildren() }
                     }
                 },
@@ -1533,6 +1534,7 @@ private class BannerTouchFrameLayout(context: Context) : FrameLayout(context) {
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private var downX = 0f
     private var downY = 0f
+    var lastRelayoutVersion: Int = -1
 
     init {
         isClickable = false
@@ -1574,8 +1576,6 @@ private class BannerTouchFrameLayout(context: Context) : FrameLayout(context) {
             layout(left, top, right, bottom)
         }
         enableInteractiveDescendants(this)
-        requestLayout()
-        invalidate()
     }
 
     private fun enableInteractiveDescendants(view: View) {

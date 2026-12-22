@@ -292,17 +292,21 @@ class MainActivity : FragmentActivity() {
             }
         }
         lifecycleScope.launch(Dispatchers.IO) {
-            // Defer non-urgent background maintenance until after first screen settles
-            kotlinx.coroutines.delay(3_800L)
-            com.example.data.NeliFirebaseSyncManager.initialize(this@MainActivity)
-            NeliNotificationScheduler.scheduleAllDailyNotifications(this@MainActivity)
-            NeliNotificationScheduler.showOrRotateOngoingSpotlightBar(this@MainActivity, advanceIndex = false)
-            NeliHomeWidgetProvider.ensureWidgetAutomaticallyPinnedAndUpdated(this@MainActivity)
-            com.example.data.MediaContentRepository.startContinuousAutoPull(this@MainActivity)
-            NeliNotificationScheduler.notifyNewCatalogReleases(
-                context = this@MainActivity,
-                freshItems = com.example.data.MediaContentRepository.mediaCatalog.value
-            )
+            // Stagger non-urgent background maintenance gently so CPU & IO stay light while browsing
+            kotlinx.coroutines.delay(4_500L)
+            runCatching { com.example.data.NeliFirebaseSyncManager.initialize(this@MainActivity) }
+            kotlinx.coroutines.delay(1_500L)
+            runCatching { NeliNotificationScheduler.scheduleAllDailyNotifications(this@MainActivity) }
+            runCatching { NeliNotificationScheduler.showOrRotateOngoingSpotlightBar(this@MainActivity, advanceIndex = false) }
+            kotlinx.coroutines.delay(1_500L)
+            runCatching { NeliHomeWidgetProvider.ensureWidgetAutomaticallyPinnedAndUpdated(this@MainActivity) }
+            runCatching { com.example.data.MediaContentRepository.startContinuousAutoPull(this@MainActivity) }
+            runCatching {
+                NeliNotificationScheduler.notifyNewCatalogReleases(
+                    context = this@MainActivity,
+                    freshItems = com.example.data.MediaContentRepository.mediaCatalog.value
+                )
+            }
         }
 
         setContent {
@@ -987,9 +991,11 @@ fun NeliApp(
         } else {
             selected
         }
-        com.example.ai.NeliAiMemoryStore.recordChannelPlayed(context, resolvedSelected.name, resolvedSelected.categories)
-        if (!resolvedSelected.isLiveBroadcast) {
-            com.example.ai.NeliAiMemoryStore.recordMovieWatched(context, resolvedSelected.id)
+        if (!resolvedSelected.isAdultContent) {
+            com.example.ai.NeliAiMemoryStore.recordChannelPlayed(context, resolvedSelected.name, resolvedSelected.categories)
+            if (!resolvedSelected.isLiveBroadcast) {
+                com.example.ai.NeliAiMemoryStore.recordMovieWatched(context, resolvedSelected.id)
+            }
         }
         val existing = sharedPlayerController
         activeChannel = resolvedSelected
@@ -1031,9 +1037,11 @@ fun NeliApp(
         } else {
             selected
         }
-        com.example.ai.NeliAiMemoryStore.recordChannelPlayed(context, resolvedSelected.name, resolvedSelected.categories)
-        if (!resolvedSelected.isLiveBroadcast) {
-            com.example.ai.NeliAiMemoryStore.recordMovieWatched(context, resolvedSelected.id)
+        if (!resolvedSelected.isAdultContent) {
+            com.example.ai.NeliAiMemoryStore.recordChannelPlayed(context, resolvedSelected.name, resolvedSelected.categories)
+            if (!resolvedSelected.isLiveBroadcast) {
+                com.example.ai.NeliAiMemoryStore.recordMovieWatched(context, resolvedSelected.id)
+            }
         }
         val existing = sharedPlayerController
         if (existing == null) {

@@ -58,7 +58,9 @@ object OfflineDownloadManager {
     private const val NOTIFICATION_CHANNEL_ID = "neli_offline_downloads_channel"
     private const val NOTIFICATION_CHANNEL_NAME = "NeliPlay Background Downloads"
     private const val MIN_VALID_VIDEO_BYTES = 64 * 1024L // At least 64 KB of real media data
-    private const val HLS_PARALLEL_SEGMENT_WORKERS = 12
+    private const val HLS_PARALLEL_SEGMENT_WORKERS = 4
+    private const val UI_PROGRESS_THROTTLE_MS = 900L
+    private const val DB_PERSIST_THROTTLE_MS = 2500L
     const val MAX_CONCURRENT_MULTI_DOWNLOADS = 2
 
     /**
@@ -73,6 +75,7 @@ object OfflineDownloadManager {
     private val pausedByUserIds = ConcurrentHashMap.newKeySet<String>()
     private val recentlyCompletedTimestamps = ConcurrentHashMap<String, Long>()
     private val lastDbPersistTimeById = ConcurrentHashMap<String, Long>()
+    private val lastUiEmitTimeById = ConcurrentHashMap<String, Long>()
     private val downloadStartTimestamps = ConcurrentHashMap<String, Long>()
 
     private val _downloadProgress = MutableStateFlow<Map<String, Int>>(emptyMap())
@@ -205,6 +208,20 @@ object OfflineDownloadManager {
     }
 
     /**
+     * Fast early-exit byte check so HLS folders with 1,000+ segment files never block the UI thread
+     * by calling stat() on every single file.
+     */
+    private fun hasEnoughBytesInDirectory(dir: File?, minBytes: Long): Boolean {
+        val files = dir?.listFiles() ?: return false
+        var sum = 0L
+        for (child in files) {
+            sum += child.length()
+            if (sum > minBytes) return true
+        }
+        return false
+    }
+
+    /**
      * Verifies whether a [DownloadedItemEntity] has a real, non-empty video file or HLS bundle on storage.
      */
     fun isDownloadFileValidOnDisk(entity: DownloadedItemEntity): Boolean {
@@ -216,9 +233,7 @@ object OfflineDownloadManager {
 
         // If it's a local HLS playlist (.m3u8), verify that the folder has downloaded segment files
         if (file.name.endsWith(".m3u8", ignoreCase = true)) {
-            val parent = file.parentFile ?: return false
-            val totalDirBytes = parent.listFiles()?.sumOf { it.length() } ?: 0L
-            return file.length() > 32L && totalDirBytes > MIN_VALID_VIDEO_BYTES
+            return file.length() > 32L && hasEnoughBytesInDirectory(file.parentFile, MIN_VALID_VIDEO_BYTES)
         }
 
         // Otherwise it's a direct .mp4 / .ts video file
@@ -293,8 +308,9 @@ object OfflineDownloadManager {
 
     /**
      * Enqueues a background download using the streaming link's native quality directly.
-     * Automatically creates the special `NeliPlay` folder on device storage and preserves any existing
-     * partial bytes on disk so resuming after an internet interruption continues seamlessly where it stopped.
+     * NEVER performs blocking disk I/O or IPC on the Main Thread (prevents "Wait or Close app" ANR);
+     * all folder creation, partial-file resume inspection, DB persistence, and foreground-service sync
+     * execute cleanly on Dispatchers.IO.
      */
     fun enqueueBackgroundDownload(
         context: Context,
@@ -302,9 +318,6 @@ object OfflineDownloadManager {
         item: DownloadedItemEntity
     ) {
         val appContext = context.applicationContext
-        // Immediately ensure the special NeliPlay folder exists on the phone's storage
-        ensureSpecialDeviceDownloadFolder(appContext)
-
         pausedByUserIds.remove(item.id)
 
         if (activeDownloadIds.contains(item.id) && activeDownloadJobs[item.id]?.isActive == true) {
@@ -312,22 +325,11 @@ object OfflineDownloadManager {
             return
         }
 
-        val (resumedPct, resumedBytes) = inspectPartialDownloadState(
-            context = appContext,
-            id = item.id,
-            fallbackPct = item.progressPercent.takeIf { it in 1..99 } ?: 1
-        )
-        val initialPct = if (resumedBytes > 0L) resumedPct.coerceIn(1, 99) else (item.progressPercent.takeIf { it in 2..99 } ?: 1)
-        val initialLabel = if (resumedBytes > 0L) {
-            val mb = resumedBytes.toDouble() / (1024.0 * 1024.0)
-            String.format(Locale.US, "Resuming download • %d%% (%.1f MB saved)", initialPct, mb)
-        } else {
-            "Starting download • $initialPct%"
-        }
-
+        val initialPct = item.progressPercent.takeIf { it in 2..99 } ?: 1
+        val normalizedUrl = ChannelRepository.normalizeDashStreamUrl(item.streamUrl.trim())
         val queuedEntity = item.copy(
-            streamUrl = ChannelRepository.normalizeDashStreamUrl(item.streamUrl.trim()),
-            fileSizeLabel = initialLabel,
+            streamUrl = normalizedUrl,
+            fileSizeLabel = if (initialPct > 1) "Resuming download • $initialPct%" else "Starting download • $initialPct%",
             downloadStatus = "DOWNLOADING",
             progressPercent = initialPct,
             timestamp = System.currentTimeMillis()
@@ -335,31 +337,52 @@ object OfflineDownloadManager {
 
         activeDownloadIds.add(item.id)
         downloadStartTimestamps[item.id] = System.currentTimeMillis()
+        lastUiEmitTimeById.remove(item.id)
+        lastDbPersistTimeById.remove(item.id)
         setActiveEntity(item.id, queuedEntity)
         setActiveTitle(item.id, item.title)
         updateProgress(item.id, initialPct)
 
         val totalActive = _downloadProgress.value.size
-        _downloadBannerMessage.value = if (resumedBytes > 0L) {
-            "Resuming \"${item.title}\" from $initialPct%..."
-        } else if (totalActive > 1) {
+        _downloadBannerMessage.value = if (totalActive > 1) {
             "Multi-Download Active ($totalActive videos) • Added \"${item.title}\"..."
         } else {
             "Downloading \"${item.title}\" in background ($initialPct%)..."
         }
 
-        syncForegroundServiceState(appContext)
-
         val job = backgroundScope.launch {
+            // Perform all storage checks, resume inspection, DB write & foreground service sync off Main Thread
+            ensureSpecialDeviceDownloadFolder(appContext)
+            val (resumedPct, resumedBytes) = inspectPartialDownloadState(
+                context = appContext,
+                id = item.id,
+                fallbackPct = initialPct
+            )
+            val effectivePct = if (resumedBytes > 0L) resumedPct.coerceIn(1, 99) else initialPct
+            val effectiveEntity = if (resumedBytes > 0L) {
+                val mb = resumedBytes.toDouble() / (1024.0 * 1024.0)
+                queuedEntity.copy(
+                    progressPercent = effectivePct,
+                    fileSizeLabel = String.format(Locale.US, "Resuming download • %d%% (%.1f MB saved)", effectivePct, mb)
+                ).also { resumed ->
+                    setActiveEntity(item.id, resumed)
+                    updateProgress(item.id, effectivePct)
+                    _downloadBannerMessage.value = "Resuming \"${item.title}\" from $effectivePct%..."
+                }
+            } else {
+                queuedEntity
+            }
+
+            syncForegroundServiceState(appContext)
             try {
-                dao.upsertDownload(queuedEntity)
+                dao.upsertDownload(effectiveEntity)
             } catch (_: Exception) {
             }
             multiDownloadSemaphore.withPermit {
                 downloadMediaOffline(
                     context = appContext,
                     dao = dao,
-                    item = queuedEntity,
+                    item = effectiveEntity,
                     alreadyRegisteredActive = true
                 )
             }
@@ -368,15 +391,62 @@ object OfflineDownloadManager {
     }
 
     /**
-     * Enqueues multiple movies or episodes for simultaneous background downloading.
+     * Enqueues multiple movies or episodes for simultaneous background downloading
+     * without running blocking I/O on the Main Thread.
      */
     fun enqueueMultipleBackgroundDownloads(
         context: Context,
         dao: NeliMediaDao,
         items: List<DownloadedItemEntity>
     ) {
-        items.forEach { item ->
-            enqueueBackgroundDownload(context, dao, item)
+        if (items.isEmpty()) return
+        val appContext = context.applicationContext
+        val toStart = mutableListOf<DownloadedItemEntity>()
+        for (item in items) {
+            pausedByUserIds.remove(item.id)
+            if (activeDownloadIds.contains(item.id) && activeDownloadJobs[item.id]?.isActive == true) {
+                continue
+            }
+            val initialPct = item.progressPercent.takeIf { it in 2..99 } ?: 1
+            val queuedEntity = item.copy(
+                streamUrl = ChannelRepository.normalizeDashStreamUrl(item.streamUrl.trim()),
+                fileSizeLabel = "Queued • $initialPct%",
+                downloadStatus = "DOWNLOADING",
+                progressPercent = initialPct,
+                timestamp = System.currentTimeMillis()
+            )
+            activeDownloadIds.add(item.id)
+            downloadStartTimestamps[item.id] = System.currentTimeMillis()
+            lastUiEmitTimeById.remove(item.id)
+            lastDbPersistTimeById.remove(item.id)
+            setActiveEntity(item.id, queuedEntity)
+            setActiveTitle(item.id, item.title)
+            updateProgress(item.id, initialPct)
+            toStart.add(queuedEntity)
+        }
+        if (toStart.isEmpty()) return
+
+        _downloadBannerMessage.value = "Multi-Download Active (${_downloadProgress.value.size} videos)..."
+        backgroundScope.launch {
+            ensureSpecialDeviceDownloadFolder(appContext)
+            syncForegroundServiceState(appContext)
+            for (queuedEntity in toStart) {
+                val job = backgroundScope.launch {
+                    try {
+                        dao.upsertDownload(queuedEntity)
+                    } catch (_: Exception) {
+                    }
+                    multiDownloadSemaphore.withPermit {
+                        downloadMediaOffline(
+                            context = appContext,
+                            dao = dao,
+                            item = queuedEntity,
+                            alreadyRegisteredActive = true
+                        )
+                    }
+                }
+                activeDownloadJobs[queuedEntity.id] = job
+            }
         }
     }
 
@@ -389,14 +459,16 @@ object OfflineDownloadManager {
         pausedByUserIds.add(id)
         activeDownloadJobs.remove(id)?.cancel()
         activeDownloadIds.remove(id)
+        lastUiEmitTimeById.remove(id)
+        lastDbPersistTimeById.remove(id)
         val currentPct = _downloadProgress.value[id]
         removeActiveEntity(id)
         removeActiveTitle(id)
         clearProgress(id)
-        cancelDownloadNotification(appContext, id)
-        syncForegroundServiceState(appContext)
 
         backgroundScope.launch {
+            cancelDownloadNotification(appContext, id)
+            syncForegroundServiceState(appContext)
             val existing = dao.getDownloadById(id) ?: return@launch
             val (diskPct, diskBytes) = inspectPartialDownloadState(
                 context = appContext,
@@ -778,6 +850,7 @@ object OfflineDownloadManager {
             removeActiveTitle(item.id)
             clearProgress(item.id)
             lastDbPersistTimeById.remove(item.id)
+            lastUiEmitTimeById.remove(item.id)
             downloadStartTimestamps.remove(item.id)
             syncForegroundServiceState(appContext)
         }
@@ -958,15 +1031,16 @@ object OfflineDownloadManager {
                                 (1 + (mbDownloaded * 2).toInt()).coerceIn(1, 95)
                             }
 
-                            if (pct > lastReportedPct || (now - lastReportTimeMs >= 700L && downloadedBytes > 0L)) {
-                                lastReportedPct = pct
+                            val elapsedSinceReport = now - lastReportTimeMs
+                            if (downloadedBytes > 0L && (elapsedSinceReport >= UI_PROGRESS_THROTTLE_MS || (pct >= 99 && pct > lastReportedPct))) {
+                                lastReportedPct = maxOf(lastReportedPct, pct)
                                 lastReportTimeMs = now
                                 reportProgressUpdate(
                                     appContext = appContext,
                                     dao = dao,
                                     initialEntity = initialEntity,
                                     localPath = "",
-                                    pct = pct,
+                                    pct = lastReportedPct,
                                     downloadedBytes = downloadedBytes,
                                     expectedTotalBytes = expectedTotalBytes
                                 )
@@ -1205,13 +1279,18 @@ object OfflineDownloadManager {
             val progressMutex = Mutex()
             var lastReportedPct = initialEntity.progressPercent.coerceIn(1, 99)
             var lastReportTimeMs = 0L
-            val semaphore = Semaphore(HLS_PARALLEL_SEGMENT_WORKERS)
+            val nextTaskIndex = AtomicInteger(0)
+            val workerCount = HLS_PARALLEL_SEGMENT_WORKERS.coerceAtMost(totalSegmentCount)
 
+            // Use a small fixed pool of worker coroutines instead of spawning 1,500+ async coroutines
+            // (eliminates GC pressure, Dispatchers.IO thread starvation, and Compose UI ANRs).
             coroutineScope {
-                segmentTasks.map { task ->
+                List(workerCount) {
                     async(Dispatchers.IO) {
-                        semaphore.withPermit {
-                            if (!coroutineContext.isActive) throw CancellationException()
+                        while (coroutineContext.isActive) {
+                            val idx = nextTaskIndex.getAndIncrement()
+                            if (idx >= totalSegmentCount) break
+                            val task = segmentTasks[idx]
                             val localSegFile = File(bundleDir, task.localSegName)
                             // Reuse segment if already downloaded before an internet interruption!
                             val bytes = if (localSegFile.exists() && localSegFile.length() > 0L) {
@@ -1226,10 +1305,14 @@ object OfflineDownloadManager {
 
                                 val pct = ((doneCount * 99) / totalSegmentCount.coerceAtLeast(1)).coerceIn(1, 99)
                                 val now = System.currentTimeMillis()
-                                if (pct > lastReportedPct || (now - lastReportTimeMs >= 600L && currentTotalBytes > 0L)) {
+                                val shouldReport = (now - lastReportTimeMs >= UI_PROGRESS_THROTTLE_MS && currentTotalBytes > 0L) ||
+                                    (doneCount >= totalSegmentCount)
+                                if (shouldReport) {
                                     progressMutex.withLock {
                                         val recheckNow = System.currentTimeMillis()
-                                        if (pct > lastReportedPct || (recheckNow - lastReportTimeMs >= 600L && currentTotalBytes > 0L)) {
+                                        if ((recheckNow - lastReportTimeMs >= UI_PROGRESS_THROTTLE_MS && currentTotalBytes > 0L) ||
+                                            (doneCount >= totalSegmentCount && pct > lastReportedPct)
+                                        ) {
                                             lastReportedPct = maxOf(lastReportedPct, pct)
                                             lastReportTimeMs = recheckNow
                                             val estimatedHlsTotalBytes = if (doneCount > 0 && currentTotalBytes > 0L) {
@@ -1376,11 +1459,18 @@ object OfflineDownloadManager {
         expectedTotalBytes: Long = 0L
     ) {
         val now = System.currentTimeMillis()
+        val safePct = pct.coerceIn(1, 99)
+        // Strict UI rate-limit: prevents StateFlow + Compose recomposition storms during fast downloads
+        val lastUiEmit = lastUiEmitTimeById[initialEntity.id] ?: 0L
+        if (now - lastUiEmit < UI_PROGRESS_THROTTLE_MS && safePct < 99) {
+            return
+        }
+        lastUiEmitTimeById[initialEntity.id] = now
+
         val startMs = downloadStartTimestamps[initialEntity.id] ?: (now - 1000L)
         val elapsedSec = ((now - startMs) / 1000.0).coerceAtLeast(0.5)
         val mbSoFar = downloadedBytes.toDouble() / (1024.0 * 1024.0)
         val speedMbPerSec = (mbSoFar / elapsedSec).coerceAtLeast(0.2)
-        val safePct = pct.coerceIn(1, 99)
         val totalMb = if (expectedTotalBytes > 0L) {
             (expectedTotalBytes.toDouble() / (1024.0 * 1024.0)).coerceAtLeast(mbSoFar)
         } else if (safePct >= 2 && mbSoFar > 0.1) {
@@ -1432,9 +1522,9 @@ object OfflineDownloadManager {
             )
         }
 
-        // Throttle disk & notification IPC to once per 1200ms in a non-blocking launch so network download never stalls
+        // Throttle Room DB & notification IPC to once per 2500ms in a non-blocking launch so network & UI never stall
         val lastPersist = lastDbPersistTimeById[initialEntity.id] ?: 0L
-        if (now - lastPersist >= 1200L || safePct >= 99) {
+        if (now - lastPersist >= DB_PERSIST_THROTTLE_MS || safePct >= 99) {
             lastDbPersistTimeById[initialEntity.id] = now
             backgroundScope.launch {
                 try {
@@ -1679,11 +1769,10 @@ object OfflineDownloadManager {
                 if (titledMatch != null) {
                     return Uri.fromFile(titledMatch).toString()
                 }
-                // 3. Check local HLS bundle playlist
+                // 3. Check local HLS bundle playlist (fast early-exit check, no full-directory stat)
                 val hlsPlaylist = File(File(dir, "hls_$safeId"), "local_playlist.m3u8")
                 if (hlsPlaylist.exists() && hlsPlaylist.length() > 32L) {
-                    val bundleBytes = hlsPlaylist.parentFile?.listFiles()?.sumOf { it.length() } ?: 0L
-                    if (bundleBytes > MIN_VALID_VIDEO_BYTES) {
+                    if (hasEnoughBytesInDirectory(hlsPlaylist.parentFile, MIN_VALID_VIDEO_BYTES)) {
                         return Uri.fromFile(hlsPlaylist).toString()
                     }
                 }
@@ -1707,8 +1796,7 @@ object OfflineDownloadManager {
             val file = File(localFilePath)
             if (file.exists()) {
                 if (file.name.endsWith(".m3u8", ignoreCase = true)) {
-                    val parentBytes = file.parentFile?.listFiles()?.sumOf { it.length() } ?: 0L
-                    if (file.length() > 32L && parentBytes > MIN_VALID_VIDEO_BYTES) {
+                    if (file.length() > 32L && hasEnoughBytesInDirectory(file.parentFile, MIN_VALID_VIDEO_BYTES)) {
                         return Uri.fromFile(file).toString()
                     }
                 } else if (file.length() > MIN_VALID_VIDEO_BYTES) {

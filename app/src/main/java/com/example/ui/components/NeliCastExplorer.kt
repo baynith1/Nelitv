@@ -38,9 +38,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -74,6 +79,8 @@ import com.example.ui.theme.NeliTextPrimary
 import com.example.ui.theme.NeliTextSecondary
 import com.example.ui.tv.tvGeminiFocusable
 
+private val castAvatarLookupSemaphore = Semaphore(2)
+
 data class SelectedCastTarget(
     val name: String,
     val tmdbPersonId: Int = 0,
@@ -101,12 +108,21 @@ fun NeliCategoryCastShowcaseSection(
         mutableStateOf(castCategoryTabs.firstOrNull() ?: "Western")
     }
 
-    val profiles = remember(catalog, selectedCastCategory) {
-        MediaContentRepository.getCategoryCastProfiles(
-            categoryKey = selectedCastCategory,
-            catalog = catalog,
-            limit = 16
-        )
+    val catalogKey = remember(catalog.size, catalog.firstOrNull()?.id) {
+        "${catalog.size}_${catalog.firstOrNull()?.id.orEmpty()}"
+    }
+    val profiles by produceState<List<MediaContentRepository.CategoryCastProfile>>(
+        initialValue = emptyList(),
+        key1 = catalogKey,
+        key2 = selectedCastCategory
+    ) {
+        value = withContext(Dispatchers.Default) {
+            MediaContentRepository.getCategoryCastProfiles(
+                categoryKey = selectedCastCategory,
+                catalog = catalog,
+                limit = 12
+            )
+        }
     }
 
     if (profiles.isEmpty()) return
@@ -206,7 +222,9 @@ private fun CategoryCastAvatarCard(
 
     LaunchedEffect(actor.name, actor.avatarUrl) {
         if (resolvedAvatar.isBlank()) {
-            val fetched = TmdbRepository.resolvePersonProfileAvatarUrl(actor.name)
+            val fetched = castAvatarLookupSemaphore.withPermit {
+                TmdbRepository.resolvePersonProfileAvatarUrl(actor.name)
+            }
             if (fetched.isNotBlank()) {
                 resolvedAvatar = fetched
                 imageLoadFailed = false

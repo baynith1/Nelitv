@@ -17,10 +17,11 @@ android {
     applicationId = "com.nelitv.app"
     minSdk = 24
     targetSdk = 36
-    versionCode = 540
-    versionName = "5.4.0"
+    versionCode = 570
+    versionName = "5.7.0"
 
     buildConfigField("String", "TMDB_PROXY_BASE_URL", "\"\"")
+    buildConfigField("long", "APP_BUILD_TIMESTAMP_MS", "${System.currentTimeMillis()}L")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

@@ -69,9 +69,11 @@ import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
+import androidx.compose.ui.BiasAlignment
 import com.example.data.ContinueWatchingEntry
 import com.example.data.MediaContentRepository
 import com.example.data.NeliWatchProgressManager
+import com.example.data.TmdbRepository
 import com.example.model.LiveChannel
 import com.example.model.MediaContent
 import com.example.ui.screens.NeliCinemaArtworkImage
@@ -83,10 +85,94 @@ import com.example.ui.theme.NeliLiveRed
 import com.example.ui.theme.NeliPink
 import com.example.ui.theme.NeliPinkOrangeBrush
 import com.example.ui.theme.NeliWarmOrange
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 
 /**
- * Large cinematic YouTube-TV style 16:9 media card with crisp D-pad focus highlight,
- * smooth scale, and subtle extra info reveal on focus.
+ * Ensures every Android TV movie/series card (including Trending by Country & Continue Watching)
+ * displays a genuine 16:9 widescreen cinema backdrop rather than a vertical poster.
+ * Automatically resolves missing/poster-duplicated backdrops from TMDB in the background (throttled & cached).
+ */
+object TvBackdropArtworkResolver {
+    private val resolvedCache = ConcurrentHashMap<String, String>()
+    private val attemptedIds = ConcurrentHashMap.newKeySet<String>()
+    private val tmdbSemaphore = Semaphore(4)
+
+    fun hasDistinctBackdrop(media: MediaContent): Boolean {
+        val rawBackdrop = media.backdropUrl.trim()
+        val rawPoster = media.posterUrl.trim()
+        if (rawBackdrop.isBlank()) return false
+        if (rawPoster.isNotBlank() && rawBackdrop.equals(rawPoster, ignoreCase = true)) return false
+        return true
+    }
+
+    fun getImmediateBackdropUrl(media: MediaContent): String {
+        resolvedCache[media.id]?.let { cached ->
+            if (cached.isNotBlank()) return cached
+        }
+        if (hasDistinctBackdrop(media)) {
+            val resolved = MediaContentRepository.resolveMediaImageUrlForContent(media, isBackdrop = true)
+            if (resolved.isNotBlank()) return resolved
+        }
+        return ""
+    }
+
+    suspend fun resolveBackdropAsync(media: MediaContent): String {
+        getImmediateBackdropUrl(media).takeIf { it.isNotBlank() }?.let { return it }
+        if (media.isAdultContent || media.isVerticalShortDrama || media.isShortDrama) return ""
+        if (!attemptedIds.add(media.id)) {
+            return resolvedCache[media.id].orEmpty()
+        }
+        return withContext(Dispatchers.IO) {
+            tmdbSemaphore.withPermit {
+                val enriched = runCatching { TmdbRepository.enrichMediaWithTmdb(media) }.getOrNull()
+                val fetchedBackdrop = enriched?.backdropUrl?.trim().orEmpty()
+                val fetchedPoster = enriched?.posterUrl?.trim().orEmpty()
+                val isGenuineBackdrop = fetchedBackdrop.isNotBlank() &&
+                    !fetchedBackdrop.equals(media.posterUrl.trim(), ignoreCase = true) &&
+                    !fetchedBackdrop.equals(fetchedPoster, ignoreCase = true)
+                if (isGenuineBackdrop) {
+                    resolvedCache[media.id] = fetchedBackdrop
+                    fetchedBackdrop
+                } else {
+                    ""
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun rememberTvBackdropUrl(media: MediaContent): Pair<String, Boolean> {
+    val immediateBackdrop = remember(media.id, media.backdropUrl, media.posterUrl) {
+        TvBackdropArtworkResolver.getImmediateBackdropUrl(media)
+    }
+    var resolvedBackdrop by remember(media.id, immediateBackdrop) {
+        mutableStateOf(immediateBackdrop)
+    }
+
+    LaunchedEffect(media.id, immediateBackdrop) {
+        if (resolvedBackdrop.isBlank()) {
+            val fetched = TvBackdropArtworkResolver.resolveBackdropAsync(media)
+            if (fetched.isNotBlank()) {
+                resolvedBackdrop = fetched
+            }
+        }
+    }
+
+    val fallbackUrl = remember(media.id, media.backdropUrl, media.posterUrl) {
+        MediaContentRepository.resolveMediaImageUrlForContent(media, isBackdrop = true)
+    }
+    val hasTrueBackdrop = resolvedBackdrop.isNotBlank()
+    return (resolvedBackdrop.ifBlank { fallbackUrl }) to hasTrueBackdrop
+}
+
+/**
+ * Large cinematic YouTube-TV style 16:9 backdrop media card with crisp D-pad focus highlight,
+ * smooth scale, optional Trending Rank badge (#1..#10), and subtle extra info reveal on focus.
  */
 @Composable
 fun TvLandscapeMediaCard(
@@ -95,7 +181,8 @@ fun TvLandscapeMediaCard(
     modifier: Modifier = Modifier,
     cardWidth: Dp = 264.dp,
     onFocused: (() -> Unit)? = null,
-    showSwahiliBadge: Boolean = false
+    showSwahiliBadge: Boolean = false,
+    rankBadge: Int? = null
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
@@ -161,11 +248,16 @@ fun TvLandscapeMediaCard(
                     }
                 )
         ) {
+            val (resolvedBackdropUrl, hasTrueBackdrop) = rememberTvBackdropUrl(media)
+            val secondaryFallback = remember(media.id, media.posterUrl) {
+                MediaContentRepository.resolveMediaImageUrlForContent(media, isBackdrop = false)
+            }
             NeliCinemaArtworkImage(
                 mediaId = media.id,
-                primaryUrl = media.backdropUrl.ifBlank { media.posterUrl },
-                secondaryUrl = media.posterUrl,
+                primaryUrl = resolvedBackdropUrl,
+                secondaryUrl = secondaryFallback,
                 isBackdrop = true,
+                alignment = if (hasTrueBackdrop) Alignment.Center else BiasAlignment(0f, -0.35f),
                 contentDescription = media.cleanDisplayTitle,
                 modifier = Modifier.fillMaxSize()
             )
@@ -183,33 +275,60 @@ fun TvLandscapeMediaCard(
                     )
             )
 
-            // Top-left metadata pill (SERIES / 18+ / SWAHILI)
-            val badgeLabel = when {
-                media.isAdultContent -> "MIDNIGHT 18+"
-                showSwahiliBadge && media.hasSwahiliBadge -> "SWAHILI"
-                media.isSeries -> "SERIES"
-                else -> null
-            }
-            if (badgeLabel != null) {
+            // Top-left Trending Rank (#1..#10) OR metadata pill (SERIES / 18+ / SWAHILI)
+            if (rankBadge != null && rankBadge > 0) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(10.dp)
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .background(
-                            if (media.isAdultContent) Color(0xDD991B1B)
-                            else if (badgeLabel == "SWAHILI") NeliPink.copy(alpha = 0.92f)
-                            else Color(0xCC0B1328)
+                            when (rankBadge) {
+                                1 -> NeliPinkOrangeBrush
+                                2 -> Brush.linearGradient(listOf(NeliWarmOrange, Color(0xFFD97706)))
+                                3 -> Brush.linearGradient(listOf(Color(0xFF3B82F6), Color(0xFF1D4ED8)))
+                                else -> Brush.linearGradient(listOf(Color(0xE60B1328), Color(0xE6152242)))
+                            }
                         )
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                        .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
                 ) {
                     Text(
-                        text = badgeLabel,
+                        text = "#$rankBadge",
                         color = Color.White,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = 0.6.sp
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = 0.4.sp
                     )
+                }
+            } else {
+                val badgeLabel = when {
+                    media.isAdultContent -> "MIDNIGHT 18+"
+                    showSwahiliBadge && media.hasSwahiliBadge -> "SWAHILI"
+                    media.isSeries -> "SERIES"
+                    else -> null
+                }
+                if (badgeLabel != null) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(10.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(
+                                if (media.isAdultContent) Color(0xDD991B1B)
+                                else if (badgeLabel == "SWAHILI") NeliPink.copy(alpha = 0.92f)
+                                else Color(0xCC0B1328)
+                            )
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            text = badgeLabel,
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 0.6.sp
+                        )
+                    }
                 }
             }
 
@@ -269,6 +388,7 @@ fun TvContinueWatchingCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     cardWidth: Dp = 274.dp,
+    resolvedMedia: MediaContent? = null,
     onFocused: (() -> Unit)? = null
 ) {
     var isFocused by remember { mutableStateOf(false) }
@@ -279,6 +399,9 @@ fun TvContinueWatchingCard(
     )
     val cardShape = RoundedCornerShape(14.dp)
     val progressFraction = (entry.progressPercent / 100f).coerceIn(0.03f, 0.99f)
+    val resolvedPair = if (resolvedMedia != null) rememberTvBackdropUrl(resolvedMedia) else (entry.posterUrl to false)
+    val backdropUrl = resolvedPair.first.ifBlank { entry.posterUrl }
+    val hasTrueBackdrop = resolvedPair.second
 
     Column(
         modifier = modifier
@@ -322,9 +445,10 @@ fun TvContinueWatchingCard(
         ) {
             NeliCinemaArtworkImage(
                 mediaId = entry.seriesId.ifBlank { entry.id },
-                primaryUrl = entry.posterUrl,
+                primaryUrl = backdropUrl,
                 secondaryUrl = entry.posterUrl,
                 isBackdrop = true,
+                alignment = if (hasTrueBackdrop) Alignment.Center else BiasAlignment(0f, -0.35f),
                 contentDescription = entry.title,
                 modifier = Modifier.fillMaxSize()
             )
@@ -730,12 +854,14 @@ fun TvMediaMoreInfoOverlay(
             .background(NeliBlackBlueDeep)
             .testTag("tv_more_info_overlay")
     ) {
-        // Cinematic backdrop behind details
+        // Cinematic backdrop behind details (resolved to real widescreen TMDB backdrop)
+        val (overlayBackdropUrl, overlayHasBackdrop) = rememberTvBackdropUrl(media)
         NeliCinemaArtworkImage(
             mediaId = media.id,
-            primaryUrl = media.backdropUrl.ifBlank { media.posterUrl },
+            primaryUrl = overlayBackdropUrl,
             secondaryUrl = media.posterUrl,
             isBackdrop = true,
+            alignment = if (overlayHasBackdrop) Alignment.Center else BiasAlignment(0f, -0.35f),
             contentDescription = "",
             modifier = Modifier.fillMaxSize()
         )

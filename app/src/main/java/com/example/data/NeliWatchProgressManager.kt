@@ -78,8 +78,76 @@ object NeliWatchProgressManager {
     val episodeProgressMap: StateFlow<Map<String, EpisodeProgressSnapshot>> = _episodeProgressMap.asStateFlow()
 
     /**
-     * Home Page Continue Watching auto-hides entries older than 1 day (24h),
-     * while the full history remains preserved inside Watch History (Library -> Watched).
+     * Strict user privacy guard: Midnight / 18+ content must NEVER be recorded, resumed,
+     * or displayed in Continue Watching or Watch History on either Android TV or Mobile.
+     */
+    fun isMidnightEntry(
+        id: String,
+        seriesId: String = "",
+        genre: String = "",
+        isAdultFlag: Boolean = false
+    ): Boolean {
+        if (isAdultFlag) return true
+        val normalizedId = id.trim().removePrefix("dl_").removePrefix("ep_")
+        val normalizedSeriesId = seriesId.trim().removePrefix("dl_").removePrefix("ep_")
+        if (normalizedId.startsWith("adult_", ignoreCase = true) ||
+            normalizedSeriesId.startsWith("adult_", ignoreCase = true)
+        ) {
+            return true
+        }
+        if (genre.isNotBlank() && MediaContentRepository.isAdultKeywordOrQuery(genre)) {
+            return true
+        }
+        if (normalizedId.isNotBlank()) {
+            val matched = MediaContentRepository.getMediaById(normalizedId)
+                ?: MediaContentRepository.getMediaById(id.trim())
+            if (matched != null && MediaContentRepository.isMidnightMedia(matched)) {
+                return true
+            }
+        }
+        if (normalizedSeriesId.isNotBlank()) {
+            val matchedSeries = MediaContentRepository.getMediaById(normalizedSeriesId)
+                ?: MediaContentRepository.getMediaById(seriesId.trim())
+            if (matchedSeries != null && MediaContentRepository.isMidnightMedia(matchedSeries)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    fun isMidnightEntry(entry: ContinueWatchingEntry): Boolean {
+        return isMidnightEntry(
+            id = entry.id,
+            seriesId = entry.seriesId,
+            genre = entry.genre,
+            isAdultFlag = false
+        )
+    }
+
+    /**
+     * Removes any previously stored Midnight/18+ entries from Continue Watching and episode progress.
+     */
+    fun purgeMidnightHistory(context: Context) {
+        initialize(context)
+        val currentContinue = _continueWatching.value
+        val cleanedContinue = currentContinue.filterNot { isMidnightEntry(it) }
+        if (cleanedContinue.size != currentContinue.size) {
+            _continueWatching.value = cleanedContinue
+            persistContinueWatching(context.applicationContext, cleanedContinue)
+        }
+        val currentEpisodes = _episodeProgressMap.value
+        val cleanedEpisodes = currentEpisodes.filterValues { ep ->
+            !isMidnightEntry(id = ep.episodeId, seriesId = ep.seriesId)
+        }
+        if (cleanedEpisodes.size != currentEpisodes.size) {
+            _episodeProgressMap.value = cleanedEpisodes
+            persistEpisodeProgress(context.applicationContext, cleanedEpisodes.values.toList())
+        }
+    }
+
+    /**
+     * Home Page Continue Watching auto-hides entries older than 1 day (24h)
+     * and strictly excludes Midnight / 18+ content for user privacy.
      */
     fun filterRecentForHomeContinueWatching(
         entries: List<ContinueWatchingEntry>,
@@ -87,6 +155,7 @@ object NeliWatchProgressManager {
     ): List<ContinueWatchingEntry> {
         return entries.filter { entry ->
             !entry.isLiveBroadcast &&
+                !isMidnightEntry(entry) &&
                 entry.updatedAtMs > 0L &&
                 (nowMs - entry.updatedAtMs) <= HOME_CONTINUE_WATCHING_TTL_MS
         }
@@ -106,8 +175,20 @@ object NeliWatchProgressManager {
         val appContext = context.applicationContext
         try {
             val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            _continueWatching.value = parseContinueWatching(prefs.getString(KEY_CONTINUE_WATCHING, null))
-            _episodeProgressMap.value = parseEpisodeProgress(prefs.getString(KEY_EPISODE_PROGRESS, null))
+            val parsedContinue = parseContinueWatching(prefs.getString(KEY_CONTINUE_WATCHING, null))
+            val sanitizedContinue = parsedContinue.filterNot { isMidnightEntry(it) }
+            _continueWatching.value = sanitizedContinue
+            if (sanitizedContinue.size != parsedContinue.size) {
+                persistContinueWatching(appContext, sanitizedContinue)
+            }
+            val parsedEpisodes = parseEpisodeProgress(prefs.getString(KEY_EPISODE_PROGRESS, null))
+            val sanitizedEpisodes = parsedEpisodes.filterValues { ep ->
+                !isMidnightEntry(id = ep.episodeId, seriesId = ep.seriesId)
+            }
+            _episodeProgressMap.value = sanitizedEpisodes
+            if (sanitizedEpisodes.size != parsedEpisodes.size) {
+                persistEpisodeProgress(appContext, sanitizedEpisodes.values.toList())
+            }
             _userRatings.value = parseRatings(prefs.getString(KEY_RATINGS, null))
             _preferences.value = AccountPreferencesState(
                 audioPreference = prefs.getString(KEY_AUDIO_PREF, "AUTO") ?: "AUTO",
@@ -133,9 +214,13 @@ object NeliWatchProgressManager {
         durationMs: Long,
         streamUrl: String = "",
         seriesId: String = "",
-        isSeries: Boolean = false
+        isSeries: Boolean = false,
+        isMidnightContent: Boolean = false
     ) {
         if (id.isBlank() || title.isBlank()) return
+        if (isMidnightEntry(id = id, seriesId = seriesId, genre = genre, isAdultFlag = isMidnightContent)) {
+            return
+        }
         initialize(context)
         val safePos = positionMs.coerceAtLeast(0L)
         val safeDur = durationMs.coerceAtLeast(0L)
@@ -205,9 +290,11 @@ object NeliWatchProgressManager {
     }
 
     fun getResumePositionMs(context: Context, id: String): Long {
+        if (id.isBlank() || isMidnightEntry(id = id)) return 0L
         initialize(context)
         val entry = _continueWatching.value.firstOrNull { it.id == id && !it.isLiveBroadcast }
             ?: return 0L
+        if (isMidnightEntry(entry)) return 0L
         if (entry.progressPercent >= 96) return 0L
         return entry.lastPositionMs.coerceAtLeast(0L)
     }
@@ -219,9 +306,13 @@ object NeliWatchProgressManager {
         seasonNumber: Int,
         episodeNumber: Int,
         positionMs: Long,
-        durationMs: Long
+        durationMs: Long,
+        isMidnightContent: Boolean = false
     ) {
         if (episodeId.isBlank()) return
+        if (isMidnightEntry(id = episodeId, seriesId = seriesId, isAdultFlag = isMidnightContent)) {
+            return
+        }
         initialize(context)
         val safePos = positionMs.coerceAtLeast(0L)
         val safeDur = durationMs.coerceAtLeast(0L)
@@ -262,9 +353,10 @@ object NeliWatchProgressManager {
     }
 
     fun getEpisodeResumePositionMs(context: Context, episodeId: String): Long {
-        if (episodeId.isBlank()) return 0L
+        if (episodeId.isBlank() || isMidnightEntry(id = episodeId)) return 0L
         initialize(context)
         val ep = _episodeProgressMap.value[episodeId] ?: return 0L
+        if (isMidnightEntry(id = ep.episodeId, seriesId = ep.seriesId)) return 0L
         if (ep.completed || ep.progressPercent >= 95) return 0L
         return ep.positionMs.coerceAtLeast(0L)
     }

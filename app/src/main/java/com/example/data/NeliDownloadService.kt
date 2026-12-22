@@ -15,10 +15,17 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import com.example.MainActivity
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * High-speed Foreground Service that keeps single and multi-downloads running at full speed
  * in the background and outside the app (holding CPU WakeLock + High-Perf WifiLock).
+ *
+ * Hardened against Android 12–16 ForegroundServiceDidNotStartInTimeException ANRs:
+ * - Always enters foreground immediately on onStartCommand (even before stopSelf).
+ * - Deduplicates rapid startForegroundService calls via startRequested flag.
+ * - Throttles NotificationManager.notify() IPC updates to avoid Main-Thread / binder stalls.
  */
 class NeliDownloadService : Service() {
 
@@ -28,36 +35,52 @@ class NeliDownloadService : Service() {
     override fun onCreate() {
         super.onCreate()
         isRunning.set(true)
-        acquireLocks()
+        startRequested.set(true)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
-        if (action == ACTION_STOP_FOREGROUND) {
-            isRunning.set(false)
-            releaseLocks()
-            stopForegroundSafely()
-            stopSelf()
-            return START_NOT_STICKY
-        }
-
-        isRunning.set(true)
-        acquireLocks()
-
         val activeCount = intent?.getIntExtra(EXTRA_ACTIVE_COUNT, 1)?.coerceAtLeast(1) ?: 1
         val summaryTitle = intent?.getStringExtra(EXTRA_SUMMARY_TITLE)
             ?: if (activeCount > 1) "Downloading $activeCount videos in background" else "Background download active"
         val avgProgress = intent?.getIntExtra(EXTRA_AVG_PROGRESS, 1)?.coerceIn(0, 100) ?: 1
 
+        // CRITICAL (Android 8–16): Whenever started via startForegroundService(), we MUST call
+        // startForeground() immediately BEFORE any stopSelf() or lock acquisition, otherwise Android
+        // triggers a fatal 5-second ForegroundServiceDidNotStartInTimeException ANR/crash.
         val notification = buildSummaryNotification(
             context = this,
             title = summaryTitle,
             activeCount = activeCount,
             avgProgress = avgProgress
         )
+        enterForegroundSafely(notification)
 
+        if (action == ACTION_STOP_FOREGROUND) {
+            isRunning.set(false)
+            startRequested.set(false)
+            releaseLocks()
+            stopForegroundSafely()
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+
+        isRunning.set(true)
+        startRequested.set(true)
+        acquireLocks()
+        return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        isRunning.set(false)
+        startRequested.set(false)
+        releaseLocks()
+        super.onDestroy()
+    }
+
+    private fun enterForegroundSafely(notification: Notification) {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(
@@ -68,16 +91,8 @@ class NeliDownloadService : Service() {
             } else {
                 startForeground(SUMMARY_NOTIFICATION_ID, notification)
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         }
-
-        return START_STICKY
-    }
-
-    override fun onDestroy() {
-        isRunning.set(false)
-        releaseLocks()
-        super.onDestroy()
     }
 
     private fun acquireLocks() {
@@ -92,7 +107,7 @@ class NeliDownloadService : Service() {
                     acquire(60 * 60 * 1000L)
                 }
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         }
 
         try {
@@ -109,7 +124,7 @@ class NeliDownloadService : Service() {
                     acquire()
                 }
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         }
     }
 
@@ -118,7 +133,7 @@ class NeliDownloadService : Service() {
             if (serviceWakeLock?.isHeld == true) {
                 serviceWakeLock?.release()
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         }
         serviceWakeLock = null
 
@@ -126,7 +141,7 @@ class NeliDownloadService : Service() {
             if (serviceWifiLock?.isHeld == true) {
                 serviceWifiLock?.release()
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         }
         serviceWifiLock = null
     }
@@ -139,7 +154,7 @@ class NeliDownloadService : Service() {
                 @Suppress("DEPRECATION")
                 stopForeground(true)
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         }
     }
 
@@ -147,8 +162,13 @@ class NeliDownloadService : Service() {
         private const val SUMMARY_CHANNEL_ID = "neli_multi_download_service_channel"
         private const val SUMMARY_CHANNEL_NAME = "Nelitv Background Downloads"
         private const val SUMMARY_NOTIFICATION_ID = 9901
+        private const val MIN_NOTIFY_INTERVAL_MS = 1500L
 
         private val isRunning = AtomicBoolean(false)
+        private val startRequested = AtomicBoolean(false)
+        private val channelCreated = AtomicBoolean(false)
+        private val lastNotificationUpdateMs = AtomicLong(0L)
+        private val lastNotifiedCount = AtomicInteger(-1)
 
         const val ACTION_UPDATE_FOREGROUND = "com.example.data.ACTION_UPDATE_FOREGROUND"
         const val ACTION_STOP_FOREGROUND = "com.example.data.ACTION_STOP_FOREGROUND"
@@ -162,11 +182,19 @@ class NeliDownloadService : Service() {
             summaryTitle: String,
             avgProgress: Int
         ) {
+            val appContext = context.applicationContext
+            val now = System.currentTimeMillis()
+            val countChanged = lastNotifiedCount.get() != activeCount
+
             try {
-                val appContext = context.applicationContext
-                if (isRunning.get()) {
-                    // Service is already in foreground: update notification directly without
-                    // re-triggering startForegroundService (prevents Android 12+ background restrictions)
+                if (isRunning.get() || !startRequested.compareAndSet(false, true)) {
+                    // Service is already running or starting: throttle notification IPC updates
+                    val elapsed = now - lastNotificationUpdateMs.get()
+                    if (!countChanged && elapsed < MIN_NOTIFY_INTERVAL_MS && avgProgress < 99) {
+                        return
+                    }
+                    lastNotificationUpdateMs.set(now)
+                    lastNotifiedCount.set(activeCount)
                     val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
                     val notification = buildSummaryNotification(
                         context = appContext,
@@ -178,6 +206,8 @@ class NeliDownloadService : Service() {
                     return
                 }
 
+                lastNotificationUpdateMs.set(now)
+                lastNotifiedCount.set(activeCount)
                 val intent = Intent(appContext, NeliDownloadService::class.java).apply {
                     action = ACTION_UPDATE_FOREGROUND
                     putExtra(EXTRA_ACTIVE_COUNT, activeCount)
@@ -189,10 +219,10 @@ class NeliDownloadService : Service() {
                 } else {
                     appContext.startService(intent)
                 }
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
+                startRequested.set(false)
                 // Fallback: post notification directly if app is already in background on Android 12+
                 try {
-                    val appContext = context.applicationContext
                     val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
                     val notification = buildSummaryNotification(
                         context = appContext,
@@ -201,7 +231,7 @@ class NeliDownloadService : Service() {
                         avgProgress = avgProgress
                     )
                     nm?.notify(SUMMARY_NOTIFICATION_ID, notification)
-                } catch (_: Exception) {
+                } catch (_: Throwable) {
                 }
             }
         }
@@ -209,14 +239,18 @@ class NeliDownloadService : Service() {
         fun stopIfIdle(context: Context) {
             try {
                 val appContext = context.applicationContext
-                isRunning.set(false)
+                val wasActive = isRunning.getAndSet(false) || startRequested.getAndSet(false)
+                lastNotifiedCount.set(-1)
+                lastNotificationUpdateMs.set(0L)
                 val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
                 nm?.cancel(SUMMARY_NOTIFICATION_ID)
-                val intent = Intent(appContext, NeliDownloadService::class.java).apply {
-                    action = ACTION_STOP_FOREGROUND
+                if (wasActive) {
+                    val intent = Intent(appContext, NeliDownloadService::class.java).apply {
+                        action = ACTION_STOP_FOREGROUND
+                    }
+                    appContext.stopService(intent)
                 }
-                appContext.stopService(intent)
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
             }
         }
 
@@ -226,16 +260,24 @@ class NeliDownloadService : Service() {
             activeCount: Int,
             avgProgress: Int
         ): Notification {
-            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm != null) {
-                val channel = NotificationChannel(
-                    SUMMARY_CHANNEL_ID,
-                    SUMMARY_CHANNEL_NAME,
-                    NotificationManager.IMPORTANCE_LOW
-                ).apply {
-                    description = "Keeps downloads running fast in the background and outside the app"
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && channelCreated.compareAndSet(false, true)) {
+                try {
+                    val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                    if (nm != null) {
+                        val channel = NotificationChannel(
+                            SUMMARY_CHANNEL_ID,
+                            SUMMARY_CHANNEL_NAME,
+                            NotificationManager.IMPORTANCE_LOW
+                        ).apply {
+                            description = "Keeps downloads running fast in the background and outside the app"
+                        }
+                        nm.createNotificationChannel(channel)
+                    } else {
+                        channelCreated.set(false)
+                    }
+                } catch (_: Throwable) {
+                    channelCreated.set(false)
                 }
-                nm.createNotificationChannel(channel)
             }
 
             val openIntent = Intent(context, MainActivity::class.java).apply {

@@ -382,12 +382,29 @@ fun PlayerScreen(
     val activeExoPlayer = remember(playerController) { playerController.initializePlayer() }
 
     // Continue Watching: auto-resume saved position for Movies/Episodes & record playback progress every 5s
+    // Strict privacy: NEVER auto-resume or record Continue Watching for Midnight / 18+ content.
     val watchProgressMediaId = remember(activeChannel.id, activeChannel.episodeId, activeChannel.seriesId) {
         activeChannel.episodeId.ifBlank { activeChannel.id.removePrefix("dl_").removePrefix("ep_") }
     }
+    val isMidnightPlayback = remember(
+        activeChannel.id,
+        activeChannel.seriesId,
+        activeChannel.isAdultContent,
+        activeChannel.categories,
+        watchProgressMediaId
+    ) {
+        activeChannel.isAdultContent ||
+            activeChannel.categories.any { com.example.data.MediaContentRepository.isAdultKeywordOrQuery(it) } ||
+            com.example.data.NeliWatchProgressManager.isMidnightEntry(
+                id = watchProgressMediaId,
+                seriesId = activeChannel.seriesId,
+                genre = activeChannel.categories.firstOrNull().orEmpty(),
+                isAdultFlag = activeChannel.isAdultContent
+            )
+    }
     var hasAppliedSavedResume by remember(watchProgressMediaId) { mutableStateOf(false) }
-    LaunchedEffect(watchProgressMediaId, activeChannel.isLiveBroadcast, playbackInfo.duration) {
-        if (!activeChannel.isLiveBroadcast && !hasAppliedSavedResume && playbackInfo.duration > 30_000L) {
+    LaunchedEffect(watchProgressMediaId, activeChannel.isLiveBroadcast, isMidnightPlayback, playbackInfo.duration) {
+        if (!activeChannel.isLiveBroadcast && !isMidnightPlayback && !hasAppliedSavedResume && playbackInfo.duration > 30_000L) {
             hasAppliedSavedResume = true
             val savedResumeMs = com.example.data.NeliWatchProgressManager.getResumePositionMs(context, watchProgressMediaId)
             if (savedResumeMs > 5_000L && savedResumeMs < playbackInfo.duration - 15_000L) {
@@ -395,8 +412,8 @@ fun PlayerScreen(
             }
         }
     }
-    LaunchedEffect(watchProgressMediaId, activeChannel.isLiveBroadcast, activeChannel.name) {
-        if (!activeChannel.isLiveBroadcast) {
+    LaunchedEffect(watchProgressMediaId, activeChannel.isLiveBroadcast, isMidnightPlayback, activeChannel.name) {
+        if (!activeChannel.isLiveBroadcast && !isMidnightPlayback) {
             while (true) {
                 delay(5_000L)
                 val info = playerController.playbackInfo.value
@@ -413,7 +430,8 @@ fun PlayerScreen(
                         durationMs = info.duration,
                         streamUrl = activeChannel.streamUrl,
                         seriesId = activeChannel.seriesId,
-                        isSeries = isSeriesVod || activeChannel.seriesId.isNotBlank()
+                        isSeries = isSeriesVod || activeChannel.seriesId.isNotBlank(),
+                        isMidnightContent = isMidnightPlayback
                     )
                 }
             }
@@ -752,8 +770,8 @@ fun PlayerScreen(
         }
 
         onDispose {
-            // Save final Continue Watching checkpoint before leaving PlayerScreen
-            if (!activeChannel.isLiveBroadcast) {
+            // Save final Continue Watching checkpoint before leaving PlayerScreen (strictly skipped for Midnight)
+            if (!activeChannel.isLiveBroadcast && !isMidnightPlayback) {
                 val info = playerController.playbackInfo.value
                 if (info.duration > 15_000L && info.currentPosition > 5_000L) {
                     com.example.data.NeliWatchProgressManager.recordPlaybackProgress(
@@ -768,7 +786,8 @@ fun PlayerScreen(
                         durationMs = info.duration,
                         streamUrl = activeChannel.streamUrl,
                         seriesId = activeChannel.seriesId,
-                        isSeries = isSeriesVod || activeChannel.seriesId.isNotBlank()
+                        isSeries = isSeriesVod || activeChannel.seriesId.isNotBlank(),
+                        isMidnightContent = isMidnightPlayback
                     )
                 }
             }

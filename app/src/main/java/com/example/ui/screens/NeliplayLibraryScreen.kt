@@ -50,7 +50,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -73,6 +75,7 @@ import coil.compose.AsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
 import com.example.data.ContinueWatchingEntry
+import com.example.data.MediaContentRepository
 import com.example.data.NeliWatchProgressManager
 import com.example.data.UserMediaRating
 import com.example.data.local.DownloadedItemEntity
@@ -85,6 +88,7 @@ import com.example.ui.theme.NeliGold
 import com.example.ui.theme.NeliLogoButtonBrush
 import com.example.ui.theme.NeliLogoGradientBrush
 import com.example.ui.theme.NeliMagenta
+import com.example.ui.theme.NeliNeonCyan
 import com.example.ui.theme.NeliSurface
 import com.example.ui.theme.NeliSurfaceVariant
 import com.example.ui.theme.NeliTextPrimary
@@ -138,8 +142,27 @@ fun NeliplayLibraryScreen(
     val continueAll by NeliWatchProgressManager.continueWatching.collectAsState()
     val userRatings by NeliWatchProgressManager.userRatings.collectAsState()
 
-    val watchedMovies = remember(continueAll) { continueAll.filter { !it.isLiveBroadcast } }
-    val watchedLive = remember(continueAll) { continueAll.filter { it.isLiveBroadcast } }
+    val midnightIds = remember(mediaCatalog) {
+        mediaCatalog.asSequence()
+            .filter { MediaContentRepository.isMidnightMedia(it) }
+            .map { it.id }
+            .toSet()
+    }
+    LaunchedEffect(midnightIds.size) {
+        if (midnightIds.isNotEmpty()) {
+            NeliWatchProgressManager.purgeMidnightHistory(context)
+        }
+    }
+
+    val safeContinueAll = remember(continueAll, midnightIds) {
+        continueAll.filter { entry ->
+            entry.id !in midnightIds &&
+                entry.seriesId !in midnightIds &&
+                !NeliWatchProgressManager.isMidnightEntry(entry)
+        }
+    }
+    val watchedMovies = remember(safeContinueAll) { safeContinueAll.filter { !it.isLiveBroadcast } }
+    val watchedLive = remember(safeContinueAll) { safeContinueAll.filter { it.isLiveBroadcast } }
     val completedDownloadsCount = remember(downloads) {
         downloads.count { it.downloadStatus == "COMPLETED" }
     }
@@ -461,36 +484,62 @@ private fun LibraryWatchedSection(
         return
     }
 
+    val continueWatchingEntries = remember(watchedMovies) {
+        watchedMovies
+            .filter { it.progressPercent < 95 && it.lastPositionMs > 0L }
+            .distinctBy { it.seriesId.ifBlank { it.id } }
+    }
+    val continueWatchingKeySet = remember(continueWatchingEntries) {
+        continueWatchingEntries.map { it.id }.toSet()
+    }
+    val finishedWatchedMovies = remember(watchedMovies, continueWatchingKeySet) {
+        watchedMovies.filterNot { it.id in continueWatchingKeySet }
+    }
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .testTag("library_watched_list"),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 96.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        contentPadding = PaddingValues(top = 6.dp, bottom = 96.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item(key = "watched_top_bar") {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = if (watchedMovies.isNotEmpty()) {
-                        "Continue Watching (${watchedMovies.size})"
-                    } else {
-                        "Watch History (${watchedLive.size})"
-                    },
-                    color = NeliTextPrimary,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.ExtraBold
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = if (continueWatchingEntries.isNotEmpty()) {
+                            "Continue Watching (${continueWatchingEntries.size})"
+                        } else if (finishedWatchedMovies.isNotEmpty()) {
+                            "Watched History (${finishedWatchedMovies.size})"
+                        } else {
+                            "Watch History (${watchedLive.size})"
+                        },
+                        color = NeliTextPrimary,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    if (continueWatchingEntries.isNotEmpty()) {
+                        Text(
+                            text = "Pick up right where you stopped",
+                            color = NeliTextSecondary,
+                            fontSize = 11.5.sp
+                        )
+                    }
+                }
                 Row(
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .clip(RoundedCornerShape(50))
                         .background(NeliMagenta.copy(alpha = 0.14f))
                         .border(1.dp, NeliMagenta.copy(alpha = 0.45f), RoundedCornerShape(50))
                         .clickable { showClearAllDialog = true }
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .padding(horizontal = 12.dp, vertical = 7.dp)
                         .testTag("clear_all_watch_history_btn"),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -511,24 +560,59 @@ private fun LibraryWatchedSection(
             }
         }
 
-        if (watchedMovies.isNotEmpty()) {
-            items(watchedMovies, key = { "watched_${it.id}" }) { entry ->
-                WatchedMovieHistoryCard(
-                    entry = entry,
-                    onResume = { onResume(entry) },
-                    onRemove = { onRemove(entry.id) }
-                )
+        if (continueWatchingEntries.isNotEmpty()) {
+            item(key = "library_continue_watching_rail_item") {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("library_continue_watching_rail")
+                ) {
+                    items(continueWatchingEntries, key = { "lib_cw_${it.id}" }) { entry ->
+                        LibraryContinueWatchingCard(
+                            entry = entry,
+                            onResume = { onResume(entry) },
+                            onRemove = { onRemove(entry.id) }
+                        )
+                    }
+                }
+            }
+        }
+
+        if (finishedWatchedMovies.isNotEmpty()) {
+            if (continueWatchingEntries.isNotEmpty()) {
+                item(key = "watched_history_header") {
+                    Text(
+                        text = "Watched History (${finishedWatchedMovies.size})",
+                        color = NeliTextPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp)
+                    )
+                }
+            }
+
+            items(finishedWatchedMovies, key = { "watched_${it.id}" }) { entry ->
+                Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                    WatchedMovieHistoryCard(
+                        entry = entry,
+                        onResume = { onResume(entry) },
+                        onRemove = { onRemove(entry.id) }
+                    )
+                }
             }
         }
 
         if (watchedLive.isNotEmpty()) {
             item(key = "watched_live_header") {
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = "Recently Watched Live TV",
                     color = NeliTextPrimary,
                     fontSize = 15.sp,
-                    fontWeight = FontWeight.ExtraBold
+                    fontWeight = FontWeight.ExtraBold,
+                    modifier = Modifier.padding(horizontal = 16.dp)
                 )
             }
 
@@ -536,6 +620,7 @@ private fun LibraryWatchedSection(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
                         .clip(RoundedCornerShape(16.dp))
                         .background(NeliSurface)
                         .border(1.dp, NeliBorder, RoundedCornerShape(16.dp))
@@ -585,6 +670,143 @@ private fun LibraryWatchedSection(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun LibraryContinueWatchingCard(
+    entry: ContinueWatchingEntry,
+    onResume: () -> Unit,
+    onRemove: () -> Unit
+) {
+    val remainingMins = ((entry.durationMs - entry.lastPositionMs).coerceAtLeast(0L) / 60_000L).toInt()
+    val badgeLabel = when {
+        entry.durationMs > 60_000L && remainingMins >= 1 -> "${remainingMins}m left"
+        else -> "${entry.progressPercent.coerceIn(1, 99)}%"
+    }
+    Column(
+        modifier = Modifier
+            .width(196.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(NeliSurface)
+            .border(1.dp, NeliBorder, RoundedCornerShape(16.dp))
+            .tvGeminiFocusable(shape = RoundedCornerShape(16.dp), onClick = onResume)
+            .clickable(onClick = onResume)
+            .testTag("library_continue_watching_card_${entry.id}")
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 10f)
+                .background(NeliSurfaceVariant)
+        ) {
+            NeliCinemaArtworkImage(
+                mediaId = entry.id,
+                primaryUrl = entry.posterUrl,
+                secondaryUrl = "",
+                isBackdrop = true,
+                contentDescription = entry.title,
+                widthPx = 384,
+                heightPx = 240,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Black.copy(alpha = 0.25f),
+                                Color.Transparent,
+                                Color.Black.copy(alpha = 0.65f)
+                            )
+                        )
+                    )
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(NeliLogoButtonBrush),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.PlayArrow,
+                    contentDescription = "Resume ${entry.title}",
+                    tint = Color.White,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(8.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color.Black.copy(alpha = 0.75f))
+                    .padding(horizontal = 7.dp, vertical = 3.dp)
+            ) {
+                Text(
+                    text = badgeLabel,
+                    color = NeliNeonCyan,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1
+                )
+            }
+            IconButton(
+                onClick = onRemove,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .testTag("library_cw_remove_${entry.id}")
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.68f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Remove from Continue Watching",
+                        tint = Color.White,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+            }
+            LinearProgressIndicator(
+                progress = { (entry.progressPercent / 100f).coerceIn(0.04f, 1f) },
+                color = NeliMagenta,
+                trackColor = Color.White.copy(alpha = 0.28f),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(3.5.dp)
+            )
+        }
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Text(
+                text = entry.title,
+                color = NeliTextPrimary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = entry.lastLineLabel.ifBlank {
+                    entry.subtitle.ifBlank { "${entry.genre} • ${entry.progressPercent}% watched" }
+                },
+                color = NeliTextSecondary,
+                fontSize = 10.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
@@ -678,8 +900,7 @@ private fun WatchedMovieHistoryCard(
         }
 
         IconButton(
-            onClick = onRemove,
-            modifier = Modifier.size(36.dp)
+            onClick = onRemove
         ) {
             Icon(
                 imageVector = Icons.Default.Close,

@@ -290,7 +290,7 @@ fun NeliTvAppRoot(
 
     fun openMediaInTvPlayer(media: MediaContent, explicitEpisodeIndex: Int? = null) {
         val resolvedEpIdx = explicitEpisodeIndex ?: run {
-            if (media.isSeries) {
+            if (media.isSeries && !media.isAdultContent) {
                 val episodes = buildEpisodesForMedia(media)
                 val latestEpProgress = NeliWatchProgressManager.episodeProgressMap.value.values
                     .filter { it.seriesId == media.id }

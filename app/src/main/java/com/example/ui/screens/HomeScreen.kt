@@ -155,8 +155,10 @@ import com.example.ui.tv.NeliTvAppRoot
 import com.example.ui.tv.NeliTvDetector
 import com.example.ui.tv.tvGeminiFocusable
 import com.example.ui.tv.tvPlayerControlFocus
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun HomeScreen(
@@ -289,19 +291,24 @@ fun HomeScreen(
     var lockedChannelToPrompt by remember { mutableStateOf<LiveChannel?>(null) }
     var pendingUnlockedChannelAfterPayment by remember { mutableStateOf<LiveChannel?>(null) }
 
-    // Continuously evaluate subscription status & expiry in real time (every 1s) so channels stay unlocked while active,
-    // lock immediately when subscription expires, and unlock immediately when payment succeeds.
+    // Evaluate subscription status & expiry efficiently (sleeps up to 60s instead of waking Main Thread every 1s)
     LaunchedEffect(subState.isVerified, subState.expiresAtMs, lockAllForFree, lockedChannelIds) {
-        NeliSubscriptionManager.expireSubscriptionIfNeeded(context)
+        withContext(Dispatchers.IO) {
+            NeliSubscriptionManager.expireSubscriptionIfNeeded(context)
+        }
         if (subState.isVerified && subState.expiresAtMs > 0L) {
             while (true) {
                 val remaining = subState.expiresAtMs - System.currentTimeMillis()
                 if (remaining <= 0L) {
-                    NeliSubscriptionManager.expireSubscriptionIfNeeded(context)
+                    withContext(Dispatchers.IO) {
+                        NeliSubscriptionManager.expireSubscriptionIfNeeded(context)
+                    }
                     break
                 }
-                delay(minOf(remaining + 100L, 1_000L).coerceAtLeast(250L))
-                NeliSubscriptionManager.expireSubscriptionIfNeeded(context)
+                delay(minOf(remaining + 250L, 60_000L).coerceAtLeast(1_000L))
+                withContext(Dispatchers.IO) {
+                    NeliSubscriptionManager.expireSubscriptionIfNeeded(context)
+                }
             }
         }
     }

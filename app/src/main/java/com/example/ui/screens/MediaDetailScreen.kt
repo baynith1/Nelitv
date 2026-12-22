@@ -598,8 +598,9 @@ fun MediaDetailScreen(
         } else {
             val ctrl = inlinePlayerController
             if (ctrl != null) {
+                val isMidnightMediaItem = MediaContentRepository.isMidnightMedia(media) || activePlayableChannel.isAdultContent
                 val info = ctrl.playbackInfo.value
-                if (info.currentPosition > 2_000L && info.duration > 0L) {
+                if (!isMidnightMediaItem && info.currentPosition > 2_000L && info.duration > 0L) {
                     NeliWatchProgressManager.recordPlaybackProgress(
                         context = detailContext,
                         id = activePlayableChannel.id,
@@ -611,7 +612,8 @@ fun MediaDetailScreen(
                         durationMs = info.duration,
                         streamUrl = activePlayableChannel.streamUrl,
                         seriesId = if (media.isSeries) media.id else "",
-                        isSeries = media.isSeries
+                        isSeries = media.isSeries,
+                        isMidnightContent = false
                     )
                 }
                 // Do NOT pause or release ctrl when handing off via shared player — keep playing seamlessly!

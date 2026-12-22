@@ -149,6 +149,13 @@ internal fun clearRecentSearches(context: Context) {
     }
 }
 
+private data class DiscoveryIdleSnapshot(
+    val nonMidnightCatalog: List<MediaContent> = emptyList(),
+    val trendingKeywords: List<String> = emptyList(),
+    val idleRankedItems: List<MediaContent> = emptyList(),
+    val recommendedFallback: List<MediaContent> = emptyList()
+)
+
 /**
  * MovieBox-Style Search & Discovery Screen in NeliPlay's Signature OLED & Magenta/Cyan/Gold Palette:
  * - Clean top search pill with instant keyword, title, English/original title, genre & cast matching.
@@ -604,39 +611,50 @@ fun NeliplayInstagramDiscoveryScreen(
         }
     }
 
-    // Strict non-Midnight pool for Trending chips & Rankings (no Midnight/18+ in Rankings!)
-    val nonMidnightCatalog = remember(safeCatalog) {
-        safeCatalog.filter { !MediaContentRepository.isMidnightMedia(it) }
+    val discoveryCatalogKey = remember(safeCatalog.size, safeCatalog.firstOrNull()?.id) {
+        "${safeCatalog.size}_${safeCatalog.firstOrNull()?.id.orEmpty()}"
     }
 
-    val trendingKeywords = remember(nonMidnightCatalog) {
-        nonMidnightCatalog
-            .filter { it.title.length in 3..26 }
-            .sortedByDescending { (if (it.releaseYear.startsWith("2026")) 20 else 0) + (it.rating.toDoubleOrNull()?.toInt() ?: 5) }
-            .map { it.title }
-            .distinct()
-            .take(8)
-    }
-
-    val idleRankedItems = remember(nonMidnightCatalog, idleRankTab) {
-        val pool = when (idleRankTab) {
-            "Series" -> nonMidnightCatalog.filter { it.isSeries && !it.isVerticalShortDrama }
-            "Short TV" -> nonMidnightCatalog.filter { it.isVerticalShortDrama || it.isShortDrama }
-            else -> nonMidnightCatalog.filter { it.isMovie && !it.isSeries }
+    // Compute Discovery idle projections off the Main Thread so switching to Discovery never stutters or ANRs
+    val discoveryIdleSnapshot by produceState(
+        initialValue = DiscoveryIdleSnapshot(),
+        key1 = discoveryCatalogKey,
+        key2 = idleRankTab
+    ) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            val nonMidnight = safeCatalog.filter { !MediaContentRepository.isMidnightMedia(it) }
+            val trending = nonMidnight
+                .filter { it.title.length in 3..26 }
+                .sortedByDescending { (if (it.releaseYear.startsWith("2026")) 20 else 0) + (it.rating.toDoubleOrNull()?.toInt() ?: 5) }
+                .map { it.title }
+                .distinct()
+                .take(8)
+            val rankPool = when (idleRankTab) {
+                "Series" -> nonMidnight.filter { it.isSeries && !it.isVerticalShortDrama }
+                "Short TV" -> nonMidnight.filter { it.isVerticalShortDrama || it.isShortDrama }
+                else -> nonMidnight.filter { it.isMovie && !it.isSeries }
+            }
+            val ranked = rankPool.sortedByDescending {
+                (if (it.releaseYear.startsWith("2026")) 30 else if (it.releaseYear.startsWith("2025")) 20 else 0) +
+                    (it.rating.toDoubleOrNull()?.times(3)?.toInt() ?: 15)
+            }.take(15)
+            val fallback = nonMidnight
+                .filter { it.isMovie && it.hasPlayableStream }
+                .ifEmpty { nonMidnight.filter { it.isMovie } }
+                .sortedByDescending { (if (it.releaseYear.startsWith("2026")) 20 else 0) + (it.rating.toDoubleOrNull()?.toInt() ?: 6) }
+                .take(12)
+            DiscoveryIdleSnapshot(
+                nonMidnightCatalog = nonMidnight,
+                trendingKeywords = trending,
+                idleRankedItems = ranked,
+                recommendedFallback = fallback
+            )
         }
-        pool.sortedByDescending {
-            (if (it.releaseYear.startsWith("2026")) 30 else if (it.releaseYear.startsWith("2025")) 20 else 0) +
-                (it.rating.toDoubleOrNull()?.times(3)?.toInt() ?: 15)
-        }.take(15)
     }
-
-    val recommendedFallback = remember(nonMidnightCatalog) {
-        nonMidnightCatalog
-            .filter { it.isMovie && it.hasPlayableStream }
-            .ifEmpty { nonMidnightCatalog.filter { it.isMovie } }
-            .sortedByDescending { (if (it.releaseYear.startsWith("2026")) 20 else 0) + (it.rating.toDoubleOrNull()?.toInt() ?: 6) }
-            .take(12)
-    }
+    val nonMidnightCatalog = discoveryIdleSnapshot.nonMidnightCatalog
+    val trendingKeywords = discoveryIdleSnapshot.trendingKeywords
+    val idleRankedItems = discoveryIdleSnapshot.idleRankedItems
+    val recommendedFallback = discoveryIdleSnapshot.recommendedFallback
 
     // Related fallback ONLY when truly 0 search results matched after search completes
     val relatedMediaItems = remember(
@@ -975,16 +993,6 @@ fun NeliplayInstagramDiscoveryScreen(
                         }
                     }
 
-                    // Ad Banner directly below "Everyone is searching"
-                    if (!isTvDevice) {
-                        item(key = "search_below_everyone_searching_banner") {
-                            com.example.ads.NeliUnityBannerAd(
-                                adTag = "search_below_everyone_searching",
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                    }
-
                     // Category-Grouped Stars & Cast Explorer (Western, Chinese, K-Drama, All Stars)
                     item(key = "search_idle_cast_showcase") {
                         NeliCategoryCastShowcaseSection(
@@ -994,7 +1002,7 @@ fun NeliplayInstagramDiscoveryScreen(
                         )
                     }
 
-                    // Ad Banner directly below "Stars & Cast"
+                    // Single lightweight Ad Banner below "Stars & Cast" (avoids stacked WebViews that cause ANR)
                     if (!isTvDevice) {
                         item(key = "search_below_stars_cast_banner") {
                             com.example.ads.NeliUnityBannerAd(

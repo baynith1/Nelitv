@@ -183,6 +183,16 @@ fun NeliTopTenTodayRail(
                 key = { idx, media -> "top10_${idx + 1}_${media.id}" }
             ) { index, media ->
                 val rank = index + 1
+                if (isTvMode) {
+                    com.example.ui.tv.TvLandscapeMediaCard(
+                        media = media,
+                        rankBadge = rank,
+                        cardWidth = 268.dp,
+                        onClick = { onMediaSelected(media) },
+                        modifier = Modifier.testTag("top_ten_card_${rank}_${media.id}")
+                    )
+                    return@itemsIndexed
+                }
                 val isPodium = rank <= 3
                 val strokeColor = when (rank) {
                     1 -> com.example.ui.theme.NeliPink

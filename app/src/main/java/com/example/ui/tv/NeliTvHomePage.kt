@@ -77,7 +77,8 @@ private data class TvMediaShelf(
     val title: String,
     val items: List<MediaContent>,
     val isShortsShelf: Boolean = false,
-    val showSwahiliBadge: Boolean = false
+    val showSwahiliBadge: Boolean = false,
+    val isRankedTrendingShelf: Boolean = false
 )
 
 private data class TvExpandedCategoryState(
@@ -122,23 +123,11 @@ fun NeliTvHomePage(
     val initialPlayFocusRequester = remember { FocusRequester() }
     val headerFocusRequester = remember { FocusRequester() }
 
+    val tvContext = androidx.compose.ui.platform.LocalContext.current
+
     // Reset expanded category when switching top-level destination
     LaunchedEffect(selectedDestination) {
         expandedCategory = null
-    }
-
-    // Active Continue Watching (hide completed >= 95% and live broadcasts)
-    val continueWatchingItems = remember(allContinueEntries) {
-        allContinueEntries
-            .filter { !it.isLiveBroadcast && it.progressPercent < 95 && it.lastPositionMs > 0L }
-            .distinctBy { it.seriesId.ifBlank { it.id } }
-            .take(18)
-    }
-
-    // Prioritized regional Live TV channels
-    val orderedChannels = remember(channels) {
-        ChannelRepository.getPrioritizedAllChannels(channels)
-            .distinctBy { it.id }
     }
 
     // Partition existing catalog strictly by existing classifications (zero duplicate catalogs)
@@ -156,6 +145,37 @@ fun NeliTvHomePage(
         )
     }
 
+    val midnightIds = remember(partitioned.midnight) {
+        partitioned.midnight.map { it.id }.toSet()
+    }
+
+    LaunchedEffect(midnightIds.size) {
+        if (midnightIds.isNotEmpty()) {
+            NeliWatchProgressManager.purgeMidnightHistory(tvContext)
+        }
+    }
+
+    // Active Continue Watching for TV Home ONLY (strictly excludes completed >= 95%, live broadcasts, and ALL Midnight content)
+    val continueWatchingItems = remember(allContinueEntries, midnightIds) {
+        allContinueEntries
+            .filter { entry ->
+                !entry.isLiveBroadcast &&
+                    entry.progressPercent < 95 &&
+                    entry.lastPositionMs > 0L &&
+                    entry.id !in midnightIds &&
+                    entry.seriesId !in midnightIds &&
+                    !NeliWatchProgressManager.isMidnightEntry(entry)
+            }
+            .distinctBy { it.seriesId.ifBlank { it.id } }
+            .take(18)
+    }
+
+    // Prioritized regional Live TV channels
+    val orderedChannels = remember(channels) {
+        ChannelRepository.getPrioritizedAllChannels(channels)
+            .distinctBy { it.id }
+    }
+
     // Featured hero item tailored to active destination (real catalog item only)
     val featuredMedia = remember(selectedDestination, partitioned, isSwahiliRegion) {
         val pool = when (selectedDestination) {
@@ -171,19 +191,22 @@ fun NeliTvHomePage(
             ?: pool.firstOrNull()
     }
 
-    // Build Home shelves (18 categories, skipping empty shelves, deduplicating within each shelf)
-    val homeShelves = remember(partitioned, isSwahiliRegion) {
+    val countryName = regionInfo.countryName.trim()
+
+    // Build Home shelves (Trending by Country + 18 categories, skipping empty shelves, deduplicating within each shelf)
+    val homeShelves = remember(partitioned, isSwahiliRegion, countryName) {
         buildHomeShelves(
             movies = partitioned.movies,
             series = partitioned.series,
             shorts = partitioned.shorts,
             midnight = partitioned.midnight,
-            isSwahiliRegion = isSwahiliRegion
+            isSwahiliRegion = isSwahiliRegion,
+            countryName = countryName
         )
     }
 
-    val moviesDestinationShelves = remember(partitioned, isSwahiliRegion) {
-        buildMovieDestinationShelves(partitioned.movies, isSwahiliRegion)
+    val moviesDestinationShelves = remember(partitioned, isSwahiliRegion, countryName) {
+        buildMovieDestinationShelves(partitioned.movies, isSwahiliRegion, countryName)
     }
 
     val seriesDestinationShelves = remember(partitioned, isSwahiliRegion) {
@@ -304,6 +327,7 @@ fun NeliTvHomePage(
                                 item(key = "tv_shelf_continue_watching") {
                                     TvContinueWatchingShelfRow(
                                         entries = continueWatchingItems,
+                                        mediaCatalog = mediaCatalog,
                                         onResume = onResumeContinueWatching
                                     )
                                 }
@@ -426,11 +450,13 @@ private fun TvFeaturedContentArea(
             .border(1.dp, NeliBlackBlueBorder.copy(alpha = 0.7f), RoundedCornerShape(22.dp))
             .testTag("tv_featured_hero")
     ) {
+        val (heroBackdropUrl, heroHasTrueBackdrop) = rememberTvBackdropUrl(media)
         NeliCinemaArtworkImage(
             mediaId = media.id,
-            primaryUrl = media.backdropUrl.ifBlank { media.posterUrl },
+            primaryUrl = heroBackdropUrl,
             secondaryUrl = media.posterUrl,
             isBackdrop = true,
+            alignment = if (heroHasTrueBackdrop) Alignment.Center else androidx.compose.ui.BiasAlignment(0f, -0.35f),
             contentDescription = media.cleanDisplayTitle,
             modifier = Modifier.fillMaxSize()
         )
@@ -692,8 +718,10 @@ private fun TvShelfHeaderRow(
 @Composable
 private fun TvContinueWatchingShelfRow(
     entries: List<ContinueWatchingEntry>,
+    mediaCatalog: List<MediaContent>,
     onResume: (ContinueWatchingEntry) -> Unit
 ) {
+    val catalogById = remember(mediaCatalog) { mediaCatalog.associateBy { it.id } }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         TvShelfHeaderRow(title = "Continue Watching", count = entries.size)
         LazyRow(
@@ -702,8 +730,10 @@ private fun TvContinueWatchingShelfRow(
             modifier = Modifier.testTag("tv_shelf_row_continue_watching")
         ) {
             items(entries, key = { it.id }) { entry ->
+                val resolvedMedia = catalogById[entry.seriesId.ifBlank { entry.id }] ?: catalogById[entry.id]
                 TvContinueWatchingCard(
                     entry = entry,
+                    resolvedMedia = resolvedMedia,
                     onClick = { onResume(entry) }
                 )
             }
@@ -729,7 +759,7 @@ private fun TvMediaShelfRow(
             horizontalArrangement = Arrangement.spacedBy(18.dp),
             modifier = Modifier.testTag("tv_shelf_row_${shelf.id}")
         ) {
-            items(visibleItems, key = { "${shelf.id}_${it.id}" }) { media ->
+            itemsIndexed(visibleItems, key = { _, it -> "${shelf.id}_${it.id}" }) { idx, media ->
                 if (shelf.isShortsShelf) {
                     TvShortPosterCard(
                         media = media,
@@ -739,6 +769,7 @@ private fun TvMediaShelfRow(
                     TvLandscapeMediaCard(
                         media = media,
                         showSwahiliBadge = shelf.showSwahiliBadge,
+                        rankBadge = if (shelf.isRankedTrendingShelf) idx + 1 else null,
                         onClick = { onSelectMedia(media) }
                     )
                 }
@@ -1071,16 +1102,47 @@ private fun buildHomeShelves(
     series: List<MediaContent>,
     shorts: List<MediaContent>,
     midnight: List<MediaContent>,
-    isSwahiliRegion: Boolean
+    isSwahiliRegion: Boolean,
+    countryName: String = ""
 ): List<TvMediaShelf> = buildList {
-    fun addIfNotEmpty(id: String, title: String, list: List<MediaContent>, isShorts: Boolean = false, swBadge: Boolean = false) {
+    fun addIfNotEmpty(
+        id: String,
+        title: String,
+        list: List<MediaContent>,
+        isShorts: Boolean = false,
+        swBadge: Boolean = false,
+        isRankedTrending: Boolean = false
+    ) {
         val unique = list.distinctBy { it.id }
         if (unique.isNotEmpty()) {
-            add(TvMediaShelf(id = id, title = title, items = unique, isShortsShelf = isShorts, showSwahiliBadge = swBadge))
+            add(
+                TvMediaShelf(
+                    id = id,
+                    title = title,
+                    items = unique,
+                    isShortsShelf = isShorts,
+                    showSwahiliBadge = swBadge,
+                    isRankedTrendingShelf = isRankedTrending
+                )
+            )
         }
     }
 
     val allGeneral = (movies + series).distinctBy { it.id }
+
+    // Trending in [Country] Today — rendered in 16:9 widescreen backdrops (NEVER vertical posters)
+    val trendingByCountry = allGeneral
+        .sortedWith(
+            compareByDescending<MediaContent> { if (isSwahiliRegion && (it.isSwahiliNarratedMovie || it.hasSwahiliBadge)) 1 else 0 }
+                .thenByDescending { it.isTrending }
+                .thenByDescending { it.viewsCount }
+                .thenByDescending { it.rating.toDoubleOrNull() ?: 0.0 }
+                .thenByDescending { it.releaseYear.toIntOrNull() ?: 0 }
+        )
+        .take(10)
+    val trendingTitle = if (countryName.isNotBlank()) "Trending in $countryName Today" else "Top 10 Trending Today"
+    addIfNotEmpty("trending_country", trendingTitle, trendingByCountry, isRankedTrending = true)
+
     val recommended = allGeneral
         .sortedWith(
             compareByDescending<MediaContent> { it.featured }
@@ -1142,12 +1204,36 @@ private fun buildHomeShelves(
 
 private fun buildMovieDestinationShelves(
     movies: List<MediaContent>,
-    isSwahiliRegion: Boolean
+    isSwahiliRegion: Boolean,
+    countryName: String = ""
 ): List<TvMediaShelf> = buildList {
-    fun addIfNotEmpty(id: String, title: String, list: List<MediaContent>, swBadge: Boolean = false) {
+    fun addIfNotEmpty(
+        id: String,
+        title: String,
+        list: List<MediaContent>,
+        swBadge: Boolean = false,
+        isRankedTrending: Boolean = false
+    ) {
         val unique = list.distinctBy { it.id }
-        if (unique.isNotEmpty()) add(TvMediaShelf(id = id, title = title, items = unique, showSwahiliBadge = swBadge))
+        if (unique.isNotEmpty()) {
+            add(
+                TvMediaShelf(
+                    id = id,
+                    title = title,
+                    items = unique,
+                    showSwahiliBadge = swBadge,
+                    isRankedTrendingShelf = isRankedTrending
+                )
+            )
+        }
     }
+    val trendingMovies = movies.sortedWith(
+        compareByDescending<MediaContent> { it.isTrending }
+            .thenByDescending { it.viewsCount }
+            .thenByDescending { it.rating.toDoubleOrNull() ?: 0.0 }
+    ).take(10)
+    val trendingLabel = if (countryName.isNotBlank()) "Trending Movies in $countryName" else "Top 10 Trending Movies"
+    addIfNotEmpty("movies_trending_country", trendingLabel, trendingMovies, isRankedTrending = true)
     addIfNotEmpty("movies_latest", "Latest Movies", movies.sortedByDescending { it.newlyAvailableAtMs.coerceAtLeast(it.createdAtEpochMs) })
     addIfNotEmpty("movies_popular", "Popular Movies", movies.sortedByDescending { it.viewsCount })
     if (isSwahiliRegion) {

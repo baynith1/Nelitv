@@ -773,7 +773,9 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
             downloadStatus = "DOWNLOADING",
             progressPercent = 1
         )
-        com.example.data.NeliUserTasteEngine.recordDownloadEvent(appContext, media)
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { com.example.data.NeliUserTasteEngine.recordDownloadEvent(appContext, media) }
+        }
         OfflineDownloadManager.enqueueBackgroundDownload(
             context = appContext,
             dao = dao,
@@ -816,13 +818,17 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
             downloadStatus = "DOWNLOADING",
             progressPercent = 1
         )
-        com.example.data.NeliUserTasteEngine.recordDownloadSignalByMeta(
-            context = appContext,
-            id = episode.seriesId.ifBlank { episode.id },
-            title = seriesTitle,
-            genre = if (episode.narrated) "Series ${episode.narrationLanguage}" else "Series",
-            isSeries = true
-        )
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                com.example.data.NeliUserTasteEngine.recordDownloadSignalByMeta(
+                    context = appContext,
+                    id = episode.seriesId.ifBlank { episode.id },
+                    title = seriesTitle,
+                    genre = if (episode.narrated) "Series ${episode.narrationLanguage}" else "Series",
+                    isSeries = true
+                )
+            }
+        }
         OfflineDownloadManager.enqueueBackgroundDownload(
             context = appContext,
             dao = dao,

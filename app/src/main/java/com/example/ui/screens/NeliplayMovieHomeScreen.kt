@@ -200,8 +200,9 @@ fun NeliplayMovieHomeTab(
         }
     }
 
-    val continueMovies = remember(continueWatchingAll) {
-        NeliWatchProgressManager.filterRecentForHomeContinueWatching(continueWatchingAll)
+    val continueMovies = remember(continueWatchingAll, isTvDevice) {
+        if (!isTvDevice) emptyList()
+        else NeliWatchProgressManager.filterRecentForHomeContinueWatching(continueWatchingAll)
     }
     val userTasteProfile by com.example.data.NeliUserTasteEngine.tasteProfile.collectAsState()
 
@@ -217,6 +218,12 @@ fun NeliplayMovieHomeTab(
                 !MediaContentRepository.isSeededLocalMidnightId(it.id)
             }
             if (realMature.isNotEmpty()) realMature else allMature
+        }
+    }
+
+    LaunchedEffect(matureCatalog.size) {
+        if (matureCatalog.isNotEmpty()) {
+            NeliWatchProgressManager.purgeMidnightHistory(movieHomeContext)
         }
     }
 
@@ -532,7 +539,7 @@ fun NeliplayMovieHomeTab(
         safeCatalog.filter { it.isSeries && !it.isVerticalShortDrama }
             .sortedWith(
                 compareByDescending<MediaContent> {
-                    MediaContentRepository.resolveMediaImageUrlForContent(it, isBackdrop = false).isNotBlank()
+                    it.posterUrl.isNotBlank() || it.backdropUrl.isNotBlank()
                 }.thenByDescending { it.hasPlayableStream }
                     .thenByDescending {
                         (if (it.releaseYear.startsWith("2026")) 30 else if (it.releaseYear.startsWith("2025")) 20 else 0) +
@@ -541,7 +548,7 @@ fun NeliplayMovieHomeTab(
                     }
             )
             .distinctBy { item ->
-                val poster = MediaContentRepository.resolveMediaImageUrlForContent(item, isBackdrop = false)
+                val poster = item.posterUrl.ifBlank { item.backdropUrl }
                 if (poster.isNotBlank()) "p:$poster" else "id:${item.id}"
             }
     }
@@ -561,7 +568,7 @@ fun NeliplayMovieHomeTab(
         val base = when (selectedSeriesFilter) {
             "TOP100" -> allSeries.sortedWith(
                 compareByDescending<MediaContent> {
-                    MediaContentRepository.resolveMediaImageUrlForContent(it, isBackdrop = false).isNotBlank()
+                    it.posterUrl.isNotBlank() || it.backdropUrl.isNotBlank()
                 }.thenByDescending { (it.rating.toDoubleOrNull() ?: 6.5) * 10 + (if (it.tmdbId > 0L) 8 else 0) }
             )
             "Anime" -> allSeries.filter { it.isAnime }
@@ -581,7 +588,7 @@ fun NeliplayMovieHomeTab(
         safeCatalog.filter { it.isMovie && !it.isSeries && !isSwahiliNarratedItem(it) }
             .sortedWith(
                 compareByDescending<MediaContent> {
-                    MediaContentRepository.resolveMediaImageUrlForContent(it, isBackdrop = false).isNotBlank()
+                    it.posterUrl.isNotBlank() || it.backdropUrl.isNotBlank()
                 }.thenByDescending { it.hasPlayableStream }
                     .thenByDescending { item ->
                         UserLocationManager.countryAffinityScore(item, regionInfo.countryCode) +
@@ -590,7 +597,7 @@ fun NeliplayMovieHomeTab(
                     }
             )
             .distinctBy { item ->
-                val poster = MediaContentRepository.resolveMediaImageUrlForContent(item, isBackdrop = false)
+                val poster = item.posterUrl.ifBlank { item.backdropUrl }
                 if (poster.isNotBlank()) "p:$poster" else "id:${item.id}"
             }
     }
@@ -623,12 +630,12 @@ fun NeliplayMovieHomeTab(
         safeCatalog.filter { it.isAnime || it.genre.contains("Anime", true) }
             .sortedWith(
                 compareByDescending<MediaContent> {
-                    MediaContentRepository.resolveMediaImageUrlForContent(it, isBackdrop = false).isNotBlank()
+                    it.posterUrl.isNotBlank() || it.backdropUrl.isNotBlank()
                 }.thenByDescending { it.hasPlayableStream }
                     .thenByDescending { it.rating.toDoubleOrNull() ?: 6.8 }
             )
             .distinctBy { item ->
-                val poster = MediaContentRepository.resolveMediaImageUrlForContent(item, isBackdrop = false)
+                val poster = item.posterUrl.ifBlank { item.backdropUrl }
                 if (poster.isNotBlank()) "p:$poster" else "id:${item.id}"
             }
     }
@@ -1067,8 +1074,8 @@ fun NeliplayMovieHomeTab(
                     }
                 }
 
-                // ── 1B. Continue Watching Rail (Instant 1-Tap Resume right below Hero on Phone & Tablet) ──
-                if (continueMovies.isNotEmpty() && (selectedTopTab == "Trending" || selectedTopTab == "Movie" || selectedTopTab == "TV")) {
+                // ── 1B. Continue Watching Rail (Android TV ONLY — on Mobile, Continue Watching lives inside Library -> Watched) ──
+                if (isTvDevice && continueMovies.isNotEmpty() && (selectedTopTab == "Trending" || selectedTopTab == "Movie" || selectedTopTab == "TV")) {
                     item(key = "home_continue_watching_section", contentType = "continue_watching") {
                         Column(
                             modifier = Modifier
@@ -1139,14 +1146,6 @@ fun NeliplayMovieHomeTab(
                             onOpenAll = { onOpenGenre("Movies") },
                             onMediaSelected = onMediaSelected
                         )
-                    }
-                    if (canEmitHomeBannerItem && selectedTopTab != "Midnight") {
-                        item(key = "unity_home_after_movies_banner", contentType = "ad_banner") {
-                            NeliUnityBannerAd(
-                                adTag = "home_after_movies_banner",
-                                modifier = Modifier.padding(horizontal = 14.dp)
-                            )
-                        }
                     }
                 }
 
@@ -1235,14 +1234,6 @@ fun NeliplayMovieHomeTab(
                             onMediaSelected = onMediaSelected
                         )
                     }
-                    if (canEmitHomeBannerItem && selectedTopTab != "Midnight") {
-                        item(key = "unity_home_after_recent_banner", contentType = "ad_banner") {
-                            NeliUnityBannerAd(
-                                adTag = "home_after_recent_banner_$selectedTopTab",
-                                modifier = Modifier.padding(horizontal = 14.dp)
-                            )
-                        }
-                    }
                 }
 
                 // ── 8. Interactive Persisted "Pick Interest" + Smart "Picked For You" Rail ──
@@ -1293,14 +1284,6 @@ fun NeliplayMovieHomeTab(
                             onOpenAll = { onOpenGenre("Anime") },
                             onMediaSelected = onMediaSelected
                         )
-                    }
-                    if (canEmitHomeBannerItem && selectedTopTab != "Midnight") {
-                        item(key = "unity_home_after_anime_banner", contentType = "ad_banner") {
-                            NeliUnityBannerAd(
-                                adTag = "home_after_anime_banner",
-                                modifier = Modifier.padding(horizontal = 14.dp)
-                            )
-                        }
                     }
                 }
 
@@ -1397,14 +1380,6 @@ fun NeliplayMovieHomeTab(
                             onMediaSelected = onMediaSelected
                         )
                     }
-                    if (canEmitHomeBannerItem && selectedTopTab != "Midnight") {
-                        item(key = "unity_home_after_swahili_banner", contentType = "ad_banner") {
-                            NeliUnityBannerAd(
-                                adTag = "home_after_swahili_banner",
-                                modifier = Modifier.padding(horizontal = 14.dp)
-                            )
-                        }
-                    }
                 }
 
                 // ── 17. Stars & Cast grouped by Category (Western / Chinese / K-Drama / Anime / All Stars) ──
@@ -1416,27 +1391,10 @@ fun NeliplayMovieHomeTab(
                             onSelectCast = { target -> selectedCastTarget = target }
                         )
                     }
-                    if (canEmitHomeBannerItem) {
-                        item(key = "unity_home_after_cast_banner", contentType = "ad_banner") {
-                            NeliUnityBannerAd(
-                                adTag = "home_after_cast_banner_$selectedTopTab",
-                                modifier = Modifier.padding(horizontal = 14.dp)
-                            )
-                        }
-                    }
                 }
 
                 // ── 9. Endless 3/4/5-Column Poster Feed (Explore More / All ShortTV / All Midnight) ──
                 if (endlessRows.isNotEmpty()) {
-                    // Dedicated Ad Banner above "All ShortTV" header
-                    if (canEmitShortsBannerItem && selectedTopTab == "ShortTV") {
-                        item(key = "shorts_above_all_short_tv_banner", contentType = "ad_banner") {
-                            NeliUnityBannerAd(
-                                adTag = "shorts_above_all_short_tv",
-                                modifier = Modifier.padding(horizontal = 14.dp)
-                            )
-                        }
-                    }
                     item(key = "endless_feed_header", contentType = "header") {
                         val providerTotal = syncStatus.totalProviderCatalogCount
                         val countLabel = if (providerTotal > safeCatalog.size && selectedTopTab == "Trending") {
@@ -1478,8 +1436,8 @@ fun NeliplayMovieHomeTab(
                                     Spacer(modifier = Modifier.weight(1f))
                                 }
                             }
-                            // Ad Banner after every 2 grid rows (Explore More, All Short TV — 0 ads on TV/Midnight/VIP/Emulator)
-                            if (canEmitHomeBannerItem && selectedTopTab != "Midnight" && (rowIdx + 1) % 2 == 0) {
+                            // Lightweight Ad Banner every 8 grid rows (prevents Chromium WebView memory/ANR overload)
+                            if (canEmitHomeBannerItem && selectedTopTab != "Midnight" && (rowIdx + 1) % 8 == 0) {
                                 NeliUnityBannerAd(
                                     adTag = "home_endless_banner_${selectedTopTab}_$rowIdx",
                                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)

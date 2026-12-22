@@ -41,19 +41,21 @@ data class AppUpdateReleaseInfo(
     val publishedAt: String = "Latest Official Build",
     val isNewUpdateAvailable: Boolean = false,
     val lastCheckedTimestamp: Long = 0L,
-    val statusMessage: String = "Auto-Update Active • Connected to GitHub Releases (${NeliAppUpdateManager.CURRENT_APP_VERSION_TAG})"
+    val statusMessage: String = "Auto-Update Active • Connected to GitHub Releases (${NeliAppUpdateManager.CURRENT_APP_VERSION_TAG})",
+    val remoteAssetSha256: String = "",
+    val remoteReleaseEpochMs: Long = 0L
 )
 
 object NeliAppUpdateManager {
 
-    const val CURRENT_APP_VERSION_TAG = "v5.4.0"
-    const val CURRENT_APP_VERSION_NAME = "5.4.0"
+    const val CURRENT_APP_VERSION_TAG = "v5.7.0"
+    const val CURRENT_APP_VERSION_NAME = "5.7.0"
 
     const val DEFAULT_APK_DOWNLOAD_URL =
-        "https://github.com/baynith1/Nelitv/releases/download/V5.4.0/Nelitv-release-fresh.apk"
+        "https://github.com/baynith1/Nelitv/releases/download/v5.7.0/Nelitv-release-fresh.apk"
 
     const val DEFAULT_GITHUB_RELEASE_TAG_URL =
-        "https://github.com/baynith1/Nelitv/releases/tag/V5.4.0"
+        "https://github.com/baynith1/Nelitv/releases/tag/v5.7.0"
 
     const val GITHUB_LATEST_RELEASE_API_URL =
         "https://api.github.com/repos/baynith1/Nelitv/releases/latest"
@@ -76,8 +78,10 @@ object NeliAppUpdateManager {
     private const val KEY_LAST_AUTO_DOWNLOADED_TAG = "last_auto_downloaded_tag"
     private const val KEY_INSTALLED_VERSION_TAG = "installed_version_tag"
     private const val KEY_INSTALLED_RELEASE_FINGERPRINT = "installed_release_fingerprint"
+    private const val KEY_INSTALLED_ASSET_SHA256 = "installed_asset_sha256"
     private const val KEY_PENDING_UPDATE_TAG = "pending_update_tag"
     private const val KEY_PENDING_UPDATE_FINGERPRINT = "pending_update_fingerprint"
+    private const val KEY_PENDING_UPDATE_ASSET_SHA256 = "pending_update_asset_sha256"
     private const val KEY_LAST_PACKAGE_UPDATE_TIME_MS = "last_package_update_time_ms"
 
     private val httpClient: OkHttpClient by lazy {
@@ -318,10 +322,12 @@ object NeliAppUpdateManager {
         context: Context,
         versionTag: String,
         publishedAt: String = _releaseInfo.value.publishedAt,
-        apkUrl: String = _releaseInfo.value.apkDownloadUrl
+        apkUrl: String = _releaseInfo.value.apkDownloadUrl,
+        remoteAssetSha256: String = _releaseInfo.value.remoteAssetSha256
     ) {
         val cleanTag = versionTag.trim().ifBlank { getPackageVersionTag(context) }
         val fp = buildReleaseFingerprint(cleanTag, publishedAt, apkUrl)
+        val cleanAssetSha = remoteAssetSha256.trim().removePrefix("sha256:").removePrefix("SHA256:").trim()
         effectiveInstalledVersionTag = cleanTag
         installedReleaseFingerprint = fp
         try {
@@ -331,13 +337,17 @@ object NeliAppUpdateManager {
                 .putString(KEY_INSTALLED_VERSION_TAG, cleanTag)
                 .putString(KEY_INSTALLED_RELEASE_FINGERPRINT, fp)
                 .putString(KEY_LAST_AUTO_DOWNLOADED_TAG, cleanTag)
-                .remove(KEY_PENDING_UPDATE_TAG)
-                .remove(KEY_PENDING_UPDATE_FINGERPRINT)
                 .apply {
+                    if (cleanAssetSha.isNotBlank()) {
+                        putString(KEY_INSTALLED_ASSET_SHA256, cleanAssetSha)
+                    }
                     if (pkgUpdateTime > 0L) {
                         putLong(KEY_LAST_PACKAGE_UPDATE_TIME_MS, pkgUpdateTime)
                     }
                 }
+                .remove(KEY_PENDING_UPDATE_TAG)
+                .remove(KEY_PENDING_UPDATE_FINGERPRINT)
+                .remove(KEY_PENDING_UPDATE_ASSET_SHA256)
                 .apply()
         } catch (_: Exception) {
         }
@@ -357,7 +367,12 @@ object NeliAppUpdateManager {
         _inAppDownloadBytesInfo.value = ""
 
         val currentInfo = _releaseInfo.value
-        val displayTag = cleanTag.ifBlank { getPackageVersionTag(context) }
+        val realPkgTag = getPackageVersionTag(context)
+        val displayTag = if (realPkgTag.isNotBlank() && (cleanTag.isBlank() || isRemoteVersionNewer(cleanTag, realPkgTag))) {
+            realPkgTag
+        } else {
+            cleanTag.ifBlank { realPkgTag }
+        }
         _releaseInfo.value = currentInfo.copy(
             versionTag = displayTag,
             isNewUpdateAvailable = false,
@@ -370,15 +385,39 @@ object NeliAppUpdateManager {
         versionTag: String,
         publishedAt: String = "",
         apkUrl: String = "",
-        remoteAssetSha256: String = ""
+        remoteAssetSha256: String = "",
+        remoteReleaseEpochMs: Long = 0L
     ): Boolean {
         val ctx = context ?: cachedAppContext
         val cleanTag = versionTag.trim()
         val realPkgTag = getEffectiveInstalledVersionTag(ctx)
 
-        // 1. Exact SHA-256 match against the running installed APK -> guaranteed same build!
-        val cleanRemoteSha = remoteAssetSha256.trim().removePrefix("sha256:").trim()
+        // 0. Build-timestamp guard: a GitHub release published BEFORE or AT the time this APK was compiled
+        // can NEVER be a newer update for this APK (permanently stops update loops on freshly built APKs).
+        val buildTs = try {
+            com.example.BuildConfig.APP_BUILD_TIMESTAMP_MS
+        } catch (_: Throwable) {
+            0L
+        }
+        val effectiveRemoteEpoch = if (remoteReleaseEpochMs > 0L) remoteReleaseEpochMs else parseIsoTimestampMs(publishedAt)
+        if (buildTs > 0L && effectiveRemoteEpoch > 0L && effectiveRemoteEpoch <= (buildTs + 2 * 60 * 1000L)) {
+            return true
+        }
+
+        // 1. Exact SHA-256 match against either the running installed APK or previously recorded installed asset SHA
+        val cleanRemoteSha = remoteAssetSha256.trim().removePrefix("sha256:").removePrefix("SHA256:").trim()
         if (cleanRemoteSha.isNotBlank() && ctx != null) {
+            val savedInstalledAssetSha = try {
+                ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .getString(KEY_INSTALLED_ASSET_SHA256, "")
+                    .orEmpty()
+                    .trim()
+            } catch (_: Exception) {
+                ""
+            }
+            if (savedInstalledAssetSha.isNotBlank() && savedInstalledAssetSha.equals(cleanRemoteSha, ignoreCase = true)) {
+                return true
+            }
             val installedSha = getInstalledApkSha256(ctx)
             if (installedSha.isNotBlank() && installedSha.equals(cleanRemoteSha, ignoreCase = true)) {
                 return true
@@ -459,7 +498,15 @@ object NeliAppUpdateManager {
     ): Boolean {
         val cleanTag = overrideVersionTag.trim()
         if (cleanTag.isBlank()) return false
-        if (isReleaseAlreadySatisfiedLocally(context, cleanTag, info.publishedAt, info.apkDownloadUrl)) {
+        if (isReleaseAlreadySatisfiedLocally(
+                context = context,
+                versionTag = cleanTag,
+                publishedAt = info.publishedAt,
+                apkUrl = info.apkDownloadUrl,
+                remoteAssetSha256 = info.remoteAssetSha256,
+                remoteReleaseEpochMs = info.remoteReleaseEpochMs
+            )
+        ) {
             return false
         }
         val realPkgTag = getEffectiveInstalledVersionTag(context)
@@ -621,6 +668,7 @@ object NeliAppUpdateManager {
 
             val pendingTag = prefs.getString(KEY_PENDING_UPDATE_TAG, "").orEmpty().trim()
             val pendingFp = prefs.getString(KEY_PENDING_UPDATE_FINGERPRINT, "").orEmpty().trim()
+            val pendingAssetSha = prefs.getString(KEY_PENDING_UPDATE_ASSET_SHA256, "").orEmpty().trim()
             val savedPkgUpdateTime = prefs.getLong(KEY_LAST_PACKAGE_UPDATE_TIME_MS, 0L)
             val currentPkgUpdateTime = getPackageLastUpdateTimeMs(context)
             val packageWasJustUpdated = savedPkgUpdateTime > 0L && currentPkgUpdateTime > savedPkgUpdateTime + 2_000L
@@ -634,10 +682,14 @@ object NeliAppUpdateManager {
                         if (pendingFp.isNotBlank()) {
                             putString(KEY_INSTALLED_RELEASE_FINGERPRINT, pendingFp)
                         }
+                        if (pendingAssetSha.isNotBlank()) {
+                            putString(KEY_INSTALLED_ASSET_SHA256, pendingAssetSha)
+                        }
                     }
                     .putLong(KEY_LAST_PACKAGE_UPDATE_TIME_MS, currentPkgUpdateTime)
                     .remove(KEY_PENDING_UPDATE_TAG)
                     .remove(KEY_PENDING_UPDATE_FINGERPRINT)
+                    .remove(KEY_PENDING_UPDATE_ASSET_SHA256)
                     .apply()
                 if (pendingFp.isNotBlank()) {
                     installedReleaseFingerprint = pendingFp
@@ -702,12 +754,26 @@ object NeliAppUpdateManager {
             val latestKnownTag = listOf(currentInfo.versionTag, pendingTag)
                 .filter { it.isNotBlank() }
                 .firstOrNull { candidateTag ->
-                    !isReleaseAlreadySatisfiedLocally(context, candidateTag, currentInfo.publishedAt, currentInfo.apkDownloadUrl) &&
+                    !isReleaseAlreadySatisfiedLocally(
+                        context = context,
+                        versionTag = candidateTag,
+                        publishedAt = currentInfo.publishedAt,
+                        apkUrl = currentInfo.apkDownloadUrl,
+                        remoteAssetSha256 = currentInfo.remoteAssetSha256,
+                        remoteReleaseEpochMs = currentInfo.remoteReleaseEpochMs
+                    ) &&
                         isRemoteVersionNewer(realInstalledTag, candidateTag)
                 }
                 ?: if (currentInfo.isNewUpdateAvailable &&
                     extractSemanticVersion(currentInfo.versionTag) == null &&
-                    !isReleaseAlreadySatisfiedLocally(context, currentInfo.versionTag, currentInfo.publishedAt, currentInfo.apkDownloadUrl)
+                    !isReleaseAlreadySatisfiedLocally(
+                        context = context,
+                        versionTag = currentInfo.versionTag,
+                        publishedAt = currentInfo.publishedAt,
+                        apkUrl = currentInfo.apkDownloadUrl,
+                        remoteAssetSha256 = currentInfo.remoteAssetSha256,
+                        remoteReleaseEpochMs = currentInfo.remoteReleaseEpochMs
+                    )
                 ) {
                     currentInfo.versionTag
                 } else {
@@ -853,7 +919,9 @@ object NeliAppUpdateManager {
         currentVersionTag: String = effectiveInstalledVersionTag,
         installedPackageUpdateTimeMs: Long = 0L,
         alreadyInstalledFingerprint: String = installedReleaseFingerprint,
-        installedApkSha256: String = ""
+        installedApkSha256: String = "",
+        appBuildTimestampMs: Long = 0L,
+        alreadyInstalledAssetSha256: String = ""
     ): AppUpdateReleaseInfo? {
         val trimmed = rawJson.trim()
         if (trimmed.isEmpty()) return null
@@ -925,17 +993,23 @@ object NeliAppUpdateManager {
             )
             val remoteFingerprint = buildReleaseFingerprint(tagName, releaseTimestampRaw, resolvedApkUrl)
 
-            // 0. Loop-proof identity check:
-            // If the installed APK's SHA-256 matches GitHub's APK digest OR this exact release fingerprint/tag
-            // was already installed on this device, NEVER prompt an update (even if GitHub tag != versionName)!
-            val matchesInstalledSha = assetSha256Digest.isNotBlank() &&
-                installedApkSha256.isNotBlank() &&
-                assetSha256Digest.equals(installedApkSha256, ignoreCase = true)
+            // 0. Loop-proof identity & build-age checks:
+            // - Exact SHA-256 match against the running APK or previously installed release asset SHA
+            // - Release published/updated BEFORE or AT the compile timestamp of this APK (cannot be newer!)
+            // - Exact release fingerprint or tag already installed on this device
+            val matchesInstalledSha = assetSha256Digest.isNotBlank() && (
+                (installedApkSha256.isNotBlank() && assetSha256Digest.equals(installedApkSha256, ignoreCase = true)) ||
+                    (alreadyInstalledAssetSha256.isNotBlank() && assetSha256Digest.equals(alreadyInstalledAssetSha256, ignoreCase = true))
+                )
+            val isBuiltAtOrAfterRemoteRelease = appBuildTimestampMs > 0L &&
+                remoteReleaseEpochMs > 0L &&
+                remoteReleaseEpochMs <= (appBuildTimestampMs + 2 * 60 * 1000L)
             val matchesInstalledFp = alreadyInstalledFingerprint.isNotBlank() &&
                 remoteFingerprint.equals(alreadyInstalledFingerprint, ignoreCase = true)
-            val alreadySatisfied = matchesInstalledSha || matchesInstalledFp
+            val matchesCurrentTagExact = tagName.equals(currentVersionTag, ignoreCase = true)
+            val alreadySatisfied = matchesInstalledSha || isBuiltAtOrAfterRemoteRelease || matchesInstalledFp || matchesCurrentTagExact
 
-            // 1. Primary check: semantic version from tag_name OR release title (e.g. "v5.4.0", "NeliPlay v5.5")
+            // 1. Primary check: semantic version from tag_name OR release title (e.g. "v5.7.0", "NeliPlay v5.8")
             val remoteSemantic = extractSemanticVersion(tagName) ?: extractSemanticVersion(releaseName)
             val isNewerBySemantic = if (!alreadySatisfied && remoteSemantic != null) {
                 isRemoteVersionNewer(currentVersionTag, remoteSemantic)
@@ -969,7 +1043,9 @@ object NeliAppUpdateManager {
                 publishedAt = displayPublishedAt,
                 isNewUpdateAvailable = isNewer,
                 lastCheckedTimestamp = System.currentTimeMillis(),
-                statusMessage = statusMsg
+                statusMessage = statusMsg,
+                remoteAssetSha256 = assetSha256Digest,
+                remoteReleaseEpochMs = remoteReleaseEpochMs
             )
             _releaseInfo.value = parsed
             if (isNewer) {
@@ -1004,6 +1080,12 @@ object NeliAppUpdateManager {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val savedInstalledFp = prefs.getString(KEY_INSTALLED_RELEASE_FINGERPRINT, "").orEmpty()
         val savedInstalledTag = prefs.getString(KEY_INSTALLED_VERSION_TAG, "").orEmpty().trim()
+        val savedInstalledAssetSha = prefs.getString(KEY_INSTALLED_ASSET_SHA256, "").orEmpty().trim()
+        val buildTimestampMs = try {
+            com.example.BuildConfig.APP_BUILD_TIMESTAMP_MS
+        } catch (_: Throwable) {
+            0L
+        }
         val effectiveComparisonTag = if (savedInstalledTag.isNotBlank() && isRemoteVersionNewer(currentInstalledTag, savedInstalledTag)) {
             savedInstalledTag
         } else {
@@ -1033,7 +1115,9 @@ object NeliAppUpdateManager {
                             currentVersionTag = effectiveComparisonTag,
                             installedPackageUpdateTimeMs = pkgUpdateTimeMs,
                             alreadyInstalledFingerprint = savedInstalledFp,
-                            installedApkSha256 = installedSha256
+                            installedApkSha256 = installedSha256,
+                            appBuildTimestampMs = buildTimestampMs,
+                            alreadyInstalledAssetSha256 = savedInstalledAssetSha
                         )
                         if (parsed != null) {
                             updatedInfo = parsed
@@ -1077,7 +1161,8 @@ object NeliAppUpdateManager {
                 context = context,
                 versionTag = finalInfo.versionTag,
                 publishedAt = finalInfo.publishedAt,
-                apkUrl = finalInfo.apkDownloadUrl
+                apkUrl = finalInfo.apkDownloadUrl,
+                remoteAssetSha256 = finalInfo.remoteAssetSha256
             )
         } else if (finalInfo.isNewUpdateAvailable) {
             if (isDownloadedAwaitingInstall) {
@@ -1464,7 +1549,7 @@ object NeliAppUpdateManager {
                                         downloadedBytes += read
 
                                         val now = System.currentTimeMillis()
-                                        if (now - lastUiUpdateMs >= 120L) {
+                                        if (now - lastUiUpdateMs >= 300L) {
                                             lastUiUpdateMs = now
                                             if (totalBytes > 0L) {
                                                 val fraction = (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0.03f, 0.96f)
@@ -1511,17 +1596,24 @@ object NeliAppUpdateManager {
                     _apkDownloadStatusMessage.value =
                         "NeliPlay $cleanTag downloaded! Opening Android installer..."
 
-                    // Persist pending update tag so once installed, app immediately marks itself up-to-date
+                    // Persist pending update tag, fingerprint & asset SHA so once installed, app immediately marks itself up-to-date
                     val pendingFp = buildReleaseFingerprint(
                         cleanTag,
                         _releaseInfo.value.publishedAt,
-                        directApkUrl
+                        _releaseInfo.value.apkDownloadUrl.ifBlank { directApkUrl }
                     )
+                    val pendingAssetSha = _releaseInfo.value.remoteAssetSha256
+                        .ifBlank { computeFileSha256Hex(targetApkFile) }
                     try {
                         appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                             .edit()
                             .putString(KEY_PENDING_UPDATE_TAG, cleanTag)
                             .putString(KEY_PENDING_UPDATE_FINGERPRINT, pendingFp)
+                            .apply {
+                                if (pendingAssetSha.isNotBlank()) {
+                                    putString(KEY_PENDING_UPDATE_ASSET_SHA256, pendingAssetSha)
+                                }
+                            }
                             .apply()
                     } catch (_: Exception) {
                     }
@@ -1620,7 +1712,8 @@ object NeliAppUpdateManager {
                     context = appCtx,
                     versionTag = cleanTag,
                     publishedAt = _releaseInfo.value.publishedAt,
-                    apkUrl = _releaseInfo.value.apkDownloadUrl
+                    apkUrl = _releaseInfo.value.apkDownloadUrl,
+                    remoteAssetSha256 = _releaseInfo.value.remoteAssetSha256.ifBlank { downloadedSha }
                 )
                 _apkDownloadStatusMessage.value =
                     "You already have the latest version of NeliPlay ($realInstalledTag) installed."
@@ -1636,6 +1729,7 @@ object NeliAppUpdateManager {
                 _releaseInfo.value.publishedAt,
                 _releaseInfo.value.apkDownloadUrl
             )
+            val pendingAssetSha = _releaseInfo.value.remoteAssetSha256.ifBlank { downloadedSha }
             try {
                 val currentPkgUpdateTime = getPackageLastUpdateTimeMs(appCtx)
                 appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -1643,6 +1737,9 @@ object NeliAppUpdateManager {
                     .putString(KEY_PENDING_UPDATE_TAG, cleanTag)
                     .putString(KEY_PENDING_UPDATE_FINGERPRINT, pendingFp)
                     .apply {
+                        if (pendingAssetSha.isNotBlank()) {
+                            putString(KEY_PENDING_UPDATE_ASSET_SHA256, pendingAssetSha)
+                        }
                         if (currentPkgUpdateTime > 0L) {
                             putLong(KEY_LAST_PACKAGE_UPDATE_TIME_MS, currentPkgUpdateTime)
                         }
@@ -1714,10 +1811,6 @@ object NeliAppUpdateManager {
     ) {
         val cleanTag = versionTag.trim().ifBlank { CURRENT_APP_VERSION_TAG }
         val resolvedUrl = resolveDirectApkBinaryUrl(apkUrl, cleanTag)
-        try {
-            ChannelRepository.refreshLiveChannels()
-        } catch (_: Exception) {
-        }
         downloadApkWithProgress(
             context = context,
             apkUrl = resolvedUrl,

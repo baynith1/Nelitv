@@ -159,10 +159,20 @@ fun NeliTvPlayerPage(
     var hasStreamError by remember(target.id, activeUrlIndex, retryTick) { mutableStateOf(false) }
     var isReconnecting by remember(target.id, activeUrlIndex, retryTick) { mutableStateOf(false) }
 
+    val isMidnightTarget = remember(target.id, target.isAdult, target.subtitle) {
+        target.isAdult || NeliWatchProgressManager.isMidnightEntry(
+            id = target.id,
+            seriesId = target.id,
+            genre = target.subtitle,
+            isAdultFlag = target.isAdult
+        )
+    }
+
     // Resume position (preserving individual episode progress OR movie progress, and exact position across network reconnects!)
-    var pendingResumePositionMs by remember(target.id, target.streamUrl, progressKeyId) {
+    // Strict privacy: Midnight / 18+ content never resumes from or writes to Continue Watching.
+    var pendingResumePositionMs by remember(target.id, target.streamUrl, progressKeyId, isMidnightTarget) {
         val savedPos = when {
-            target.isLive -> 0L
+            target.isLive || isMidnightTarget -> 0L
             target.isSeries && currentEpisodeEntry != null -> {
                 val epPos = NeliWatchProgressManager.getEpisodeResumePositionMs(context, currentEpisodeEntry.id)
                 if (epPos > 5_000L) epPos else 0L
@@ -319,9 +329,9 @@ fun NeliTvPlayerPage(
         }
     }
 
-    // Helper to persist both Continue Watching and per-episode progress cleanly
+    // Helper to persist both Continue Watching and per-episode progress cleanly (strictly disabled for Midnight)
     fun persistCurrentProgress(pos: Long, dur: Long) {
-        if (target.isLive || pos < 4_000L) return
+        if (target.isLive || isMidnightTarget || pos < 4_000L) return
         val ep = target.seriesEpisodes.getOrNull(target.currentEpisodeIndex)
         if (target.isSeries && ep != null) {
             NeliWatchProgressManager.recordEpisodeProgress(
@@ -331,7 +341,8 @@ fun NeliTvPlayerPage(
                 seasonNumber = ep.seasonNumber,
                 episodeNumber = ep.episodeNumber,
                 positionMs = pos,
-                durationMs = dur
+                durationMs = dur,
+                isMidnightContent = false
             )
         }
         NeliWatchProgressManager.recordPlaybackProgress(
@@ -346,7 +357,8 @@ fun NeliTvPlayerPage(
             durationMs = dur,
             streamUrl = activeStreamUrl,
             seriesId = if (target.isSeries) target.id else "",
-            isSeries = target.isSeries
+            isSeries = target.isSeries,
+            isMidnightContent = false
         )
     }
 
