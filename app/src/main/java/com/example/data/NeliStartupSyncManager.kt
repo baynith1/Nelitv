@@ -48,6 +48,12 @@ object NeliStartupSyncManager {
     private val _syncProgress = MutableStateFlow(0.15f)
     val syncProgress: StateFlow<Float> = _syncProgress.asStateFlow()
 
+    @Volatile
+    private var phase1Deferred: CompletableDeferred<Boolean> = CompletableDeferred()
+
+    private val _isPhase1CatalogHydrated = MutableStateFlow(false)
+    val isPhase1CatalogHydrated: StateFlow<Boolean> = _isPhase1CatalogHydrated.asStateFlow()
+
     private val _isInitialSyncCompleted = MutableStateFlow(false)
     val isInitialSyncCompleted: StateFlow<Boolean> = _isInitialSyncCompleted.asStateFlow()
 
@@ -56,14 +62,20 @@ object NeliStartupSyncManager {
         val appCtx = context.applicationContext ?: context
         val deferred = CompletableDeferred<Boolean>()
         syncDeferred = deferred
+        val p1Deferred = CompletableDeferred<Boolean>()
+        phase1Deferred = p1Deferred
 
         scope.launch {
             try {
-                // Phase 1 (<60ms): Instant persistent disk auto-cache + bundled gap-fill hydration
+                // Phase 1 (<60ms): Hydrate persistent disk auto-cache + bundled 320-title bootstrap FIRST
+                // so Home ALWAYS has real Trending, Movie, TV, Anime, Kids & ShortTV titles on Frame 1.
                 _syncStatusLabel.value = "Loading cached library..."
                 _syncProgress.value = 0.35f
-                runCatching { UserLocationManager.initialize(appCtx) }
                 runCatching { MediaContentRepository.initializeAndPrewarmFromCache(appCtx) }
+                _isPhase1CatalogHydrated.value = true
+                if (!p1Deferred.isCompleted) p1Deferred.complete(true)
+
+                runCatching { UserLocationManager.initialize(appCtx) }
                 runCatching { ChannelRepository.refreshLiveChannels() }
                 runCatching { NeliDirectAdsManager.initialize(appCtx) }
                 runCatching { NeliAppUpdateManager.initialize(appCtx) }
@@ -73,13 +85,13 @@ object NeliStartupSyncManager {
                 val diskSnapshotFile = java.io.File(appCtx.filesDir, MediaContentRepository.DISK_CATALOG_SNAPSHOT_FILE)
                 val hasSavedDiskSnapshot = diskSnapshotFile.exists() && diskSnapshotFile.length() > 30_000L
                 val isOnline = runCatching { OfflineDownloadManager.isDeviceOnline(appCtx) }.getOrDefault(true)
-                val preloadedCount = MediaContentRepository.mediaCatalog.value.size
-                hadRichDiskCacheOnLaunch = hasSavedDiskSnapshot && preloadedCount >= 120
+                val safePreloadedCount = MediaContentRepository.mediaCatalog.value.count { it.published && !it.isAdult }
+                hadRichDiskCacheOnLaunch = hasSavedDiskSnapshot && safePreloadedCount >= 120
 
                 // Start warming hero/top-row posters immediately from cached/bundled items during Splash!
                 launch { prefetchTopPostersIntoAutoCache(appCtx) }
 
-                if (!isOnline && preloadedCount >= 20) {
+                if (!isOnline && safePreloadedCount >= 20) {
                     // Offline launch: release Splash immediately with full cached/bundled catalog
                     _syncProgress.value = 1.0f
                     _syncStatusLabel.value = "Ready (Offline)"
@@ -192,6 +204,8 @@ object NeliStartupSyncManager {
                 }
             } catch (t: Throwable) {
                 Log.w(TAG, "Startup sync finished with non-fatal error: ${t.message}")
+                _isPhase1CatalogHydrated.value = true
+                if (!p1Deferred.isCompleted) p1Deferred.complete(false)
                 _syncProgress.value = 1.0f
                 _syncStatusLabel.value = "Ready"
                 _isInitialSyncCompleted.value = true
@@ -205,6 +219,7 @@ object NeliStartupSyncManager {
     /**
      * Awaits startup sync cleanly during the Splash Screen.
      * - Guarantees at least [minDisplayMs] for smooth branding.
+     * - Always ensures Phase 1 disk/bundled catalog hydration completes so Home NEVER opens empty.
      * - If the user already has a rich disk cache (returning user), exits promptly within [cachedMaxWaitMs].
      * - On first cold install (no rich disk cache yet), waits up to [coldStartMaxWaitMs] while Cloudflare CDN
      *   auto-pulls fresh movies, series, Live TV, and region data so Home NEVER opens with empty gaps.
@@ -218,11 +233,17 @@ object NeliStartupSyncManager {
         startSyncIfNeeded(context)
         val startedAt = System.currentTimeMillis()
         val deferred = syncDeferred
+        val p1 = phase1Deferred
 
         val firstWaitDone = withTimeoutOrNull(minDisplayMs) {
             deferred.await()
             true
         } ?: false
+
+        // Always make sure Phase 1 bundled/disk hydration finished before leaving Splash
+        if (!p1.isCompleted) {
+            withTimeoutOrNull(1_500L) { p1.await() }
+        }
 
         val elapsedAfterMin = System.currentTimeMillis() - startedAt
         if (elapsedAfterMin < minDisplayMs) {

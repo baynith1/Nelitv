@@ -539,53 +539,62 @@ object MediaContentRepository {
 
     fun initializeAndPrewarmFromCache(context: Context) {
         synchronized(instantPrewarmLock) {
-            val appCtx = context.applicationContext
-            ensureMidnightCatalogSeeded()
-            TitleTranslationService.initPersistentCache(appCtx)
-            TmdbRepository.initSearchDiskCache(appCtx)
-            TmdbRepository.prewarmSearchConnection()
-            loadPersistedProviderSyncStates(appCtx)
-            loadUserInterests(appCtx)
-            val restoredDiskCount = restoreDiskCatalogSnapshotIfNeeded(appCtx)
-            loadSwahiliMoviesFromAssetIfNeeded(appCtx)
-            // Always ensure rich multi-category international/series/anime/kids/short-drama items exist
-            // on frame 1 even on a brand-new install, partial cache, or completely offline launch.
+            val appCtx = context.applicationContext ?: context
+            // Step 1 (FASTEST — <60ms): Load saved disk snapshot + bundled offline bootstrap FIRST
+            // so Trending, Movies, Series, Anime, Kids & ShortTV are populated immediately on Frame 1
+            // before any secondary caches or network warmups run.
+            val restoredDiskCount = runCatching { restoreDiskCatalogSnapshotIfNeeded(appCtx) }.getOrDefault(0)
+            runCatching { loadSwahiliMoviesFromAssetIfNeeded(appCtx) }
+
             val currentItems = _mediaCatalog.value
+            val safeCount = currentItems.count { it.published && !it.isAdult && !it.narrated }
             val hasMoviesGap = currentItems.count { !it.isAdult && it.isMovie && !it.isSeries && !it.narrated } < 12
             val hasSeriesGap = currentItems.count { !it.isAdult && it.isSeries && !it.isVerticalShortDrama } < 8
             val hasAnimeOrKidsGap = currentItems.count { !it.isAdult && (it.isAnime || it.isKids) } < 6
-            if (restoredDiskCount < 120 || hasMoviesGap || hasSeriesGap || hasAnimeOrKidsGap) {
-                loadBundledOfflineBootstrapIfNeeded(appCtx)
+            if (safeCount < 30 || restoredDiskCount < 120 || hasMoviesGap || hasSeriesGap || hasAnimeOrKidsGap) {
+                runCatching { loadBundledOfflineBootstrapIfNeeded(appCtx) }
             }
-            ensureMidnightCatalogSeeded()
-            if (_mediaCatalog.value.isNotEmpty()) {
+            runCatching { ensureMidnightCatalogSeeded() }
+
+            if (_mediaCatalog.value.any { it.published && !it.isAdult }) {
                 _hasSyncedRealFirebaseMovies.value = true
                 _firebaseSyncStatus.value = "Neliplay Catalog • ${_mediaCatalog.value.size} Titles Ready"
                 com.example.ads.NeliAdManager.setCatalogLoadingOrErrorState(isLoading = false, hasError = false)
             }
+
+            // Step 2: Hydrate secondary preferences & search caches safely (never blocks Step 1)
+            runCatching { TitleTranslationService.initPersistentCache(appCtx) }
+            runCatching { TmdbRepository.initSearchDiskCache(appCtx) }
+            runCatching { TmdbRepository.prewarmSearchConnection() }
+            runCatching { loadPersistedProviderSyncStates(appCtx) }
+            runCatching { loadUserInterests(appCtx) }
         }
     }
 
     /**
-     * Restores the last synced & TMDB-enriched catalog snapshot (up to 600 balanced movies, series,
+     * Restores the last synced & TMDB-enriched catalog snapshot (up to 1,200 balanced movies, series,
      * anime, K-Drama, C-Drama, Short Drama, Kids, Swahili, Midnight titles + series episodes) from
      * internal storage in ~30-60ms so opening NeliPlay is instant online or offline.
      */
     private fun restoreDiskCatalogSnapshotIfNeeded(context: Context): Int {
         if (hasRestoredDiskCatalogSnapshot) {
-            return _mediaCatalog.value.size
+            return _mediaCatalog.value.count { it.published && !it.isAdult }
         }
-        hasRestoredDiskCatalogSnapshot = true
         return try {
             val file = java.io.File(context.applicationContext.filesDir, DISK_CATALOG_SNAPSHOT_FILE)
-            if (!file.exists() || file.length() < 32L) return 0
+            if (!file.exists() || file.length() < 32L) {
+                hasRestoredDiskCatalogSnapshot = true
+                return 0
+            }
             val raw = file.readText(Charsets.UTF_8)
             val (restoredItems, restoredEpisodes) = parseCatalogSnapshotPayload(raw)
             if (restoredItems.isNotEmpty() || restoredEpisodes.isNotEmpty()) {
                 mergeProviderRecordsSafely(restoredItems, restoredEpisodes, includeAdult = true)
             }
+            hasRestoredDiskCatalogSnapshot = true
             restoredItems.size
-        } catch (_: Exception) {
+        } catch (t: Throwable) {
+            android.util.Log.w("MediaContentRepo", "Disk catalog snapshot restore skipped: ${t.message}")
             0
         }
     }
@@ -596,8 +605,9 @@ object MediaContentRepository {
      * C-Drama, Kids, and ShortTV titles waiting on Frame 1.
      */
     private fun loadBundledOfflineBootstrapIfNeeded(context: Context): Int {
-        if (hasLoadedBundledOfflineBootstrap) return 0
-        hasLoadedBundledOfflineBootstrap = true
+        if (hasLoadedBundledOfflineBootstrap && _mediaCatalog.value.any { it.published && !it.isAdult }) {
+            return 0
+        }
         return try {
             val raw = context.applicationContext.assets
                 .open(BUNDLED_OFFLINE_BOOTSTRAP_ASSET)
@@ -607,9 +617,11 @@ object MediaContentRepository {
             val (items, episodes) = parseCatalogSnapshotPayload(raw)
             if (items.isNotEmpty() || episodes.isNotEmpty()) {
                 mergeProviderRecordsSafely(items, episodes, includeAdult = true)
+                hasLoadedBundledOfflineBootstrap = true
             }
             items.size
-        } catch (_: Exception) {
+        } catch (t: Throwable) {
+            android.util.Log.w("MediaContentRepo", "Bundled bootstrap load failed: ${t.message}")
             0
         }
     }
@@ -1171,18 +1183,19 @@ object MediaContentRepository {
         catalogSyncMutex.withLock {
             // Always ensure instant local/disk catalog is hydrated first (0ms offline-ready)
             initializeAndPrewarmFromCache(context)
-            val alreadyHasContent = _mediaCatalog.value.isNotEmpty()
-            com.example.ads.NeliAdManager.setCatalogLoadingOrErrorState(isLoading = !alreadyHasContent, hasError = false)
+            val alreadyHasSafeContent = _mediaCatalog.value.any { it.published && !it.isAdult }
+            com.example.ads.NeliAdManager.setCatalogLoadingOrErrorState(isLoading = !alreadyHasSafeContent, hasError = false)
             _catalogSyncStatus.value = _catalogSyncStatus.value.copy(
-                isSyncing = !alreadyHasContent,
+                isSyncing = forceRefresh || !alreadyHasSafeContent,
                 totalItems = _mediaCatalog.value.size,
                 midnightItemsCount = _mediaCatalog.value.count { it.isAdult && it.published },
                 activeError = ""
             )
             // When offline, immediately keep the cached/pre-bundled catalog ready with zero error flicker
-            if (!OfflineDownloadManager.isDeviceOnline(context) && alreadyHasContent) {
+            if (!OfflineDownloadManager.isDeviceOnline(context) && alreadyHasSafeContent) {
                 _hasSyncedRealFirebaseMovies.value = true
                 _firebaseSyncStatus.value = "Offline Catalog Ready • ${_mediaCatalog.value.size} Titles"
+                _catalogSyncStatus.value = _catalogSyncStatus.value.copy(isSyncing = false)
                 return@withLock Result.success(_mediaCatalog.value.size)
             }
             try {
@@ -2968,20 +2981,20 @@ object MediaContentRepository {
                 } else ep
             }.toMutableList()
 
+            val episodeIndexByKey = HashMap<String, Int>(epsMutable.size + incomingEpisodes.size * 4 + 32)
+            epsMutable.forEachIndexed { idx, ep ->
+                episodeIndexByKey["${ep.seriesId}_${ep.seasonNumber}_${ep.episodeNumber}"] = idx
+            }
+
             val seriesWithNewEpisodes = mutableSetOf<String>()
             incomingEpisodes.forEach { (rawSeriesId, epList) ->
                 val targetSeriesId = episodeSeriesRemap[rawSeriesId] ?: rawSeriesId
                 if (epList.isNotEmpty()) {
-                    val remapped = epList.map { ep ->
-                        if (ep.seriesId == targetSeriesId) ep else ep.copy(seriesId = targetSeriesId)
-                    }
-                    remapped.forEach { newEp ->
-                        val matchIdx = epsMutable.indexOfFirst {
-                            it.seriesId == targetSeriesId &&
-                                it.seasonNumber == newEp.seasonNumber &&
-                                it.episodeNumber == newEp.episodeNumber
-                        }
-                        if (matchIdx >= 0) {
+                    epList.forEach { rawEp ->
+                        val newEp = if (rawEp.seriesId == targetSeriesId) rawEp else rawEp.copy(seriesId = targetSeriesId)
+                        val epKey = "${targetSeriesId}_${newEp.seasonNumber}_${newEp.episodeNumber}"
+                        val matchIdx = episodeIndexByKey[epKey]
+                        if (matchIdx != null && matchIdx in epsMutable.indices) {
                             val existingEp = epsMutable[matchIdx]
                             val (mergedEpSources, addedEpSrc) = mergePlaybackSourcesSafely(
                                 existingEp.playbackSources,
@@ -2993,7 +3006,9 @@ object MediaContentRepository {
                                 playbackSources = mergedEpSources
                             )
                         } else {
+                            val insertedIdx = epsMutable.size
                             epsMutable.add(newEp)
+                            episodeIndexByKey[epKey] = insertedIdx
                             addedEpisodesCount++
                             seriesWithNewEpisodes.add(targetSeriesId)
                         }

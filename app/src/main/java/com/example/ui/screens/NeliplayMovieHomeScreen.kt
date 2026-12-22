@@ -161,6 +161,9 @@ fun NeliplayMovieHomeTab(
     val continueWatchingAll by NeliWatchProgressManager.continueWatching.collectAsState()
     val rotationSeed by MediaContentRepository.catalogRotationSeed.collectAsState()
     val syncStatus by HongniuApiService.syncStatus.collectAsState()
+    val catalogSyncStatus by MediaContentRepository.catalogSyncStatus.collectAsState()
+    val isPhase1CatalogHydrated by com.example.data.NeliStartupSyncManager.isPhase1CatalogHydrated.collectAsState()
+    val isStartupSyncCompleted by com.example.data.NeliStartupSyncManager.isInitialSyncCompleted.collectAsState()
     val pipelineMetrics by HongniuApiService.pipelineMetrics.collectAsState()
     val regionInfo by UserLocationManager.regionInfo.collectAsState()
     val releaseInfo by NeliAppUpdateManager.releaseInfo.collectAsState()
@@ -186,6 +189,7 @@ fun NeliplayMovieHomeTab(
     val canEmitShortsBannerItem = canEmitAdsBase && adPlacementCfg.shortsPlayerBannerEnabled
 
     var selectedCastTarget by remember { mutableStateOf<SelectedCastTarget?>(null) }
+    var isAutoRecoveringCatalog by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -243,6 +247,38 @@ fun NeliplayMovieHomeTab(
             base.filter { !isSwahiliNarratedItem(it) }.ifEmpty { base }
         }
     }
+
+    // Self-healing startup hydration for BOTH Mobile and TV: if Home ever opens while safeCatalog
+    // is still empty, immediately hydrate from disk/bundled assets and sync CDN while showing skeletons.
+    LaunchedEffect(safeCatalog.isEmpty(), isPhase1CatalogHydrated) {
+        if (safeCatalog.isEmpty()) {
+            isAutoRecoveringCatalog = true
+            try {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching { MediaContentRepository.initializeAndPrewarmFromCache(movieHomeContext) }
+                    if (MediaContentRepository.mediaCatalog.value.none { it.published && !it.isAdult }) {
+                        runCatching {
+                            MediaContentRepository.syncLocalJsonCatalogWithTmdb(
+                                context = movieHomeContext,
+                                forceRefresh = false
+                            )
+                        }
+                    }
+                }
+            } finally {
+                isAutoRecoveringCatalog = false
+            }
+        } else {
+            isAutoRecoveringCatalog = false
+        }
+    }
+
+    val isCatalogLoading = syncStatus.isSyncing ||
+        catalogSyncStatus.isSyncing ||
+        isRefreshing ||
+        isAutoRecoveringCatalog ||
+        !isPhase1CatalogHydrated ||
+        (!isStartupSyncCompleted && safeCatalog.isEmpty())
 
     var localSelectedTopTab by rememberSaveable { mutableStateOf("Trending") }
     val selectedTopTab = externalSelectedTopTab ?: localSelectedTopTab
@@ -1047,7 +1083,7 @@ fun NeliplayMovieHomeTab(
                             heroItems = heroItems,
                             directSliderAds = tzSliderAds,
                             isTvDevice = isTvDevice,
-                            isInitialLoading = safeCatalog.isEmpty() && (syncStatus.isSyncing || isRefreshing),
+                            isInitialLoading = safeCatalog.isEmpty() && isCatalogLoading,
                             onMediaSelected = onMediaSelected,
                             onPlayMedia = onPlayMedia
                         )
@@ -1055,7 +1091,7 @@ fun NeliplayMovieHomeTab(
                 }
 
                 // Loading Skeletons during fast cold sync
-                if (safeCatalog.isEmpty() && (syncStatus.isSyncing || isRefreshing)) {
+                if (safeCatalog.isEmpty() && isCatalogLoading) {
                     item(key = "home_loading_skeleton_1", contentType = "skeleton") {
                         HomePosterSkeletonRow(title = "Movie Rankings")
                     }
@@ -1491,8 +1527,8 @@ fun NeliplayMovieHomeTab(
                     }
                 }
 
-                // Clean Empty / Retry State
-                if (activeTabCatalog.isEmpty() && !syncStatus.isSyncing && !isRefreshing) {
+                // Clean Empty / Retry State (ONLY shown after startup & sync finish with genuinely 0 items)
+                if (activeTabCatalog.isEmpty() && !isCatalogLoading) {
                     item(key = "empty_movie_home") {
                         Column(
                             modifier = Modifier
