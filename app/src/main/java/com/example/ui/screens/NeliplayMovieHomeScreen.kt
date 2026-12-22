@@ -920,8 +920,9 @@ fun NeliplayMovieHomeTab(
                     } else {
                         Brush.verticalGradient(
                             colorStops = arrayOf(
-                                0.0f to NeliMagenta.copy(alpha = 0.22f),
-                                0.52f to NeliNeonCyan.copy(alpha = 0.09f),
+                                0.0f to com.example.ui.theme.NeliPink.copy(alpha = 0.26f),
+                                0.48f to NeliWarmOrange.copy(alpha = 0.14f),
+                                0.82f to Color(0xFF0A142E).copy(alpha = 0.65f),
                                 1.0f to NeliBackground
                             )
                         )
@@ -1574,7 +1575,7 @@ private fun MovieBoxHomeTopHeader(
     onOpenSearch: () -> Unit,
     onTapUpdateArrow: () -> Unit
 ) {
-    val searchPillBg = if (isLightMode) Color(0xFFF1E8EC) else Color(0xFF1D1D23)
+    val searchPillBg = if (isLightMode) Color(0xFFFFEDE7) else Color(0xFF0E1730)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1600,7 +1601,17 @@ private fun MovieBoxHomeTopHeader(
                 .height(40.dp)
                 .clip(RoundedCornerShape(10.dp))
                 .background(searchPillBg)
-                .border(0.6.dp, Color.White.copy(alpha = if (isLightMode) 0.0f else 0.08f), RoundedCornerShape(10.dp))
+                .border(
+                    width = 0.8.dp,
+                    brush = Brush.horizontalGradient(
+                        listOf(
+                            com.example.ui.theme.NeliPink.copy(alpha = if (isLightMode) 0.28f else 0.42f),
+                            NeliWarmOrange.copy(alpha = if (isLightMode) 0.28f else 0.42f),
+                            com.example.ui.theme.NeliBlackBlueBorder
+                        )
+                    ),
+                    shape = RoundedCornerShape(10.dp)
+                )
                 .clickable(onClick = onOpenSearch)
                 .padding(horizontal = 12.dp)
                 .testTag("home_search_bar_pill"),
@@ -1610,7 +1621,7 @@ private fun MovieBoxHomeTopHeader(
             Icon(
                 imageVector = Icons.Default.Search,
                 contentDescription = "Search",
-                tint = NeliTextSecondary,
+                tint = NeliWarmOrange,
                 modifier = Modifier.size(18.dp)
             )
             Text(
@@ -1675,9 +1686,7 @@ private fun MovieBoxHomeCategoryTabBar(
                 modifier = Modifier
                     .tvGeminiFocusable(shape = RoundedCornerShape(14.dp), onClick = onOpenLiveTv)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(
-                        Brush.horizontalGradient(listOf(NeliLiveRed, NeliMagenta))
-                    )
+                    .background(com.example.ui.theme.NeliPinkOrangeBrush)
                     .clickable(onClick = onOpenLiveTv)
                     .padding(horizontal = 10.dp, vertical = 4.dp)
                     .testTag("home_tab_live_pill"),
@@ -1853,7 +1862,7 @@ private fun MovieBoxHeroCarouselSection(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(Color(0xFF14111D))
+                                .background(Color(0xFF0A1124))
                                 .tvGeminiFocusable(
                                     shape = RoundedCornerShape(0.dp),
                                     onClick = heroPrimaryClick
@@ -1870,17 +1879,17 @@ private fun MovieBoxHeroCarouselSection(
                                 useAppLogoFallback = isMidnightHero,
                                 modifier = Modifier.fillMaxSize()
                             )
-                            // Ambient luminous header blend + smooth OLED bottom merge
+                            // Ambient Pink & Orange top aura + smooth subtle Black-Blue bottom merge
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .background(
                                         Brush.verticalGradient(
                                             colorStops = arrayOf(
-                                                0.0f to NeliMagenta.copy(alpha = 0.14f),
-                                                0.18f to NeliNeonCyan.copy(alpha = 0.05f),
+                                                0.0f to com.example.ui.theme.NeliPink.copy(alpha = 0.16f),
+                                                0.18f to NeliWarmOrange.copy(alpha = 0.08f),
                                                 0.48f to Color.Transparent,
-                                                0.82f to NeliBackground.copy(alpha = 0.80f),
+                                                0.82f to NeliBackground.copy(alpha = 0.82f),
                                                 1.0f to NeliBackground
                                             )
                                         )
@@ -1937,8 +1946,8 @@ private fun MovieBoxHeroCarouselSection(
                             .weight(0.16f)
                             .height(64.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xFF18181F).copy(alpha = 0.85f))
-                            .border(0.6.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
+                            .background(Color(0xEB0B1328))
+                            .border(0.7.dp, Color(0xFF23355E), RoundedCornerShape(12.dp))
                             .clickable {
                                 val targetPage = (pagerState.currentPage + 1) % slides.size
                                 coroutineScope.launch {
@@ -2006,8 +2015,12 @@ private fun MovieBoxHeroCarouselSection(
                             .height(5.dp)
                             .width(dotWidth)
                             .clip(CircleShape)
-                            .background(
-                                if (isSelected) NeliMagenta else Color.White.copy(alpha = 0.28f)
+                            .then(
+                                if (isSelected) {
+                                    Modifier.background(com.example.ui.theme.NeliPinkOrangeBrush)
+                                } else {
+                                    Modifier.background(Color.White.copy(alpha = 0.28f))
+                                }
                             )
                             .clickable {
                                 coroutineScope.launch {
@@ -2035,8 +2048,18 @@ private fun MovieBoxHeroFloatingStripCard(
         modifier = modifier
             .height(64.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(Color(0xEB181820))
-            .border(0.75.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(12.dp))
+            .background(Color(0xF00B1328))
+            .border(
+                width = 0.85.dp,
+                brush = Brush.horizontalGradient(
+                    listOf(
+                        com.example.ui.theme.NeliPink.copy(alpha = 0.45f),
+                        NeliWarmOrange.copy(alpha = 0.42f),
+                        Color(0xFF263B6B)
+                    )
+                ),
+                shape = RoundedCornerShape(12.dp)
+            )
             .tvGeminiFocusable(shape = RoundedCornerShape(12.dp), onClick = onClick)
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 6.dp),
@@ -2098,8 +2121,8 @@ private fun MovieBoxHeroFloatingStripCard(
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
                     .clip(RoundedCornerShape(10.dp))
-                    .background(Color(0x3300E5FF))
-                    .border(0.8.dp, NeliNeonCyan.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
+                    .background(NeliWarmOrange.copy(alpha = 0.20f))
+                    .border(0.85.dp, NeliWarmOrange.copy(alpha = 0.72f), RoundedCornerShape(10.dp))
                     .clickable(onClick = onPreviewTrailer)
                     .padding(horizontal = 8.dp, vertical = 6.dp)
                     .testTag("hero_trailer_preview_button"),
@@ -2107,7 +2130,7 @@ private fun MovieBoxHeroFloatingStripCard(
             ) {
                 Text(
                     text = "Trailer",
-                    color = NeliNeonCyan,
+                    color = com.example.ui.theme.NeliOrangeLight,
                     fontSize = 10.5.sp,
                     fontWeight = FontWeight.ExtraBold,
                     maxLines = 1
@@ -2236,10 +2259,10 @@ private fun MovieBoxShortTvHeroSection(
                     .weight(1f)
                     .height(48.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(if (selectedFilter == "Latest") NeliMagenta.copy(alpha = 0.18f) else Color(0xFF1A1A21))
+                    .background(if (selectedFilter == "Latest") NeliWarmOrange.copy(alpha = 0.20f) else Color(0xFF0E1730))
                     .border(
                         1.dp,
-                        if (selectedFilter == "Latest") NeliMagenta else Color.White.copy(alpha = 0.06f),
+                        if (selectedFilter == "Latest") NeliWarmOrange else Color(0xFF1F2F57),
                         RoundedCornerShape(10.dp)
                     )
                     .tvGeminiFocusable(shape = RoundedCornerShape(10.dp), onClick = { onSelectFilter("Latest") })
@@ -2251,7 +2274,7 @@ private fun MovieBoxShortTvHeroSection(
                 Icon(
                     imageVector = Icons.Default.NewReleases,
                     contentDescription = null,
-                    tint = NeliNeonCyan,
+                    tint = NeliWarmOrange,
                     modifier = Modifier.size(20.dp)
                 )
                 Text("Latest", color = NeliTextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
@@ -2262,10 +2285,10 @@ private fun MovieBoxShortTvHeroSection(
                     .weight(1f)
                     .height(48.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(if (selectedFilter == "Hottest") NeliMagenta.copy(alpha = 0.18f) else Color(0xFF1A1A21))
+                    .background(if (selectedFilter == "Hottest") NeliMagenta.copy(alpha = 0.20f) else Color(0xFF0E1730))
                     .border(
                         1.dp,
-                        if (selectedFilter == "Hottest") NeliMagenta else Color.White.copy(alpha = 0.06f),
+                        if (selectedFilter == "Hottest") NeliMagenta else Color(0xFF1F2F57),
                         RoundedCornerShape(10.dp)
                     )
                     .tvGeminiFocusable(shape = RoundedCornerShape(10.dp), onClick = { onSelectFilter("Hottest") })
@@ -2288,8 +2311,8 @@ private fun MovieBoxShortTvHeroSection(
                     .width(62.dp)
                     .height(48.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(Color(0xFF1A1A21))
-                    .border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(10.dp))
+                    .background(Color(0xFF0E1730))
+                    .border(1.dp, Color(0xFF1F2F57), RoundedCornerShape(10.dp))
                     .tvGeminiFocusable(shape = RoundedCornerShape(10.dp), onClick = onOpenAllShorts)
                     .clickable(onClick = onOpenAllShorts),
                 contentAlignment = Alignment.Center
@@ -2385,8 +2408,8 @@ private fun MovieBoxCategoriesQuickStrip(
                         .width(126.dp)
                         .height(54.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF1A1A22))
-                        .border(0.6.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(10.dp))
+                        .background(Color(0xFF0E1730))
+                        .border(0.7.dp, Color(0xFF20325A), RoundedCornerShape(10.dp))
                         .tvGeminiFocusable(shape = RoundedCornerShape(10.dp), onClick = { onSelectCategory(label) })
                         .clickable { onSelectCategory(label) }
                 ) {
@@ -2404,8 +2427,8 @@ private fun MovieBoxCategoriesQuickStrip(
                             .background(
                                 Brush.horizontalGradient(
                                     listOf(
-                                        Color(0xE014141C),
-                                        Color(0x9914141C)
+                                        Color(0xE00A1226),
+                                        Color(0x99121B36)
                                     )
                                 )
                             )
@@ -3344,13 +3367,13 @@ private fun PickInterestChipStrip(
                         .background(
                             when {
                                 selected -> NeliMagenta
-                                isLightMode -> Color(0xFFEFE6EE)
-                                else -> Color(0xFF1C1C26)
+                                isLightMode -> Color(0xFFFFECE6)
+                                else -> Color(0xFF101932)
                             }
                         )
                         .border(
-                            width = 0.8.dp,
-                            color = if (selected) NeliMagenta else Color.White.copy(alpha = if (isLightMode) 0.1f else 0.12f),
+                            width = 0.85.dp,
+                            color = if (selected) NeliWarmOrange else Color(0xFF23355E),
                             shape = RoundedCornerShape(18.dp)
                         )
                         .tvGeminiFocusable(shape = RoundedCornerShape(18.dp), onClick = { onToggleInterest(interest) })
@@ -3391,8 +3414,8 @@ private fun MovieBoxLivePreviewSection(
                     modifier = Modifier
                         .width(184.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF15151E))
-                        .border(0.7.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(10.dp))
+                        .background(Color(0xFF0C1428))
+                        .border(0.75.dp, Color(0xFF1F3058), RoundedCornerShape(10.dp))
                         .tvGeminiFocusable(shape = RoundedCornerShape(10.dp), onClick = onOpenLiveTv)
                         .clickable(onClick = onOpenLiveTv)
                         .testTag("home_live_card_${ch.id}")
@@ -3403,7 +3426,7 @@ private fun MovieBoxLivePreviewSection(
                             .height(94.dp)
                             .background(
                                 Brush.linearGradient(
-                                    listOf(Color(0xFF281226), Color(0xFF111829))
+                                    listOf(Color(0xFF2B1028), Color(0xFF1B1228), Color(0xFF0B1630))
                                 )
                             ),
                         contentAlignment = Alignment.Center
@@ -3593,7 +3616,7 @@ internal fun NeliAppLogoArtPlaceholder(
     Box(
         modifier = modifier.background(
             Brush.verticalGradient(
-                listOf(Color(0xFF20132B), Color(0xFF120F1D), Color(0xFF0A0A10))
+                listOf(Color(0xFF241029), Color(0xFF12152E), Color(0xFF060B1A))
             )
         ),
         contentAlignment = Alignment.Center

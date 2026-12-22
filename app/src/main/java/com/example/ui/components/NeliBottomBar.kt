@@ -94,9 +94,15 @@ fun NeliBottomBar(
     val screenProfile = rememberNeliScreenProfile()
     val isNarrow = screenProfile.isSmallPhone || screenProfile.widthDp < 360
 
-    val barBgColor = if (isLightMode) Color(0xFFFFFFFF) else Color(0xFF0A0A0D)
-    val dividerColor = if (isLightMode) Color(0x1A000000) else Color(0xFF1E1E24)
+    val barBgColor = if (isLightMode) Color(0xFFFFFFFF) else Color(0xFF070C1B)
     val activeAccent = NeliMagenta
+    val pinkOrangeAccentBrush = androidx.compose.ui.graphics.Brush.horizontalGradient(
+        listOf(
+            com.example.ui.theme.NeliPink,
+            com.example.ui.theme.NeliWarmOrange,
+            com.example.ui.theme.NeliBlackBlueAccent
+        )
+    )
 
     Surface(
         color = barBgColor,
@@ -112,9 +118,22 @@ fun NeliBottomBar(
                 .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
                 .windowInsetsPadding(WindowInsets.navigationBars)
         ) {
-            HorizontalDivider(
-                thickness = 0.75.dp,
-                color = dividerColor
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.2.dp)
+                    .background(
+                        if (isLightMode) {
+                            androidx.compose.ui.graphics.Brush.horizontalGradient(
+                                listOf(
+                                    com.example.ui.theme.NeliPink.copy(alpha = 0.35f),
+                                    com.example.ui.theme.NeliWarmOrange.copy(alpha = 0.35f)
+                                )
+                            )
+                        } else {
+                            pinkOrangeAccentBrush
+                        }
+                    )
             )
 
             Row(
@@ -161,8 +180,8 @@ private fun BottomNavItemCell(
     val itemColor by animateColorAsState(
         targetValue = when {
             isSelected -> activeAccent
-            isLightMode -> Color(0xFF6B5D75)
-            else -> Color(0xFFA3A3AD)
+            isLightMode -> Color(0xFF4B556E)
+            else -> Color(0xFF93A3C2)
         },
         label = "neli_bottom_nav_tint"
     )
@@ -178,12 +197,31 @@ private fun BottomNavItemCell(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)
         ) {
-            Box(contentAlignment = Alignment.Center) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .then(
+                        if (isSelected) {
+                            Modifier.background(
+                                androidx.compose.ui.graphics.Brush.horizontalGradient(
+                                    listOf(
+                                        com.example.ui.theme.NeliPink.copy(alpha = if (isLightMode) 0.16f else 0.24f),
+                                        com.example.ui.theme.NeliWarmOrange.copy(alpha = if (isLightMode) 0.16f else 0.24f)
+                                    )
+                                )
+                            )
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .padding(horizontal = 12.dp, vertical = 3.dp)
+            ) {
                 Icon(
                     imageVector = if (isSelected) tab.selectedIcon else tab.unselectedIcon,
                     contentDescription = tab.label,
-                    tint = itemColor,
-                    modifier = Modifier.size(23.dp)
+                    tint = if (isSelected) com.example.ui.theme.NeliWarmOrange else itemColor,
+                    modifier = Modifier.size(22.dp)
                 )
                 if (showBadgeDot) {
                     Box(
@@ -225,9 +263,14 @@ fun NeliTabletNavigationRail(
     modifier: Modifier = Modifier
 ) {
     val isLightMode = NeliThemeManager.isLightMode
-    val railBgColor = if (isLightMode) Color(0xFFFFFFFF) else Color(0xFF0A0A10)
-    val dividerColor = if (isLightMode) Color(0x1A000000) else Color(0xFF1F1F29)
-    val activePillBg = NeliMagenta.copy(alpha = if (isLightMode) 0.14f else 0.18f)
+    val railBgColor = if (isLightMode) Color(0xFFFFFFFF) else Color(0xFF070C1C)
+    val dividerColor = if (isLightMode) Color(0x1A000000) else Color(0xFF1D2C4F)
+    val activePillBrush = androidx.compose.ui.graphics.Brush.horizontalGradient(
+        listOf(
+            com.example.ui.theme.NeliPink.copy(alpha = if (isLightMode) 0.15f else 0.22f),
+            com.example.ui.theme.NeliWarmOrange.copy(alpha = if (isLightMode) 0.15f else 0.22f)
+        )
+    )
     val railWidth = if (isExpanded) 204.dp else 84.dp
 
     Row(
@@ -247,7 +290,7 @@ fun NeliTabletNavigationRail(
             horizontalAlignment = if (isExpanded) Alignment.Start else Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // NeliPlay Brand Header in Tablet Rail
+            // NeliPlay Brand Header in Tablet Rail (Pink & Orange main emblem)
             Row(
                 modifier = Modifier
                     .padding(horizontal = if (isExpanded) 8.dp else 0.dp, vertical = 10.dp),
@@ -260,7 +303,10 @@ fun NeliTabletNavigationRail(
                         .clip(RoundedCornerShape(12.dp))
                         .background(
                             androidx.compose.ui.graphics.Brush.linearGradient(
-                                listOf(NeliMagenta, Color(0xFF7B2FF7))
+                                listOf(
+                                    com.example.ui.theme.NeliPink,
+                                    com.example.ui.theme.NeliWarmOrange
+                                )
                             )
                         ),
                     contentAlignment = Alignment.Center
@@ -276,13 +322,13 @@ fun NeliTabletNavigationRail(
                     Column {
                         Text(
                             text = "NeliPlay",
-                            color = if (isLightMode) Color(0xFF1A1025) else Color.White,
+                            color = if (isLightMode) Color(0xFF0E1529) else Color.White,
                             fontSize = 17.sp,
                             fontWeight = FontWeight.Black
                         )
                         Text(
                             text = "Tablet Cinema",
-                            color = if (isLightMode) Color(0xFF6B5D75) else Color(0xFF8E90A6),
+                            color = if (isLightMode) Color(0xFF4B556E) else Color(0xFF8FA3C8),
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Medium
                         )
@@ -308,8 +354,8 @@ fun NeliTabletNavigationRail(
                 val itemColor by animateColorAsState(
                     targetValue = when {
                         isSelected -> NeliMagenta
-                        isLightMode -> Color(0xFF5D5068)
-                        else -> Color(0xFFA7A9BC)
+                        isLightMode -> Color(0xFF4B556E)
+                        else -> Color(0xFF93A3C2)
                     },
                     label = "tablet_rail_tint_${tab.name}"
                 )
@@ -319,7 +365,10 @@ fun NeliTabletNavigationRail(
                         modifier = Modifier
                             .size(width = railWidth - 20.dp, height = 52.dp)
                             .clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp))
-                            .background(if (isSelected) activePillBg else Color.Transparent)
+                            .then(
+                                if (isSelected) Modifier.background(activePillBrush)
+                                else Modifier
+                            )
                             .clickable { onTabSelected(tab) }
                             .padding(horizontal = 14.dp)
                             .testTag("tablet_${tab.tag}"),
@@ -330,7 +379,7 @@ fun NeliTabletNavigationRail(
                             Icon(
                                 imageVector = if (isSelected) tab.selectedIcon else tab.unselectedIcon,
                                 contentDescription = tab.label,
-                                tint = itemColor,
+                                tint = if (isSelected) com.example.ui.theme.NeliWarmOrange else itemColor,
                                 modifier = Modifier.size(24.dp)
                             )
                             if (showDot) {
@@ -358,7 +407,10 @@ fun NeliTabletNavigationRail(
                         modifier = Modifier
                             .size(width = railWidth - 20.dp, height = 58.dp)
                             .clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp))
-                            .background(if (isSelected) activePillBg else Color.Transparent)
+                            .then(
+                                if (isSelected) Modifier.background(activePillBrush)
+                                else Modifier
+                            )
                             .clickable { onTabSelected(tab) }
                             .testTag("tablet_${tab.tag}"),
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -368,7 +420,7 @@ fun NeliTabletNavigationRail(
                             Icon(
                                 imageVector = if (isSelected) tab.selectedIcon else tab.unselectedIcon,
                                 contentDescription = tab.label,
-                                tint = itemColor,
+                                tint = if (isSelected) com.example.ui.theme.NeliWarmOrange else itemColor,
                                 modifier = Modifier.size(24.dp)
                             )
                             if (showDot) {
@@ -418,9 +470,20 @@ fun NeliTabletFloatingBottomNav(
     modifier: Modifier = Modifier
 ) {
     val isLightMode = NeliThemeManager.isLightMode
-    val pillBgColor = if (isLightMode) Color(0xF7FFFFFF) else Color(0xEB11121A)
-    val pillBorderColor = if (isLightMode) Color(0x22000000) else Color(0x2BFFFFFF)
-    val activePillBg = NeliMagenta.copy(alpha = if (isLightMode) 0.14f else 0.22f)
+    val pillBgColor = if (isLightMode) Color(0xF7FFFFFF) else Color(0xF00B1328)
+    val pillBorderBrush = androidx.compose.ui.graphics.Brush.horizontalGradient(
+        listOf(
+            com.example.ui.theme.NeliPink.copy(alpha = if (isLightMode) 0.30f else 0.45f),
+            com.example.ui.theme.NeliWarmOrange.copy(alpha = if (isLightMode) 0.30f else 0.45f),
+            com.example.ui.theme.NeliBlackBlueGlow.copy(alpha = if (isLightMode) 0.22f else 0.35f)
+        )
+    )
+    val activePillBrush = androidx.compose.ui.graphics.Brush.horizontalGradient(
+        listOf(
+            com.example.ui.theme.NeliPink.copy(alpha = if (isLightMode) 0.16f else 0.25f),
+            com.example.ui.theme.NeliWarmOrange.copy(alpha = if (isLightMode) 0.16f else 0.25f)
+        )
+    )
 
     Box(
         modifier = modifier
@@ -435,7 +498,7 @@ fun NeliTabletFloatingBottomNav(
             shadowElevation = 14.dp,
             modifier = Modifier
                 .wrapContentWidth()
-                .border(1.dp, pillBorderColor, RoundedCornerShape(34.dp))
+                .border(1.dp, pillBorderBrush, RoundedCornerShape(34.dp))
                 .testTag("neli_tablet_floating_nav")
         ) {
             Row(
@@ -455,8 +518,8 @@ fun NeliTabletFloatingBottomNav(
                     val itemColor by animateColorAsState(
                         targetValue = when {
                             isSelected -> NeliMagenta
-                            isLightMode -> Color(0xFF5D5068)
-                            else -> Color(0xFFB4B6C7)
+                            isLightMode -> Color(0xFF4B556E)
+                            else -> Color(0xFFA0B0CE)
                         },
                         label = "tablet_floating_tint_${tab.name}"
                     )
@@ -465,7 +528,10 @@ fun NeliTabletFloatingBottomNav(
                         modifier = Modifier
                             .height(48.dp)
                             .clip(RoundedCornerShape(24.dp))
-                            .background(if (isSelected) activePillBg else Color.Transparent)
+                            .then(
+                                if (isSelected) Modifier.background(activePillBrush)
+                                else Modifier
+                            )
                             .clickable { onTabSelected(tab) }
                             .padding(horizontal = 16.dp)
                             .testTag("tablet_floating_${tab.tag}"),
@@ -476,7 +542,7 @@ fun NeliTabletFloatingBottomNav(
                             Icon(
                                 imageVector = if (isSelected) tab.selectedIcon else tab.unselectedIcon,
                                 contentDescription = tab.label,
-                                tint = itemColor,
+                                tint = if (isSelected) com.example.ui.theme.NeliWarmOrange else itemColor,
                                 modifier = Modifier.size(22.dp)
                             )
                             if (showDot) {

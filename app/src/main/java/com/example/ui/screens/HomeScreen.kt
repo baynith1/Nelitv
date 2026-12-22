@@ -1124,7 +1124,7 @@ fun HomeScreen(
         BoxWithConstraints(
             modifier = modifier
                 .fillMaxSize()
-                .background(if (NeliThemeManager.isLightMode) Color(0xFFFFF7F6) else Color(0xFF000000))
+                .background(NeliBackground)
                 .testTag("home_screen")
         ) {
             val isTabletDeviceLayout = maxWidth >= 600.dp || (maxHeight >= 600.dp && minOf(maxWidth, maxHeight) >= 580.dp)
@@ -1593,7 +1593,7 @@ private fun LiveTvHomeTab(
             PullToRefreshDefaults.Indicator(
                 state = pullToRefreshState,
                 isRefreshing = isRefreshing,
-                containerColor = Color(0xFF141414),
+                containerColor = Color(0xFF0B1122),
                 color = NeliMagenta,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -1602,7 +1602,7 @@ private fun LiveTvHomeTab(
         },
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF000000))
+            .background(NeliBackground)
             .testTag("live_tv_pull_to_refresh_box")
     ) {
         LazyColumn(

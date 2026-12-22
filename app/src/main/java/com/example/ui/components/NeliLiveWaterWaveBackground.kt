@@ -83,18 +83,18 @@ fun NeliLiveWaterWaveBackground(
         if (isLight) {
             Brush.verticalGradient(
                 colors = listOf(
-                    Color(0xFFFFF8FA),
-                    Color(0xFFFCEFF5),
+                    Color(0xFFFFF8F5),
+                    Color(0xFFFFEFE9),
                     Color(0xFFF3F6FF)
                 )
             )
         } else {
             Brush.verticalGradient(
                 colors = listOf(
-                    Color(0xFF050816),
-                    Color(0xFF090E24),
-                    Color(0xFF100B26),
-                    Color(0xFF050712)
+                    Color(0xFF050917),
+                    Color(0xFF0A1229),
+                    Color(0xFF0D0F24),
+                    Color(0xFF040712)
                 )
             )
         }
@@ -125,12 +125,13 @@ fun NeliLiveWaterWaveBackground(
                 y = h * (0.86f + 0.06f * sin(auroraDriftPhase))
             )
 
+            // Main Pink orb
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = if (isLight) {
-                        listOf(Color(0x1EFF2E7E), Color(0x0AFF70A6), Color.Transparent)
+                        listOf(Color(0x22FF2A85), Color(0x0CFF70B0), Color.Transparent)
                     } else {
-                        listOf(Color(0x30FF2E7E), Color(0x147C3AED), Color.Transparent)
+                        listOf(Color(0x36FF2A85), Color(0x16FF4F64), Color.Transparent)
                     },
                     center = orb1Center,
                     radius = w * 0.78f
@@ -139,12 +140,13 @@ fun NeliLiveWaterWaveBackground(
                 center = orb1Center
             )
 
+            // Main Orange orb
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = if (isLight) {
-                        listOf(Color(0x2200B4D8), Color(0x0A70C4FF), Color.Transparent)
+                        listOf(Color(0x24FF6D1A), Color(0x0CFF984A), Color.Transparent)
                     } else {
-                        listOf(Color(0x2800E5FF), Color(0x120055FF), Color.Transparent)
+                        listOf(Color(0x30FF6D1A), Color(0x14FF984A), Color.Transparent)
                     },
                     center = orb2Center,
                     radius = w * 0.82f
@@ -153,12 +155,13 @@ fun NeliLiveWaterWaveBackground(
                 center = orb2Center
             )
 
+            // Subtle Black-Blue glow orb
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = if (isLight) {
-                        listOf(Color(0x18FF4DA6), Color.Transparent)
+                        listOf(Color(0x183B6FD8), Color.Transparent)
                     } else {
-                        listOf(Color(0x229333EA), Color.Transparent)
+                        listOf(Color(0x24284B8C), Color(0x0E1D4ED8), Color.Transparent)
                     },
                     center = orb3Center,
                     radius = w * 0.70f
@@ -167,7 +170,7 @@ fun NeliLiveWaterWaveBackground(
                 center = orb3Center
             )
 
-            // 2. Smooth layered ocean-silk ribbons (integer phase multipliers = zero stutter)
+            // 2. Smooth layered silk ribbons (integer phase multipliers = zero stutter)
             fun drawSmoothWaveRibbon(
                 baseYFraction: Float,
                 amplitudeDp: Float,
@@ -232,8 +235,8 @@ fun NeliLiveWaterWaveBackground(
                     spatialCycles = 1.25f,
                     phaseA = slowTidePhase,
                     phaseB = gentleRipplePhase,
-                    fillColors = listOf(Color(0x1470C4FF), Color(0x04FFFFFF), Color.Transparent),
-                    crestColor = Color(0xFF38BDF8),
+                    fillColors = listOf(Color(0x16FF6D1A), Color(0x04FFFFFF), Color.Transparent),
+                    crestColor = Color(0xFFFF6D1A),
                     crestAlpha = 0.22f,
                     crestWidthDp = 1.1f
                 )
@@ -243,9 +246,9 @@ fun NeliLiveWaterWaveBackground(
                     spatialCycles = 1.45f,
                     phaseA = gentleRipplePhase,
                     phaseB = slowTidePhase,
-                    fillColors = listOf(Color(0x14FF2E7E), Color(0x06FF70A6), Color.Transparent),
-                    crestColor = Color(0xFFFF2E7E),
-                    crestAlpha = 0.18f,
+                    fillColors = listOf(Color(0x16FF2A85), Color(0x06FF70B0), Color.Transparent),
+                    crestColor = Color(0xFFFF2A85),
+                    crestAlpha = 0.20f,
                     crestWidthDp = 1.1f
                 )
                 drawSmoothWaveRibbon(
@@ -254,46 +257,46 @@ fun NeliLiveWaterWaveBackground(
                     spatialCycles = 1.15f,
                     phaseA = slowTidePhase + 1.57f,
                     phaseB = gentleRipplePhase + 1.57f,
-                    fillColors = listOf(Color(0x1800B4D8), Color(0x0AFF4DA6)),
-                    crestColor = Color(0xFF00A8E8),
-                    crestAlpha = 0.20f,
+                    fillColors = listOf(Color(0x14284B8C), Color(0x08FF6D1A)),
+                    crestColor = Color(0xFF3B6FD8),
+                    crestAlpha = 0.18f,
                     crestWidthDp = 1.0f
                 )
             } else {
-                // Deep indigo-violet ocean swell
+                // Subtle Black-Blue deep swell
                 drawSmoothWaveRibbon(
                     baseYFraction = 0.30f,
                     amplitudeDp = 18f,
                     spatialCycles = 1.2f,
                     phaseA = slowTidePhase,
                     phaseB = gentleRipplePhase,
-                    fillColors = listOf(Color(0x207C3AED), Color(0x0B0F1733), Color.Transparent),
-                    crestColor = Color(0xFFA855F7),
+                    fillColors = listOf(Color(0x221E3A8A), Color(0x0E0B142C), Color.Transparent),
+                    crestColor = Color(0xFF3B6FD8),
                     crestAlpha = 0.22f,
                     crestWidthDp = 1.1f
                 )
-                // Soft cyan current
+                // Radiant Ember Orange wave
                 drawSmoothWaveRibbon(
                     baseYFraction = 0.54f,
                     amplitudeDp = 22f,
                     spatialCycles = 1.4f,
                     phaseA = gentleRipplePhase,
                     phaseB = slowTidePhase,
-                    fillColors = listOf(Color(0x1E00E5FF), Color(0x0D0055FF), Color.Transparent),
-                    crestColor = Color(0xFF00E5FF),
-                    crestAlpha = 0.24f,
+                    fillColors = listOf(Color(0x22FF6D1A), Color(0x0EFF4F64), Color.Transparent),
+                    crestColor = Color(0xFFFF7A18),
+                    crestAlpha = 0.28f,
                     crestWidthDp = 1.2f
                 )
-                // Signature NeliTV magenta silk wave near lower third
+                // Signature Vivid Pink silk wave near lower third
                 drawSmoothWaveRibbon(
                     baseYFraction = 0.74f,
                     amplitudeDp = 20f,
                     spatialCycles = 1.3f,
                     phaseA = slowTidePhase + 2.09f,
                     phaseB = gentleRipplePhase + 1.05f,
-                    fillColors = listOf(Color(0x22FF2E7E), Color(0x127C3AED), Color(0x06050712)),
-                    crestColor = Color(0xFFFF2E7E),
-                    crestAlpha = 0.26f,
+                    fillColors = listOf(Color(0x28FF2A85), Color(0x14FF6D1A), Color(0x08050814)),
+                    crestColor = Color(0xFFFF2A85),
+                    crestAlpha = 0.30f,
                     crestWidthDp = 1.2f
                 )
             }

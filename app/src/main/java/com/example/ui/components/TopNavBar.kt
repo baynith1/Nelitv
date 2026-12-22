@@ -122,7 +122,7 @@ fun TopNavBar(
     val focusManager = LocalFocusManager.current
     val focusRequester = remember { FocusRequester() }
     val isLightMode = NeliThemeManager.isLightMode
-    val headerBgColor = if (isLightMode) Color(0xFFFFFFFF) else Color(0xFF000000)
+    val headerBgColor = if (isLightMode) Color(0xFFFFFFFF) else Color(0xFF060B1A)
     val isTvDevice = LocalTvConfiguration.current.isTvDevice
 
     // Always sit cleanly below the visible Android status bar & display cutout with breathing room
@@ -177,7 +177,7 @@ fun TopNavBar(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = "Neli",
-                        color = if (isLightMode) Color(0xFF18181B) else Color.White,
+                        color = if (isLightMode) Color(0xFF0E1529) else Color.White,
                         fontSize = 20.sp,
                         fontWeight = FontWeight.Black,
                         letterSpacing = (-0.5).sp
@@ -225,7 +225,7 @@ fun TopNavBar(
                         Icon(
                             imageVector = Icons.Default.Search,
                             contentDescription = null,
-                            tint = NeliMagenta
+                            tint = NeliGenreCyan
                         )
                     },
                     trailingIcon = {
@@ -256,9 +256,19 @@ fun TopNavBar(
             }
         }
 
-        HorizontalDivider(
-            color = NeliBorder,
-            thickness = 1.dp
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.2.dp)
+                .background(
+                    androidx.compose.ui.graphics.Brush.horizontalGradient(
+                        listOf(
+                            com.example.ui.theme.NeliPink.copy(alpha = 0.7f),
+                            com.example.ui.theme.NeliWarmOrange.copy(alpha = 0.7f),
+                            com.example.ui.theme.NeliBlackBlueAccent.copy(alpha = 0.5f)
+                        )
+                    )
+                )
         )
     }
 }

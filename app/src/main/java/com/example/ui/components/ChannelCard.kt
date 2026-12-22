@@ -118,10 +118,10 @@ fun ChannelCard(
                 onClick = onClick
             )
             .clip(tileShape)
-            .background(if (isTvMode) Color(0xFF0A0D16) else Color(0xFF0A0A0A))
+            .background(if (isTvMode) Color(0xFF0A1122) else Color(0xFF0B1122))
             .border(
                 width = 1.dp,
-                color = if (isTvMode) Color.White.copy(alpha = 0.14f) else Color(0xFF282832),
+                color = if (isTvMode) Color(0xFF23365E) else Color(0xFF1E2D50),
                 shape = tileShape
             )
             .clickable(onClick = onClick)

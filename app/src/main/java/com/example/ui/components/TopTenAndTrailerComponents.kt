@@ -145,7 +145,7 @@ fun NeliTopTenTodayRail(
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(7.dp))
-                    .background(Brush.horizontalGradient(listOf(Color(0xFFE50914), NeliMagenta)))
+                    .background(com.example.ui.theme.NeliPinkOrangeBrush)
                     .padding(horizontal = 8.dp, vertical = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -185,10 +185,10 @@ fun NeliTopTenTodayRail(
                 val rank = index + 1
                 val isPodium = rank <= 3
                 val strokeColor = when (rank) {
-                    1 -> NeliGold
-                    2 -> NeliMagenta
-                    3 -> NeliGenreCyan
-                    else -> Color(0xFFB8C4D8)
+                    1 -> com.example.ui.theme.NeliPink
+                    2 -> NeliWarmOrange
+                    3 -> com.example.ui.theme.NeliBlackBlueGlow
+                    else -> Color(0xFFA9B9D8)
                 }
                 val posterUrl = MediaContentRepository.resolveMediaImageUrlForContent(media, isBackdrop = false)
                 val backdropFallback = MediaContentRepository.resolveMediaImageUrlForContent(media, isBackdrop = true)
@@ -223,15 +223,15 @@ fun NeliTopTenTodayRail(
                                     brush = Brush.verticalGradient(
                                         colors = if (isPodium) {
                                             listOf(
-                                                strokeColor.copy(alpha = 0.42f),
-                                                Color(0xFF14111F),
-                                                Color(0xFF07070D)
+                                                strokeColor.copy(alpha = 0.45f),
+                                                Color(0xFF101932),
+                                                Color(0xFF050814)
                                             )
                                         } else {
                                             listOf(
-                                                Color(0xFF232838),
-                                                Color(0xFF11131D),
-                                                Color(0xFF06070B)
+                                                Color(0xFF1A2746),
+                                                Color(0xFF0E162B),
+                                                Color(0xFF050814)
                                             )
                                         }
                                     )

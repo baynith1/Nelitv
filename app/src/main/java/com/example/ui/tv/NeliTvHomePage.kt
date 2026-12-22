@@ -289,7 +289,15 @@ fun NeliTvHomePage(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .background(Color(0xFF06070B))
+            .background(
+                Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0.0f to Color(0xFF0A1228),
+                        0.28f to Color(0xFF050814),
+                        1.0f to Color(0xFF040711)
+                    )
+                )
+            )
             .testTag("tv_home_page")
     ) {
         val responsiveHeroHeight = (maxHeight * 0.56f).coerceIn(360.dp, 490.dp)
@@ -333,8 +341,8 @@ fun NeliTvHomePage(
                                     onClick = onOpenSearch
                                 )
                                 .clip(RoundedCornerShape(26.dp))
-                                .background(Color(0xFF151927))
-                                .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(26.dp))
+                                .background(Color(0xFF0E1730))
+                                .border(1.dp, com.example.ui.theme.NeliPink.copy(alpha = 0.35f), RoundedCornerShape(26.dp))
                                 .clickable(onClick = onOpenSearch)
                                 .padding(horizontal = 24.dp, vertical = 12.dp)
                                 .testTag("tv_home_search_button"),
@@ -364,8 +372,8 @@ fun NeliTvHomePage(
                                     onClick = { if (!isRefreshing) onRefreshCatalog() }
                                 )
                                 .clip(RoundedCornerShape(26.dp))
-                                .background(Color(0xFF151927))
-                                .border(1.dp, if (isRefreshing) NeliMagenta else Color.White.copy(alpha = 0.24f), RoundedCornerShape(26.dp))
+                                .background(Color(0xFF0E1730))
+                                .border(1.dp, if (isRefreshing) NeliMagenta else Color(0xFF283E6B), RoundedCornerShape(26.dp))
                                 .clickable(enabled = !isRefreshing, onClick = onRefreshCatalog)
                                 .padding(horizontal = 16.dp, vertical = 12.dp)
                                 .testTag("tv_home_refresh_button"),
@@ -403,8 +411,8 @@ fun NeliTvHomePage(
                                     onClick = onOpenQrInstallPopup
                                 )
                                 .clip(RoundedCornerShape(26.dp))
-                                .background(Color(0xFF131A2C))
-                                .border(1.2.dp, NeliGenreCyan.copy(alpha = 0.55f), RoundedCornerShape(26.dp))
+                                .background(Color(0xFF0E1730))
+                                .border(1.2.dp, NeliGenreCyan.copy(alpha = 0.60f), RoundedCornerShape(26.dp))
                                 .clickable(onClick = onOpenQrInstallPopup)
                                 .padding(horizontal = 18.dp, vertical = 12.dp)
                                 .testTag("tv_home_install_app_qr_button"),
@@ -559,9 +567,7 @@ fun NeliTvHomePage(
                                         Row(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(14.dp))
-                                                .background(
-                                                    Brush.horizontalGradient(listOf(NeliMagenta, Color(0xFF9333EA)))
-                                                )
+                                                .background(com.example.ui.theme.NeliPinkOrangeBrush)
                                                 .padding(horizontal = 24.dp, vertical = 12.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(8.dp)

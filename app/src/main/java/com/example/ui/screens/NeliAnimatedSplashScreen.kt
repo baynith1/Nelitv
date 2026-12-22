@@ -177,7 +177,7 @@ fun NeliAnimatedSplashScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(Color(0xFF050814))
             .graphicsLayer {
                 alpha = exitAlpha.value
                 scaleX = exitScale.value
@@ -186,56 +186,56 @@ fun NeliAnimatedSplashScreen(
             .testTag("animated_splash_screen"),
         contentAlignment = Alignment.Center
     ) {
-        // Ambient OLED nebula atmosphere + logo pulse ring
+        // Ambient Pink & Orange cinema atmosphere on subtle Black-Blue backdrop
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
             val glow = ambientGlowAlpha.value.coerceIn(0f, 1f)
 
-            drawRect(color = Color.Black)
+            drawRect(color = Color(0xFF050814))
 
-            // Upper-left warm magenta-orange glow matching NeliTv logo palette
+            // Upper-left vivid Pink glow
             val topLeftCenter = Offset(w * 0.28f, h * 0.36f)
             drawCircle(
                 brush = Brush.radialGradient(
                     colorStops = arrayOf(
-                        0.0f to NeliPink.copy(alpha = 0.24f * glow),
-                        0.45f to NeliWarmOrange.copy(alpha = 0.09f * glow),
+                        0.0f to NeliPink.copy(alpha = 0.28f * glow),
+                        0.48f to NeliWarmOrange.copy(alpha = 0.12f * glow),
                         1.0f to Color.Transparent
                     ),
                     center = topLeftCenter,
-                    radius = w * 0.72f
+                    radius = w * 0.75f
                 ),
-                radius = w * 0.72f,
+                radius = w * 0.75f,
                 center = topLeftCenter
             )
 
-            // Lower-right electric cyan-violet glow
+            // Lower-right radiant Orange + subtle Black-Blue shimmer
             val bottomRightCenter = Offset(w * 0.74f, h * 0.60f)
             drawCircle(
                 brush = Brush.radialGradient(
                     colorStops = arrayOf(
-                        0.0f to NeliNeonCyan.copy(alpha = 0.20f * glow),
-                        0.45f to NeliNeonPurple.copy(alpha = 0.10f * glow),
+                        0.0f to NeliWarmOrange.copy(alpha = 0.24f * glow),
+                        0.50f to NeliNeonBlue.copy(alpha = 0.12f * glow),
                         1.0f to Color.Transparent
                     ),
                     center = bottomRightCenter,
-                    radius = w * 0.70f
+                    radius = w * 0.72f
                 ),
-                radius = w * 0.70f,
+                radius = w * 0.72f,
                 center = bottomRightCenter
             )
 
-            // Expanding neon halo shockwave around centered logo
+            // Expanding Pink-Orange-Blue halo shockwave around centered logo
             val burst = shockwaveProgress.value
             if (burst in 0.01f..0.99f) {
                 val center = Offset(w * 0.5f, h * 0.45f)
                 val baseRadius = 56.dp.toPx()
                 val ringRadius = baseRadius + 92.dp.toPx() * burst
-                val ringAlpha = (1f - burst).coerceIn(0f, 1f) * 0.55f
+                val ringAlpha = (1f - burst).coerceIn(0f, 1f) * 0.58f
                 drawCircle(
                     brush = Brush.sweepGradient(
-                        colors = listOf(NeliGold, NeliPink, NeliNeonPurple, NeliNeonCyan, NeliGold),
+                        colors = listOf(NeliPink, NeliWarmOrange, NeliGold, com.example.ui.theme.NeliBlackBlueGlow, NeliPink),
                         center = center
                     ),
                     radius = ringRadius,
@@ -270,8 +270,8 @@ fun NeliAnimatedSplashScreen(
                     drawCircle(
                         brush = Brush.radialGradient(
                             colors = listOf(
-                                NeliPink.copy(alpha = 0.42f),
-                                NeliNeonBlue.copy(alpha = 0.22f),
+                                NeliPink.copy(alpha = 0.46f),
+                                NeliWarmOrange.copy(alpha = 0.26f),
                                 Color.Transparent
                             ),
                             radius = size.minDimension * 0.85f
@@ -284,7 +284,7 @@ fun NeliAnimatedSplashScreen(
                     modifier = Modifier
                         .size(112.dp)
                         .clip(RoundedCornerShape(28.dp))
-                        .background(Color(0xFF0A0A0A))
+                        .background(Color(0xFF0A1022))
                         .border(2.dp, NeliLogoGradientBrush, RoundedCornerShape(28.dp)),
                     contentAlignment = Alignment.Center
                 ) {

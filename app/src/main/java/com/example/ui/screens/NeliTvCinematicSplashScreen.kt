@@ -152,7 +152,7 @@ fun NeliTvCinematicSplashScreen(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF04050A))
+            .background(Color(0xFF050814))
             .graphicsLayer {
                 alpha = exitAlpha.value
                 scaleX = exitScale.value
@@ -169,35 +169,35 @@ fun NeliTvCinematicSplashScreen(
             val h = size.height
             val glow = ambientGlowAlpha.value.coerceIn(0f, 1f)
 
-            drawRect(color = Color(0xFF04050A))
+            drawRect(color = Color(0xFF050814))
 
-            // Warm left amber-magenta aura matching NeliPlay gradient wordmark
+            // Warm left vivid Pink aura
             val leftAura = Offset(w * 0.38f, h * 0.48f)
             drawCircle(
                 brush = Brush.radialGradient(
                     colorStops = arrayOf(
-                        0.0f to Color(0xFFFF007A).copy(alpha = 0.22f * glow),
-                        0.42f to Color(0xFFFF7A00).copy(alpha = 0.08f * glow),
+                        0.0f to Color(0xFFFF2A85).copy(alpha = 0.28f * glow),
+                        0.45f to Color(0xFFFF6D1A).copy(alpha = 0.12f * glow),
                         1.0f to Color.Transparent
                     ),
                     center = leftAura,
-                    radius = w * 0.44f
+                    radius = w * 0.46f
                 ),
-                radius = w * 0.44f,
+                radius = w * 0.46f,
                 center = leftAura
             )
 
-            // Cool right violet-cyan aura matching the "Play" half of the wordmark
+            // Warm right Orange + subtle Black-Blue aura
             val rightAura = Offset(w * 0.64f, h * 0.50f)
             drawCircle(
                 brush = Brush.radialGradient(
                     colorStops = arrayOf(
-                        0.0f to Color(0xFF00D4FF).copy(alpha = 0.20f * glow),
-                        0.45f to Color(0xFF7B2FFF).copy(alpha = 0.10f * glow),
+                        0.0f to Color(0xFFFF6D1A).copy(alpha = 0.24f * glow),
+                        0.50f to Color(0xFF1D4ED8).copy(alpha = 0.12f * glow),
                         1.0f to Color.Transparent
                     ),
                     center = rightAura,
-                    radius = w * 0.44f
+                    radius = w * 0.46f
                 ),
                 radius = w * 0.44f,
                 center = rightAura

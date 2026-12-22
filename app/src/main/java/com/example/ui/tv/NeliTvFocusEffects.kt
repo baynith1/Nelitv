@@ -122,12 +122,12 @@ object NeliTvDetector {
  * Matches 3D Neon Logo: Orange -> Magenta -> Purple -> Blue -> Cyan -> Orange wrap.
  */
 val GeminiFocusGradientColors = listOf(
-    Color(0xFFFF8500), // Neon Amber/Orange
-    Color(0xFFFF007A), // Vivid Neon Magenta
-    Color(0xFF8B00FF), // Electric Violet/Purple
-    Color(0xFF0055FF), // Royal Blue
-    Color(0xFF00E5FF), // Neon Cyan
-    Color(0xFFFF8500)  // Wrap
+    Color(0xFFFF2A85), // Vivid Neli Pink
+    Color(0xFFFF4F64), // Sunset Coral
+    Color(0xFFFF6D1A), // Radiant Ember Orange
+    Color(0xFFFF984A), // Warm Apricot Orange
+    Color(0xFF3B6FD8), // Subtle Black-Blue Glow
+    Color(0xFFFF2A85)  // Wrap
 )
 
 /**
@@ -185,8 +185,8 @@ fun Modifier.growingInteractiveEffect(
                     .shadow(
                         elevation = 8.dp,
                         shape = shape,
-                        spotColor = Color(0xFF00E5FF),
-                        ambientColor = Color(0xFFE040FB)
+                        spotColor = Color(0xFFFF6D1A),
+                        ambientColor = Color(0xFFFF2A85)
                     )
                     .border(
                         width = borderWidth,
@@ -196,7 +196,7 @@ fun Modifier.growingInteractiveEffect(
             } else if (isPressed) {
                 Modifier.border(
                     width = 1.5.dp,
-                    color = Color(0xFFFF007A).copy(alpha = 0.8f),
+                    color = Color(0xFFFF2A85).copy(alpha = 0.85f),
                     shape = shape
                 )
             } else {
