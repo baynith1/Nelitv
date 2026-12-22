@@ -869,13 +869,6 @@ private fun LibraryMoreSection(
     onOpenDownloads: () -> Unit,
     onOpenMediaDetails: (MediaContent) -> Unit
 ) {
-    val topPicks = remember(mediaCatalog) {
-        mediaCatalog
-            .filter { !it.isAdult && it.published }
-            .sortedByDescending { it.rating.toDoubleOrNull() ?: 0.0 }
-            .take(10)
-    }
-
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -1057,30 +1050,6 @@ private fun LibraryMoreSection(
                                 contentDescription = null,
                                 tint = if (idx < rating.stars) NeliGold else NeliBorder,
                                 modifier = Modifier.size(15.dp)
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // Top Rated Picks for Your Library
-        if (topPicks.isNotEmpty()) {
-            item(key = "library_top_picks") {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Recommended For Your Library",
-                        color = NeliTextPrimary,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        items(topPicks, key = { "lib_pick_${it.id}" }) { media ->
-                            NeliplayMoviePosterCard(
-                                media = media,
-                                onClick = { onOpenMediaDetails(media) }
                             )
                         }
                     }

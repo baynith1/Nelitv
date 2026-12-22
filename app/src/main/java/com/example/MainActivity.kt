@@ -610,10 +610,12 @@ class MainActivity : FragmentActivity() {
     override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent?): Boolean {
         val isTvNow = isTvEnvironment || com.example.ui.tv.NeliTvDetector.isTelevision(this)
         if (isTvNow) {
-            val digit = com.example.ui.tv.NeliTvRemoteNumberController.keyCodeToDigit(keyCode)
-            if (digit != null) {
-                com.example.ui.tv.NeliTvRemoteNumberController.onDigitPressed(digit)
-                return true
+            if (!com.example.ui.tv.NeliTvRemoteNumberController.isSearchInputActive) {
+                val digit = com.example.ui.tv.NeliTvRemoteNumberController.keyCodeToDigit(keyCode)
+                if (digit != null) {
+                    com.example.ui.tv.NeliTvRemoteNumberController.onDigitPressed(digit)
+                    return true
+                }
             }
             if (com.example.ui.tv.NeliTvRemoteNumberController.state.value.isActive) {
                 when (keyCode) {

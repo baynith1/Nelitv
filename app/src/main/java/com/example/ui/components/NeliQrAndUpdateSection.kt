@@ -73,14 +73,22 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.example.data.NeliAppUpdateManager
+import androidx.compose.foundation.BorderStroke
+import com.example.ui.theme.NeliBlackBlueGlow
+import com.example.ui.theme.NeliBlackBlueSurface
 import com.example.ui.theme.NeliBorder
 import com.example.ui.theme.NeliCardPurple
 import com.example.ui.theme.NeliGenreCyan
+import com.example.ui.theme.NeliLogoButtonBrush
+import com.example.ui.theme.NeliLogoGradientBrush
 import com.example.ui.theme.NeliMagenta
+import com.example.ui.theme.NeliPink
 import com.example.ui.theme.NeliSurface
 import com.example.ui.theme.NeliSurfaceVariant
 import com.example.ui.theme.NeliTextPrimary
 import com.example.ui.theme.NeliTextSecondary
+import com.example.ui.theme.NeliThemeManager
+import com.example.ui.theme.NeliWarmOrange
 import com.example.ui.tv.NeliTvDetector
 import com.example.ui.tv.tvButtonGrow
 import com.example.ui.tv.tvGeminiFocusable
@@ -385,13 +393,21 @@ fun NeliFullscreenApkQrDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val isLight = NeliThemeManager.isLightMode
+    val dialogSurface = if (isLight) Color.White else NeliBlackBlueSurface
+    val cardBorder = if (isLight) NeliPink.copy(alpha = 0.25f) else Color(0xFF1F3058)
+
     Dialog(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(24.dp))
-                .background(Color(0xFF10131E))
-                .border(1.5.dp, NeliGenreCyan, RoundedCornerShape(24.dp))
+                .background(dialogSurface)
+                .border(
+                    1.2.dp,
+                    Brush.horizontalGradient(listOf(NeliPink.copy(alpha = 0.65f), NeliWarmOrange.copy(alpha = 0.55f))),
+                    RoundedCornerShape(24.dp)
+                )
                 .padding(20.dp)
                 .testTag("fullscreen_apk_qr_dialog"),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -404,33 +420,48 @@ fun NeliFullscreenApkQrDialog(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.QrCodeScanner,
-                        contentDescription = null,
-                        tint = NeliGenreCyan
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(NeliLogoGradientBrush),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.QrCodeScanner,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                     Text(
-                        text = "Scan to Download NeliPlay APK",
-                        color = Color.White,
+                        text = "Scan to Download NeliPlay",
+                        color = NeliTextPrimary,
                         fontSize = 15.5.sp,
-                        fontWeight = FontWeight.ExtraBold
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(NeliSurfaceVariant)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = "Close QR Scanner",
-                        tint = Color.White,
-                        modifier = Modifier.size(18.dp)
-                    )
+                IconButton(onClick = onDismiss) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(NeliSurfaceVariant)
+                            .border(1.dp, cardBorder, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close QR Scanner",
+                            tint = NeliTextPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
 
@@ -450,7 +481,7 @@ fun NeliFullscreenApkQrDialog(
 
             Text(
                 text = apkDownloadUrl,
-                color = NeliGenreCyan,
+                color = NeliWarmOrange,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Medium,
                 textAlign = TextAlign.Center
@@ -460,39 +491,47 @@ fun NeliFullscreenApkQrDialog(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Button(
-                    onClick = { NeliAppUpdateManager.shareApkByLink(context) },
-                    colors = ButtonDefaults.buttonColors(containerColor = NeliMagenta),
-                    shape = RoundedCornerShape(14.dp),
+                Box(
                     modifier = Modifier
                         .weight(1f)
-                        .height(48.dp)
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(NeliLogoButtonBrush)
+                        .clickable { NeliAppUpdateManager.shareApkByLink(context) }
+                        .padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Share,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "Share Link",
-                        color = Color.White,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Share,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Share Link",
+                            color = Color.White,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
                 }
 
                 OutlinedButton(
                     onClick = onDismiss,
                     shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, NeliWarmOrange.copy(alpha = 0.55f)),
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp)
                 ) {
                     Text(
                         text = "Done",
-                        color = Color.White,
+                        color = NeliTextPrimary,
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -535,16 +574,25 @@ fun NeliShareApkAndAutoUpdateSection(
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         // 1. Share APK by Scan to Download QR & Share by Link Card
+        val isLightShare = NeliThemeManager.isLightMode
+        val innerCardBg = if (isLightShare) Color(0xFFFFF6F3) else Color(0xFF0E1730)
+        val innerBorder = if (isLightShare) NeliPink.copy(alpha = 0.20f) else Color(0xFF1F3058)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(20.dp))
                 .background(
-                    Brush.linearGradient(
-                        colors = listOf(Color(0xFF1A1033), Color(0xFF121520))
-                    )
+                    if (isLightShare) {
+                        Brush.linearGradient(colors = listOf(Color.White, Color(0xFFFFEFE9)))
+                    } else {
+                        Brush.linearGradient(colors = listOf(Color(0xFF151E3B), Color(0xFF0B1328)))
+                    }
                 )
-                .border(1.dp, NeliMagenta.copy(alpha = 0.55f), RoundedCornerShape(20.dp))
+                .border(
+                    1.dp,
+                    Brush.horizontalGradient(listOf(NeliPink.copy(alpha = 0.50f), NeliWarmOrange.copy(alpha = 0.45f))),
+                    RoundedCornerShape(20.dp)
+                )
                 .padding(16.dp)
                 .testTag("share_apk_qr_card"),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -557,9 +605,7 @@ fun NeliShareApkAndAutoUpdateSection(
                     modifier = Modifier
                         .size(44.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(
-                            Brush.linearGradient(listOf(NeliMagenta, Color(0xFF9333EA)))
-                        ),
+                        .background(NeliLogoGradientBrush),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -573,8 +619,8 @@ fun NeliShareApkAndAutoUpdateSection(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Share APK • Scan & Link",
-                        color = Color.White,
-                        fontSize = 16.sp,
+                        color = NeliTextPrimary,
+                        fontSize = 15.5.sp,
                         fontWeight = FontWeight.ExtraBold
                     )
                     Text(
@@ -590,8 +636,8 @@ fun NeliShareApkAndAutoUpdateSection(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
-                    .background(Color(0xFF1A1A24))
-                    .border(0.7.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
+                    .background(innerCardBg)
+                    .border(0.8.dp, innerBorder, RoundedCornerShape(16.dp))
                     .padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp)
@@ -610,13 +656,13 @@ fun NeliShareApkAndAutoUpdateSection(
                 ) {
                     Text(
                         text = "SCAN TO DOWNLOAD APK",
-                        color = NeliGenreCyan,
+                        color = NeliWarmOrange,
                         fontSize = 10.5.sp,
                         fontWeight = FontWeight.ExtraBold
                     )
                     Text(
                         text = "NeliPlay (${releaseInfo.versionTag}) Android APK",
-                        color = Color.White,
+                        color = NeliTextPrimary,
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -631,6 +677,7 @@ fun NeliShareApkAndAutoUpdateSection(
                     OutlinedButton(
                         onClick = { showFullscreenQrDialog = true },
                         shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, NeliWarmOrange.copy(alpha = 0.55f)),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
@@ -639,13 +686,13 @@ fun NeliShareApkAndAutoUpdateSection(
                         Icon(
                             imageVector = Icons.Default.QrCodeScanner,
                             contentDescription = null,
-                            tint = NeliGenreCyan,
+                            tint = NeliWarmOrange,
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = "Enlarge QR",
-                            color = Color.White,
+                            color = NeliTextPrimary,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -654,28 +701,35 @@ fun NeliShareApkAndAutoUpdateSection(
             }
 
             // Direct APK File Share (WhatsApp / Bluetooth / Nearby Share)
-            Button(
-                onClick = { NeliAppUpdateManager.shareInstalledApkFile(context) },
-                colors = ButtonDefaults.buttonColors(containerColor = NeliMagenta),
-                shape = RoundedCornerShape(14.dp),
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("send_apk_file_button")
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(NeliLogoButtonBrush)
+                    .clickable { NeliAppUpdateManager.shareInstalledApkFile(context) }
+                    .padding(horizontal = 12.dp)
+                    .testTag("send_apk_file_button"),
+                contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = Icons.Default.Share,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(17.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = "Send APK File (WhatsApp / Share)",
-                    color = Color.White,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.ExtraBold
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Share,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Send APK File (WhatsApp / Share)",
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
             }
 
             // Share by Link & Copy APK Link Buttons
@@ -686,6 +740,7 @@ fun NeliShareApkAndAutoUpdateSection(
                 OutlinedButton(
                     onClick = { NeliAppUpdateManager.shareApkByLink(context) },
                     shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, innerBorder),
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp)
@@ -694,14 +749,14 @@ fun NeliShareApkAndAutoUpdateSection(
                     Icon(
                         imageVector = Icons.Default.Share,
                         contentDescription = null,
-                        tint = NeliGenreCyan,
+                        tint = NeliPink,
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = "Share by Link",
-                        color = Color.White,
-                        fontSize = 12.5.sp,
+                        color = NeliTextPrimary,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -709,6 +764,7 @@ fun NeliShareApkAndAutoUpdateSection(
                 OutlinedButton(
                     onClick = { NeliAppUpdateManager.copyApkDownloadLink(context) },
                     shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, innerBorder),
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp)
@@ -717,14 +773,14 @@ fun NeliShareApkAndAutoUpdateSection(
                     Icon(
                         imageVector = Icons.Default.ContentCopy,
                         contentDescription = null,
-                        tint = NeliGenreCyan,
+                        tint = NeliWarmOrange,
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = "Copy APK Link",
-                        color = Color.White,
-                        fontSize = 12.5.sp,
+                        color = NeliTextPrimary,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -734,6 +790,7 @@ fun NeliShareApkAndAutoUpdateSection(
             OutlinedButton(
                 onClick = { com.example.data.NeliDeepLinkManager.openAppLinksDefaultSettings(context) },
                 shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, NeliWarmOrange.copy(alpha = 0.45f)),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
@@ -742,14 +799,14 @@ fun NeliShareApkAndAutoUpdateSection(
                 Icon(
                     imageVector = Icons.Default.OpenInBrowser,
                     contentDescription = null,
-                    tint = NeliGenreCyan,
+                    tint = NeliWarmOrange,
                     modifier = Modifier.size(16.dp)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = "Enable Direct In-App Links (WhatsApp)",
-                    color = Color.White,
-                    fontSize = 12.5.sp,
+                    color = NeliTextPrimary,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Bold
                 )
             }
@@ -759,9 +816,9 @@ fun NeliShareApkAndAutoUpdateSection(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(22.dp))
+                .clip(RoundedCornerShape(20.dp))
                 .background(NeliSurface)
-                .border(1.dp, NeliGenreCyan.copy(alpha = 0.45f), RoundedCornerShape(22.dp))
+                .border(1.dp, innerBorder, RoundedCornerShape(20.dp))
                 .padding(16.dp)
                 .testTag("app_update_and_whats_new_card"),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -1434,6 +1491,7 @@ fun NeliHomepageAutoUpdatePopupDialog() {
     val autoUpdateEnabled by NeliAppUpdateManager.autoUpdateEnabled.collectAsState()
     val statusBannerMessage by NeliAppUpdateManager.apkDownloadStatusMessage.collectAsState()
     val isMandatory by NeliAppUpdateManager.isMandatoryUpdateRequired.collectAsState()
+    val isUserTriggeredPopup by NeliAppUpdateManager.isUserTriggeredPopup.collectAsState()
     val inAppProgress by NeliAppUpdateManager.inAppDownloadProgress.collectAsState()
     val isDownloadComplete by NeliAppUpdateManager.isInAppDownloadComplete.collectAsState()
     val isTvDevice = remember(context) { NeliTvDetector.isTelevision(context) }
@@ -1441,9 +1499,15 @@ fun NeliHomepageAutoUpdatePopupDialog() {
     val installFocusRequester = remember { FocusRequester() }
 
     val isSimulatorOrEmulator = remember { NeliAppUpdateManager.isRunningOnSimulatorOrEmulator() }
-    if (isSimulatorOrEmulator || !releaseInfo.isNewUpdateAvailable || !showPopup) return
+    if (!releaseInfo.isNewUpdateAvailable || !showPopup) return
+    if (isSimulatorOrEmulator && !isUserTriggeredPopup) return
 
-    val enforceMandatory = isMandatory || !isSimulatorOrEmulator
+    // On real Android TV devices, Force Update is centered and mandatory with NO "Later" button.
+    val enforceMandatory = if (isTvDevice && !isSimulatorOrEmulator) {
+        true
+    } else {
+        isMandatory && !isSimulatorOrEmulator
+    }
 
     // Auto-focus the Update or Install button on Android TV so remote growing halo appears immediately
     LaunchedEffect(releaseInfo.isNewUpdateAvailable, showPopup, isDownloadComplete, inAppProgress, isTvDevice) {
@@ -1472,7 +1536,7 @@ fun NeliHomepageAutoUpdatePopupDialog() {
         },
         properties = androidx.compose.ui.window.DialogProperties(
             dismissOnBackPress = !enforceMandatory && !isActivelyDownloading,
-            dismissOnClickOutside = false,
+            dismissOnClickOutside = !enforceMandatory && !isActivelyDownloading,
             usePlatformDefaultWidth = false
         )
     ) {
@@ -1482,22 +1546,22 @@ fun NeliHomepageAutoUpdatePopupDialog() {
                 .fillMaxWidth()
                 .widthIn(max = if (isTvDevice) 520.dp else 440.dp)
                 .clip(RoundedCornerShape(22.dp))
-                .background(Color(0xFF0E1018))
-                .border(1.5.dp, NeliMagenta.copy(alpha = 0.85f), RoundedCornerShape(22.dp))
+                .background(Color(0xFF0A1022))
+                .border(1.5.dp, com.example.ui.theme.NeliPinkOrangeBrush, RoundedCornerShape(22.dp))
                 .padding(20.dp)
                 .testTag("mandatory_in_app_update_dialog"),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    text = if (enforceMandatory) "UPDATE REQUIRED" else "NEW UPDATE",
-                    color = NeliMagenta,
+                    text = if (enforceMandatory) "UPDATE REQUIRED" else "NEW UPDATE AVAILABLE",
+                    color = com.example.ui.theme.NeliWarmOrange,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.ExtraBold,
                     letterSpacing = 1.sp
                 )
                 Text(
-                    text = "Must Update to Continue (${releaseInfo.versionTag})",
+                    text = "NeliPlay ${releaseInfo.versionTag} is Ready",
                     color = Color.White,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.ExtraBold,
@@ -1505,7 +1569,7 @@ fun NeliHomepageAutoUpdatePopupDialog() {
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "Install the latest NeliPlay release to unlock all movies, TV & fixes.",
+                    text = "Install the latest NeliPlay release for new movies, faster streaming & fixes.",
                     color = NeliTextSecondary,
                     fontSize = 12.sp
                 )
@@ -1549,8 +1613,8 @@ fun NeliHomepageAutoUpdatePopupDialog() {
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF141418))
-                        .border(1.dp, Color(0xFF282830), RoundedCornerShape(12.dp))
+                        .background(Color(0xFF0F1830))
+                        .border(1.dp, Color(0xFF1F3058), RoundedCornerShape(12.dp))
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -1582,7 +1646,7 @@ fun NeliHomepageAutoUpdatePopupDialog() {
                             .height(7.dp)
                             .clip(RoundedCornerShape(4.dp)),
                         color = if (isDownloadComplete) Color(0xFF22C55E) else NeliMagenta,
-                        trackColor = Color(0xFF2A2A32)
+                        trackColor = Color(0xFF1E2D50)
                     )
                     if (dialogBytesInfo.isNotBlank()) {
                         Text(
@@ -1635,33 +1699,56 @@ fun NeliHomepageAutoUpdatePopupDialog() {
                             fontWeight = FontWeight.ExtraBold
                         )
                     }
-                    Text(
-                        text = "Download Again",
-                        color = NeliGenreCyan,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .tvGeminiFocusable(
-                                shape = RoundedCornerShape(8.dp),
-                                onClick = {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Download Again",
+                            color = NeliGenreCyan,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .tvGeminiFocusable(
+                                    shape = RoundedCornerShape(8.dp),
+                                    onClick = {
+                                        NeliAppUpdateManager.downloadApkWithProgress(
+                                            context = context,
+                                            apkUrl = releaseInfo.apkDownloadUrl,
+                                            versionTag = releaseInfo.versionTag
+                                        )
+                                    }
+                                )
+                                .clickable {
                                     NeliAppUpdateManager.downloadApkWithProgress(
                                         context = context,
                                         apkUrl = releaseInfo.apkDownloadUrl,
                                         versionTag = releaseInfo.versionTag
                                     )
                                 }
+                                .padding(horizontal = 16.dp, vertical = 12.dp)
+                                .testTag("mandatory_redownload_update_button")
+                        )
+                        if (!enforceMandatory) {
+                            Text(
+                                text = "Later",
+                                color = NeliTextSecondary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .tvGeminiFocusable(
+                                        shape = RoundedCornerShape(8.dp),
+                                        onClick = { NeliAppUpdateManager.deferUpdateUntilNextLaunch() }
+                                    )
+                                    .clickable { NeliAppUpdateManager.deferUpdateUntilNextLaunch() }
+                                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                                    .testTag("update_dialog_later_button")
                             )
-                            .clickable {
-                                NeliAppUpdateManager.downloadApkWithProgress(
-                                    context = context,
-                                    apkUrl = releaseInfo.apkDownloadUrl,
-                                    versionTag = releaseInfo.versionTag
-                                )
-                            }
-                            .padding(horizontal = 16.dp, vertical = 10.dp)
-                            .testTag("mandatory_redownload_update_button")
-                    )
+                        }
+                    }
                 }
             } else if (isActivelyDownloading) {
                 Button(
@@ -1691,39 +1778,63 @@ fun NeliHomepageAutoUpdatePopupDialog() {
                     )
                 }
             } else {
-                Button(
-                    onClick = {
-                        NeliAppUpdateManager.downloadApkWithProgress(
-                            context = context,
-                            apkUrl = releaseInfo.apkDownloadUrl,
-                            versionTag = releaseInfo.versionTag
-                        )
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = NeliMagenta),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp)
-                        .focusRequester(downloadFocusRequester)
-                        .tvButtonGrow(
-                            shape = RoundedCornerShape(14.dp),
-                            focusScale = 1.06f,
-                            onClick = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(com.example.ui.theme.NeliPinkOrangeBrush)
+                            .focusRequester(downloadFocusRequester)
+                            .tvButtonGrow(
+                                shape = RoundedCornerShape(14.dp),
+                                focusScale = 1.06f,
+                                onClick = {
+                                    NeliAppUpdateManager.downloadApkWithProgress(
+                                        context = context,
+                                        apkUrl = releaseInfo.apkDownloadUrl,
+                                        versionTag = releaseInfo.versionTag
+                                    )
+                                }
+                            )
+                            .clickable {
                                 NeliAppUpdateManager.downloadApkWithProgress(
                                     context = context,
                                     apkUrl = releaseInfo.apkDownloadUrl,
                                     versionTag = releaseInfo.versionTag
                                 )
                             }
+                            .testTag("mandatory_download_update_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Update Now",
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.ExtraBold
                         )
-                        .testTag("mandatory_download_update_button")
-                ) {
-                    Text(
-                        text = "Update Now",
-                        color = Color.White,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
+                    }
+                    if (!enforceMandatory) {
+                        Text(
+                            text = "Later • Open App",
+                            color = NeliTextSecondary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .tvGeminiFocusable(
+                                    shape = RoundedCornerShape(10.dp),
+                                    onClick = { NeliAppUpdateManager.deferUpdateUntilNextLaunch() }
+                                )
+                                .clickable { NeliAppUpdateManager.deferUpdateUntilNextLaunch() }
+                                .padding(horizontal = 18.dp, vertical = 12.dp)
+                                .testTag("update_dialog_later_button")
+                        )
+                    }
                 }
             }
         }

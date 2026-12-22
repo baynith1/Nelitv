@@ -112,6 +112,11 @@ object NeliDirectAdsManager {
 
     fun initialize(context: Context) {
         val appCtx = context.applicationContext
+        if (com.example.ui.tv.NeliTvDetector.isTelevision(appCtx)) {
+            _ads.value = emptyList()
+            _isDirectPopupVisible.value = false
+            return
+        }
         if (initialized.compareAndSet(false, true)) {
             loadBestLocalAdsJson(appCtx)
         }
@@ -322,17 +327,11 @@ object NeliDirectAdsManager {
         isMidnightContext: Boolean = false,
         placement: String? = null
     ): Boolean {
+        // Strict TV-only rule: ZERO advertisements anywhere on Android TV
+        if (com.example.ui.tv.NeliTvDetector.isTelevision(context)) return false
         if (isAccountAdFree(context)) return false
         if (isMidnightContext || NeliAdManager.diagnosticsState.value.isMidnightSuppressed) return false
         if (NeliAdManager.isAdCurrentlyDisplaying.value) return false
-
-        val isTv = com.example.ui.tv.NeliTvDetector.isTelevision(context)
-        if (isTv && placement != null) {
-            val p = placement.trim().lowercase(Locale.US)
-            if (p != PLACEMENT_SLIDER && p != PLACEMENT_PLAYER_OVERLAY) {
-                return false
-            }
-        }
 
         if (SIMULATOR_PREVIEW_ALL_COUNTRIES) return true
         return countryCode.trim().equals("TZ", ignoreCase = true)

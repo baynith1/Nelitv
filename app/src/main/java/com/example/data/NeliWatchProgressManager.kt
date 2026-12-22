@@ -32,11 +32,24 @@ data class UserMediaRating(
     val updatedAtMs: Long
 )
 
+data class EpisodeProgressSnapshot(
+    val episodeId: String,
+    val seriesId: String,
+    val seasonNumber: Int,
+    val episodeNumber: Int,
+    val positionMs: Long,
+    val durationMs: Long,
+    val progressPercent: Int,
+    val completed: Boolean,
+    val updatedAtMs: Long
+)
+
 data class AccountPreferencesState(
     val audioPreference: String = "AUTO", // "AUTO", "SWAHILI", "ORIGINAL"
     val dailyMovieNotificationsEnabled: Boolean = true,
     val liveSportsNotificationsEnabled: Boolean = true,
-    val notificationSoundEnabled: Boolean = true
+    val notificationSoundEnabled: Boolean = true,
+    val tvAutoNextEpisodeEnabled: Boolean = true
 )
 
 /**
@@ -47,16 +60,22 @@ object NeliWatchProgressManager {
 
     private const val PREFS_NAME = "neli_watch_progress_prefs"
     private const val KEY_CONTINUE_WATCHING = "continue_watching_json"
+    private const val KEY_EPISODE_PROGRESS = "episode_progress_json"
     private const val KEY_RATINGS = "user_ratings_json"
     private const val KEY_AUDIO_PREF = "audio_preference"
     private const val KEY_NOTIF_MOVIES = "notif_daily_movies_enabled"
     private const val KEY_NOTIF_SPORTS = "notif_live_sports_enabled"
     private const val KEY_NOTIF_SOUND = "notif_sound_enabled"
+    private const val KEY_TV_AUTO_NEXT = "tv_auto_next_episode_enabled"
     private const val MAX_CONTINUE_ITEMS = 40
+    private const val MAX_EPISODE_PROGRESS_ITEMS = 250
     const val HOME_CONTINUE_WATCHING_TTL_MS = 24L * 60L * 60L * 1000L
 
     private val _continueWatching = MutableStateFlow<List<ContinueWatchingEntry>>(emptyList())
     val continueWatching: StateFlow<List<ContinueWatchingEntry>> = _continueWatching.asStateFlow()
+
+    private val _episodeProgressMap = MutableStateFlow<Map<String, EpisodeProgressSnapshot>>(emptyMap())
+    val episodeProgressMap: StateFlow<Map<String, EpisodeProgressSnapshot>> = _episodeProgressMap.asStateFlow()
 
     /**
      * Home Page Continue Watching auto-hides entries older than 1 day (24h),
@@ -88,12 +107,14 @@ object NeliWatchProgressManager {
         try {
             val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             _continueWatching.value = parseContinueWatching(prefs.getString(KEY_CONTINUE_WATCHING, null))
+            _episodeProgressMap.value = parseEpisodeProgress(prefs.getString(KEY_EPISODE_PROGRESS, null))
             _userRatings.value = parseRatings(prefs.getString(KEY_RATINGS, null))
             _preferences.value = AccountPreferencesState(
                 audioPreference = prefs.getString(KEY_AUDIO_PREF, "AUTO") ?: "AUTO",
                 dailyMovieNotificationsEnabled = prefs.getBoolean(KEY_NOTIF_MOVIES, true),
                 liveSportsNotificationsEnabled = prefs.getBoolean(KEY_NOTIF_SPORTS, true),
-                notificationSoundEnabled = prefs.getBoolean(KEY_NOTIF_SOUND, true)
+                notificationSoundEnabled = prefs.getBoolean(KEY_NOTIF_SOUND, true),
+                tvAutoNextEpisodeEnabled = prefs.getBoolean(KEY_TV_AUTO_NEXT, true)
             )
             initialized = true
         } catch (_: Exception) {
@@ -189,6 +210,72 @@ object NeliWatchProgressManager {
             ?: return 0L
         if (entry.progressPercent >= 96) return 0L
         return entry.lastPositionMs.coerceAtLeast(0L)
+    }
+
+    fun recordEpisodeProgress(
+        context: Context,
+        episodeId: String,
+        seriesId: String,
+        seasonNumber: Int,
+        episodeNumber: Int,
+        positionMs: Long,
+        durationMs: Long
+    ) {
+        if (episodeId.isBlank()) return
+        initialize(context)
+        val safePos = positionMs.coerceAtLeast(0L)
+        val safeDur = durationMs.coerceAtLeast(0L)
+        val pct = when {
+            safeDur > 1_000L -> ((safePos * 100L) / safeDur).toInt().coerceIn(1, 100)
+            safePos > 0L -> 5
+            else -> 1
+        }
+        val completed = pct >= 92
+        val snapshot = EpisodeProgressSnapshot(
+            episodeId = episodeId,
+            seriesId = seriesId,
+            seasonNumber = seasonNumber.coerceAtLeast(1),
+            episodeNumber = episodeNumber.coerceAtLeast(1),
+            positionMs = safePos,
+            durationMs = safeDur,
+            progressPercent = if (completed) 100 else pct,
+            completed = completed,
+            updatedAtMs = System.currentTimeMillis()
+        )
+        val merged = _episodeProgressMap.value.toMutableMap()
+        merged[episodeId] = snapshot
+        val trimmed = if (merged.size > MAX_EPISODE_PROGRESS_ITEMS) {
+            merged.values
+                .sortedByDescending { it.updatedAtMs }
+                .take(MAX_EPISODE_PROGRESS_ITEMS)
+                .associateBy { it.episodeId }
+        } else {
+            merged.toMap()
+        }
+        _episodeProgressMap.value = trimmed
+        persistEpisodeProgress(context.applicationContext, trimmed.values.toList())
+    }
+
+    fun getEpisodeProgress(episodeId: String): EpisodeProgressSnapshot? {
+        if (episodeId.isBlank()) return null
+        return _episodeProgressMap.value[episodeId]
+    }
+
+    fun getEpisodeResumePositionMs(context: Context, episodeId: String): Long {
+        if (episodeId.isBlank()) return 0L
+        initialize(context)
+        val ep = _episodeProgressMap.value[episodeId] ?: return 0L
+        if (ep.completed || ep.progressPercent >= 95) return 0L
+        return ep.positionMs.coerceAtLeast(0L)
+    }
+
+    fun setTvAutoNextEpisodeEnabled(context: Context, enabled: Boolean) {
+        initialize(context)
+        _preferences.value = _preferences.value.copy(tvAutoNextEpisodeEnabled = enabled)
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_TV_AUTO_NEXT, enabled)
+            .apply()
     }
 
     fun saveUserRating(context: Context, mediaId: String, title: String, stars: Int) {
@@ -360,6 +447,63 @@ object NeliWatchProgressManager {
                 .putString(KEY_RATINGS, arr.toString())
                 .apply()
         } catch (_: Exception) {
+        }
+    }
+
+    private fun persistEpisodeProgress(context: Context, items: List<EpisodeProgressSnapshot>) {
+        try {
+            val arr = JSONArray()
+            items.forEach { ep ->
+                arr.put(
+                    JSONObject().apply {
+                        put("episodeId", ep.episodeId)
+                        put("seriesId", ep.seriesId)
+                        put("seasonNumber", ep.seasonNumber)
+                        put("episodeNumber", ep.episodeNumber)
+                        put("positionMs", ep.positionMs)
+                        put("durationMs", ep.durationMs)
+                        put("progressPercent", ep.progressPercent)
+                        put("completed", ep.completed)
+                        put("updatedAtMs", ep.updatedAtMs)
+                    }
+                )
+            }
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_EPISODE_PROGRESS, arr.toString())
+                .apply()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun parseEpisodeProgress(raw: String?): Map<String, EpisodeProgressSnapshot> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return try {
+            val arr = JSONArray(raw)
+            buildMap {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val id = obj.optString("episodeId")
+                    if (id.isNotBlank()) {
+                        put(
+                            id,
+                            EpisodeProgressSnapshot(
+                                episodeId = id,
+                                seriesId = obj.optString("seriesId"),
+                                seasonNumber = obj.optInt("seasonNumber", 1).coerceAtLeast(1),
+                                episodeNumber = obj.optInt("episodeNumber", 1).coerceAtLeast(1),
+                                positionMs = obj.optLong("positionMs", 0L).coerceAtLeast(0L),
+                                durationMs = obj.optLong("durationMs", 0L).coerceAtLeast(0L),
+                                progressPercent = obj.optInt("progressPercent", 1).coerceIn(1, 100),
+                                completed = obj.optBoolean("completed", false),
+                                updatedAtMs = obj.optLong("updatedAtMs", 0L)
+                            )
+                        )
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            emptyMap()
         }
     }
 

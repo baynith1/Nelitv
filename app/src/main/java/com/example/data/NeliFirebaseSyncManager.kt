@@ -255,6 +255,8 @@ object NeliFirebaseSyncManager {
                         val sendPush = snapshot.child("sendPush").getValue(Boolean::class.java) ?: true
                         val id = snapshot.child("id").getValue(String::class.java) ?: "cloud_${System.currentTimeMillis()}"
                         val timestamp = snapshot.child("timestamp").getValue(Long::class.java) ?: System.currentTimeMillis()
+                        val title = snapshot.child("title").getValue(String::class.java)?.trim().orEmpty().ifBlank { "Taarifa Muhimu" }
+                        val category = snapshot.child("category").getValue(String::class.java)?.trim().orEmpty().ifBlank { "TAARIFA" }
 
                         NeliAdminManager.applyCloudAdminNotification(
                             context = context,
@@ -262,7 +264,9 @@ object NeliFirebaseSyncManager {
                             message = message,
                             placement = placement,
                             sendPushNotification = sendPush,
-                            createdAtMs = timestamp
+                            createdAtMs = timestamp,
+                            title = title,
+                            category = category
                         )
                     } catch (e: Throwable) {
                         Log.e(TAG, "Error applying admin notification from RTDB", e)
@@ -343,6 +347,15 @@ object NeliFirebaseSyncManager {
     }
 
     /**
+     * Public pull-to-refresh hook to fetch fresh cloud app config, notifications & locks immediately.
+     */
+    suspend fun refreshFromCloudNow(context: Context) {
+        withContext(Dispatchers.IO) {
+            syncFromRestEndpoints(context.applicationContext)
+        }
+    }
+
+    /**
      * Fallback REST sync to ensure data is fetched even if Realtime Database WebSocket is blocked or offline.
      */
     private fun syncFromRestEndpoints(context: Context) {
@@ -379,13 +392,17 @@ object NeliFirebaseSyncManager {
                     val sendPush = obj.optBoolean("sendPush", true)
                     val id = obj.optString("id", "cloud_notif")
                     val time = obj.optLong("timestamp", System.currentTimeMillis())
+                    val title = obj.optString("title", "Taarifa Muhimu").trim().ifBlank { "Taarifa Muhimu" }
+                    val category = obj.optString("category", "TAARIFA").trim().ifBlank { "TAARIFA" }
                     NeliAdminManager.applyCloudAdminNotification(
                         context = context,
                         id = id,
                         message = message,
                         placement = placement,
                         sendPushNotification = sendPush,
-                        createdAtMs = time
+                        createdAtMs = time,
+                        title = title,
+                        category = category
                     )
                 }
             }
@@ -658,18 +675,25 @@ object NeliFirebaseSyncManager {
     }
 
     /**
-     * Pushes Admin Broadcast Notification / SMS to Firebase so ALL apps display it.
+     * Pushes Admin Broadcast Notification / SMS to Firebase so ALL apps display it cleanly once.
      */
     fun pushAdminNotificationToFirebase(
         message: String,
         placement: AdminBannerPlacement,
-        sendPush: Boolean
+        sendPush: Boolean,
+        notificationId: String = "notif_${System.currentTimeMillis()}",
+        title: String = "Taarifa Muhimu",
+        category: String = "TAARIFA"
     ) {
         scope.launch {
-            val id = "broadcast_${System.currentTimeMillis()}"
+            val id = notificationId.ifBlank { "notif_${System.currentTimeMillis()}" }
             val time = System.currentTimeMillis()
+            val cleanTitle = title.trim().ifBlank { "Taarifa Muhimu" }
+            val cleanCategory = category.trim().ifBlank { "TAARIFA" }
             val json = JSONObject().apply {
                 put("id", id)
+                put("title", cleanTitle)
+                put("category", cleanCategory)
                 put("message", message)
                 put("placement", placement.key)
                 put("sendPush", sendPush)
@@ -682,6 +706,8 @@ object NeliFirebaseSyncManager {
                 firestore?.collection("config")?.document("admin_notification")?.set(
                     mapOf(
                         "id" to id,
+                        "title" to cleanTitle,
+                        "category" to cleanCategory,
                         "message" to message,
                         "placement" to placement.key,
                         "sendPush" to sendPush,

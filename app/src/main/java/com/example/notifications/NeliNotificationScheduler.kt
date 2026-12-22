@@ -425,7 +425,8 @@ object NeliNotificationScheduler {
             fun postOngoing(artBmp: Bitmap?) {
                 val safeBmp = artBmp ?: posterBitmap
                 val builder = NotificationCompat.Builder(appContext, ONGOING_SPOTLIGHT_CHANNEL_ID)
-                    .setSmallIcon(R.mipmap.ic_launcher)
+                    .setSmallIcon(R.drawable.ic_neli_notification)
+                    .setColor(0xFFFF2E93.toInt())
                     .setContentTitle("NeliPlay • ${pick.title}")
                     .setContentText(
                         buildString {
@@ -435,7 +436,7 @@ object NeliNotificationScheduler {
                             append(" • Play or Download")
                         }
                     )
-                    .setSubText("Free Movie & Hot TV Series")
+                    .setSubText("NeliPlay Spotlight")
                     .setLargeIcon(safeBmp)
                     .setOngoing(true)
                     .setAutoCancel(false)
@@ -449,7 +450,9 @@ object NeliNotificationScheduler {
                     .addAction(android.R.drawable.stat_sys_download, "Download", downloadPendingIntent)
                     .addAction(android.R.drawable.ic_media_next, "Next", nextPendingIntent)
 
-                nm.notify(NOTIFICATION_ID_ONGOING_SPOTLIGHT, builder.build())
+                if (canPostNotifications(appContext)) {
+                    nm.notify(NOTIFICATION_ID_ONGOING_SPOTLIGHT, builder.build())
+                }
             }
 
             val imageUrl = MediaContentRepository.resolveGuaranteedMediaImageUrl(
@@ -1271,15 +1274,16 @@ object NeliNotificationScheduler {
                 val defaultSoundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
 
                 val builder = NotificationCompat.Builder(appContext, DAILY_NOTIFICATION_CHANNEL_ID)
-                    .setSmallIcon(R.mipmap.ic_launcher)
+                    .setSmallIcon(R.drawable.ic_neli_notification)
+                    .setColor(0xFFFF2E93.toInt())
                     .setLargeIcon(appLogo)
-                    .setContentTitle("Free Movie & Hot TV Series")
+                    .setContentTitle("NeliPlay • Free Movies & Series")
                     .setContentText("Trending now: ${featured.title} & more — tap Play or Download")
                     .setStyle(
                         NotificationCompat.BigPictureStyle()
                             .bigPicture(gridBanner)
                             .bigLargeIcon(appLogo)
-                            .setBigContentTitle("Free Movie & Hot TV Series")
+                            .setBigContentTitle("NeliPlay • Free Movies & Series")
                             .setSummaryText("Tap Play to watch ${featured.title} or Download in background")
                     )
                     .setPriority(NotificationCompat.PRIORITY_HIGH)
@@ -1298,7 +1302,9 @@ object NeliNotificationScheduler {
                     builder.setSilent(true)
                 }
 
-                nm.notify(NOTIFICATION_ID_POSTER_GRID_SHOWCASE, builder.build())
+                if (canPostNotifications(appContext)) {
+                    nm.notify(NOTIFICATION_ID_POSTER_GRID_SHOWCASE, builder.build())
+                }
             }
         } catch (_: Throwable) {
         }
@@ -1437,32 +1443,129 @@ object NeliNotificationScheduler {
     }
 
     /**
-     * Sends an immediate Android system notification with the Admin SMS message written in the Mini Admin Panel.
-     * Uses the official Nelitv app logo (and never Azam channel logos).
+     * Checks both Android 13+ runtime POST_NOTIFICATIONS permission and system notification channel enablement.
      */
-    fun sendAdminBroadcastNotification(context: Context, smsMessage: String) {
+    fun canPostNotifications(context: Context): Boolean {
+        return try {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            if (nm != null && !nm.areNotificationsEnabled()) return false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                androidx.core.content.ContextCompat.checkSelfPermission(
+                    context,
+                    android.Manifest.permission.POST_NOTIFICATIONS
+                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            } else {
+                true
+            }
+        } catch (_: Throwable) {
+            true
+        }
+    }
+
+    /**
+     * Sends a cleanly styled Android system notification for Admin Broadcasts.
+     * - Uses monochrome [R.drawable.ic_neli_notification] tinted in NeliPlay Pink (#FF2E93).
+     * - Uses clean, fully readable [NotificationCompat.BigTextStyle] for text announcements
+     *   (and rich [NotificationCompat.BigPictureStyle] when an optional image URL is provided).
+     * - Returns `true` if posted to the system tray, `false` if blocked by missing permission.
+     */
+    fun sendAdminBroadcastNotification(
+        context: Context,
+        smsMessage: String,
+        title: String = "Taarifa Muhimu • NeliPlay",
+        categoryLabel: String = "NELIPLAY • TAARIFA",
+        imageUrl: String = ""
+    ): Boolean {
         val cleanMsg = smsMessage.trim()
-        if (cleanMsg.isBlank()) return
+        if (cleanMsg.isBlank()) return false
         val appContext = context.applicationContext
         ensureNotificationChannel(appContext)
+        if (!canPostNotifications(appContext)) return false
+
+        val cleanTitle = title.trim().ifBlank { "Taarifa Muhimu • NeliPlay" }
+        val cleanBadge = categoryLabel.trim().ifBlank { "NELIPLAY • TAARIFA" }
         val appLogoBitmap = loadAppLogoBitmap(appContext)
-        postRichMediaNotification(
-            context = appContext,
-            notificationId = NOTIFICATION_ID_ADMIN_SMS,
-            title = "Taarifa Muhimu • NeliPlay",
-            message = cleanMsg,
-            badgeLabel = "NELIPLAY ADMIN • TAARIFA MPYA",
-            subtitleLabel = cleanMsg.take(48),
-            primaryImageUrl = "",
-            backdropImageUrl = "",
-            primaryColorHex = 0xFF000000.toInt(),
-            secondaryColorHex = 0xFF04142E.toInt(),
-            accentColorHex = 0xFF00C6FF.toInt(),
-            isChannelLogo = true,
-            launchMediaId = null,
-            launchChannelId = null,
-            localLogoBitmap = appLogoBitmap
-        )
+
+        if (imageUrl.startsWith("http", ignoreCase = true)) {
+            postRichMediaNotification(
+                context = appContext,
+                notificationId = NOTIFICATION_ID_ADMIN_SMS,
+                title = cleanTitle,
+                message = cleanMsg,
+                badgeLabel = cleanBadge,
+                subtitleLabel = cleanMsg,
+                primaryImageUrl = imageUrl,
+                backdropImageUrl = imageUrl,
+                primaryColorHex = 0xFF070B18.toInt(),
+                secondaryColorHex = 0xFF151E3A.toInt(),
+                accentColorHex = 0xFFFF2E93.toInt(),
+                isChannelLogo = false,
+                launchMediaId = null,
+                launchChannelId = null,
+                localLogoBitmap = appLogoBitmap
+            )
+            return true
+        }
+
+        return try {
+            val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
+            NeliWatchProgressManager.initialize(appContext)
+            val soundEnabled = NeliWatchProgressManager.preferences.value.notificationSoundEnabled
+            val defaultSoundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+
+            val openIntent = Intent(appContext, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val pendingIntent = PendingIntent.getActivity(
+                appContext,
+                NOTIFICATION_ID_ADMIN_SMS,
+                openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val largeIcon = renderNotificationIconBitmap(
+                sourceBitmap = appLogoBitmap,
+                title = cleanTitle,
+                primaryColorHex = 0xFF0B1226.toInt(),
+                secondaryColorHex = 0xFF1A1030.toInt(),
+                accentColorHex = 0xFFFF7A1A.toInt(),
+                isChannelLogo = true
+            )
+
+            val builder = NotificationCompat.Builder(appContext, DAILY_NOTIFICATION_CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_neli_notification)
+                .setColor(0xFFFF2E93.toInt())
+                .setLargeIcon(largeIcon)
+                .setContentTitle(cleanTitle)
+                .setContentText(cleanMsg)
+                .setSubText(cleanBadge)
+                .setStyle(
+                    NotificationCompat.BigTextStyle()
+                        .setBigContentTitle(cleanTitle)
+                        .bigText(cleanMsg)
+                        .setSummaryText(cleanBadge)
+                )
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setAutoCancel(true)
+                .setContentIntent(pendingIntent)
+                .addAction(android.R.drawable.ic_menu_view, "Fungua NeliPlay", pendingIntent)
+
+            if (soundEnabled) {
+                builder
+                    .setDefaults(NotificationCompat.DEFAULT_ALL)
+                    .setSound(defaultSoundUri)
+                    .setVibrate(longArrayOf(0L, 220L, 120L, 220L))
+            } else {
+                builder.setSilent(true)
+            }
+
+            nm.notify(NOTIFICATION_ID_ADMIN_SMS, builder.build())
+            true
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     private fun postRichMediaNotification(
@@ -1543,7 +1646,8 @@ object NeliNotificationScheduler {
                 )
 
                 val builder = NotificationCompat.Builder(context, DAILY_NOTIFICATION_CHANNEL_ID)
-                    .setSmallIcon(R.mipmap.ic_launcher)
+                    .setSmallIcon(R.drawable.ic_neli_notification)
+                    .setColor(0xFFFF2E93.toInt())
                     .setContentTitle(title)
                     .setContentText(message)
                     .setSubText(badgeLabel)
@@ -1558,7 +1662,7 @@ object NeliNotificationScheduler {
                     .setPriority(NotificationCompat.PRIORITY_HIGH)
                     .setCategory(NotificationCompat.CATEGORY_RECOMMENDATION)
                     .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-                    .addAction(android.R.drawable.ic_media_play, "Play", pendingIntent)
+                    .addAction(android.R.drawable.ic_media_play, "Watch Now", pendingIntent)
                     .apply {
                         if (downloadPendingIntent != null) {
                             addAction(android.R.drawable.stat_sys_download, "Download", downloadPendingIntent)
@@ -1576,7 +1680,9 @@ object NeliNotificationScheduler {
                     builder.setSilent(true)
                 }
 
-                nm.notify(notificationId, builder.build())
+                if (canPostNotifications(context)) {
+                    nm.notify(notificationId, builder.build())
+                }
             }
 
             val isOnlineNow = com.example.ads.NeliAdManager.isDeviceOnline(context)
@@ -1797,42 +1903,94 @@ object NeliNotificationScheduler {
         }
         canvas.drawRoundRect(RectF(cardLeft, cardTop, cardRight, cardBottom), 28f, 28f, stageBorder)
 
-        // Right side text details
+        // Right side text details — Pink & Orange NeliPlay cinema palette with clean multi-line wrapping
         val textStartX = cardRight + 36f
+        val maxTextWidth = (width - textStartX - 36f).coerceAtLeast(240f)
         val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = accentColorHex
+            shader = LinearGradient(
+                textStartX, 74f, textStartX + 380f, 120f,
+                0xFFFF2E93.toInt(), 0xFFFF7A1A.toInt(), Shader.TileMode.CLAMP
+            )
         }
-        canvas.drawRoundRect(RectF(textStartX, 76f, (textStartX + 440f).coerceAtMost(width - 40f), 124f), 14f, 14f, pillPaint)
-
         val badgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
-            textSize = 22f
+            textSize = 21f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
-        canvas.drawText(badgeLabel.take(34), textStartX + 18f, 108f, badgeTextPaint)
+        val cleanBadge = badgeLabel.take(30)
+        val badgeW = (badgeTextPaint.measureText(cleanBadge) + 36f).coerceAtMost(maxTextWidth)
+        canvas.drawRoundRect(RectF(textStartX, 74f, textStartX + badgeW, 118f), 14f, 14f, pillPaint)
+        canvas.drawText(cleanBadge, textStartX + 18f, 104f, badgeTextPaint)
 
         val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
-            textSize = 38f
+            textSize = 36f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
         val cleanTitle = title.replace(Regex("^[^A-Za-z0-9]+"), "").trim()
-        canvas.drawText(cleanTitle.take(26), textStartX, 196f, titlePaint)
+        val titleLines = wrapNotificationLines(cleanTitle, titlePaint, maxTextWidth, maxLines = 2)
+        var cursorY = 176f
+        for (line in titleLines) {
+            canvas.drawText(line, textStartX, cursorY, titlePaint)
+            cursorY += 44f
+        }
 
         val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(0, 210, 255)
-            textSize = 26f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            color = Color.rgb(255, 179, 107)
+            textSize = 25f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
         }
-        canvas.drawText(subtitleLabel.take(36), textStartX, 252f, subPaint)
+        val subLines = wrapNotificationLines(subtitleLabel, subPaint, maxTextWidth, maxLines = 2)
+        cursorY += 8f
+        for (line in subLines) {
+            canvas.drawText(line, textStartX, cursorY, subPaint)
+            cursorY += 32f
+        }
 
         val footerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.rgb(203, 213, 225)
-            textSize = 23f
+            textSize = 22f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
-        canvas.drawText("Neli TV • Tap to Watch Live in HD / Low Bando", textStartX, 318f, footerPaint)
+        canvas.drawText("NeliPlay • Tap to Watch in HD", textStartX, height - 54f, footerPaint)
 
         return out
+    }
+
+    private fun wrapNotificationLines(
+        text: String,
+        paint: Paint,
+        maxWidth: Float,
+        maxLines: Int
+    ): List<String> {
+        val clean = text.replace("\n", " ").trim()
+        if (clean.isBlank()) return emptyList()
+        val words = clean.split(Regex("\\s+"))
+        val lines = mutableListOf<String>()
+        var current = ""
+        for (word in words) {
+            val candidate = if (current.isEmpty()) word else "$current $word"
+            if (paint.measureText(candidate) <= maxWidth) {
+                current = candidate
+            } else {
+                if (current.isNotEmpty()) {
+                    lines.add(current)
+                    if (lines.size >= maxLines) break
+                }
+                current = word
+            }
+        }
+        if (lines.size < maxLines && current.isNotEmpty()) {
+            lines.add(current)
+        }
+        if (lines.isNotEmpty() && lines.size == maxLines) {
+            var last = lines.last()
+            while (last.length > 3 && paint.measureText(last) > maxWidth) {
+                last = last.dropLast(2).trimEnd() + "…"
+            }
+            lines[lines.lastIndex] = last
+        }
+        return lines
     }
 
     private fun computeCenterFitRect(

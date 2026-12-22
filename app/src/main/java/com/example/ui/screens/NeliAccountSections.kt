@@ -520,14 +520,13 @@ fun NeliAccountLibraryAndActivitySection(
                             }
 
                             IconButton(
-                                onClick = { NeliWatchProgressManager.removeContinueWatching(context, entry.id) },
-                                modifier = Modifier.size(30.dp)
+                                onClick = { NeliWatchProgressManager.removeContinueWatching(context, entry.id) }
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Close,
                                     contentDescription = "Remove from Continue Watching",
                                     tint = NeliTextSecondary,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                         }
@@ -888,16 +887,28 @@ fun NeliWatchOnPcAccountSection(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val isLight = com.example.ui.theme.NeliThemeManager.isLightMode
     Column(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(20.dp))
             .background(
-                Brush.linearGradient(
-                    listOf(Color(0xFF101935), Color(0xFF0D1329))
-                )
+                if (isLight) {
+                    Brush.linearGradient(listOf(Color.White, Color(0xFFFFEFE9)))
+                } else {
+                    Brush.linearGradient(listOf(Color(0xFF141E3A), Color(0xFF0C1428)))
+                }
             )
-            .border(1.2.dp, Color(0x6600E5FF), RoundedCornerShape(20.dp))
+            .border(
+                1.dp,
+                Brush.horizontalGradient(
+                    listOf(
+                        com.example.ui.theme.NeliPink.copy(alpha = 0.50f),
+                        com.example.ui.theme.NeliWarmOrange.copy(alpha = 0.45f)
+                    )
+                ),
+                RoundedCornerShape(20.dp)
+            )
             .padding(16.dp)
             .testTag("account_watch_on_pc_section"),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -909,27 +920,27 @@ fun NeliWatchOnPcAccountSection(
             Box(
                 modifier = Modifier
                     .size(44.dp)
-                    .clip(CircleShape)
-                    .background(Color(0x2600E5FF)),
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(com.example.ui.theme.NeliLogoGradientBrush),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Default.Laptop,
                     contentDescription = "Watch on PC",
-                    tint = Color(0xFF00E5FF),
-                    modifier = Modifier.size(24.dp)
+                    tint = Color.White,
+                    modifier = Modifier.size(22.dp)
                 )
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "Watch NeliPlay on PC & Desktop",
-                    color = Color.White,
-                    fontSize = 16.sp,
+                    color = NeliTextPrimary,
+                    fontSize = 15.5.sp,
                     fontWeight = FontWeight.Black
                 )
                 Text(
                     text = "neliplay.ai.studio • Web Browser & Computer App",
-                    color = Color(0xFF00E5FF),
+                    color = com.example.ui.theme.NeliWarmOrange,
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -938,39 +949,45 @@ fun NeliWatchOnPcAccountSection(
 
         Text(
             text = "Watch NeliPlay on your PC, Laptop, or Web Browser! Open Chrome, Edge, or Firefox and visit neliplay.ai.studio to stream on a bigger screen.",
-            color = Color(0xFFCBD5E1),
+            color = NeliTextSecondary,
             fontSize = 12.5.sp,
             lineHeight = 18.sp
         )
 
-        Button(
-            onClick = {
-                try {
-                    val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://neliplay.ai.studio"))
-                    context.startActivity(webIntent)
-                } catch (_: Throwable) {
-                }
-            },
-            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00E5FF)),
-            shape = RoundedCornerShape(12.dp),
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(46.dp)
-                .testTag("open_web_app_button")
+                .height(48.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(com.example.ui.theme.NeliLogoButtonBrush)
+                .clickable {
+                    try {
+                        val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://neliplay.ai.studio"))
+                        context.startActivity(webIntent)
+                    } catch (_: Throwable) {
+                    }
+                }
+                .testTag("open_web_app_button"),
+            contentAlignment = Alignment.Center
         ) {
-            Icon(
-                imageVector = Icons.Default.OpenInBrowser,
-                contentDescription = null,
-                tint = Color.Black,
-                modifier = Modifier.size(18.dp)
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = "Open neliplay.ai.studio",
-                color = Color.Black,
-                fontWeight = FontWeight.Black,
-                fontSize = 13.5.sp
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.OpenInBrowser,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Open neliplay.ai.studio",
+                    color = Color.White,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 13.5.sp
+                )
+            }
         }
     }
 }

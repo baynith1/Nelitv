@@ -186,11 +186,12 @@ fun NeliplayMovieHomeTab(
     val canEmitShortsBannerItem = canEmitAdsBase && adPlacementCfg.shortsPlayerBannerEnabled
 
     var selectedCastTarget by remember { mutableStateOf<SelectedCastTarget?>(null) }
-    var previewTrailerMedia by remember { mutableStateOf<MediaContent?>(null) }
 
     LaunchedEffect(Unit) {
-        MediaContentRepository.loadUserInterests(movieHomeContext)
-        TmdbRepository.refreshTmdbTrendingAndLatest()
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { MediaContentRepository.loadUserInterests(movieHomeContext) }
+            runCatching { TmdbRepository.refreshTmdbTrendingAndLatest() }
+        }
     }
 
     LaunchedEffect(isTvDevice, mediaCatalog.size) {
@@ -236,39 +237,55 @@ fun NeliplayMovieHomeTab(
         }
     }
 
-    val becauseYouWatchedRail = remember(safeCatalog, continueMovies, userTasteProfile.updatedAtMs) {
-        com.example.data.NeliUserTasteEngine.buildBecauseYouWatchedRail(
-            mediaCatalog = safeCatalog,
-            continueWatching = continueMovies,
-            limit = 14
-        )
+    var localSelectedTopTab by rememberSaveable { mutableStateOf("Trending") }
+    val selectedTopTab = externalSelectedTopTab ?: localSelectedTopTab
+    val setSelectedTopTab: (String) -> Unit = { tab ->
+        localSelectedTopTab = tab
+        onExternalSelectTopTab?.invoke(tab)
+    }
+    val isLightweightDedicatedTab = selectedTopTab == "ShortTV" || selectedTopTab == "Midnight" || selectedTopTab == "Swahili"
+
+    val becauseYouWatchedRail = remember(safeCatalog, continueMovies, userTasteProfile.updatedAtMs, isLightweightDedicatedTab) {
+        if (isLightweightDedicatedTab) {
+            null
+        } else {
+            com.example.data.NeliUserTasteEngine.buildBecauseYouWatchedRail(
+                mediaCatalog = safeCatalog,
+                continueWatching = continueMovies,
+                limit = 14
+            )
+        }
     }
 
-    val topTenTodayItems = remember(safeCatalog, regionInfo.countryCode, tmdbSpotlight, rotationSeed) {
-        val pool = safeCatalog
-            .filter {
-                !it.isVerticalShortDrama &&
-                    !isSwahiliNarratedItem(it) &&
-                    MediaContentRepository.resolveMediaImageUrlForContent(it, isBackdrop = false).isNotBlank()
-            }
-            .sortedWith(
-                compareByDescending<MediaContent> { it.hasPlayableStream }
-                    .thenByDescending { item ->
-                        TmdbRepository.tmdbLatestAndTrendingBoost(item, tmdbSpotlight) +
-                            UserLocationManager.countryAffinityScore(item, regionInfo.countryCode) +
-                            ((item.rating.toDoubleOrNull() ?: 6.5) * 8.0).toInt() +
-                            (if (item.releaseYear.startsWith("2026")) 45 else if (item.releaseYear.startsWith("2025")) 25 else 0)
-                    }
-            )
-            .distinctBy { item ->
-                val poster = MediaContentRepository.resolveMediaImageUrlForContent(item, isBackdrop = false)
-                if (poster.isNotBlank()) "p:$poster" else "id:${item.id}"
-            }
-            .take(18)
-        val rotated = if (rotationSeed > 0L && pool.size > 10) {
-            MediaContentRepository.rotateMediaListForSeed(pool, rotationSeed, "top10_today")
-        } else pool
-        rotated.take(10)
+    val topTenTodayItems = remember(safeCatalog, regionInfo.countryCode, tmdbSpotlight, rotationSeed, isLightweightDedicatedTab) {
+        if (isLightweightDedicatedTab) {
+            emptyList()
+        } else {
+            val pool = safeCatalog
+                .filter {
+                    !it.isVerticalShortDrama &&
+                        !isSwahiliNarratedItem(it) &&
+                        MediaContentRepository.resolveMediaImageUrlForContent(it, isBackdrop = false).isNotBlank()
+                }
+                .sortedWith(
+                    compareByDescending<MediaContent> { it.hasPlayableStream }
+                        .thenByDescending { item ->
+                            TmdbRepository.tmdbLatestAndTrendingBoost(item, tmdbSpotlight) +
+                                UserLocationManager.countryAffinityScore(item, regionInfo.countryCode) +
+                                ((item.rating.toDoubleOrNull() ?: 6.5) * 8.0).toInt() +
+                                (if (item.releaseYear.startsWith("2026")) 45 else if (item.releaseYear.startsWith("2025")) 25 else 0)
+                        }
+                )
+                .distinctBy { item ->
+                    val poster = MediaContentRepository.resolveMediaImageUrlForContent(item, isBackdrop = false)
+                    if (poster.isNotBlank()) "p:$poster" else "id:${item.id}"
+                }
+                .take(18)
+            val rotated = if (rotationSeed > 0L && pool.size > 10) {
+                MediaContentRepository.rotateMediaListForSeed(pool, rotationSeed, "top10_today")
+            } else pool
+            rotated.take(10)
+        }
     }
 
     // Build top MovieBox tabs strictly from real NeliPlay catalog sections (Midnight placed next to ShortTV)
@@ -288,12 +305,7 @@ fun NeliplayMovieHomeTab(
         }
     }
 
-    var localSelectedTopTab by rememberSaveable { mutableStateOf("Trending") }
-    val selectedTopTab = externalSelectedTopTab ?: localSelectedTopTab
-    val setSelectedTopTab: (String) -> Unit = { tab ->
-        localSelectedTopTab = tab
-        onExternalSelectTopTab?.invoke(tab)
-    }
+    // selectedTopTab initialized above so lightweight tabs skip unused catalog sorts
 
     val tzSliderAds = remember(directSponsorAds, regionInfo.countryCode, isTvDevice, selectedTopTab) {
         if (selectedTopTab == "Midnight") {
@@ -444,20 +456,25 @@ fun NeliplayMovieHomeTab(
         regionInfo.countryCode,
         tmdbSpotlight,
         monthlyEffectiveSeed,
-        selectedTopTab
+        selectedTopTab,
+        isLightweightDedicatedTab
     ) {
-        val sourcePool = if (selectedTopTab == "Trending") safeCatalog else activeTabCatalog
-        buildSmartRecommendedForYou(
-            catalog = sourcePool,
-            continueWatching = continueWatchingAll,
-            watchlistIds = watchlistIds,
-            selectedInterests = userInterests,
-            excludeIds = heroItems.take(3).map { it.id }.toSet(),
-            userCountryCode = regionInfo.countryCode,
-            tmdbSpotlight = tmdbSpotlight,
-            rotationSeed = monthlyEffectiveSeed,
-            limit = 16
-        )
+        if (isLightweightDedicatedTab) {
+            emptyList()
+        } else {
+            val sourcePool = if (selectedTopTab == "Trending") safeCatalog else activeTabCatalog
+            buildSmartRecommendedForYou(
+                catalog = sourcePool,
+                continueWatching = continueWatchingAll,
+                watchlistIds = watchlistIds,
+                selectedInterests = userInterests,
+                excludeIds = heroItems.take(3).map { it.id }.toSet(),
+                userCountryCode = regionInfo.countryCode,
+                tmdbSpotlight = tmdbSpotlight,
+                rotationSeed = monthlyEffectiveSeed,
+                limit = 16
+            )
+        }
     }
 
     // Recent Added section ABOVE Picked For You: 2026 & upcoming first, then 2025, then 2024
@@ -658,74 +675,88 @@ fun NeliplayMovieHomeTab(
         }
     }
 
-    // MovieBox-style dedicated category carousels (all driven by real catalog records & refreshable on pull)
-    val newReleases2026 = remember(safeCatalog, rotationSeed) {
-        val ranked = safeCatalog
-            .filter { (it.releaseYear.startsWith("2026") || it.releaseDate.startsWith("2026")) && !it.isComingSoon }
-            .ifEmpty { recentAddedItems }
-            .sortedByDescending { (if (it.hasPlayableStream) 40 else 0) + (it.rating.toDoubleOrNull()?.times(4)?.toInt() ?: 16) }
-            .take(28)
-        val rotated = if (rotationSeed > 0L) {
-            MediaContentRepository.rotateMediaListForSeed(ranked, rotationSeed, "new_releases_2026")
-        } else ranked
-        rotated.take(14)
+    // MovieBox-style dedicated category carousels (skipped in O(1) on ShortTV/Midnight/Swahili for instant scrolling)
+    val newReleases2026 = remember(safeCatalog, rotationSeed, isLightweightDedicatedTab) {
+        if (isLightweightDedicatedTab) emptyList() else {
+            val ranked = safeCatalog
+                .filter { (it.releaseYear.startsWith("2026") || it.releaseDate.startsWith("2026")) && !it.isComingSoon }
+                .ifEmpty { recentAddedItems }
+                .sortedByDescending { (if (it.hasPlayableStream) 40 else 0) + (it.rating.toDoubleOrNull()?.times(4)?.toInt() ?: 16) }
+                .take(28)
+            val rotated = if (rotationSeed > 0L) {
+                MediaContentRepository.rotateMediaListForSeed(ranked, rotationSeed, "new_releases_2026")
+            } else ranked
+            rotated.take(14)
+        }
     }
 
-    val hotReturnings2026 = remember(allSeries, safeCatalog, rotationSeed) {
-        val ranked = allSeries
-            .filter { it.numberOfSeasons >= 2 || it.releaseYear.startsWith("2026") || it.releaseYear.startsWith("2025") }
-            .ifEmpty { allSeries }
-            .sortedByDescending { (it.numberOfSeasons * 12) + (it.rating.toDoubleOrNull()?.times(4)?.toInt() ?: 16) }
-            .take(26)
-        val rotated = if (rotationSeed > 0L) {
-            MediaContentRepository.rotateMediaListForSeed(ranked, rotationSeed, "hot_returnings_2026")
-        } else ranked
-        rotated.take(14)
+    val hotReturnings2026 = remember(allSeries, safeCatalog, rotationSeed, isLightweightDedicatedTab) {
+        if (isLightweightDedicatedTab) emptyList() else {
+            val ranked = allSeries
+                .filter { it.numberOfSeasons >= 2 || it.releaseYear.startsWith("2026") || it.releaseYear.startsWith("2025") }
+                .ifEmpty { allSeries }
+                .sortedByDescending { (it.numberOfSeasons * 12) + (it.rating.toDoubleOrNull()?.times(4)?.toInt() ?: 16) }
+                .take(26)
+            val rotated = if (rotationSeed > 0L) {
+                MediaContentRepository.rotateMediaListForSeed(ranked, rotationSeed, "hot_returnings_2026")
+            } else ranked
+            rotated.take(14)
+        }
     }
 
-    val freeNowItems = remember(safeCatalog, monthlyEffectiveSeed) {
-        MediaContentRepository.rotateMediaListForSeed(
-            safeCatalog.filter { it.hasPlayableStream && !isSwahiliNarratedItem(it) },
-            monthlyEffectiveSeed,
-            "free_now_2026"
-        ).take(14)
+    val freeNowItems = remember(safeCatalog, monthlyEffectiveSeed, isLightweightDedicatedTab) {
+        if (isLightweightDedicatedTab) emptyList() else {
+            MediaContentRepository.rotateMediaListForSeed(
+                safeCatalog.filter { it.hasPlayableStream && !isSwahiliNarratedItem(it) },
+                monthlyEffectiveSeed,
+                "free_now_2026"
+            ).take(14)
+        }
     }
 
-    val kDramaItems = remember(safeCatalog) {
-        safeCatalog.filter {
-            it.originalLanguage.equals("ko", true) ||
-                it.production.contains("Korea", true) ||
-                it.productionCountries.any { c -> c.contains("Korea", true) } ||
-                it.providerCategoryName.contains("韩", true)
-        }.sortedByDescending { (if (it.releaseYear.startsWith("2026")) 30 else 0) + (it.rating.toDoubleOrNull()?.times(3)?.toInt() ?: 15) }
-            .take(14)
+    val kDramaItems = remember(safeCatalog, isLightweightDedicatedTab) {
+        if (isLightweightDedicatedTab) emptyList() else {
+            safeCatalog.filter {
+                it.originalLanguage.equals("ko", true) ||
+                    it.production.contains("Korea", true) ||
+                    it.productionCountries.any { c -> c.contains("Korea", true) } ||
+                    it.providerCategoryName.contains("韩", true)
+            }.sortedByDescending { (if (it.releaseYear.startsWith("2026")) 30 else 0) + (it.rating.toDoubleOrNull()?.times(3)?.toInt() ?: 15) }
+                .take(14)
+        }
     }
 
-    val cDramaItems = remember(safeCatalog) {
-        safeCatalog.filter {
-            !it.isVerticalShortDrama && (
-                it.originalLanguage.equals("zh", true) ||
-                    it.production.contains("China", true) ||
-                    it.productionCountries.any { c -> c.contains("China", true) }
-                ) && (it.isSeries || it.genre.contains("Drama", true) || it.genre.contains("Romance", true))
-        }.sortedByDescending { (if (it.releaseYear.startsWith("2026")) 30 else 0) + (it.rating.toDoubleOrNull()?.times(3)?.toInt() ?: 15) }
-            .take(14)
+    val cDramaItems = remember(safeCatalog, isLightweightDedicatedTab) {
+        if (isLightweightDedicatedTab) emptyList() else {
+            safeCatalog.filter {
+                !it.isVerticalShortDrama && (
+                    it.originalLanguage.equals("zh", true) ||
+                        it.production.contains("China", true) ||
+                        it.productionCountries.any { c -> c.contains("China", true) }
+                    ) && (it.isSeries || it.genre.contains("Drama", true) || it.genre.contains("Romance", true))
+            }.sortedByDescending { (if (it.releaseYear.startsWith("2026")) 30 else 0) + (it.rating.toDoubleOrNull()?.times(3)?.toInt() ?: 15) }
+                .take(14)
+        }
     }
 
-    val actionMovieItems = remember(allMovies) {
-        allMovies.filter {
-            it.genre.contains("Action", true) ||
-                it.primaryGenre.equals("Action", true) ||
-                it.subGenres.any { g -> g.contains("Action", true) }
-        }.take(14)
+    val actionMovieItems = remember(allMovies, isLightweightDedicatedTab) {
+        if (isLightweightDedicatedTab) emptyList() else {
+            allMovies.filter {
+                it.genre.contains("Action", true) ||
+                    it.primaryGenre.equals("Action", true) ||
+                    it.subGenres.any { g -> g.contains("Action", true) }
+            }.take(14)
+        }
     }
 
-    val comingSoonItems = remember(safeCatalog) {
-        safeCatalog.filter {
-            it.isComingSoon || (!it.hasPlayableStream && it.releaseYear.startsWith("2026"))
-        }.ifEmpty {
-            safeCatalog.filter { it.releaseYear.startsWith("2026") }.take(10)
-        }.take(12)
+    val comingSoonItems = remember(safeCatalog, isLightweightDedicatedTab) {
+        if (isLightweightDedicatedTab) emptyList() else {
+            safeCatalog.filter {
+                it.isComingSoon || (!it.hasPlayableStream && it.releaseYear.startsWith("2026"))
+            }.ifEmpty {
+                safeCatalog.filter { it.releaseYear.startsWith("2026") }.take(10)
+            }.take(12)
+        }
     }
 
     val livePreviewChannelsRaw by com.example.data.ChannelRepository.liveChannelsFlow.collectAsState()
@@ -883,27 +914,6 @@ fun NeliplayMovieHomeTab(
         )
     }
 
-    previewTrailerMedia?.let { trailerMedia ->
-        com.example.ui.components.NeliTrailerPreviewDialog(
-            media = trailerMedia,
-            isTvMode = isTvDevice,
-            showMoreInfoButton = true,
-            onWatchNow = { target ->
-                previewTrailerMedia = null
-                if (target.hasPlayableStream && !target.isSeries) {
-                    onPlayMedia(target)
-                } else {
-                    onMediaSelected(target)
-                }
-            },
-            onOpenDetails = { target ->
-                previewTrailerMedia = null
-                onMediaSelected(target)
-            },
-            onDismiss = { previewTrailerMedia = null }
-        )
-    }
-
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -939,7 +949,7 @@ fun NeliplayMovieHomeTab(
                         isLightMode = isLightMode,
                         onOpenSearch = onOpenSearchDiscovery,
                         onTapUpdateArrow = {
-                            NeliAppUpdateManager.openInAppUpdatePopupFromHeader()
+                            NeliAppUpdateManager.openInAppUpdatePopupFromHeader(movieHomeContext)
                         }
                     )
                 }
@@ -969,7 +979,7 @@ fun NeliplayMovieHomeTab(
                     state = pullRefreshState,
                     isRefreshing = isRefreshing,
                     color = NeliMagenta,
-                    containerColor = NeliSurface,
+                    containerColor = Color(0xFF0E1730),
                     modifier = Modifier.align(Alignment.TopCenter)
                 )
             },
@@ -1032,8 +1042,7 @@ fun NeliplayMovieHomeTab(
                             isTvDevice = isTvDevice,
                             isInitialLoading = safeCatalog.isEmpty() && (syncStatus.isSyncing || isRefreshing),
                             onMediaSelected = onMediaSelected,
-                            onPlayMedia = onPlayMedia,
-                            onPreviewTrailer = { previewTrailerMedia = it }
+                            onPlayMedia = onPlayMedia
                         )
                     }
                 }
@@ -1640,24 +1649,31 @@ private fun MovieBoxHomeTopHeader(
             )
         }
 
-        // Red Circular Up-Arrow Button — SHOWN ONLY WHEN A NEW APP UPDATE EXISTS
+        // Red Circular Up-Arrow Button — SHOWN ONLY WHEN A NEW APP UPDATE EXISTS (48dp touch target)
         AnimatedVisibility(visible = hasNewAppUpdate) {
             Box(
                 modifier = Modifier
-                    .size(36.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
-                    .background(Color(0xFFE51937))
                     .tvGeminiFocusable(shape = CircleShape, onClick = onTapUpdateArrow)
                     .clickable(onClick = onTapUpdateArrow)
                     .testTag("home_header_update_arrow"),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = Icons.Default.ArrowUpward,
-                    contentDescription = "Install New App Update",
-                    tint = Color.White,
-                    modifier = Modifier.size(20.dp)
-                )
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFFE51937)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ArrowUpward,
+                        contentDescription = "Install New App Update",
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
         }
     }
@@ -1763,8 +1779,7 @@ private fun MovieBoxHeroCarouselSection(
     isTvDevice: Boolean,
     isInitialLoading: Boolean,
     onMediaSelected: (MediaContent) -> Unit,
-    onPlayMedia: (MediaContent) -> Unit,
-    onPreviewTrailer: (MediaContent) -> Unit = {}
+    onPlayMedia: (MediaContent) -> Unit
 ) {
     val context = LocalContext.current
     val screenProfile = rememberNeliScreenProfile()
@@ -1934,7 +1949,6 @@ private fun MovieBoxHeroCarouselSection(
                                     onMediaSelected(activeHero)
                                 }
                             },
-                            onPreviewTrailer = { onPreviewTrailer(activeHero) },
                             modifier = Modifier.weight(if (nextSlide != null && !isTvDevice) 0.84f else 1f)
                         )
                     }
@@ -2039,7 +2053,6 @@ private fun MovieBoxHeroFloatingStripCard(
     media: MediaContent,
     onClick: () -> Unit,
     onQuickAction: () -> Unit,
-    onPreviewTrailer: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val isMidnightStrip = MediaContentRepository.isMidnightMedia(media)
@@ -2115,29 +2128,6 @@ private fun MovieBoxHeroFloatingStripCard(
             }
         }
 
-        // Quick Trailer Preview pill (48.dp minimum touch target)
-        if (!isMidnightStrip) {
-            Box(
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(NeliWarmOrange.copy(alpha = 0.20f))
-                    .border(0.85.dp, NeliWarmOrange.copy(alpha = 0.72f), RoundedCornerShape(10.dp))
-                    .clickable(onClick = onPreviewTrailer)
-                    .padding(horizontal = 8.dp, vertical = 6.dp)
-                    .testTag("hero_trailer_preview_button"),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "Trailer",
-                    color = com.example.ui.theme.NeliOrangeLight,
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    maxLines = 1
-                )
-            }
-        }
-
         // Brand-colored circular Play button (48.dp minimum touch target)
         Box(
             modifier = Modifier
@@ -2169,36 +2159,104 @@ private fun MovieBoxShortTvHeroSection(
 ) {
     val context = LocalContext.current
     Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("short_tv_wave_hero_section"),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         if (shorts.isNotEmpty()) {
-            val pagerState = rememberPagerState(pageCount = { shorts.size })
+            val initialStart = if (shorts.size >= 3) 1 else 0
+            val pagerState = rememberPagerState(initialPage = initialStart, pageCount = { shorts.size })
+
+            // Smooth automatic wave advance every 3 seconds (pauses cleanly while user drags)
+            LaunchedEffect(pagerState, shorts.size) {
+                if (shorts.size > 1) {
+                    while (true) {
+                        delay(3_000L)
+                        if (!pagerState.isScrollInProgress) {
+                            val nextPage = (pagerState.currentPage + 1) % shorts.size
+                            runCatching {
+                                pagerState.animateScrollToPage(
+                                    page = nextPage,
+                                    animationSpec = tween(durationMillis = 550)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             HorizontalPager(
                 state = pagerState,
-                contentPadding = PaddingValues(horizontal = 52.dp),
+                contentPadding = PaddingValues(horizontal = 64.dp),
                 pageSpacing = 14.dp,
+                beyondViewportPageCount = 1,
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(355.dp)
+                    .height(448.dp)
+                    .testTag("short_tv_wave_pager")
             ) { page ->
                 val item = shorts[page]
-                val poster = MediaContentRepository.resolveGuaranteedMediaImageUrl(
-                    item.posterUrl,
-                    item.backdropUrl,
-                    item.streamUrl
-                )
+                val poster = remember(item.id, item.posterUrl, item.backdropUrl) {
+                    MediaContentRepository.resolveGuaranteedMediaImageUrl(
+                        item.posterUrl,
+                        item.backdropUrl,
+                        item.streamUrl
+                    )
+                }
+                val imageRequest = remember(context, item.id, poster) {
+                    ImageRequest.Builder(context)
+                        .data(poster)
+                        .size(480, 720)
+                        .crossfade(false)
+                        .diskCachePolicy(coil.request.CachePolicy.ENABLED)
+                        .memoryCachePolicy(coil.request.CachePolicy.ENABLED)
+                        .build()
+                }
+                val isCenterHighlight by remember(page) {
+                    derivedStateOf { pagerState.currentPage == page }
+                }
+
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .clip(RoundedCornerShape(16.dp))
+                        .fillMaxWidth()
+                        .height(374.dp)
+                        .graphicsLayer {
+                            // Read pagerState offset inside graphicsLayer (draw phase) for ZERO recompositions per frame!
+                            val pageOffset = (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
+                            val waveCos = kotlin.math.cos(pageOffset.coerceIn(-1.5f, 1.5f) * Math.PI).toFloat()
+                            val waveScale = (0.90f + 0.10f * ((waveCos + 1f) * 0.5f)).coerceIn(0.88f, 1.0f)
+                            val waveAlpha = (0.84f + 0.16f * ((waveCos + 1f) * 0.5f)).coerceIn(0.78f, 1.0f)
+                            // Positive waveCos (center) -> dips DOWN (+28.dp); Negative waveCos (sides) -> rises UP (-24.dp)
+                            val yDp = if (waveCos >= 0f) waveCos * 28f else waveCos * 24f
+                            translationY = yDp * density
+                            scaleX = waveScale
+                            scaleY = waveScale
+                            alpha = waveAlpha
+                            rotationZ = (-pageOffset * 2.8f).coerceIn(-4.5f, 4.5f)
+                        }
+                        .clip(RoundedCornerShape(20.dp))
                         .background(NeliSurface)
-                        .border(0.8.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(16.dp))
-                        .tvGeminiFocusable(shape = RoundedCornerShape(16.dp), onClick = { onSelectShort(item) })
+                        .border(
+                            width = if (isCenterHighlight) 1.5.dp else 0.9.dp,
+                            brush = if (isCenterHighlight) {
+                                Brush.linearGradient(
+                                    listOf(com.example.ui.theme.NeliPink, NeliWarmOrange)
+                                )
+                            } else {
+                                Brush.linearGradient(
+                                    listOf(Color.White.copy(alpha = 0.22f), Color(0xFF283A66))
+                                )
+                            },
+                            shape = RoundedCornerShape(20.dp)
+                        )
+                        .tvGeminiFocusable(shape = RoundedCornerShape(20.dp), onClick = { onSelectShort(item) })
                         .clickable { onSelectShort(item) }
+                        .testTag("short_wave_card_$page")
                 ) {
                     AsyncImage(
-                        model = ImageRequest.Builder(context).data(poster).crossfade(true).build(),
+                        model = imageRequest,
                         contentDescription = item.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -2208,15 +2266,17 @@ private fun MovieBoxShortTvHeroSection(
                             .fillMaxSize()
                             .background(
                                 Brush.verticalGradient(
-                                    0.55f to Color.Transparent,
-                                    1.0f to Color.Black.copy(alpha = 0.86f)
+                                    0.0f to Color(0x22080E1E),
+                                    0.52f to Color.Transparent,
+                                    1.0f to Color(0xEE060A16)
                                 )
                             )
                     )
                     Column(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
-                            .padding(start = 14.dp, end = 64.dp, bottom = 14.dp)
+                            .padding(start = 14.dp, end = 64.dp, bottom = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
                             text = item.title,
@@ -2226,6 +2286,16 @@ private fun MovieBoxShortTvHeroSection(
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
+                        if (item.primaryGenre.isNotBlank()) {
+                            Text(
+                                text = item.primaryGenre,
+                                color = com.example.ui.theme.NeliOrangeLight,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                     Box(
                         modifier = Modifier

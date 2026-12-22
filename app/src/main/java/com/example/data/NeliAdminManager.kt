@@ -27,7 +27,9 @@ data class AdminBroadcastMessage(
     val message: String,
     val createdAtMs: Long,
     val sendAsPushNotification: Boolean = true,
-    val placement: AdminBannerPlacement = AdminBannerPlacement.BELOW_SLIDER
+    val placement: AdminBannerPlacement = AdminBannerPlacement.BELOW_SLIDER,
+    val title: String = "Taarifa Muhimu",
+    val category: String = "TAARIFA"
 )
 
 /**
@@ -53,9 +55,12 @@ object NeliAdminManager {
     private const val KEY_HIDDEN_CHANNEL_IDS = "hidden_channel_ids"
     private const val KEY_CUSTOM_CHANNELS_JSON = "custom_channels_json"
     private const val KEY_ADMIN_SMS_TEXT = "admin_sms_text"
+    private const val KEY_ADMIN_SMS_TITLE = "admin_sms_title"
+    private const val KEY_ADMIN_SMS_CATEGORY = "admin_sms_category"
     private const val KEY_ADMIN_SMS_ID = "admin_sms_id"
     private const val KEY_ADMIN_SMS_TIME = "admin_sms_time"
     private const val KEY_ADMIN_SMS_PLACEMENT = "admin_sms_placement"
+    private const val KEY_LAST_NOTIFIED_ADMIN_ID = "last_notified_admin_sms_id"
 
     private val _areAllChannelsLocked = MutableStateFlow(false)
     val areAllChannelsLocked: StateFlow<Boolean> = _areAllChannelsLocked.asStateFlow()
@@ -141,7 +146,9 @@ object NeliAdminManager {
                 id = prefs.getString(KEY_ADMIN_SMS_ID, "sms_default").orEmpty(),
                 message = smsText,
                 createdAtMs = prefs.getLong(KEY_ADMIN_SMS_TIME, System.currentTimeMillis()),
-                placement = savedPlacement
+                placement = savedPlacement,
+                title = prefs.getString(KEY_ADMIN_SMS_TITLE, "Taarifa Muhimu").orEmpty().ifBlank { "Taarifa Muhimu" },
+                category = prefs.getString(KEY_ADMIN_SMS_CATEGORY, "TAARIFA").orEmpty().ifBlank { "TAARIFA" }
             )
         } else {
             _activeAdminSms.value = null
@@ -185,30 +192,45 @@ object NeliAdminManager {
         message: String,
         placement: AdminBannerPlacement,
         sendPushNotification: Boolean,
-        createdAtMs: Long
+        createdAtMs: Long,
+        title: String = "Taarifa Muhimu",
+        category: String = "TAARIFA"
     ) {
-        val currentId = _activeAdminSms.value?.id
-        if (currentId == id && _activeAdminSms.value?.message == message) return
+        val cleanTitle = title.trim().ifBlank { "Taarifa Muhimu" }
+        val cleanCategory = category.trim().ifBlank { "TAARIFA" }
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val current = _activeAdminSms.value
         val msg = AdminBroadcastMessage(
             id = id,
             message = message,
             createdAtMs = createdAtMs,
             sendAsPushNotification = sendPushNotification,
-            placement = placement
+            placement = placement,
+            title = cleanTitle,
+            category = cleanCategory
         )
-        _adminBannerPlacement.value = placement
-        _activeAdminSms.value = msg
+        if (current?.id != id || current.message != message || current.title != cleanTitle || current.placement != placement) {
+            _adminBannerPlacement.value = placement
+            _activeAdminSms.value = msg
+            prefs.edit()
+                .putString(KEY_ADMIN_SMS_TEXT, message)
+                .putString(KEY_ADMIN_SMS_TITLE, cleanTitle)
+                .putString(KEY_ADMIN_SMS_CATEGORY, cleanCategory)
+                .putString(KEY_ADMIN_SMS_ID, id)
+                .putLong(KEY_ADMIN_SMS_TIME, createdAtMs)
+                .putString(KEY_ADMIN_SMS_PLACEMENT, placement.key)
+                .apply()
+        }
 
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit()
-            .putString(KEY_ADMIN_SMS_TEXT, message)
-            .putString(KEY_ADMIN_SMS_ID, id)
-            .putLong(KEY_ADMIN_SMS_TIME, createdAtMs)
-            .putString(KEY_ADMIN_SMS_PLACEMENT, placement.key)
-            .apply()
-
-        if (sendPushNotification) {
-            NeliNotificationScheduler.sendAdminBroadcastNotification(context, message)
+        val lastNotifiedId = prefs.getString(KEY_LAST_NOTIFIED_ADMIN_ID, "").orEmpty()
+        if (sendPushNotification && id.isNotBlank() && lastNotifiedId != id) {
+            prefs.edit().putString(KEY_LAST_NOTIFIED_ADMIN_ID, id).apply()
+            NeliNotificationScheduler.sendAdminBroadcastNotification(
+                context = context,
+                smsMessage = message,
+                title = cleanTitle,
+                categoryLabel = "NELIPLAY • ${cleanCategory.uppercase()}"
+            )
         }
     }
 
@@ -552,43 +574,69 @@ object NeliAdminManager {
     }
 
     /**
-     * Publishes an SMS / Announcement message from the Mini Admin Panel:
-     * 1. Displays it strictly Above or Below the Hero Slider on the Home page only.
-     * 2. Sends it as an Android system notification when [sendPushNotification] is true.
+     * Publishes an Announcement / Notification from Admin Panel:
+     * 1. Displays it on the Home page (Above or Below the Hero Slider).
+     * 2. Syncs the SAME canonical notification ID, title, category & message to Firebase so ALL user devices receive it once.
+     * 3. Sends an immediate Android system notification when [sendPushNotification] is true.
      */
     fun publishAdminSms(
         context: Context,
         messageText: String,
         sendPushNotification: Boolean = true,
-        placement: AdminBannerPlacement = _adminBannerPlacement.value
+        placement: AdminBannerPlacement = _adminBannerPlacement.value,
+        titleText: String = "Taarifa Muhimu",
+        categoryTag: String = "TAARIFA"
     ): Result<AdminBroadcastMessage> {
         val cleanText = messageText.trim()
         if (cleanText.isBlank()) {
-            return Result.failure(IllegalArgumentException("Tafadhali andika ujumbe wa SMS kwanza."))
+            return Result.failure(IllegalArgumentException("Tafadhali andika ujumbe wa notification kwanza."))
         }
+        val cleanTitle = titleText.trim().ifBlank { "Taarifa Muhimu" }
+        val cleanCategory = categoryTag.trim().ifBlank { "TAARIFA" }
+        val nowMs = System.currentTimeMillis()
+        val canonicalId = "notif_$nowMs"
 
         _adminBannerPlacement.value = placement
         val msg = AdminBroadcastMessage(
-            id = "sms_${System.currentTimeMillis()}",
+            id = canonicalId,
             message = cleanText,
-            createdAtMs = System.currentTimeMillis(),
+            createdAtMs = nowMs,
             sendAsPushNotification = sendPushNotification,
-            placement = placement
+            placement = placement,
+            title = cleanTitle,
+            category = cleanCategory
         )
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit()
             .putString(KEY_ADMIN_SMS_TEXT, msg.message)
+            .putString(KEY_ADMIN_SMS_TITLE, msg.title)
+            .putString(KEY_ADMIN_SMS_CATEGORY, msg.category)
             .putString(KEY_ADMIN_SMS_ID, msg.id)
             .putLong(KEY_ADMIN_SMS_TIME, msg.createdAtMs)
             .putString(KEY_ADMIN_SMS_PLACEMENT, placement.key)
+            .putString(KEY_LAST_NOTIFIED_ADMIN_ID, canonicalId)
             .apply()
 
         _activeAdminSms.value = msg
 
-        NeliFirebaseSyncManager.pushAdminNotificationToFirebase(cleanText, placement, sendPushNotification)
+        // Push to BOTH cloud endpoints with the same canonical ID so every user device gets it cleanly once
+        NeliFirebaseSyncManager.pushAdminNotificationToFirebase(
+            message = cleanText,
+            placement = placement,
+            sendPush = sendPushNotification,
+            notificationId = canonicalId,
+            title = cleanTitle,
+            category = cleanCategory
+        )
+        FirebaseGlobalManager.syncBroadcastSmsToCloud(msg)
 
         if (sendPushNotification) {
-            NeliNotificationScheduler.sendAdminBroadcastNotification(context, cleanText)
+            NeliNotificationScheduler.sendAdminBroadcastNotification(
+                context = context,
+                smsMessage = cleanText,
+                title = cleanTitle,
+                categoryLabel = "NELIPLAY • ${cleanCategory.uppercase()}"
+            )
         }
 
         return Result.success(msg)
@@ -598,12 +646,15 @@ object NeliAdminManager {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit()
             .remove(KEY_ADMIN_SMS_TEXT)
+            .remove(KEY_ADMIN_SMS_TITLE)
+            .remove(KEY_ADMIN_SMS_CATEGORY)
             .remove(KEY_ADMIN_SMS_ID)
             .remove(KEY_ADMIN_SMS_TIME)
             .apply()
         _activeAdminSms.value = null
         if (notifyCloud) {
             NeliFirebaseSyncManager.clearAdminNotificationFromFirebase()
+            FirebaseGlobalManager.clearBroadcastSmsInCloud()
         }
     }
 

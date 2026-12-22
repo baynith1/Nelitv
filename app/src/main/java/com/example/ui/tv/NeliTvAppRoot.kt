@@ -16,7 +16,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -33,13 +32,17 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.ChannelRepository
+import com.example.data.ContinueWatchingEntry
 import com.example.data.MediaContentRepository
-import com.example.data.UserLocationManager
+import com.example.data.NeliWatchProgressManager
 import com.example.model.LiveChannel
 import com.example.model.MediaContent
 import com.example.model.rankPlaybackSourcesPreferEnglish
-import com.example.ui.theme.NeliGenreCyan
-import com.example.ui.theme.NeliMagenta
+import com.example.ui.theme.NeliBlackBlueDeep
+import com.example.ui.theme.NeliBlackBlueElevated
+import com.example.ui.theme.NeliPink
+import com.example.ui.theme.NeliWarmOrange
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -47,10 +50,10 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Strict 3-page Android TV Architecture (ZERO sidebar):
- * 1. HOME (NeliPlay Wordmark + Search/Mic/Install-QR Top Bar + Large Responsive Hero Slider + Full Categories)
- * 2. SEARCH (Instant TMDB-First Search + Voice Mic + Gemini Focus Glow)
- * 3. PLAYER (YouTube Forward/Back Cache + Loader + 5s Auto-Caption + Series Episodes + ShortTV ▲/▼ Surfing)
+ * Strict 3-Primary-Page Android TV Architecture (YouTube-TV style, ZERO sidebar, ZERO ads, ZERO login):
+ * 1. HOME (Centered NeliPlay Logo + Global Nav + Featured Content + 18 Horizontal Shelves + Category/Destination Views)
+ * 2. SEARCH (Global Nav + Built-in Custom Keyboard [Zero IME] + Live Suggestions + Deduplicated Results)
+ * 3. PLAYER (Media3 ExoPlayer + 5s Auto-Hide Controls + Seek Preview + Series Episode Panel + Next Ep + Shorts 9:16 + Live TV List)
  */
 enum class TvPrimaryPage {
     HOME,
@@ -64,7 +67,15 @@ data class TvEpisodeEntry(
     val seasonNumber: Int,
     val episodeNumber: Int,
     val streamUrl: String,
-    val fallbackUrls: List<String> = emptyList()
+    val fallbackUrls: List<String> = emptyList(),
+    val stillUrl: String = "",
+    val runtimeMinutes: Int = 0,
+    val overview: String = ""
+)
+
+data class TvLanguageSourceOption(
+    val label: String,
+    val streamUrl: String
 )
 
 data class TvPlayableTarget(
@@ -82,7 +93,12 @@ data class TvPlayableTarget(
     val seriesEpisodes: List<TvEpisodeEntry> = emptyList(),
     val currentEpisodeIndex: Int = 0,
     val shouldAutoSkipSwahiliIntro: Boolean = false,
-    val posterUrl: String = ""
+    val posterUrl: String = "",
+    val liveChannels: List<LiveChannel> = emptyList(),
+    val currentChannelIndex: Int = 0,
+    val languageSources: List<TvLanguageSourceOption> = emptyList(),
+    val activeSourceIndex: Int = 0,
+    val qualityUrls: Map<String, String> = emptyMap()
 ) {
     val hasNextEpisode: Boolean get() = seriesEpisodes.size > 1 && currentEpisodeIndex + 1 < seriesEpisodes.size
     val hasPreviousEpisode: Boolean get() = seriesEpisodes.size > 1 && currentEpisodeIndex > 0
@@ -92,35 +108,56 @@ data class TvPlayableTarget(
 fun NeliTvAppRoot(
     channels: List<LiveChannel>,
     mediaCatalog: List<MediaContent>,
+    isOfflineMode: Boolean = false,
+    networkRestoredTick: Long = 0L,
+    externalSearchTick: Int = 0,
+    onRetryConnectivity: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val regionInfo by UserLocationManager.regionInfo.collectAsState()
 
     var activePage by remember { mutableStateOf(TvPrimaryPage.HOME) }
     var previousPage by remember { mutableStateOf(TvPrimaryPage.HOME) }
+    var selectedNavDestination by remember { mutableStateOf(TvNavDestination.HOME) }
     var searchInitialQuery by remember { mutableStateOf("") }
     var activeTarget by remember { mutableStateOf<TvPlayableTarget?>(null) }
     var activeShortQueue by remember { mutableStateOf<List<MediaContent>>(emptyList()) }
     var activeShortQueueIndex by remember { mutableIntStateOf(0) }
     var resolvingTitle by remember { mutableStateOf<String?>(null) }
     var tvNoticeBanner by remember { mutableStateOf<String?>(null) }
-
-    // Popups (no sidebar!)
     var showQrInstallPopup by remember { mutableStateOf(false) }
-    var isRefreshingTv by remember { mutableStateOf(false) }
 
-    // Double-back safety so returning from Player/Search NEVER accidentally closes the TV app
+    // Double-back guard so returning from Player/Search never exits app accidentally
     var lastBackHandledMs by remember { mutableLongStateOf(0L) }
     var lastHomeBackHintMs by remember { mutableLongStateOf(0L) }
 
+    val orderedChannels = remember(channels) {
+        ChannelRepository.getPrioritizedAllChannels(channels).distinctBy { it.id }
+    }
+
     LaunchedEffect(Unit) {
+        NeliWatchProgressManager.initialize(context)
         com.example.data.NeliAppUpdateManager.onAppEnteredForeground(context)
         withContext(Dispatchers.IO) {
             runCatching {
                 com.example.data.NeliAppUpdateManager.checkForUpdates(context, triggeredByUser = false)
             }
+        }
+    }
+
+    // Respond to TV remote Search hardware button
+    LaunchedEffect(externalSearchTick) {
+        if (externalSearchTick > 0) {
+            activeTarget = null
+            activePage = TvPrimaryPage.SEARCH
+        }
+    }
+
+    // Notify subtly when internet recovers on TV
+    LaunchedEffect(networkRestoredTick) {
+        if (networkRestoredTick > 0L && activePage != TvPrimaryPage.PLAYER) {
+            tvNoticeBanner = "Back online • Syncing latest content..."
         }
     }
 
@@ -153,7 +190,10 @@ fun NeliTvAppRoot(
                 seasonNumber = ep.seasonNumber.coerceAtLeast(1),
                 episodeNumber = ep.episodeNumber.coerceAtLeast(idx + 1),
                 streamUrl = primary,
-                fallbackUrls = fallbacks
+                fallbackUrls = fallbacks,
+                stillUrl = ep.stillPath.ifBlank { media.backdropUrl.ifBlank { media.posterUrl } },
+                runtimeMinutes = ep.runtime,
+                overview = ep.overview
             )
         }
     }
@@ -162,7 +202,7 @@ fun NeliTvAppRoot(
         media: MediaContent,
         catalogSnapshot: List<MediaContent>,
         episodeIndex: Int = 0,
-        asShortTv: Boolean = media.isVerticalShortDrama
+        asShortTv: Boolean = media.isVerticalShortDrama || media.isShortDrama
     ): TvPlayableTarget? {
         val episodes = buildEpisodesForMedia(media)
         if (episodes.isNotEmpty() && (media.isSeries || asShortTv)) {
@@ -170,7 +210,7 @@ fun NeliTvAppRoot(
             val chosenEp = episodes[safeIdx]
             return TvPlayableTarget(
                 id = media.id,
-                title = media.title,
+                title = media.cleanDisplayTitle,
                 streamUrl = chosenEp.streamUrl,
                 fallbackUrls = chosenEp.fallbackUrls,
                 subtitle = "Season ${chosenEp.seasonNumber} • Episode ${chosenEp.episodeNumber} of ${episodes.size}",
@@ -183,7 +223,8 @@ fun NeliTvAppRoot(
                 seriesEpisodes = episodes,
                 currentEpisodeIndex = safeIdx,
                 shouldAutoSkipSwahiliIntro = false,
-                posterUrl = media.backdropUrl.ifBlank { media.posterUrl }
+                posterUrl = media.backdropUrl.ifBlank { media.posterUrl },
+                qualityUrls = media.qualityUrls
             )
         }
 
@@ -202,6 +243,14 @@ fun NeliTvAppRoot(
             .filter { it.isNotBlank() && !it.equals(primaryUrl.trim(), ignoreCase = true) }
             .distinct()
 
+        val languageOptions = rankedSources
+            .distinctBy { it.streamUrl.trim() }
+            .mapIndexed { idx, src ->
+                val cleanLang = src.audioLanguage.takeIf { it.isNotBlank() && !it.equals("Unknown Language", true) }
+                    ?: "Version ${idx + 1}"
+                TvLanguageSourceOption(label = cleanLang, streamUrl = src.streamUrl.trim())
+            }
+
         val isActiveServerSwahili = when {
             chosenSource != null -> when {
                 chosenSource.isSwahiliAudioSource() -> true
@@ -211,18 +260,18 @@ fun NeliTvAppRoot(
             }
             else -> media.isSwahiliNarratedMovie
         }
-        val shouldSkipSwahiliIntro = media.isMovie && !media.isSeries && !media.isAdult && !asShortTv && isActiveServerSwahili
+        val shouldSkipSwahiliIntro = media.isMovie && !media.isSeries && !media.isAdultContent && !asShortTv && isActiveServerSwahili
 
         return TvPlayableTarget(
             id = media.id,
-            title = media.title,
+            title = media.cleanDisplayTitle,
             streamUrl = primaryUrl,
             fallbackUrls = fallbacks,
-            subtitle = listOf(
-                media.releaseYear,
-                media.genre,
+            subtitle = listOfNotNull(
+                media.releaseYear.takeIf { it.isNotBlank() },
+                media.genre.takeIf { it.isNotBlank() },
                 chosenSource?.audioLanguage?.takeIf { it.isNotBlank() && !it.equals("Unknown Language", true) }
-            ).filterNotNull().filter { it.isNotBlank() }.joinToString(" • "),
+            ).joinToString(" • "),
             isLive = false,
             isSeries = media.isSeries,
             isShortTv = asShortTv,
@@ -232,32 +281,50 @@ fun NeliTvAppRoot(
             seriesEpisodes = episodes,
             currentEpisodeIndex = 0,
             shouldAutoSkipSwahiliIntro = shouldSkipSwahiliIntro,
-            posterUrl = media.backdropUrl.ifBlank { media.posterUrl }
+            posterUrl = media.backdropUrl.ifBlank { media.posterUrl },
+            languageSources = languageOptions,
+            activeSourceIndex = 0,
+            qualityUrls = media.qualityUrls
         )
     }
 
-    val openMediaInTvPlayer: (MediaContent) -> Unit = { media ->
-        val immediateTarget = buildTargetFromMedia(media, mediaCatalog)
+    fun openMediaInTvPlayer(media: MediaContent, explicitEpisodeIndex: Int? = null) {
+        val resolvedEpIdx = explicitEpisodeIndex ?: run {
+            if (media.isSeries) {
+                val episodes = buildEpisodesForMedia(media)
+                val latestEpProgress = NeliWatchProgressManager.episodeProgressMap.value.values
+                    .filter { it.seriesId == media.id }
+                    .maxByOrNull { it.updatedAtMs }
+                if (latestEpProgress != null) {
+                    val idx = episodes.indexOfFirst { it.id == latestEpProgress.episodeId }
+                    if (idx >= 0) {
+                        if (latestEpProgress.completed && idx + 1 < episodes.size) idx + 1 else idx
+                    } else 0
+                } else 0
+            } else 0
+        }
+
+        val immediateTarget = buildTargetFromMedia(media, mediaCatalog, episodeIndex = resolvedEpIdx)
         if (immediateTarget != null) {
             previousPage = activePage
             activeTarget = immediateTarget
             activePage = TvPrimaryPage.PLAYER
         } else {
             scope.launch {
-                resolvingTitle = media.title
+                resolvingTitle = media.cleanDisplayTitle
                 val resolvedMedia = withContext(Dispatchers.IO) {
                     withTimeoutOrNull(5_500L) {
                         runCatching { MediaContentRepository.resolveStreamForUnlinkedMedia(media)?.first }.getOrNull()
                     }
                 }
                 resolvingTitle = null
-                val resolvedTarget = resolvedMedia?.let { buildTargetFromMedia(it, mediaCatalog) }
+                val resolvedTarget = resolvedMedia?.let { buildTargetFromMedia(it, mediaCatalog, episodeIndex = resolvedEpIdx) }
                 if (resolvedTarget != null) {
                     previousPage = activePage
                     activeTarget = resolvedTarget
                     activePage = TvPrimaryPage.PLAYER
                 } else {
-                    tvNoticeBanner = "Stream is not available yet for \"${media.title}\""
+                    tvNoticeBanner = "Stream is not available yet for \"${media.cleanDisplayTitle}\""
                 }
             }
         }
@@ -279,23 +346,70 @@ fun NeliTvAppRoot(
         }
     }
 
+    fun buildChannelTarget(channel: LiveChannel): TvPlayableTarget {
+        val idx = orderedChannels.indexOfFirst { it.id == channel.id }.coerceAtLeast(0)
+        val chSub = channel.currentProgram.ifBlank {
+            channel.categories.firstOrNull { it.isNotBlank() }.orEmpty().ifBlank { "LIVE TV" }
+        }
+        return TvPlayableTarget(
+            id = channel.id,
+            title = channel.name,
+            streamUrl = channel.streamUrl,
+            fallbackUrls = listOfNotNull(channel.backupStreamUrl.takeIf { it.isNotBlank() }),
+            subtitle = chSub,
+            isLive = true,
+            shouldAutoSkipSwahiliIntro = false,
+            posterUrl = channel.thumbnailUrl,
+            liveChannels = orderedChannels,
+            currentChannelIndex = idx
+        )
+    }
+
     val openChannelInTvPlayer: (LiveChannel) -> Unit = { channel ->
         if (channel.streamUrl.isNotBlank()) {
             previousPage = activePage
+            activeTarget = buildChannelTarget(channel)
+            activePage = TvPrimaryPage.PLAYER
+        }
+    }
+
+    val resumeContinueWatchingEntry: (ContinueWatchingEntry) -> Unit = { entry ->
+        val lookupId = entry.seriesId.ifBlank { entry.id }
+        val matched = mediaCatalog.firstOrNull { it.id == lookupId || it.id == entry.id }
+        if (matched != null) {
+            openMediaInTvPlayer(matched)
+        } else if (entry.streamUrl.isNotBlank()) {
+            previousPage = activePage
             activeTarget = TvPlayableTarget(
-                id = channel.id,
-                title = channel.name,
-                streamUrl = channel.streamUrl,
-                fallbackUrls = listOfNotNull(channel.backupStreamUrl.takeIf { it.isNotBlank() }),
-                subtitle = "LIVE TV",
-                isLive = true,
-                shouldAutoSkipSwahiliIntro = false
+                id = entry.id,
+                title = entry.title,
+                streamUrl = entry.streamUrl,
+                subtitle = entry.subtitle,
+                isLive = false,
+                isSeries = entry.isSeries,
+                posterUrl = entry.posterUrl
             )
             activePage = TvPrimaryPage.PLAYER
         }
     }
 
-    // Rock-solid BackHandler: ALWAYS navigates cleanly Player -> Search/Home -> Home (double-back to exit)
+    val handleSelectGlobalDestination: (TvNavDestination) -> Unit = { destination ->
+        when (destination) {
+            TvNavDestination.QR_INSTALL -> {
+                showQrInstallPopup = true
+            }
+            TvNavDestination.SEARCH -> {
+                searchInitialQuery = ""
+                activePage = TvPrimaryPage.SEARCH
+            }
+            else -> {
+                selectedNavDestination = destination
+                activePage = TvPrimaryPage.HOME
+            }
+        }
+    }
+
+    // Rock-solid Root BackHandler: QR Popup -> Player -> Search -> Home (double-back exit guard)
     BackHandler(enabled = true) {
         val now = System.currentTimeMillis()
         when {
@@ -313,7 +427,6 @@ fun NeliTvAppRoot(
                 lastBackHandledMs = now
             }
             else -> {
-                // Prevent stray KeyUp right after leaving Player/Search from closing the app!
                 if (now - lastBackHandledMs < 1_500L) return@BackHandler
                 if (now - lastHomeBackHintMs < 2_500L) {
                     (context as? Activity)?.finish()
@@ -328,163 +441,152 @@ fun NeliTvAppRoot(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Color(0xFF06070B))
+            .background(NeliBlackBlueDeep)
             .testTag("neli_tv_app_root")
     ) {
-        when (activePage) {
-            TvPrimaryPage.HOME -> {
-                NeliTvHomePage(
-                    channels = channels,
-                    mediaCatalog = mediaCatalog,
-                    isRefreshing = isRefreshingTv,
-                    onRefreshCatalog = {
-                        if (!isRefreshingTv) {
-                            isRefreshingTv = true
-                            scope.launch {
-                                try {
-                                    withContext(Dispatchers.IO) {
-                                        withTimeoutOrNull(10_000L) {
-                                            kotlinx.coroutines.coroutineScope {
-                                                val j1 = launch {
-                                                    withTimeoutOrNull(9_000L) {
-                                                        runCatching { MediaContentRepository.syncLocalJsonCatalogWithTmdb(context, forceRefresh = true) }
-                                                    }
-                                                }
-                                                val j2 = launch {
-                                                    withTimeoutOrNull(6_500L) {
-                                                        runCatching { MediaContentRepository.syncDailyFreshCatalog(context, force = true) }
-                                                    }
-                                                }
-                                                val j3 = launch {
-                                                    withTimeoutOrNull(5_000L) {
-                                                        runCatching { MediaContentRepository.syncMoreHongniuPages(pagesToFetch = 1, pageSize = 60) }
-                                                    }
-                                                }
-                                                val j4 = launch {
-                                                    withTimeoutOrNull(4_500L) {
-                                                        runCatching { com.example.data.ChannelRepository.refreshLiveChannels() }
-                                                    }
-                                                }
-                                                j1.join(); j2.join(); j3.join(); j4.join()
-                                            }
-                                        }
-                                        MediaContentRepository.rotateMovieCatalogOrder()
-                                        runCatching { MediaContentRepository.saveDiskCatalogSnapshot(context, force = false) }
-                                    }
-                                    tvNoticeBanner = "Updated with latest movies, series & Live TV"
-                                } finally {
-                                    isRefreshingTv = false
-                                }
-                            }
-                        }
-                    },
-                    onOpenSearch = {
-                        searchInitialQuery = ""
-                        activePage = TvPrimaryPage.SEARCH
-                    },
-                    onOpenQrInstallPopup = { showQrInstallPopup = true },
-                    onSelectMedia = openMediaInTvPlayer,
-                    onSelectShortTv = openShortTvInPlayer,
-                    onSelectChannel = openChannelInTvPlayer
-                )
-            }
-            TvPrimaryPage.SEARCH -> {
-                NeliTvSearchPage(
-                    channels = channels,
-                    mediaCatalog = mediaCatalog,
-                    initialQuery = searchInitialQuery,
-                    onBack = {
-                        lastBackHandledMs = System.currentTimeMillis()
-                        activePage = TvPrimaryPage.HOME
-                    },
-                    onSelectMedia = openMediaInTvPlayer,
-                    onSelectChannel = openChannelInTvPlayer
-                )
-            }
-            TvPrimaryPage.PLAYER -> {
-                val target = activeTarget
-                if (target != null) {
-                    NeliTvPlayerPage(
-                        target = target,
-                        voicePausedForListening = false,
-                        externalVoiceAction = null,
-                        onSelectEpisodeIndex = { newIdx ->
-                            val eps = target.seriesEpisodes
-                            if (newIdx in eps.indices) {
-                                val nextEp = eps[newIdx]
-                                activeTarget = target.copy(
-                                    streamUrl = nextEp.streamUrl,
-                                    fallbackUrls = nextEp.fallbackUrls,
-                                    subtitle = "Season ${nextEp.seasonNumber} • Episode ${nextEp.episodeNumber} of ${eps.size}",
-                                    seasonNumber = nextEp.seasonNumber,
-                                    episodeNumber = nextEp.episodeNumber,
-                                    currentEpisodeIndex = newIdx
-                                )
-                            }
-                        },
-                        onNavigateShortDelta = { delta ->
-                            val current = activeTarget ?: return@NeliTvPlayerPage
-                            // First move episode within current ShortTV drama if available
-                            val nextEpIdx = current.currentEpisodeIndex + delta
-                            if (current.seriesEpisodes.size > 1 && nextEpIdx in current.seriesEpisodes.indices) {
-                                val nextEp = current.seriesEpisodes[nextEpIdx]
-                                activeTarget = current.copy(
-                                    streamUrl = nextEp.streamUrl,
-                                    fallbackUrls = nextEp.fallbackUrls,
-                                    subtitle = "Season ${nextEp.seasonNumber} • Episode ${nextEp.episodeNumber} of ${current.seriesEpisodes.size}",
-                                    seasonNumber = nextEp.seasonNumber,
-                                    episodeNumber = nextEp.episodeNumber,
-                                    currentEpisodeIndex = nextEpIdx
-                                )
-                            } else if (activeShortQueue.size > 1) {
-                                // Seamlessly transition to next/previous Short TV content (zero blank end screen!)
-                                val nextShortIdx = ((activeShortQueueIndex + delta) % activeShortQueue.size + activeShortQueue.size) % activeShortQueue.size
-                                activeShortQueueIndex = nextShortIdx
-                                val nextShortMedia = activeShortQueue[nextShortIdx]
-                                val rebuilt = buildTargetFromMedia(nextShortMedia, mediaCatalog, episodeIndex = 0, asShortTv = true)
-                                if (rebuilt != null) {
-                                    activeTarget = rebuilt
-                                }
-                            }
-                        },
+        // Dedicated cinematic TV Offline Screen (auto-restores Home as soon as internet returns)
+        if (isOfflineMode && activePage != TvPrimaryPage.PLAYER) {
+            NeliTvOfflineScreen(onRetry = onRetryConnectivity)
+        } else {
+            when (activePage) {
+                TvPrimaryPage.HOME -> {
+                    NeliTvHomePage(
+                        channels = orderedChannels,
+                        mediaCatalog = mediaCatalog,
+                        selectedDestination = selectedNavDestination,
+                        onSelectDestination = handleSelectGlobalDestination,
+                        onSelectMedia = { media -> openMediaInTvPlayer(media) },
+                        onSelectSeriesEpisode = { media, epIdx -> openMediaInTvPlayer(media, explicitEpisodeIndex = epIdx) },
+                        onSelectShortTv = openShortTvInPlayer,
+                        onSelectChannel = openChannelInTvPlayer,
+                        onResumeContinueWatching = resumeContinueWatchingEntry
+                    )
+                }
+                TvPrimaryPage.SEARCH -> {
+                    NeliTvSearchPage(
+                        channels = orderedChannels,
+                        mediaCatalog = mediaCatalog,
+                        initialQuery = searchInitialQuery,
+                        onSelectDestination = handleSelectGlobalDestination,
                         onBack = {
                             lastBackHandledMs = System.currentTimeMillis()
-                            activeTarget = null
-                            activePage = if (previousPage == TvPrimaryPage.SEARCH) TvPrimaryPage.SEARCH else TvPrimaryPage.HOME
-                        }
+                            activePage = TvPrimaryPage.HOME
+                        },
+                        onSelectMedia = { media -> openMediaInTvPlayer(media) },
+                        onSelectShortTv = openShortTvInPlayer,
+                        onSelectChannel = openChannelInTvPlayer
                     )
-                } else {
-                    activePage = TvPrimaryPage.HOME
+                }
+                TvPrimaryPage.PLAYER -> {
+                    val target = activeTarget
+                    if (target != null) {
+                        NeliTvPlayerPage(
+                            target = target,
+                            isOfflineMode = isOfflineMode,
+                            networkRestoredTick = networkRestoredTick,
+                            onSelectEpisodeIndex = { newIdx ->
+                                val eps = target.seriesEpisodes
+                                if (newIdx in eps.indices) {
+                                    val nextEp = eps[newIdx]
+                                    activeTarget = target.copy(
+                                        streamUrl = nextEp.streamUrl,
+                                        fallbackUrls = nextEp.fallbackUrls,
+                                        subtitle = "Season ${nextEp.seasonNumber} • Episode ${nextEp.episodeNumber} of ${eps.size}",
+                                        seasonNumber = nextEp.seasonNumber,
+                                        episodeNumber = nextEp.episodeNumber,
+                                        currentEpisodeIndex = newIdx
+                                    )
+                                }
+                            },
+                            onNavigateShortDelta = { delta ->
+                                val current = activeTarget ?: return@NeliTvPlayerPage
+                                val nextEpIdx = current.currentEpisodeIndex + delta
+                                if (current.seriesEpisodes.size > 1 && nextEpIdx in current.seriesEpisodes.indices) {
+                                    val nextEp = current.seriesEpisodes[nextEpIdx]
+                                    activeTarget = current.copy(
+                                        streamUrl = nextEp.streamUrl,
+                                        fallbackUrls = nextEp.fallbackUrls,
+                                        subtitle = "Season ${nextEp.seasonNumber} • Episode ${nextEp.episodeNumber} of ${current.seriesEpisodes.size}",
+                                        seasonNumber = nextEp.seasonNumber,
+                                        episodeNumber = nextEp.episodeNumber,
+                                        currentEpisodeIndex = nextEpIdx
+                                    )
+                                } else if (activeShortQueue.size > 1) {
+                                    val nextShortIdx = ((activeShortQueueIndex + delta) % activeShortQueue.size + activeShortQueue.size) % activeShortQueue.size
+                                    activeShortQueueIndex = nextShortIdx
+                                    val nextShortMedia = activeShortQueue[nextShortIdx]
+                                    val rebuilt = buildTargetFromMedia(nextShortMedia, mediaCatalog, episodeIndex = 0, asShortTv = true)
+                                    if (rebuilt != null) {
+                                        activeTarget = rebuilt
+                                    }
+                                }
+                            },
+                            onSelectChannelIndex = { newIdx ->
+                                if (newIdx in orderedChannels.indices) {
+                                    activeTarget = buildChannelTarget(orderedChannels[newIdx])
+                                }
+                            },
+                            onNavigateChannelDelta = { delta ->
+                                if (orderedChannels.size > 1) {
+                                    val cur = activeTarget?.currentChannelIndex ?: 0
+                                    val nextIdx = ((cur + delta) % orderedChannels.size + orderedChannels.size) % orderedChannels.size
+                                    activeTarget = buildChannelTarget(orderedChannels[nextIdx])
+                                }
+                            },
+                            onSelectLanguageSource = { newSourceIdx ->
+                                val cur = activeTarget ?: return@NeliTvPlayerPage
+                                val chosen = cur.languageSources.getOrNull(newSourceIdx) ?: return@NeliTvPlayerPage
+                                activeTarget = cur.copy(
+                                    streamUrl = chosen.streamUrl,
+                                    activeSourceIndex = newSourceIdx
+                                )
+                            },
+                            onBack = {
+                                lastBackHandledMs = System.currentTimeMillis()
+                                activeTarget = null
+                                activePage = if (previousPage == TvPrimaryPage.SEARCH) TvPrimaryPage.SEARCH else TvPrimaryPage.HOME
+                            }
+                        )
+                    } else {
+                        activePage = TvPrimaryPage.HOME
+                    }
                 }
             }
         }
 
-        // Centered QR Install App Popup (Latest GitHub Release)
+        // Preserve existing Smart TV remote numbered channel surfing overlay (1–999)
+        NeliTvNumberEntryOverlay(
+            liveChannels = orderedChannels,
+            onTuneChannel = openChannelInTvPlayer,
+            modifier = Modifier.align(Alignment.TopEnd)
+        )
+
+        // Preserve existing QR Install Popup (unchanged functionality)
         if (showQrInstallPopup) {
             NeliTvQrInstallPopup(onDismiss = { showQrInstallPopup = false })
         }
 
-        // Stream-resolving overlay when launching an instant TMDB discovery result
+        // Stream-resolving overlay when launching an unlinked TMDB discovery result
         val loadingTitle = resolvingTitle
         if (loadingTitle != null) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color(0xB806070B))
+                    .background(Color(0xC0040712))
                     .testTag("tv_resolving_stream_overlay"),
                 contentAlignment = Alignment.Center
             ) {
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(18.dp))
-                        .background(Color(0xF0141826))
-                        .border(1.dp, NeliGenreCyan.copy(alpha = 0.5f), RoundedCornerShape(18.dp))
+                        .background(NeliBlackBlueElevated)
+                        .border(1.5.dp, NeliWarmOrange.copy(alpha = 0.7f), RoundedCornerShape(18.dp))
                         .padding(horizontal = 28.dp, vertical = 20.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
                     CircularProgressIndicator(
-                        color = NeliGenreCyan,
+                        color = NeliPink,
                         strokeWidth = 3.dp,
                         modifier = Modifier.size(28.dp)
                     )
@@ -497,7 +599,7 @@ fun NeliTvAppRoot(
                         )
                         Text(
                             text = loadingTitle,
-                            color = NeliGenreCyan,
+                            color = NeliWarmOrange,
                             fontSize = 13.sp
                         )
                     }
@@ -510,10 +612,10 @@ fun NeliTvAppRoot(
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = 36.dp)
+                    .padding(bottom = 34.dp)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(Color(0xEE181C2E))
-                    .border(1.dp, NeliMagenta.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+                    .background(NeliBlackBlueElevated.copy(alpha = 0.95f))
+                    .border(1.5.dp, NeliPink.copy(alpha = 0.75f), RoundedCornerShape(14.dp))
                     .padding(horizontal = 22.dp, vertical = 12.dp)
                     .testTag("tv_notice_banner")
             ) {

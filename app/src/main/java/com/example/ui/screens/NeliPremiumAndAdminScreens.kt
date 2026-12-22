@@ -149,62 +149,632 @@ private enum class PremiumCheckoutStep {
 }
 
 /**
- * Top Notification Banner for Admin SMS broadcasts.
- * Appears right at the top of the app header whenever Admin publishes an SMS announcement.
+ * Modern NeliPlay Notification Banner for Admin broadcasts.
+ * Styled in NeliPlay's Pink + Warm Orange + subtle Black-Blue glass palette with category pill,
+ * custom title, full readable message, and a 48dp accessible dismiss button.
  */
 @Composable
 fun AdminTopSmsNotificationBanner(
     smsMessage: String,
     modifier: Modifier = Modifier
 ) {
+    val activeBroadcast by NeliAdminManager.activeAdminSms.collectAsState()
+    var dismissedId by rememberSaveable { mutableStateOf("") }
+    val activeId = activeBroadcast?.id?.ifBlank { smsMessage } ?: smsMessage
+    val isVisible = smsMessage.isNotBlank() && dismissedId != activeId
+
+    val badgeText = remember(activeBroadcast?.category) {
+        val cat = activeBroadcast?.category?.trim().orEmpty().ifBlank { "TAARIFA" }
+        "NELIPLAY • ${cat.uppercase()}"
+    }
+    val titleText = remember(activeBroadcast?.title) {
+        activeBroadcast?.title?.trim().orEmpty().ifBlank { "Taarifa Muhimu" }
+    }
+
     AnimatedVisibility(
-        visible = smsMessage.isNotBlank(),
+        visible = isVisible,
         enter = fadeIn() + expandVertically(),
         exit = fadeOut() + shrinkVertically()
     ) {
         Row(
             modifier = modifier
                 .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
                 .background(
                     Brush.horizontalGradient(
                         colors = listOf(
-                            Color(0xFF991B1B),
-                            Color(0xFFBE185D),
-                            Color(0xFF1E3A8A)
+                            Color(0xFF1A0E26),
+                            Color(0xFF121933),
+                            Color(0xFF1E1322)
                         )
                     )
                 )
-                .padding(horizontal = 14.dp, vertical = 8.dp)
+                .border(
+                    width = 1.dp,
+                    brush = Brush.horizontalGradient(
+                        listOf(
+                            com.example.ui.theme.NeliPink.copy(alpha = 0.78f),
+                            com.example.ui.theme.NeliWarmOrange.copy(alpha = 0.78f)
+                        )
+                    ),
+                    shape = RoundedCornerShape(16.dp)
+                )
+                .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp)
                 .testTag("admin_sms_top_banner"),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Image(
-                painter = painterResource(id = R.drawable.img_nelitv_app_logo_1790873809763),
-                contentDescription = "Tangazo la Admin Logo",
-                contentScale = ContentScale.Crop,
+            Box(
                 modifier = Modifier
-                    .size(28.dp)
-                    .clip(RoundedCornerShape(7.dp))
-                    .border(1.dp, Color(0x6600E5FF), RoundedCornerShape(7.dp))
-                    .testTag("admin_sms_banner_logo")
-            )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "TANGAZO MUHIMU • NELITV",
-                    color = Color(0xFFFDE047),
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.Black,
-                    letterSpacing = 0.7.sp
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(
+                        Brush.linearGradient(
+                            listOf(com.example.ui.theme.NeliPink, com.example.ui.theme.NeliWarmOrange)
+                        )
+                    )
+                    .padding(1.5.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.neli_logo),
+                    contentDescription = "NeliPlay Notification Logo",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(RoundedCornerShape(9.5.dp))
+                        .testTag("admin_sms_banner_logo")
                 )
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(com.example.ui.theme.NeliPink, com.example.ui.theme.NeliWarmOrange)
+                                )
+                            )
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = badgeText,
+                            color = Color.White,
+                            fontSize = 8.5.sp,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = 0.5.sp,
+                            maxLines = 1
+                        )
+                    }
+                    Text(
+                        text = titleText,
+                        color = com.example.ui.theme.NeliOrangeLight,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 Text(
                     text = smsMessage,
                     color = Color.White,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 2,
+                    fontSize = 12.5.sp,
+                    lineHeight = 17.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
+
+            IconButton(
+                onClick = { dismissedId = activeId },
+                modifier = Modifier.testTag("admin_sms_banner_dismiss_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Dismiss notification",
+                    tint = Color(0xFFCBD5E1),
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Reusable Admin Notification Studio Card (used in BOTH Mini Admin Panel & Full Admin Dashboard):
+ * - Category presets (Taarifa, Movie Mpya, Live Match, Update) with smart default titles
+ * - Custom Title & Message inputs + Live Style Preview before sending
+ * - Android 13+ POST_NOTIFICATIONS permission status & 1-tap permission prompt
+ * - "Test Hapa" (local preview notification on Admin's phone) + "Tuma Kwa Wote" (Firebase cloud + push) + "Futa"
+ */
+@Composable
+fun AdminNotificationComposerCard(
+    onFeedback: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val activeAdminSms by NeliAdminManager.activeAdminSms.collectAsState()
+    val bannerPlacement by NeliAdminManager.adminBannerPlacement.collectAsState()
+    val currentSms = activeAdminSms?.message.orEmpty()
+
+    var selectedCategory by rememberSaveable { mutableStateOf(activeAdminSms?.category?.ifBlank { "TAARIFA" } ?: "TAARIFA") }
+    var titleInput by rememberSaveable { mutableStateOf(activeAdminSms?.title?.ifBlank { "Taarifa Muhimu" } ?: "Taarifa Muhimu") }
+    var smsInput by rememberSaveable { mutableStateOf(currentSms) }
+    var sendPushNotification by rememberSaveable { mutableStateOf(true) }
+    var hasNotifPermission by remember {
+        mutableStateOf(com.example.notifications.NeliNotificationScheduler.canPostNotifications(context))
+    }
+
+    val notifPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasNotifPermission = granted || com.example.notifications.NeliNotificationScheduler.canPostNotifications(context)
+        if (hasNotifPermission) {
+            onFeedback("Ruhusa ya Notification imewashwa! Sasa unaweza kutuma na kutest.")
+        } else {
+            onFeedback("Washa ruhusa ya Notification kwenye Settings za simu ili uone push alerts.")
+        }
+    }
+
+    val categoryPresets = remember {
+        listOf(
+            "TAARIFA" to "Taarifa Muhimu",
+            "MOVIE MPYA" to "Movie Mpya Imeingia!",
+            "LIVE MATCH" to "Mechi Ipo LIVE Sasa!",
+            "UPDATE" to "Update Mpya ya NeliPlay"
+        )
+    }
+
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = NeliSurface)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(
+                    width = 1.dp,
+                    brush = Brush.horizontalGradient(
+                        listOf(
+                            com.example.ui.theme.NeliPink.copy(alpha = 0.45f),
+                            com.example.ui.theme.NeliWarmOrange.copy(alpha = 0.45f)
+                        )
+                    ),
+                    shape = RoundedCornerShape(18.dp)
+                )
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(
+                            Brush.linearGradient(
+                                listOf(com.example.ui.theme.NeliPink, com.example.ui.theme.NeliWarmOrange)
+                            )
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Campaign,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Tuma Notification Kwa Watumiaji Wote",
+                        color = NeliTextPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    Text(
+                        text = "Inaenda kama Push Notification + Tangazo la Home (kila mtumiaji anapata mara 1 tu)",
+                        color = NeliTextSecondary,
+                        fontSize = 11.5.sp
+                    )
+                }
+            }
+
+            // Android 13+ Notification permission warning + 1-tap fix
+            if (!hasNotifPermission) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFF2B180A))
+                        .border(1.dp, com.example.ui.theme.NeliWarmOrange.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Ruhusa ya Notification imezimwa kwenye simu hii.",
+                        color = Color(0xFFFFD5B0),
+                        fontSize = 11.5.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        onClick = {
+                            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                                notifPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = com.example.ui.theme.NeliWarmOrange),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Text("Ruhusu", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+
+            if (currentSms.isNotBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFF151226))
+                        .border(1.dp, com.example.ui.theme.NeliPink.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                        .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "LIVE SASA • ${activeAdminSms?.title.orEmpty().ifBlank { "Taarifa Muhimu" }} (${bannerPlacement.labelSwahili})",
+                            color = com.example.ui.theme.NeliOrangeLight,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        Text(
+                            text = currentSms,
+                            color = Color.White,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            smsInput = ""
+                            NeliAdminManager.clearAdminSms(context)
+                            onFeedback("Notification imefutwa kwa watumiaji wote.")
+                        },
+                        modifier = Modifier.testTag("admin_delete_active_sms_icon_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Delete,
+                            contentDescription = "Futa Current Notification",
+                            tint = NeliLiveRed
+                        )
+                    }
+                }
+            }
+
+            // Category Preset Chips
+            Text(
+                text = "1. Chagua Aina ya Notification:",
+                color = NeliTextPrimary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                categoryPresets.forEach { (catKey, defaultTitle) ->
+                    val isSelected = selectedCategory.equals(catKey, ignoreCase = true)
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(
+                                if (isSelected) {
+                                    Brush.horizontalGradient(
+                                        listOf(com.example.ui.theme.NeliPink, com.example.ui.theme.NeliWarmOrange)
+                                    )
+                                } else {
+                                    Brush.horizontalGradient(listOf(NeliSurfaceVariant, NeliSurfaceVariant))
+                                }
+                            )
+                            .border(
+                                1.dp,
+                                if (isSelected) Color.White.copy(alpha = 0.35f) else NeliBorder,
+                                RoundedCornerShape(50)
+                            )
+                            .clickable {
+                                selectedCategory = catKey
+                                titleInput = defaultTitle
+                            }
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                            .testTag("admin_notif_cat_${catKey.lowercase().replace(" ", "_")}")
+                    ) {
+                        Text(
+                            text = catKey,
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+
+            // Custom Title Input
+            OutlinedTextField(
+                value = titleInput,
+                onValueChange = { titleInput = it },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("admin_notif_title_input"),
+                label = { Text("2. Kichwa cha Notification (Title)") },
+                placeholder = { Text("Mfano: Movie Mpya Imeingia!") },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = NeliTextPrimary,
+                    unfocusedTextColor = NeliTextPrimary,
+                    focusedBorderColor = com.example.ui.theme.NeliPink,
+                    unfocusedBorderColor = NeliBorder
+                )
+            )
+
+            // Message Input
+            OutlinedTextField(
+                value = smsInput,
+                onValueChange = { smsInput = it },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("admin_sms_input"),
+                label = { Text("3. Ujumbe wa Notification") },
+                placeholder = { Text("Mfano: Filamu mpya za 2026 na mechi LIVE zimeongezwa leo, fungua utazame!") },
+                minLines = 2,
+                maxLines = 4,
+                shape = RoundedCornerShape(12.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = NeliTextPrimary,
+                    unfocusedTextColor = NeliTextPrimary,
+                    focusedBorderColor = com.example.ui.theme.NeliWarmOrange,
+                    unfocusedBorderColor = NeliBorder
+                )
+            )
+
+            // Live Style Preview
+            if (smsInput.isNotBlank() || titleInput.isNotBlank()) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "Muonekano wa Notification (Preview):",
+                        color = NeliTextSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color(0xFF0D1429))
+                            .border(
+                                1.dp,
+                                Brush.horizontalGradient(
+                                    listOf(
+                                        com.example.ui.theme.NeliPink.copy(alpha = 0.65f),
+                                        com.example.ui.theme.NeliWarmOrange.copy(alpha = 0.65f)
+                                    )
+                                ),
+                                RoundedCornerShape(14.dp)
+                            )
+                            .padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Image(
+                            painter = painterResource(id = R.drawable.neli_logo),
+                            contentDescription = "Preview Logo",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                        )
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "NELIPLAY • ${selectedCategory.uppercase()}",
+                                color = com.example.ui.theme.NeliPink,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Black
+                            )
+                            Text(
+                                text = titleInput.ifBlank { "Taarifa Muhimu" },
+                                color = Color.White,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = smsInput.ifBlank { "Ujumbe wako utaonekana hapa..." },
+                                color = Color(0xFFCBD5E1),
+                                fontSize = 11.5.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Position Selector: Above Slider vs Below Slider (Home Page Only)
+            Text(
+                text = "Nafasi ya Tangazo kwenye Home:",
+                color = NeliTextPrimary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                AdminBannerPlacement.entries.forEach { option ->
+                    val isSelected = bannerPlacement == option
+                    val tag = if (option == AdminBannerPlacement.ABOVE_SLIDER) {
+                        "admin_banner_above_slider_chip"
+                    } else {
+                        "admin_banner_below_slider_chip"
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (isSelected) com.example.ui.theme.NeliPink else NeliSurfaceVariant)
+                            .border(
+                                1.dp,
+                                if (isSelected) com.example.ui.theme.NeliWarmOrange else NeliBorder,
+                                RoundedCornerShape(10.dp)
+                            )
+                            .clickable {
+                                NeliAdminManager.setAdminBannerPlacement(context, option)
+                                onFeedback("Tangazo litakaa: ${option.labelSwahili}")
+                            }
+                            .padding(vertical = 10.dp, horizontal = 8.dp)
+                            .testTag(tag),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = option.labelSwahili,
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Tuma pia kama Push Notification kwenye simu za watumiaji",
+                    color = NeliTextPrimary,
+                    fontSize = 12.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                Switch(
+                    checked = sendPushNotification,
+                    onCheckedChange = { sendPushNotification = it },
+                    colors = SwitchDefaults.colors(checkedThumbColor = com.example.ui.theme.NeliPink)
+                )
+            }
+
+            // Primary Send Button
+            Button(
+                onClick = {
+                    if (smsInput.isNotBlank()) {
+                        val res = NeliAdminManager.publishAdminSms(
+                            context = context,
+                            messageText = smsInput,
+                            sendPushNotification = sendPushNotification,
+                            placement = bannerPlacement,
+                            titleText = titleInput.ifBlank { "Taarifa Muhimu" },
+                            categoryTag = selectedCategory
+                        )
+                        if (res.isSuccess) {
+                            onFeedback("Imetumwa kwa watumiaji wote (${bannerPlacement.labelSwahili})!")
+                        } else {
+                            onFeedback(res.exceptionOrNull()?.message ?: "Imeshindwa kutuma notification.")
+                        }
+                    } else {
+                        onFeedback("Tafadhali andika ujumbe wa notification kwanza.")
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("admin_publish_sms_button"),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = com.example.ui.theme.NeliPink)
+            ) {
+                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(17.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Tuma Notification Kwa Wote", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+            }
+
+            // Secondary row: Test Locally + Clear Active Notification
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        if (smsInput.isBlank()) {
+                            onFeedback("Andika ujumbe kwanza ili u-test notification.")
+                        } else {
+                            val posted = com.example.notifications.NeliNotificationScheduler.sendAdminBroadcastNotification(
+                                context = context,
+                                smsMessage = smsInput,
+                                title = titleInput.ifBlank { "Taarifa Muhimu" },
+                                categoryLabel = "NELIPLAY • ${selectedCategory.uppercase()}"
+                            )
+                            hasNotifPermission = com.example.notifications.NeliNotificationScheduler.canPostNotifications(context)
+                            if (posted) {
+                                onFeedback("Test notification imetumwa kwenye simu yako sasa hivi!")
+                            } else {
+                                onFeedback("Ruhusu Notification permission kwanza ili uone test alert.")
+                            }
+                        }
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("admin_test_notification_button"),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text(
+                        text = "Test Hapa",
+                        color = com.example.ui.theme.NeliOrangeLight,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.5.sp
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        smsInput = ""
+                        NeliAdminManager.clearAdminSms(context)
+                        onFeedback("Notification imefutwa kwa wote.")
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("admin_clear_sms_button"),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Delete,
+                        contentDescription = null,
+                        tint = NeliLiveRed,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Futa", color = NeliLiveRed, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                }
             }
         }
     }
@@ -2137,215 +2707,11 @@ fun MiniAdminPanelScreen(
             }
         }
 
-        // 1. Admin SMS Notification Bar & Push Broadcast Section
+        // 1. Admin Notification Studio (In-App Banner + Push Broadcast)
         item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = NeliSurface)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Campaign,
-                            contentDescription = null,
-                            tint = Color(0xFFFBBF24)
-                        )
-                        Text(
-                            text = "1. Add au Futa Notification (Juu au Chini ya Slider)",
-                            color = NeliTextPrimary,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                    }
-
-                    Text(
-                        text = "Tangazo hili linakaa Juu ya Slider au Chini ya Slider kwenye ukurasa wa Home pekee (sio kwenye kurasa zingine) na pia linaweza kwenda kama Push Notification.",
-                        color = NeliTextSecondary,
-                        fontSize = 12.sp
-                    )
-
-                    if (currentSms.isNotBlank()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color(0xFF1F122B))
-                                .border(1.dp, NeliMagenta.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
-                                .padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Current Notification (${bannerPlacement.labelSwahili}):",
-                                    color = Color(0xFFFBBF24),
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = currentSms,
-                                    color = Color.White,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                            IconButton(
-                                onClick = {
-                                    smsInput = ""
-                                    NeliAdminManager.clearAdminSms(context)
-                                    adminFeedback = "Current notification imefutwa kikamilifu."
-                                },
-                                modifier = Modifier.testTag("admin_delete_active_sms_icon_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Delete,
-                                    contentDescription = "Futa Current Notification",
-                                    tint = NeliLiveRed
-                                )
-                            }
-                        }
-                    }
-
-                    // Position Selector: Above Slider vs Below Slider (Home Page Only)
-                    Text(
-                        text = "Nafasi ya Tangazo kwenye Home Page:",
-                        color = NeliTextPrimary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        AdminBannerPlacement.entries.forEach { option ->
-                            val isSelected = bannerPlacement == option
-                            val tag = if (option == AdminBannerPlacement.ABOVE_SLIDER) {
-                                "admin_banner_above_slider_chip"
-                            } else {
-                                "admin_banner_below_slider_chip"
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (isSelected) NeliMagenta else NeliSurfaceVariant)
-                                    .border(
-                                        1.dp,
-                                        if (isSelected) NeliMagenta else NeliBorder,
-                                        RoundedCornerShape(10.dp)
-                                    )
-                                    .clickable {
-                                        NeliAdminManager.setAdminBannerPlacement(context, option)
-                                        adminFeedback = "Tangazo litakaa: ${option.labelSwahili} (Home pekee)"
-                                    }
-                                    .padding(vertical = 10.dp, horizontal = 8.dp)
-                                    .testTag(tag),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = option.labelSwahili,
-                                    color = Color.White,
-                                    fontSize = 12.sp,
-                                    fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium
-                                )
-                            }
-                        }
-                    }
-
-                    OutlinedTextField(
-                        value = smsInput,
-                        onValueChange = { smsInput = it },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("admin_sms_input"),
-                        label = { Text("Andika Notification / Tangazo") },
-                        placeholder = { Text("Mfano: Mechi ya Yanga vs Simba ipo LIVE Azam Sports 1 HD sasa hivi!") },
-                        minLines = 2,
-                        maxLines = 4,
-                        shape = RoundedCornerShape(12.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = NeliTextPrimary,
-                            unfocusedTextColor = NeliTextPrimary,
-                            focusedBorderColor = NeliMagenta,
-                            unfocusedBorderColor = NeliBorder
-                        )
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "Tuma pia kama Push Notification kwenye simu",
-                            color = NeliTextPrimary,
-                            fontSize = 12.sp,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Switch(
-                            checked = sendPushNotification,
-                            onCheckedChange = { sendPushNotification = it },
-                            colors = SwitchDefaults.colors(checkedThumbColor = NeliMagenta)
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Button(
-                            onClick = {
-                                if (smsInput.isNotBlank()) {
-                                    NeliAdminManager.publishAdminSms(
-                                        context = context,
-                                        messageText = smsInput,
-                                        sendPushNotification = sendPushNotification,
-                                        placement = bannerPlacement
-                                    )
-                                    adminFeedback = "Notification imeongezwa (${bannerPlacement.labelSwahili} kwenye Home)!"
-                                } else {
-                                    adminFeedback = "Tafadhali andika ujumbe wa notification kwanza."
-                                }
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("admin_publish_sms_button"),
-                            colors = ButtonDefaults.buttonColors(containerColor = NeliMagenta)
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Add Notification", color = Color.White, fontWeight = FontWeight.Bold)
-                        }
-
-                        OutlinedButton(
-                            onClick = {
-                                smsInput = ""
-                                NeliAdminManager.clearAdminSms(context)
-                                adminFeedback = "Current notification imefutwa."
-                            },
-                            modifier = Modifier.testTag("admin_clear_sms_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Delete,
-                                contentDescription = null,
-                                tint = NeliLiveRed,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Futa Notification", color = NeliLiveRed, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            }
+            AdminNotificationComposerCard(
+                onFeedback = { adminFeedback = it }
+            )
         }
 
         // 2. Add New Live TV Channel Section

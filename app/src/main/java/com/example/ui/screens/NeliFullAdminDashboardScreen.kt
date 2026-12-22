@@ -98,6 +98,7 @@ private enum class FullAdminSectionTab(val id: String, val label: String) {
     USERS("users", "Watumiaji & VIP"),
     LOCATIONS("locations", "Mitaa & Mikoa (TZ)"),
     WATCHING("watching", "Wanaotazama Sasa"),
+    NOTIFICATIONS("notifications", "Tuma Notification"),
     HARAKAPAY("harakapay", "Mapato HarakaPay"),
     FREE_FOREVER("free_forever", "5 Free Forever VIP"),
     AD_DIAGNOSTICS("ad_diagnostics", "Unity Ads Diagnostics")
@@ -428,6 +429,15 @@ fun FullAdminDashboardScreen(
         if (selectedSection == FullAdminSectionTab.ALL || selectedSection == FullAdminSectionTab.USERS) {
             item {
                 RealtimeKpiGridSection(snapshot = snapshot)
+            }
+        }
+
+        // 3b. Direct Notification Studio (Send, Test & Preview Notifications)
+        if (selectedSection == FullAdminSectionTab.NOTIFICATIONS || selectedSection == FullAdminSectionTab.ALL) {
+            item(key = "full_admin_notification_studio") {
+                AdminNotificationComposerCard(
+                    onFeedback = { adminActionBanner = it }
+                )
             }
         }
 

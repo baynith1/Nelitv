@@ -494,26 +494,43 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
         } catch (_: Exception) {}
     }
 
+    private val isNetworkRecoverySyncRunning = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile
+    private var lastNetworkRecoveryAtMs: Long = 0L
+
     private fun handleNetworkRestored() {
         val wasOffline = _isOfflineMode.value
         _isOfflineMode.value = false
         _networkRestoredTick.value = _networkRestoredTick.value + 1L
-        if (autoRedirectedToDownloadsForOffline && _selectedTab.value == BottomNavTab.LIBRARY) {
+        val isTv = com.example.ui.tv.NeliTvDetector.isTelevision(appContext)
+        if (!isTv && autoRedirectedToDownloadsForOffline && _selectedTab.value == BottomNavTab.LIBRARY) {
             _selectedTab.value = BottomNavTab.HOME
         }
         autoRedirectedToDownloadsForOffline = false
 
+        val now = System.currentTimeMillis()
+        // Prevent duplicate/infinite sync loops if Android fires multiple rapid network callbacks
+        if (!wasOffline && (now - lastNetworkRecoveryAtMs) < 4_500L) {
+            return
+        }
+        if (!isNetworkRecoverySyncRunning.compareAndSet(false, true)) {
+            return
+        }
+        lastNetworkRecoveryAtMs = now
+
         if (wasOffline) {
-            _refreshFeedbackMessage.value = "Back online • Syncing movies & Live TV..."
+            _refreshFeedbackMessage.value = "Back online • Syncing movies, series & Live TV..."
         }
         OfflineDownloadManager.resumeInterruptedDownloads(appContext, dao)
-        com.example.ads.NeliAdManager.onNetworkRestored(appContext)
+        if (!isTv) {
+            com.example.ads.NeliAdManager.onNetworkRestored(appContext)
+        }
 
-        // Immediately sync CDN catalog, TMDB trending, Live TV & updates (bypassing 15s throttle, with 1 retry if Wi-Fi DHCP is warming up)
+        // Single-flight automatic recovery sync (movies, series, episodes, Shorts, Live TV & posters)
         viewModelScope.launch(Dispatchers.IO) {
             var cdnSyncedCount = 0
             try {
-                withTimeoutOrNull(6_000L) {
+                withTimeoutOrNull(8_500L) {
                     coroutineScope {
                         val regionJob = async {
                             runCatching {
@@ -524,6 +541,16 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
                             runCatching {
                                 MediaContentRepository.syncCdnCatalogSnapshot(appContext, forceRefresh = true).getOrDefault(0)
                             }.getOrDefault(0)
+                        }
+                        val localCatalogJob = async {
+                            runCatching {
+                                MediaContentRepository.syncLocalJsonCatalogWithTmdb(appContext, forceRefresh = true)
+                            }
+                        }
+                        val freshJob = async {
+                            runCatching {
+                                MediaContentRepository.syncDailyFreshCatalog(appContext, force = true)
+                            }
                         }
                         val tmdbJob = async {
                             runCatching { TmdbRepository.refreshTmdbTrendingAndLatest(force = true) }
@@ -539,6 +566,8 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
                             runCatching { ChannelRepository.refreshLiveChannels() }
                         }
                         cdnSyncedCount = cdnJob.await()
+                        localCatalogJob.await()
+                        freshJob.await()
                         tmdbJob.await()
                         azamJob.await()
                         liveJob.await()
@@ -547,34 +576,41 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (cdnSyncedCount <= 0 && OfflineDownloadManager.isDeviceOnline(appContext)) {
                     delay(1_800L)
-                    withTimeoutOrNull(5_500L) {
+                    withTimeoutOrNull(6_000L) {
                         coroutineScope {
                             async { runCatching { MediaContentRepository.syncCdnCatalogSnapshot(appContext, forceRefresh = true) } }
+                            async { runCatching { MediaContentRepository.syncLocalJsonCatalogWithTmdb(appContext, forceRefresh = true) } }
                             async { runCatching { TmdbRepository.refreshTmdbTrendingAndLatest(force = true) } }
                             async { runCatching { ChannelRepository.refreshLiveChannels() } }
                         }
                     }
                 }
                 runCatching { MediaContentRepository.saveDiskCatalogSnapshot(appContext, force = false) }
+                lastNetworkRecoveryAtMs = System.currentTimeMillis()
                 if (wasOffline && !_isOfflineMode.value) {
                     val count = MediaContentRepository.mediaCatalog.value.size
                     _refreshFeedbackMessage.value = "Online • $count titles ready"
                 }
             } catch (_: Exception) {
+            } finally {
+                isNetworkRecoverySyncRunning.set(false)
             }
         }
     }
 
     fun updateOfflineState(isOffline: Boolean) {
         val previous = _isOfflineMode.value
+        val isTv = com.example.ui.tv.NeliTvDetector.isTelevision(appContext)
         if (isOffline) {
             _isOfflineMode.value = true
-            _selectedMediaId.value = null
-            _activeGenrePage.value = null
-            autoRedirectedToDownloadsForOffline = true
-            _selectedTab.value = BottomNavTab.LIBRARY
-            if (!previous) {
-                _refreshFeedbackMessage.value = "Offline mode • Showing your Downloads"
+            if (!isTv) {
+                _selectedMediaId.value = null
+                _activeGenrePage.value = null
+                autoRedirectedToDownloadsForOffline = true
+                _selectedTab.value = BottomNavTab.LIBRARY
+                if (!previous) {
+                    _refreshFeedbackMessage.value = "Offline mode • Showing your Downloads"
+                }
             }
         } else if (previous) {
             handleNetworkRestored()
@@ -1286,10 +1322,11 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Fast, responsive Pull-to-Refresh handler:
+     * Responsive 3-second Pull-to-Refresh handler:
      * - Detects offline immediately and informs user without stalling.
-     * - Syncs Cloudflare CDN catalog, TMDB Trending, Live TV channels & App updates in parallel (no mutex stalls).
-     * - Rotates visible shelf ordering so fresh titles surface right away, with a clear status confirmation.
+     * - Spins smoothly for 3 seconds while refreshing Cloudflare CDN catalog, live new-content pages,
+     *   TMDB Trending/Latest, Live TV channels, cloud app config/notifications, and app updates in parallel.
+     * - Surfaces newly added content immediately on the Homepage and rotates visible shelves.
      */
     fun refreshDiscoveryCatalog(forceNetworkSync: Boolean = true) {
         if (!forceNetworkSync) {
@@ -1308,63 +1345,88 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
         refreshConnectivityState()
         viewModelScope.launch(Dispatchers.IO) {
             val startedAt = System.currentTimeMillis()
+            val minPullRefreshSpinMs = 3_000L
+            val beforeSnapshot = MediaContentRepository.mediaCatalog.value
+            val beforeIds = beforeSnapshot.asSequence().map { it.id }.toHashSet()
             try {
                 if (!OfflineDownloadManager.isDeviceOnline(appContext)) {
-                    delay(350L)
+                    delay(900L)
                     updateOfflineState(true)
                     _refreshFeedbackMessage.value = "You're offline • Connect Wi-Fi or Data to refresh"
                     return@launch
                 }
 
-                var cdnItemsSynced = 0
-                withTimeoutOrNull(5_500L) {
+                withTimeoutOrNull(7_500L) {
                     coroutineScope {
                         val cdnSyncJob = async {
-                            withTimeoutOrNull(4_500L) {
+                            withTimeoutOrNull(5_500L) {
                                 runCatching {
                                     MediaContentRepository.syncCdnCatalogSnapshot(appContext, forceRefresh = true).getOrDefault(0)
                                 }.getOrDefault(0)
                             } ?: 0
                         }
+                        val liveNewContentJob = async {
+                            withTimeoutOrNull(5_500L) {
+                                runCatching {
+                                    MediaContentRepository.syncMoreHongniuPages(pagesToFetch = 2, pageSize = 40)
+                                }
+                            }
+                        }
                         val tmdbJob = async {
-                            withTimeoutOrNull(3_500L) {
+                            withTimeoutOrNull(4_000L) {
                                 runCatching { TmdbRepository.refreshTmdbTrendingAndLatest(force = true) }
                             }
                         }
                         val channelsJob = async {
-                            withTimeoutOrNull(3_500L) {
+                            withTimeoutOrNull(4_000L) {
                                 runCatching { ChannelRepository.refreshLiveChannels() }
                             }
                         }
+                        val cloudConfigJob = async {
+                            withTimeoutOrNull(4_000L) {
+                                runCatching {
+                                    com.example.data.NeliFirebaseSyncManager.refreshFromCloudNow(appContext)
+                                }
+                            }
+                        }
                         val updateJob = async {
-                            withTimeoutOrNull(3_500L) {
+                            withTimeoutOrNull(4_000L) {
                                 runCatching { NeliAppUpdateManager.checkForUpdates(appContext, triggeredByUser = false) }
                             }
                         }
-                        cdnItemsSynced = cdnSyncJob.await()
+                        cdnSyncJob.await()
+                        liveNewContentJob.await()
                         tmdbJob.await()
                         channelsJob.await()
+                        cloudConfigJob.await()
                         updateJob.await()
                     }
                 }
 
-                if (cdnItemsSynced <= 0) {
-                    withTimeoutOrNull(3_500L) {
-                        runCatching {
-                            MediaContentRepository.syncMoreHongniuPages(pagesToFetch = 1, pageSize = 40)
-                        }
-                    }
-                }
-
+                // Rotate catalog order so fresh & newly added content surfaces right away on the Homepage
                 MediaContentRepository.rotateMovieCatalogOrder()
-                runCatching { MediaContentRepository.saveDiskCatalogSnapshot(appContext, force = false) }
+                runCatching { MediaContentRepository.saveDiskCatalogSnapshot(appContext, force = true) }
                 runCatching { com.example.widget.NeliHomeWidgetProvider.updateAllWidgets(appContext) }
 
                 val elapsed = System.currentTimeMillis() - startedAt
-                if (elapsed < 450L) delay(450L - elapsed)
-                _refreshFeedbackMessage.value = "Updated • ${MediaContentRepository.mediaCatalog.value.size} titles ready"
+                if (elapsed < minPullRefreshSpinMs) {
+                    delay(minPullRefreshSpinMs - elapsed)
+                }
+
+                val afterSnapshot = MediaContentRepository.mediaCatalog.value
+                val newlyAddedCount = afterSnapshot.count { it.id !in beforeIds }
+                _refreshFeedbackMessage.value = if (newlyAddedCount > 0) {
+                    "+$newlyAddedCount new titles added • Homepage updated"
+                } else {
+                    "Homepage & app data refreshed • ${afterSnapshot.size} titles ready"
+                }
             } catch (_: Exception) {
+                val elapsed = System.currentTimeMillis() - startedAt
+                if (elapsed < minPullRefreshSpinMs) {
+                    delay(minPullRefreshSpinMs - elapsed)
+                }
                 MediaContentRepository.rotateMovieCatalogOrder()
+                _refreshFeedbackMessage.value = "Homepage refreshed"
             } finally {
                 _isRefreshingDiscovery.value = false
             }

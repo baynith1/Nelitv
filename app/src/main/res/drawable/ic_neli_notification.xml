@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Crisp monochrome NeliPlay play-badge silhouette for Android 12-16 status bar & notification header -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12,2C6.48,2 2,6.48 2,12s4.48,10 10,10 10,-4.48 10,-10S17.52,2 12,2zM10.1,16.15V7.85c0,-0.62 0.69,-1 1.22,-0.67l6.45,4.15c0.48,0.31 0.48,1.03 0,1.34l-6.45,4.15c-0.53,0.33 -1.22,-0.05 -1.22,-0.67z" />
+</vector>

@@ -1079,10 +1079,14 @@ fun HomeScreen(
     }
 
     if (isTvDevice) {
-        // Dedicated 3-Page Android TV Root (HOME, SEARCH, PLAYER — 16:9 landscape rows, zero ads)
+        // Dedicated 3-Page Android TV Root (HOME, SEARCH, PLAYER — YouTube TV style, zero ads, zero login)
         NeliTvAppRoot(
             channels = liveChannels,
             mediaCatalog = mediaCatalog,
+            isOfflineMode = isOfflineMode,
+            networkRestoredTick = networkRestoredTick,
+            externalSearchTick = externalTvVoiceSearchTick,
+            onRetryConnectivity = { neliViewModel.refreshConnectivityState() },
             modifier = modifier.testTag("home_screen_tv")
         )
     } else {

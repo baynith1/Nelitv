@@ -1,18 +1,16 @@
 package com.example.ui.tv
 
-import androidx.compose.foundation.Image
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -20,1243 +18,1174 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.QrCodeScanner
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
-import coil.request.ImageRequest
-import com.example.R
-import com.example.ads.NeliDirectAdItem
-import com.example.ads.NeliDirectAdsManager
+import com.example.data.ChannelRepository
+import com.example.data.ContinueWatchingEntry
+import com.example.data.NeliWatchProgressManager
 import com.example.data.UserLocationManager
 import com.example.model.LiveChannel
 import com.example.model.MediaContent
-import com.example.ui.theme.NeliGenreCyan
-import com.example.ui.theme.NeliMagenta
-import kotlinx.coroutines.delay
+import com.example.ui.screens.NeliCinemaArtworkImage
+import com.example.ui.theme.NeliBlackBlueBorder
+import com.example.ui.theme.NeliBlackBlueDeep
+import com.example.ui.theme.NeliBlackBlueElevated
+import com.example.ui.theme.NeliBlackBlueSurface
+import com.example.ui.theme.NeliPink
+import com.example.ui.theme.NeliPinkOrangeBrush
+import com.example.ui.theme.NeliWarmOrange
+
+private data class TvMediaShelf(
+    val id: String,
+    val title: String,
+    val items: List<MediaContent>,
+    val isShortsShelf: Boolean = false,
+    val showSwahiliBadge: Boolean = false
+)
+
+private data class TvExpandedCategoryState(
+    val id: String,
+    val title: String,
+    val mediaItems: List<MediaContent> = emptyList(),
+    val liveChannels: List<LiveChannel> = emptyList(),
+    val isShorts: Boolean = false,
+    val showSwahiliBadge: Boolean = false
+)
 
 /**
- * Cinema-Grade Android TV Home Page (Zero Sidebar — strictly 3-page TV architecture):
- * - Top Bar: Official transparent NeliPlay Wordmark | Centered Search Pill | Mic AI Button | Scan Install App QR Button.
- * - Large Responsive Full-Bleed Hero Slider (Google TV style) + unclickable TZ-only Classic Brand slide.
- * - Complete MovieBox-style Categories: Recently Added, Movies, Short TV, Series, Swahili Narrated,
- *   Live TV Channels, Kids & Animation, Action & Sci-Fi, and Midnight (18+).
- * - Smooth Gemini-style growing halo focus effect on every remote-navigable card and button.
+ * PAGE 1 — Complete YouTube-TV style Android TV Home Page:
+ * - Centered NeliPlay logo + horizontal navigation bar (Home, Movies, Series, Shorts, Live TV, Midnight, Search, QR Install).
+ * - ZERO ads, ZERO login/signup, ZERO left sidebar, ZERO legacy carousel/slider.
+ * - Cinematic Featured Content area (backdrop, title, description, year, languages, Play, More Info).
+ * - Visually separated horizontal shelves using real catalog metadata (omitting empty shelves, no duplicates per shelf).
+ * - Swahili Movies shown strictly in Tanzania & Kenya.
+ * - Category expansion inside Home with preserved scroll state on BACK.
  */
 @Composable
 fun NeliTvHomePage(
     channels: List<LiveChannel>,
     mediaCatalog: List<MediaContent>,
-    isRefreshing: Boolean = false,
-    onRefreshCatalog: () -> Unit = {},
-    onOpenSearch: () -> Unit,
-    onOpenQrInstallPopup: () -> Unit,
+    selectedDestination: TvNavDestination,
+    onSelectDestination: (TvNavDestination) -> Unit,
     onSelectMedia: (MediaContent) -> Unit,
+    onSelectSeriesEpisode: (MediaContent, Int) -> Unit,
     onSelectShortTv: (MediaContent, List<MediaContent>) -> Unit,
     onSelectChannel: (LiveChannel) -> Unit,
+    onResumeContinueWatching: (ContinueWatchingEntry) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val tvContext = LocalContext.current
-    val directSponsorAds by NeliDirectAdsManager.ads.collectAsState()
     val regionInfo by UserLocationManager.regionInfo.collectAsState()
-    val rotationSeed by com.example.data.MediaContentRepository.catalogRotationSeed.collectAsState()
-    val continueWatchingAll by com.example.data.NeliWatchProgressManager.continueWatching.collectAsState()
-    val continueWatchingRow = remember(continueWatchingAll) {
-        com.example.data.NeliWatchProgressManager
-            .filterRecentForHomeContinueWatching(continueWatchingAll)
-            .take(14)
+    val allContinueEntries by NeliWatchProgressManager.continueWatching.collectAsState()
+
+    val isSwahiliRegion = regionInfo.isSwahiliRegion // Strictly TZ and KE
+
+    val homeScrollState: LazyListState = rememberLazyListState()
+    var expandedCategory by remember { mutableStateOf<TvExpandedCategoryState?>(null) }
+    var moreInfoMedia by remember { mutableStateOf<MediaContent?>(null) }
+    val initialPlayFocusRequester = remember { FocusRequester() }
+    val headerFocusRequester = remember { FocusRequester() }
+
+    // Reset expanded category when switching top-level destination
+    LaunchedEffect(selectedDestination) {
+        expandedCategory = null
     }
 
-    val tzTvSliderAds = remember(directSponsorAds, regionInfo.countryCode) {
-        NeliDirectAdsManager.getActiveAdsForPlacement(
-            context = tvContext,
-            placement = NeliDirectAdsManager.PLACEMENT_SLIDER,
-            countryCode = regionInfo.countryCode,
-            isMidnightContext = false
-        )
-    }
-
-    val isSwahiliItem: (MediaContent) -> Boolean = remember {
-        { item ->
-            item.isSwahiliNarratedMovie ||
-                item.narrated ||
-                item.genre.contains("swahili", true) ||
-                item.genre.contains("tafsiri", true) ||
-                item.narrationLanguage.contains("swahili", true)
-        }
-    }
-
-    val safeMedia = remember(mediaCatalog) {
-        mediaCatalog
-            .filter { it.published && !it.isAdultContent }
-            .sortedWith(
-                compareByDescending<MediaContent> { it.hasPlayableStream }
-                    .thenByDescending { it.posterUrl.contains("image.tmdb.org", ignoreCase = true) }
-                    .thenByDescending { it.releaseYear.take(4).toIntOrNull() ?: 0 }
-            )
-    }
-
-    // Keep international movies & series separated from Swahili Narrated so Hero, Recently Added,
-    // Movies, and Series show crisp international cinema while Swahili has its own dedicated section.
-    val internationalMedia = remember(safeMedia) {
-        val nonSwahili = safeMedia.filter { !isSwahiliItem(it) }
-        nonSwahili.ifEmpty { safeMedia }
-    }
-
-    val heroItems = remember(internationalMedia, rotationSeed) {
-        val pool = internationalMedia
-            .filter { !it.isVerticalShortDrama && (it.backdropUrl.isNotBlank() || it.posterUrl.isNotBlank()) }
-            .take(15)
-        val rotated = if (rotationSeed > 0L) {
-            com.example.data.MediaContentRepository.rotateMediaListForSeed(pool, rotationSeed, "tv_hero")
-        } else pool
-        rotated.take(5).ifEmpty { internationalMedia.take(3) }
-    }
-
-    val tvSlides = remember(heroItems, tzTvSliderAds) {
-        buildList<Any> {
-            heroItems.forEachIndexed { idx, media ->
-                add(media)
-                if (idx == 0 && tzTvSliderAds.isNotEmpty()) {
-                    add(tzTvSliderAds.first())
-                }
-            }
-            if (heroItems.isEmpty() && tzTvSliderAds.isNotEmpty()) {
-                add(tzTvSliderAds.first())
-            }
-        }
-    }
-
-    val heroIds = remember(heroItems) { heroItems.map { it.id }.toSet() }
-
-    // Cleanly arranged MovieBox/Google TV Categories (deduplicated & ordered, refreshable)
-    val recentlyAddedRow = remember(internationalMedia, heroIds, rotationSeed) {
-        val fresh = internationalMedia
-            .filter { !it.isVerticalShortDrama && it.id !in heroIds }
-            .sortedWith(
-                compareByDescending<MediaContent> { it.releaseYear.take(4).toIntOrNull() ?: 0 }
-                    .thenByDescending { it.hasPlayableStream }
-                    .thenByDescending { it.posterUrl.contains("image.tmdb.org", ignoreCase = true) }
-            )
-            .take(40)
-        val rotated = if (rotationSeed > 0L) {
-            com.example.data.MediaContentRepository.rotateMediaListForSeed(fresh, rotationSeed, "tv_recent")
-        } else fresh
-        rotated.take(24).ifEmpty { internationalMedia.filter { !it.isVerticalShortDrama }.take(24) }
-    }
-    val moviesRow = remember(internationalMedia) {
-        internationalMedia
-            .filter { !it.isSeries && !it.isVerticalShortDrama }
-            .take(36)
-    }
-    val shortTvRow = remember(safeMedia) {
-        safeMedia.filter { it.isVerticalShortDrama }.take(36)
-    }
-    val seriesRow = remember(internationalMedia, safeMedia) {
-        val intlSeries = internationalMedia.filter { it.isSeries && !it.isVerticalShortDrama }.take(36)
-        intlSeries.ifEmpty { safeMedia.filter { it.isSeries && !it.isVerticalShortDrama }.take(36) }
-    }
-    val swahiliRow = remember(safeMedia) {
-        safeMedia.filter { isSwahiliItem(it) && !it.isVerticalShortDrama }.take(36)
-    }
-    val liveRow = remember(channels, regionInfo.isTanzania) {
-        com.example.data.ChannelRepository.getPrioritizedAllChannels(channels)
-            .filter { it.streamUrl.isNotBlank() && com.example.data.ChannelRepository.isChannelAllowedInCurrentRegion(it) }
-            .take(32)
-    }
-    val kidsRow = remember(internationalMedia) {
-        internationalMedia.filter {
-            !it.isVerticalShortDrama && (
-                it.isKids ||
-                    it.isAnime ||
-                    it.genre.contains("animation", true) ||
-                    it.genre.contains("family", true) ||
-                    it.genre.contains("kids", true) ||
-                    it.genre.contains("cartoon", true)
-                )
-        }.take(28)
-    }
-    val actionSciFiRow = remember(internationalMedia) {
-        internationalMedia.filter {
-            !it.isVerticalShortDrama && (
-                it.genre.contains("action", true) ||
-                    it.genre.contains("sci-fi", true) ||
-                    it.genre.contains("adventure", true) ||
-                    it.genre.contains("thriller", true)
-                )
-        }.take(28)
-    }
-    val midnightRow = remember(mediaCatalog) {
-        mediaCatalog.filter { it.published && it.isAdultContent }.take(28)
-    }
-    val tvTasteProfile by com.example.data.NeliUserTasteEngine.tasteProfile.collectAsState()
-    val tvBecauseYouWatched = remember(safeMedia, continueWatchingRow, tvTasteProfile.updatedAtMs) {
-        com.example.data.NeliUserTasteEngine.buildBecauseYouWatchedRail(
-            mediaCatalog = safeMedia,
-            continueWatching = continueWatchingRow,
-            limit = 14
-        )
-    }
-    val tvTopTenItems = remember(internationalMedia, rotationSeed) {
-        val pool = internationalMedia
-            .filter { !it.isVerticalShortDrama && it.posterUrl.isNotBlank() }
-            .sortedWith(
-                compareByDescending<MediaContent> { it.hasPlayableStream }
-                    .thenByDescending { (it.rating.toDoubleOrNull() ?: 6.5) * 10.0 }
-                    .thenByDescending { it.releaseYear.take(4).toIntOrNull() ?: 0 }
-            )
-            .distinctBy { it.posterUrl.ifBlank { it.id } }
+    // Active Continue Watching (hide completed >= 95% and live broadcasts)
+    val continueWatchingItems = remember(allContinueEntries) {
+        allContinueEntries
+            .filter { !it.isLiveBroadcast && it.progressPercent < 95 && it.lastPositionMs > 0L }
+            .distinctBy { it.seriesId.ifBlank { it.id } }
             .take(18)
-        val rotated = if (rotationSeed > 0L && pool.size > 10) {
-            com.example.data.MediaContentRepository.rotateMediaListForSeed(pool, rotationSeed, "tv_top10")
-        } else pool
-        rotated.take(10)
     }
-    var tvPreviewTrailerMedia by remember { mutableStateOf<MediaContent?>(null) }
 
-    val categoryPills = remember(
-        moviesRow.size,
-        seriesRow.size,
-        shortTvRow.size,
-        swahiliRow.size,
-        liveRow.size,
-        kidsRow.size,
-        actionSciFiRow.size,
-        midnightRow.size
-    ) {
-        buildList {
-            add("All")
-            if (moviesRow.isNotEmpty()) add("Movies")
-            if (seriesRow.isNotEmpty()) add("Series")
-            if (shortTvRow.isNotEmpty()) add("Short TV")
-            if (swahiliRow.isNotEmpty()) add("Swahili")
-            if (liveRow.isNotEmpty()) add("Live TV")
-            if (kidsRow.isNotEmpty()) add("Kids & Anime")
-            if (actionSciFiRow.isNotEmpty()) add("Action & Sci-Fi")
-            if (midnightRow.isNotEmpty()) add("Midnight")
-        }
+    // Prioritized regional Live TV channels
+    val orderedChannels = remember(channels) {
+        ChannelRepository.getPrioritizedAllChannels(channels)
+            .distinctBy { it.id }
     }
-    var selectedCategory by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("All") }
 
-    tvPreviewTrailerMedia?.let { trailerMedia ->
-        com.example.ui.components.NeliTrailerPreviewDialog(
-            media = trailerMedia,
-            isTvMode = true,
-            showMoreInfoButton = false,
-            onWatchNow = { target ->
-                tvPreviewTrailerMedia = null
-                onSelectMedia(target)
-            },
-            onOpenDetails = { target ->
-                tvPreviewTrailerMedia = null
-                onSelectMedia(target)
-            },
-            onDismiss = { tvPreviewTrailerMedia = null }
+    // Partition existing catalog strictly by existing classifications (zero duplicate catalogs)
+    val partitioned = remember(mediaCatalog) {
+        val playable = mediaCatalog.filter { it.published }
+        val midnight = playable.filter { it.isAdultContent }.distinctBy { it.id }
+        val shorts = playable.filter { !it.isAdultContent && (it.isVerticalShortDrama || it.isShortDrama) }.distinctBy { it.id }
+        val movies = playable.filter { !it.isAdultContent && !it.isVerticalShortDrama && !it.isShortDrama && it.isMovie }.distinctBy { it.id }
+        val series = playable.filter { !it.isAdultContent && !it.isVerticalShortDrama && !it.isShortDrama && it.isSeries }.distinctBy { it.id }
+        TvCatalogPartitions(
+            movies = movies,
+            series = series,
+            shorts = shorts,
+            midnight = midnight
         )
     }
 
-    BoxWithConstraints(
+    // Featured hero item tailored to active destination (real catalog item only)
+    val featuredMedia = remember(selectedDestination, partitioned, isSwahiliRegion) {
+        val pool = when (selectedDestination) {
+            TvNavDestination.MOVIES -> partitioned.movies
+            TvNavDestination.SERIES -> partitioned.series
+            TvNavDestination.MIDNIGHT -> partitioned.midnight
+            TvNavDestination.SHORTS -> partitioned.shorts
+            else -> (partitioned.movies + partitioned.series)
+        }
+        pool.firstOrNull { it.featured && it.backdropUrl.isNotBlank() && it.hasPlayableStream }
+            ?: pool.firstOrNull { it.isTrending && it.backdropUrl.isNotBlank() && it.hasPlayableStream }
+            ?: pool.firstOrNull { it.backdropUrl.isNotBlank() && it.hasPlayableStream }
+            ?: pool.firstOrNull()
+    }
+
+    // Build Home shelves (18 categories, skipping empty shelves, deduplicating within each shelf)
+    val homeShelves = remember(partitioned, isSwahiliRegion) {
+        buildHomeShelves(
+            movies = partitioned.movies,
+            series = partitioned.series,
+            shorts = partitioned.shorts,
+            midnight = partitioned.midnight,
+            isSwahiliRegion = isSwahiliRegion
+        )
+    }
+
+    val moviesDestinationShelves = remember(partitioned, isSwahiliRegion) {
+        buildMovieDestinationShelves(partitioned.movies, isSwahiliRegion)
+    }
+
+    val seriesDestinationShelves = remember(partitioned, isSwahiliRegion) {
+        buildSeriesDestinationShelves(partitioned.series, isSwahiliRegion)
+    }
+
+    val midnightDestinationShelves = remember(partitioned) {
+        buildMidnightShelves(partitioned.midnight)
+    }
+
+    // Request safe focus on first load when Home is visible
+    LaunchedEffect(selectedDestination, expandedCategory == null, moreInfoMedia == null) {
+        if (moreInfoMedia == null && expandedCategory == null) {
+            if (selectedDestination == TvNavDestination.HOME ||
+                selectedDestination == TvNavDestination.MOVIES ||
+                selectedDestination == TvNavDestination.SERIES
+            ) {
+                runCatching { initialPlayFocusRequester.requestFocus() }
+            } else {
+                runCatching { headerFocusRequester.requestFocus() }
+            }
+        }
+    }
+
+    // Layered Back handling inside Home Page (More Info -> Expanded Category -> Non-Home Destination -> Root)
+    BackHandler(enabled = moreInfoMedia != null || expandedCategory != null || selectedDestination != TvNavDestination.HOME) {
+        when {
+            moreInfoMedia != null -> moreInfoMedia = null
+            expandedCategory != null -> expandedCategory = null
+            selectedDestination != TvNavDestination.HOME -> onSelectDestination(TvNavDestination.HOME)
+        }
+    }
+
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(
                 Brush.verticalGradient(
-                    colorStops = arrayOf(
-                        0.0f to Color(0xFF0A1228),
-                        0.28f to Color(0xFF050814),
-                        1.0f to Color(0xFF040711)
-                    )
+                    colors = listOf(NeliBlackBlueDeep, NeliBlackBlueSurface, NeliBlackBlueDeep)
                 )
             )
             .testTag("tv_home_page")
     ) {
-        val responsiveHeroHeight = (maxHeight * 0.56f).coerceIn(360.dp, 490.dp)
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Shared Global TV Header (Centered Logo + Horizontal Navigation, NO Sidebar)
+            NeliTvGlobalHeader(
+                selectedDestination = selectedDestination,
+                onSelectDestination = onSelectDestination,
+                initialFocusDestination = selectedDestination,
+                initialFocusRequester = headerFocusRequester
+            )
 
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 56.dp),
-            verticalArrangement = Arrangement.spacedBy(26.dp)
-        ) {
-            // 1. TOP BAR: NeliPlay Transparent Wordmark (Left) | Search + Mic + Install App QR (Center-Right)
-            item(key = "tv_top_bar") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 42.dp, vertical = 18.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    // Official transparent NeliPlay gradient wordmark
-                    Image(
-                        painter = painterResource(id = R.drawable.neliplay_wordmark_logo),
-                        contentDescription = "NeliPlay",
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .height(42.dp)
-                            .width(156.dp)
-                            .testTag("tv_home_wordmark_logo")
-                    )
-
-                    // Center-Right Action Cluster: Search Pill + Mic Voice AI + Scan Install App QR
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
-                        // Centered Search Button
-                        Row(
-                            modifier = Modifier
-                                .tvButtonGrow(
-                                    shape = RoundedCornerShape(26.dp),
-                                    focusScale = 1.07f,
-                                    onClick = onOpenSearch
-                                )
-                                .clip(RoundedCornerShape(26.dp))
-                                .background(Color(0xFF0E1730))
-                                .border(1.dp, com.example.ui.theme.NeliPink.copy(alpha = 0.35f), RoundedCornerShape(26.dp))
-                                .clickable(onClick = onOpenSearch)
-                                .padding(horizontal = 24.dp, vertical = 12.dp)
-                                .testTag("tv_home_search_button"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Search,
-                                contentDescription = "Search",
-                                tint = NeliGenreCyan,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Text(
-                                text = "Search movies, series, live TV...",
-                                color = Color.White.copy(alpha = 0.92f),
-                                fontSize = 14.5.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-
-                        // Refresh Content Button (10s max sync + fresh rotation on Android TV)
-                        Row(
-                            modifier = Modifier
-                                .tvButtonGrow(
-                                    shape = RoundedCornerShape(26.dp),
-                                    focusScale = 1.08f,
-                                    onClick = { if (!isRefreshing) onRefreshCatalog() }
-                                )
-                                .clip(RoundedCornerShape(26.dp))
-                                .background(Color(0xFF0E1730))
-                                .border(1.dp, if (isRefreshing) NeliMagenta else Color(0xFF283E6B), RoundedCornerShape(26.dp))
-                                .clickable(enabled = !isRefreshing, onClick = onRefreshCatalog)
-                                .padding(horizontal = 16.dp, vertical = 12.dp)
-                                .testTag("tv_home_refresh_button"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            if (isRefreshing) {
-                                CircularProgressIndicator(
-                                    color = NeliMagenta,
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Default.Refresh,
-                                    contentDescription = "Refresh content",
-                                    tint = NeliGenreCyan,
-                                    modifier = Modifier.size(19.dp)
-                                )
-                            }
-                            Text(
-                                text = if (isRefreshing) "Syncing..." else "Refresh",
-                                color = Color.White,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-
-                        // Scan / Install App QR Code Button
-                        Row(
-                            modifier = Modifier
-                                .tvButtonGrow(
-                                    shape = RoundedCornerShape(26.dp),
-                                    focusScale = 1.08f,
-                                    onClick = onOpenQrInstallPopup
-                                )
-                                .clip(RoundedCornerShape(26.dp))
-                                .background(Color(0xFF0E1730))
-                                .border(1.2.dp, NeliGenreCyan.copy(alpha = 0.60f), RoundedCornerShape(26.dp))
-                                .clickable(onClick = onOpenQrInstallPopup)
-                                .padding(horizontal = 18.dp, vertical = 12.dp)
-                                .testTag("tv_home_install_app_qr_button"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.QrCodeScanner,
-                                contentDescription = "Scan to Install App",
-                                tint = NeliGenreCyan,
-                                modifier = Modifier.size(19.dp)
-                            )
-                            Text(
-                                text = "Install App",
-                                color = Color.White,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
+            val currentExpanded = expandedCategory
+            if (currentExpanded != null) {
+                TvExpandedCategoryGridView(
+                    category = currentExpanded,
+                    orderedChannels = orderedChannels,
+                    shortsPool = partitioned.shorts,
+                    onBack = { expandedCategory = null },
+                    onSelectMedia = onSelectMedia,
+                    onSelectShort = onSelectShortTv,
+                    onSelectChannel = onSelectChannel,
+                    modifier = Modifier.weight(1f)
+                )
+            } else {
+                when (selectedDestination) {
+                    TvNavDestination.SHORTS -> {
+                        TvShortsDestinationGrid(
+                            shorts = partitioned.shorts,
+                            onSelectShort = { chosen -> onSelectShortTv(chosen, partitioned.shorts) },
+                            modifier = Modifier.weight(1f)
+                        )
                     }
-                }
-            }
-
-            // 2. LARGE CINEMATIC RESPONSIVE HERO SLIDER (Movies + Unclickable TZ-Only Classic Brand Slide)
-            if (tvSlides.isNotEmpty()) {
-                item(key = "tv_hero_cinema_slider") {
-                    var heroFocused by remember { mutableStateOf(false) }
-                    var activeSlideIdx by remember(tvSlides.size) { mutableIntStateOf(0) }
-                    val safeSlideIdx = activeSlideIdx.coerceIn(0, tvSlides.lastIndex)
-                    val currentSlide = tvSlides[safeSlideIdx]
-                    val isCurrentSlidePlayableMovie = currentSlide is MediaContent
-
-                    LaunchedEffect(tvSlides.size, heroFocused, isCurrentSlidePlayableMovie) {
-                        if (tvSlides.size > 1 && (!heroFocused || !isCurrentSlidePlayableMovie)) {
-                            while (true) {
-                                delay(7_000L)
-                                activeSlideIdx = (activeSlideIdx + 1) % tvSlides.size
-                            }
-                        }
-                    }
-
-                    val heroInteractiveModifier = if (currentSlide is MediaContent) {
-                        Modifier
-                            .onFocusChanged { heroFocused = it.isFocused || it.hasFocus }
-                            .tvCardGrow(
-                                shape = RoundedCornerShape(24.dp),
-                                focusScale = 1.02f,
-                                onClick = { onSelectMedia(currentSlide) }
-                            )
-                            .clickable { onSelectMedia(currentSlide) }
-                    } else {
-                        // Classic Brand TV slide is 100% unclickable & non-focusable
-                        Modifier.focusable(enabled = false)
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 42.dp)
-                            .height(responsiveHeroHeight)
-                            .then(heroInteractiveModifier)
-                            .clip(RoundedCornerShape(24.dp))
-                            .background(Color(0xFF0E111B))
-                            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(24.dp))
-                            .testTag("tv_home_hero_card")
-                    ) {
-                        when (currentSlide) {
-                            is MediaContent -> {
-                                com.example.ui.screens.NeliCinemaArtworkImage(
-                                    mediaId = currentSlide.id,
-                                    primaryUrl = currentSlide.backdropUrl.ifBlank { currentSlide.posterUrl },
-                                    secondaryUrl = currentSlide.posterUrl,
-                                    isBackdrop = true,
-                                    contentDescription = currentSlide.title,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                                // Deep Google TV dual vignette (left + bottom) so typography shines cleanly
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .background(
-                                            Brush.horizontalGradient(
-                                                0.0f to Color(0xF005070C),
-                                                0.48f to Color(0x9E05070C),
-                                                0.78f to Color(0x2205070C),
-                                                1.0f to Color.Transparent
-                                            )
-                                        )
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .background(
-                                            Brush.verticalGradient(
-                                                0.0f to Color.Transparent,
-                                                0.58f to Color.Transparent,
-                                                1.0f to Color(0xEB05070C)
-                                            )
-                                        )
-                                )
-
-                                Column(
-                                    modifier = Modifier
-                                        .align(Alignment.BottomStart)
-                                        .fillMaxWidth(0.62f)
-                                        .padding(horizontal = 36.dp, vertical = 32.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Text(
-                                        text = if (currentSlide.isSeries) "FEATURED SERIES" else "FEATURED MOVIE",
-                                        color = NeliGenreCyan,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        letterSpacing = 1.6.sp
-                                    )
-                                    Text(
-                                        text = currentSlide.title,
-                                        color = Color.White,
-                                        fontSize = 36.sp,
-                                        fontWeight = FontWeight.Black,
-                                        maxLines = 2,
-                                        lineHeight = 40.sp,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = listOf(
-                                            currentSlide.releaseYear,
-                                            currentSlide.genre,
-                                            currentSlide.rating.takeIf { it.isNotBlank() }?.let { "★ $it" }
-                                        ).filterNotNull().filter { it.isNotBlank() }.joinToString("  •  "),
-                                        color = Color(0xFFE2E8F0),
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    if (currentSlide.synopsis.isNotBlank()) {
-                                        Text(
-                                            text = currentSlide.synopsis,
-                                            color = Color(0xFFB8C4D8),
-                                            fontSize = 13.5.sp,
-                                            lineHeight = 19.sp,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(14.dp)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(14.dp))
-                                                .background(com.example.ui.theme.NeliPinkOrangeBrush)
-                                                .padding(horizontal = 24.dp, vertical = 12.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.PlayArrow,
-                                                contentDescription = null,
-                                                tint = Color.White,
-                                                modifier = Modifier.size(22.dp)
-                                            )
-                                            Text(
-                                                text = "Watch Now",
-                                                color = Color.White,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                fontSize = 15.5.sp
-                                            )
-                                        }
-
-                                        com.example.ui.components.NeliTrailerChipButton(
-                                            onClick = { tvPreviewTrailerMedia = currentSlide },
-                                            isTvMode = true,
-                                            modifier = Modifier.testTag("tv_home_hero_trailer_button")
-                                        )
-                                    }
-                                }
-                            }
-
-                            is NeliDirectAdItem -> {
-                                // Unclickable TZ-only Classic Brand sponsor showcase fitted cleanly with zero cropping
-                                AsyncImage(
-                                    model = ImageRequest.Builder(tvContext)
-                                        .data(currentSlide.resolvedImageModel())
-                                        .crossfade(true)
-                                        .build(),
-                                    contentDescription = currentSlide.advertiserName.ifBlank { "Sponsored" },
-                                    contentScale = ContentScale.Fit,
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .background(Color(0xFF12080A))
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.TopStart)
-                                        .padding(20.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(Color.Black.copy(alpha = 0.72f))
-                                        .padding(horizontal = 12.dp, vertical = 5.dp)
-                                ) {
-                                    Text(
-                                        text = "Sponsored • TZ",
-                                        color = Color(0xFFFFD54F),
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
-                                }
-                            }
-                        }
-
-                        // Slide Indicator Dots
-                        if (tvSlides.size > 1) {
-                            Row(
-                                modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .padding(end = 30.dp, bottom = 24.dp),
-                                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                tvSlides.indices.forEach { dotIdx ->
-                                    val selected = dotIdx == safeSlideIdx
-                                    Box(
-                                        modifier = Modifier
-                                            .height(7.dp)
-                                            .width(if (selected) 26.dp else 8.dp)
-                                            .clip(RoundedCornerShape(4.dp))
-                                            .background(if (selected) Color.White else Color.White.copy(alpha = 0.35f))
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 2B. D-PAD CATEGORY FILTER BAR (Instant 1-Click Switching Between All / Movies / Series / Short TV / Swahili / Live TV / Kids / Action / Midnight)
-            item(key = "tv_category_filter_bar") {
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 42.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    items(categoryPills, key = { "tv_cat_pill_$it" }) { pill ->
-                        val isSelected = selectedCategory == pill
-                        Box(
-                            modifier = Modifier
-                                .tvButtonGrow(
-                                    shape = RoundedCornerShape(22.dp),
-                                    focusScale = 1.08f,
-                                    onClick = { selectedCategory = pill }
-                                )
-                                .clip(RoundedCornerShape(22.dp))
-                                .background(
-                                    if (isSelected) {
-                                        Brush.horizontalGradient(listOf(NeliMagenta, Color(0xFF7C3AED)))
-                                    } else {
-                                        Brush.horizontalGradient(listOf(Color(0xFF141826), Color(0xFF141826)))
-                                    }
-                                )
-                                .border(
-                                    width = if (isSelected) 1.5.dp else 1.dp,
-                                    color = if (isSelected) Color.White.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.16f),
-                                    shape = RoundedCornerShape(22.dp)
-                                )
-                                .clickable { selectedCategory = pill }
-                                .padding(horizontal = 20.dp, vertical = 10.dp)
-                                .testTag("tv_category_pill_${pill.lowercase().replace(" ", "_")}")
-                        ) {
-                            Text(
-                                text = pill,
-                                color = Color.White,
-                                fontSize = 14.sp,
-                                fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (selectedCategory != "All") {
-                // Focused Single-Category Clean Multi-Row Grid View for effortless TV browsing
-                when (selectedCategory) {
-                    "Live TV" -> {
-                        item(key = "tv_cat_header_live") {
-                            TvLandscapeRowHeader(title = "Live TV Channels (${liveRow.size})")
-                        }
-                        val channelChunks = liveRow.chunked(4)
-                        items(channelChunks.size, key = { "tv_cat_live_row_$it" }) { rowIdx ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 42.dp),
-                                horizontalArrangement = Arrangement.spacedBy(18.dp)
-                            ) {
-                                channelChunks[rowIdx].forEach { channel ->
-                                    TvLandscapeCard(
-                                        title = channel.name,
-                                        subtitle = "LIVE TV",
-                                        imageUrl = channel.thumbnailUrl,
-                                        badgeText = "LIVE",
-                                        badgeColor = Color(0xFFE11D48),
-                                        testTag = "tv_cat_live_${channel.id}",
-                                        onClick = { onSelectChannel(channel) },
-                                        cardWidth = null,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                                repeat(4 - channelChunks[rowIdx].size) {
-                                    Spacer(modifier = Modifier.weight(1f))
-                                }
-                            }
-                        }
-                    }
-                    "Short TV" -> {
-                        item(key = "tv_cat_header_short") {
-                            TvLandscapeRowHeader(title = "Short TV  •  Use ▲ ▼ Remote to Surf (${shortTvRow.size})")
-                        }
-                        val shortChunks = shortTvRow.chunked(5)
-                        items(shortChunks.size, key = { "tv_cat_short_row_$it" }) { rowIdx ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 42.dp),
-                                horizontalArrangement = Arrangement.spacedBy(18.dp)
-                            ) {
-                                shortChunks[rowIdx].forEach { shortItem ->
-                                    TvShortDramaCard(
-                                        shortItem = shortItem,
-                                        onClick = { onSelectShortTv(shortItem, shortTvRow) },
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                                repeat(5 - shortChunks[rowIdx].size) {
-                                    Spacer(modifier = Modifier.weight(1f))
-                                }
-                            }
-                        }
+                    TvNavDestination.LIVE_TV -> {
+                        TvLiveTvDestinationView(
+                            channels = orderedChannels,
+                            onSelectChannel = onSelectChannel,
+                            modifier = Modifier.weight(1f)
+                        )
                     }
                     else -> {
-                        val activeItems = when (selectedCategory) {
-                            "Movies" -> moviesRow
-                            "Series" -> seriesRow
-                            "Swahili" -> swahiliRow
-                            "Kids & Anime" -> kidsRow
-                            "Action & Sci-Fi" -> actionSciFiRow
-                            "Midnight" -> midnightRow
-                            else -> moviesRow
+                        val shelvesToRender = when (selectedDestination) {
+                            TvNavDestination.MOVIES -> moviesDestinationShelves
+                            TvNavDestination.SERIES -> seriesDestinationShelves
+                            TvNavDestination.MIDNIGHT -> midnightDestinationShelves
+                            else -> homeShelves
                         }
-                        item(key = "tv_cat_header_$selectedCategory") {
-                            TvLandscapeRowHeader(title = "$selectedCategory (${activeItems.size})")
-                        }
-                        val mediaChunks = activeItems.chunked(4)
-                        items(mediaChunks.size, key = { "tv_cat_${selectedCategory}_row_$it" }) { rowIdx ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 42.dp),
-                                horizontalArrangement = Arrangement.spacedBy(18.dp)
-                            ) {
-                                mediaChunks[rowIdx].forEach { media ->
-                                    val epCount = remember(media.id) {
-                                        com.example.data.MediaContentRepository.getEpisodesForSeries(media.id).size
-                                    }
-                                    val badge = when {
-                                        media.isSeries && epCount > 0 -> "$epCount EPS"
-                                        isSwahiliItem(media) -> "SWAHILI"
-                                        media.rating.isNotBlank() -> "★ ${media.rating}"
-                                        else -> null
-                                    }
-                                    TvLandscapeCard(
-                                        title = media.title,
-                                        subtitle = listOf(media.releaseYear, media.genre).filter { it.isNotBlank() }.joinToString(" • "),
-                                        imageUrl = media.backdropUrl.ifBlank { media.posterUrl },
-                                        badgeText = badge,
-                                        badgeColor = if (media.isSeries) Color(0xFF7C3AED) else Color(0xCC0A0D16),
-                                        testTag = "tv_cat_card_${media.id}",
-                                        onClick = { onSelectMedia(media) },
-                                        cardWidth = null,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                                repeat(4 - mediaChunks[rowIdx].size) {
-                                    Spacer(modifier = Modifier.weight(1f))
-                                }
-                            }
-                        }
-                    }
-                }
-            } else {
-                // 2C. CONTINUE WATCHING ROW (Instant 1-click D-pad Resume on Android TV)
-                if (continueWatchingRow.isNotEmpty()) {
-                    item(key = "tv_row_continue_watching") {
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            TvLandscapeRowHeader(title = "Continue Watching")
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = 42.dp),
-                                horizontalArrangement = Arrangement.spacedBy(18.dp)
-                            ) {
-                                items(continueWatchingRow, key = { "tv_cw_${it.id}" }) { entry ->
-                                    val remainingMins = ((entry.durationMs - entry.lastPositionMs).coerceAtLeast(0L) / 60_000L).toInt()
-                                    val badgeLabel = if (entry.durationMs > 60_000L && remainingMins >= 1) {
-                                        "${remainingMins}m left"
-                                    } else {
-                                        "Resume • ${entry.progressPercent}%"
-                                    }
-                                    TvLandscapeCard(
-                                        title = entry.title,
-                                        subtitle = entry.subtitle.ifBlank { entry.lastLineLabel },
-                                        imageUrl = entry.posterUrl,
-                                        badgeText = badgeLabel,
-                                        badgeColor = NeliMagenta,
-                                        progressFraction = (entry.progressPercent / 100f).coerceIn(0.05f, 1f),
-                                        testTag = "tv_cw_card_${entry.id}",
-                                        onClick = {
-                                            val matched = mediaCatalog.firstOrNull {
-                                                it.id == entry.id || (entry.seriesId.isNotBlank() && it.id == entry.seriesId)
-                                            }
-                                            if (matched != null) {
-                                                onSelectMedia(matched)
-                                            } else if (entry.streamUrl.isNotBlank()) {
-                                                onSelectMedia(
-                                                    MediaContent(
-                                                        id = entry.id,
-                                                        title = entry.title,
-                                                        type = if (entry.isSeries) "series" else "movie",
-                                                        posterUrl = entry.posterUrl,
-                                                        backdropUrl = entry.posterUrl,
-                                                        streamUrl = entry.streamUrl,
-                                                        genre = entry.genre.ifBlank { "Cinema" },
-                                                        duration = "",
-                                                        rating = "",
-                                                        synopsis = "",
-                                                        published = true
-                                                    )
-                                                )
-                                            }
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
 
-                // 2D. PERSONALIZED "BECAUSE YOU WATCHED" ROW ON ANDROID TV
-                if (tvBecauseYouWatched != null) {
-                    item(key = "tv_row_because_you_watched") {
-                        TvMediaHorizontalRow(
-                            title = tvBecauseYouWatched.headerTitle,
-                            items = tvBecauseYouWatched.items,
-                            tagPrefix = "tv_byw",
-                            onSelectMedia = onSelectMedia
-                        )
-                    }
-                }
-
-                // 2E. NETFLIX-STYLE "TOP 10 TODAY" RANKED ROW ON ANDROID TV (Oversized Numerals 1..10)
-                if (tvTopTenItems.isNotEmpty()) {
-                    item(key = "tv_row_top_10_today") {
-                        com.example.ui.components.NeliTopTenTodayRail(
-                            items = tvTopTenItems,
-                            countryName = regionInfo.countryName,
-                            isTvMode = true,
-                            onMediaSelected = onSelectMedia
-                        )
-                    }
-                }
-
-                // 3. RECENTLY ADDED ROW (International New Releases)
-                if (recentlyAddedRow.isNotEmpty()) {
-                    item(key = "tv_row_recently_added") {
-                        TvMediaHorizontalRow(
-                            title = "Recently Added",
-                            items = recentlyAddedRow,
-                            tagPrefix = "tv_recent",
-                            onSelectMedia = onSelectMedia
-                        )
-                    }
-                }
-
-                // 4. MOVIES ROW (International Feature Films)
-                if (moviesRow.isNotEmpty()) {
-                    item(key = "tv_row_movies") {
-                        TvMediaHorizontalRow(
-                            title = "Movies",
-                            items = moviesRow,
-                            tagPrefix = "tv_movie",
-                            onSelectMedia = onSelectMedia
-                        )
-                    }
-                }
-
-                // 5. SHORT TV ROW (9:16 Vertical Cards -> Launches Instant Up/Down Remote ShortTV Player)
-                if (shortTvRow.isNotEmpty()) {
-                    item(key = "tv_row_short_tv") {
-                        TvShortDramaHorizontalRow(
-                            title = "Short TV  •  Use ▲ ▼ Remote to Surf",
-                            items = shortTvRow,
-                            onSelectShort = { chosen -> onSelectShortTv(chosen, shortTvRow) }
-                        )
-                    }
-                }
-
-                // 6. SERIES ROW
-                if (seriesRow.isNotEmpty()) {
-                    item(key = "tv_row_series") {
-                        TvMediaHorizontalRow(
-                            title = "Series",
-                            items = seriesRow,
-                            tagPrefix = "tv_series",
-                            onSelectMedia = onSelectMedia
-                        )
-                    }
-                }
-
-                // 7. SWAHILI NARRATED ROW (Dedicated Tafsiri Section)
-                if (swahiliRow.isNotEmpty()) {
-                    item(key = "tv_row_swahili") {
-                        TvMediaHorizontalRow(
-                            title = "Swahili Narrated",
-                            items = swahiliRow,
-                            tagPrefix = "tv_swahili",
-                            onSelectMedia = onSelectMedia
-                        )
-                    }
-                }
-
-                // 8. LIVE TV CHANNELS ROW
-                if (liveRow.isNotEmpty()) {
-                    item(key = "tv_row_live") {
-                        TvLandscapeRowHeader(title = "Live TV Channels")
-                        Spacer(modifier = Modifier.height(12.dp))
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = 42.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(18.dp)
+                        LazyColumn(
+                            state = homeScrollState,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .testTag("tv_home_shelves_list"),
+                            contentPadding = PaddingValues(bottom = 44.dp),
+                            verticalArrangement = Arrangement.spacedBy(26.dp)
                         ) {
-                            items(liveRow, key = { "tv_live_${it.id}" }) { channel ->
-                                TvLandscapeCard(
-                                    title = channel.name,
-                                    subtitle = "LIVE TV",
-                                    imageUrl = channel.thumbnailUrl,
-                                    badgeText = "LIVE",
-                                    badgeColor = Color(0xFFE11D48),
-                                    testTag = "tv_live_card_${channel.id}",
-                                    onClick = { onSelectChannel(channel) }
-                                )
+                            // B. Cinematic Featured Content Area (Replaces old slider/carousel)
+                            if (featuredMedia != null) {
+                                item(key = "tv_featured_hero_${selectedDestination.name}_${featuredMedia.id}") {
+                                    TvFeaturedContentArea(
+                                        media = featuredMedia,
+                                        playFocusRequester = initialPlayFocusRequester,
+                                        onPlay = {
+                                            if (featuredMedia.isVerticalShortDrama || featuredMedia.isShortDrama) {
+                                                onSelectShortTv(featuredMedia, partitioned.shorts)
+                                            } else {
+                                                onSelectMedia(featuredMedia)
+                                            }
+                                        },
+                                        onMoreInfo = { moreInfoMedia = featuredMedia }
+                                    )
+                                }
+                            }
+
+                            // F. Continue Watching Shelf (on Home)
+                            if (selectedDestination == TvNavDestination.HOME && continueWatchingItems.isNotEmpty()) {
+                                item(key = "tv_shelf_continue_watching") {
+                                    TvContinueWatchingShelfRow(
+                                        entries = continueWatchingItems,
+                                        onResume = onResumeContinueWatching
+                                    )
+                                }
+                            }
+
+                            // C. Horizontal Content Shelves (Movies, Genres, Series, Shorts, Midnight)
+                            shelvesToRender.forEach { shelf ->
+                                if (shelf.items.isNotEmpty()) {
+                                    item(key = "tv_shelf_${selectedDestination.name}_${shelf.id}") {
+                                        TvMediaShelfRow(
+                                            shelf = shelf,
+                                            onOpenCategory = {
+                                                expandedCategory = TvExpandedCategoryState(
+                                                    id = shelf.id,
+                                                    title = shelf.title,
+                                                    mediaItems = shelf.items,
+                                                    isShorts = shelf.isShortsShelf,
+                                                    showSwahiliBadge = shelf.showSwahiliBadge
+                                                )
+                                            },
+                                            onSelectMedia = { media ->
+                                                if (shelf.isShortsShelf) {
+                                                    onSelectShortTv(media, shelf.items)
+                                                } else {
+                                                    onSelectMedia(media)
+                                                }
+                                            }
+                                        )
+                                    }
+                                }
+
+                                // Insert Live TV horizontal shelf cleanly right after Shorts on Home Page
+                                if (selectedDestination == TvNavDestination.HOME &&
+                                    shelf.id == "shorts" &&
+                                    orderedChannels.isNotEmpty()
+                                ) {
+                                    item(key = "tv_shelf_live_tv_inline") {
+                                        TvLiveChannelShelfRow(
+                                            title = "Live TV",
+                                            channels = orderedChannels,
+                                            onOpenCategory = {
+                                                expandedCategory = TvExpandedCategoryState(
+                                                    id = "live_tv",
+                                                    title = "Live TV",
+                                                    liveChannels = orderedChannels
+                                                )
+                                            },
+                                            onSelectChannel = onSelectChannel
+                                        )
+                                    }
+                                }
+                            }
+
+                            // If Home has no Shorts shelf, still show Live TV shelf cleanly on Home
+                            if (selectedDestination == TvNavDestination.HOME &&
+                                homeShelves.none { it.id == "shorts" } &&
+                                orderedChannels.isNotEmpty()
+                            ) {
+                                item(key = "tv_shelf_live_tv_fallback") {
+                                    TvLiveChannelShelfRow(
+                                        title = "Live TV",
+                                        channels = orderedChannels,
+                                        onOpenCategory = {
+                                            expandedCategory = TvExpandedCategoryState(
+                                                id = "live_tv",
+                                                title = "Live TV",
+                                                liveChannels = orderedChannels
+                                            )
+                                        },
+                                        onSelectChannel = onSelectChannel
+                                    )
+                                }
                             }
                         }
                     }
                 }
-
-                // 9. KIDS & ANIMATION ROW
-                if (kidsRow.isNotEmpty()) {
-                    item(key = "tv_row_kids") {
-                        TvMediaHorizontalRow(
-                            title = "Kids & Animation",
-                            items = kidsRow,
-                            tagPrefix = "tv_kids",
-                            onSelectMedia = onSelectMedia
-                        )
-                    }
-                }
-
-                // 10. ACTION & SCI-FI ROW
-                if (actionSciFiRow.isNotEmpty()) {
-                    item(key = "tv_row_action") {
-                        TvMediaHorizontalRow(
-                            title = "Action & Sci-Fi",
-                            items = actionSciFiRow,
-                            tagPrefix = "tv_action",
-                            onSelectMedia = onSelectMedia
-                        )
-                    }
-                }
-
-                // 11. MIDNIGHT (18+) ROW
-                if (midnightRow.isNotEmpty()) {
-                    item(key = "tv_row_midnight") {
-                        TvMediaHorizontalRow(
-                            title = "Midnight • 18+",
-                            items = midnightRow,
-                            tagPrefix = "tv_midnight",
-                            onSelectMedia = onSelectMedia
-                        )
-                    }
-                }
             }
         }
-    }
-}
 
-@Composable
-private fun TvMediaHorizontalRow(
-    title: String,
-    items: List<MediaContent>,
-    tagPrefix: String,
-    onSelectMedia: (MediaContent) -> Unit
-) {
-    Column {
-        TvLandscapeRowHeader(title = title)
-        Spacer(modifier = Modifier.height(12.dp))
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 42.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(18.dp)
-        ) {
-            items(items, key = { "${tagPrefix}_${it.id}" }) { media ->
-                val epCount = remember(media.id) {
-                    com.example.data.MediaContentRepository.getEpisodesForSeries(media.id).size
-                }
-                val badge = when {
-                    media.isSeries && epCount > 0 -> "$epCount EPS"
-                    media.hasSwahiliBadge -> "SWAHILI"
-                    media.rating.isNotBlank() -> "★ ${media.rating}"
-                    else -> null
-                }
-                TvLandscapeCard(
-                    title = media.cleanDisplayTitle,
-                    subtitle = listOf(media.releaseYear, media.genre).filter { it.isNotBlank() }.joinToString(" • "),
-                    imageUrl = media.backdropUrl.ifBlank { media.posterUrl },
-                    badgeText = badge,
-                    badgeColor = when {
-                        media.hasSwahiliBadge -> NeliMagenta
-                        media.isSeries -> Color(0xFF7C3AED)
-                        else -> Color(0xCC0A0D16)
-                    },
-                    testTag = "${tagPrefix}_card_${media.id}",
-                    onClick = { onSelectMedia(media) }
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun TvShortDramaHorizontalRow(
-    title: String,
-    items: List<MediaContent>,
-    onSelectShort: (MediaContent) -> Unit
-) {
-    Column {
-        TvLandscapeRowHeader(title = title)
-        Spacer(modifier = Modifier.height(12.dp))
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 42.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(18.dp)
-        ) {
-            items(items, key = { "tv_short_${it.id}" }) { shortItem ->
-                TvShortDramaCard(
-                    shortItem = shortItem,
-                    onClick = { onSelectShort(shortItem) },
-                    modifier = Modifier.width(164.dp)
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun TvShortDramaCard(
-    shortItem: MediaContent,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val context = LocalContext.current
-    Column(
-        modifier = modifier
-            .tvCardGrow(
-                shape = RoundedCornerShape(16.dp),
-                focusScale = 1.07f,
-                onClick = onClick
+        // Full-screen Leanback More Info & Series Episode Browser overlay
+        val infoTarget = moreInfoMedia
+        if (infoTarget != null) {
+            TvMediaMoreInfoOverlay(
+                media = infoTarget,
+                onPlayMedia = { target ->
+                    moreInfoMedia = null
+                    onSelectMedia(target)
+                },
+                onPlaySeriesEpisode = { seriesMedia, epIdx ->
+                    moreInfoMedia = null
+                    onSelectSeriesEpisode(seriesMedia, epIdx)
+                },
+                onDismiss = { moreInfoMedia = null }
             )
-            .clip(RoundedCornerShape(16.dp))
-            .background(Color(0xFF121624))
-            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
-            .testTag("tv_short_card_${shortItem.id}")
+        }
+    }
+}
+
+@Composable
+private fun TvFeaturedContentArea(
+    media: MediaContent,
+    playFocusRequester: FocusRequester,
+    onPlay: () -> Unit,
+    onMoreInfo: () -> Unit
+) {
+    val languageSummary = remember(media.id, media.availableLanguages, media.narrated, media.narrationLanguage) {
+        media.availableLanguages
+            .filter { it.isNotBlank() && !it.equals("Unknown Language", ignoreCase = true) }
+            .take(3)
+            .joinToString(" • ")
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 36.dp)
+            .height(344.dp)
+            .clip(RoundedCornerShape(22.dp))
+            .background(NeliBlackBlueElevated)
+            .border(1.dp, NeliBlackBlueBorder.copy(alpha = 0.7f), RoundedCornerShape(22.dp))
+            .testTag("tv_featured_hero")
     ) {
+        NeliCinemaArtworkImage(
+            mediaId = media.id,
+            primaryUrl = media.backdropUrl.ifBlank { media.posterUrl },
+            secondaryUrl = media.posterUrl,
+            isBackdrop = true,
+            contentDescription = media.cleanDisplayTitle,
+            modifier = Modifier.fillMaxSize()
+        )
+
+        // Left-to-right cinematic gradient for crystal-clear typography from 10 feet away
         Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(0.68f)
-                .background(Color(0xFF0A0D14))
-        ) {
-            com.example.ui.screens.NeliCinemaArtworkImage(
-                mediaId = shortItem.id,
-                primaryUrl = shortItem.posterUrl,
-                secondaryUrl = shortItem.backdropUrl,
-                isBackdrop = false,
-                contentDescription = shortItem.title,
-                modifier = Modifier.fillMaxSize()
-            )
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(8.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(NeliMagenta)
-                    .padding(horizontal = 7.dp, vertical = 2.dp)
-            ) {
-                Text(
-                    text = "SHORT TV",
-                    color = Color.White,
-                    fontSize = 9.5.sp,
-                    fontWeight = FontWeight.ExtraBold
+                .fillMaxSize()
+                .background(
+                    Brush.horizontalGradient(
+                        colors = listOf(
+                            NeliBlackBlueDeep.copy(alpha = 0.96f),
+                            NeliBlackBlueDeep.copy(alpha = 0.80f),
+                            Color(0x33040712),
+                            Color.Transparent
+                        )
+                    )
                 )
-            }
-        }
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(Color.Transparent, NeliBlackBlueDeep.copy(alpha = 0.82f))
+                    )
+                )
+        )
+
         Column(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            Text(
-                text = shortItem.title,
-                color = Color.White,
-                fontSize = 13.5.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            val shortEpCount = remember(shortItem.id) {
-                com.example.data.MediaContentRepository.getEpisodesForSeries(shortItem.id).size
-            }
-            Text(
-                text = if (shortEpCount > 1) "$shortEpCount Episodes" else "Quick Short",
-                color = NeliGenreCyan,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1
-            )
-        }
-    }
-}
-
-@Composable
-private fun TvLandscapeRowHeader(title: String) {
-    Text(
-        text = title,
-        color = Color.White,
-        fontSize = 21.sp,
-        fontWeight = FontWeight.ExtraBold,
-        modifier = Modifier.padding(horizontal = 42.dp)
-    )
-}
-
-@Composable
-fun TvLandscapeCard(
-    title: String,
-    subtitle: String,
-    imageUrl: String,
-    testTag: String,
-    onClick: () -> Unit,
-    badgeText: String? = null,
-    badgeColor: Color = Color(0xCC0A0D16),
-    progressFraction: Float? = null,
-    cardWidth: androidx.compose.ui.unit.Dp? = 256.dp,
-    modifier: Modifier = Modifier
-) {
-    val context = LocalContext.current
-    Column(
-        modifier = modifier
-            .then(if (cardWidth != null) Modifier.width(cardWidth) else Modifier)
-            .tvCardGrow(
-                shape = RoundedCornerShape(16.dp),
-                focusScale = 1.07f,
-                onClick = onClick
-            )
-            .clip(RoundedCornerShape(16.dp))
-            .background(Color(0xFF131622))
-            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
-            .testTag(testTag)
-    ) {
-        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(16f / 9f)
-                .background(Color(0xFF0A0D14))
+                .align(Alignment.BottomStart)
+                .fillMaxWidth(0.58f)
+                .padding(horizontal = 34.dp, vertical = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            com.example.ui.screens.NeliCinemaArtworkImage(
-                mediaId = testTag,
-                primaryUrl = imageUrl,
-                secondaryUrl = "",
-                isBackdrop = true,
-                contentDescription = title,
-                modifier = Modifier.fillMaxSize()
-            )
-            if (!badgeText.isNullOrBlank()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Box(
                     modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(8.dp)
                         .clip(RoundedCornerShape(6.dp))
-                        .background(badgeColor)
-                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                        .background(NeliPinkOrangeBrush)
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
                 ) {
                     Text(
-                        text = badgeText,
+                        text = if (media.isSeries) "FEATURED SERIES" else "FEATURED",
                         color = Color.White,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.ExtraBold
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = 0.8.sp
+                    )
+                }
+
+                if (media.releaseYear.isNotBlank()) {
+                    Text(
+                        text = media.releaseYear,
+                        color = Color(0xFFDDE5F8),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                if (media.rating.isNotBlank() && media.rating != "0.0") {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Star,
+                            contentDescription = "Rating",
+                            tint = NeliWarmOrange,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = media.rating,
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                if (languageSummary.isNotBlank()) {
+                    Text(
+                        text = "•  $languageSummary",
+                        color = NeliWarmOrange,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
-            if (progressFraction != null) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .fillMaxWidth()
-                        .height(4.dp)
-                        .background(Color.White.copy(alpha = 0.25f))
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(progressFraction.coerceIn(0.04f, 1f))
-                            .height(4.dp)
-                            .background(Brush.horizontalGradient(listOf(NeliMagenta, NeliGenreCyan)))
-                    )
-                }
-            }
-        }
-        Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
+
             Text(
-                text = title,
+                text = media.cleanDisplayTitle,
                 color = Color.White,
-                fontSize = 14.5.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
+                fontSize = 36.sp,
+                lineHeight = 42.sp,
+                fontWeight = FontWeight.Black,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
-            if (subtitle.isNotBlank()) {
+
+            if (media.synopsis.isNotBlank()) {
                 Text(
-                    text = subtitle,
-                    color = Color(0xFF94A3B8),
-                    fontSize = 12.sp,
-                    maxLines = 1,
+                    text = media.synopsis,
+                    color = Color(0xFFD2DCF2),
+                    fontSize = 15.sp,
+                    lineHeight = 21.sp,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
+
+            Spacer(modifier = Modifier.height(4.dp))
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier
+                        .focusRequester(playFocusRequester)
+                        .tvButtonGrow(shape = RoundedCornerShape(50), focusScale = 1.07f, onClick = onPlay)
+                        .clip(RoundedCornerShape(50))
+                        .background(NeliPinkOrangeBrush)
+                        .clickable(onClick = onPlay)
+                        .padding(horizontal = 26.dp, vertical = 12.dp)
+                        .testTag("tv_featured_play_button"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PlayArrow,
+                        contentDescription = "Play",
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Text(
+                        text = "Play",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .tvButtonGrow(shape = RoundedCornerShape(50), focusScale = 1.07f, onClick = onMoreInfo)
+                        .clip(RoundedCornerShape(50))
+                        .background(Color(0xCC111B33))
+                        .border(1.dp, Color(0x55FFFFFF), RoundedCornerShape(50))
+                        .clickable(onClick = onMoreInfo)
+                        .padding(horizontal = 22.dp, vertical = 12.dp)
+                        .testTag("tv_featured_more_info_button"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Info,
+                        contentDescription = "More Info",
+                        tint = Color.White,
+                        modifier = Modifier.size(19.dp)
+                    )
+                    Text(
+                        text = "More Info",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
         }
+    }
+}
+
+@Composable
+private fun TvShelfHeaderRow(
+    title: String,
+    count: Int,
+    onOpenCategory: (() -> Unit)? = null
+) {
+    var seeAllFocused by remember { mutableStateOf(false) }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 36.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(4.dp)
+                    .height(20.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(NeliPinkOrangeBrush)
+            )
+            Text(
+                text = title,
+                color = Color.White,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = 0.2.sp
+            )
+        }
+
+        if (onOpenCategory != null && count > 4) {
+            val pillShape = RoundedCornerShape(50)
+            Row(
+                modifier = Modifier
+                    .onFocusChanged { seeAllFocused = it.isFocused || it.hasFocus }
+                    .focusable()
+                    .onKeyEvent { ev ->
+                        if (ev.type == KeyEventType.KeyUp &&
+                            (ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.NumPadEnter)
+                        ) {
+                            onOpenCategory()
+                            true
+                        } else false
+                    }
+                    .clip(pillShape)
+                    .background(if (seeAllFocused) Color.White else NeliBlackBlueElevated.copy(alpha = 0.8f))
+                    .border(
+                        width = if (seeAllFocused) 2.dp else 1.dp,
+                        color = if (seeAllFocused) NeliPink else NeliBlackBlueBorder,
+                        shape = pillShape
+                    )
+                    .clickable(onClick = onOpenCategory)
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                    .testTag("tv_shelf_see_all_${title.lowercase().replace(" ", "_")}"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "See All ($count)",
+                    color = if (seeAllFocused) NeliBlackBlueDeep else Color(0xFFD5DEF2),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = "Browse $title",
+                    tint = if (seeAllFocused) NeliPink else NeliWarmOrange,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvContinueWatchingShelfRow(
+    entries: List<ContinueWatchingEntry>,
+    onResume: (ContinueWatchingEntry) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        TvShelfHeaderRow(title = "Continue Watching", count = entries.size)
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 36.dp),
+            horizontalArrangement = Arrangement.spacedBy(18.dp),
+            modifier = Modifier.testTag("tv_shelf_row_continue_watching")
+        ) {
+            items(entries, key = { it.id }) { entry ->
+                TvContinueWatchingCard(
+                    entry = entry,
+                    onClick = { onResume(entry) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvMediaShelfRow(
+    shelf: TvMediaShelf,
+    onOpenCategory: () -> Unit,
+    onSelectMedia: (MediaContent) -> Unit
+) {
+    val visibleItems = remember(shelf.items) { shelf.items.take(24) }
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        TvShelfHeaderRow(
+            title = shelf.title,
+            count = shelf.items.size,
+            onOpenCategory = onOpenCategory
+        )
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 36.dp),
+            horizontalArrangement = Arrangement.spacedBy(18.dp),
+            modifier = Modifier.testTag("tv_shelf_row_${shelf.id}")
+        ) {
+            items(visibleItems, key = { "${shelf.id}_${it.id}" }) { media ->
+                if (shelf.isShortsShelf) {
+                    TvShortPosterCard(
+                        media = media,
+                        onClick = { onSelectMedia(media) }
+                    )
+                } else {
+                    TvLandscapeMediaCard(
+                        media = media,
+                        showSwahiliBadge = shelf.showSwahiliBadge,
+                        onClick = { onSelectMedia(media) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvLiveChannelShelfRow(
+    title: String,
+    channels: List<LiveChannel>,
+    onOpenCategory: () -> Unit,
+    onSelectChannel: (LiveChannel) -> Unit
+) {
+    val visibleChannels = remember(channels) { channels.take(24) }
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        TvShelfHeaderRow(
+            title = title,
+            count = channels.size,
+            onOpenCategory = onOpenCategory
+        )
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 36.dp),
+            horizontalArrangement = Arrangement.spacedBy(18.dp),
+            modifier = Modifier.testTag("tv_shelf_row_live_tv")
+        ) {
+            itemsIndexed(visibleChannels, key = { _, ch -> ch.id }) { idx, channel ->
+                TvLiveChannelCard(
+                    channel = channel,
+                    channelNumber = idx + 1,
+                    onClick = { onSelectChannel(channel) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvExpandedCategoryGridView(
+    category: TvExpandedCategoryState,
+    orderedChannels: List<LiveChannel>,
+    shortsPool: List<MediaContent>,
+    onBack: () -> Unit,
+    onSelectMedia: (MediaContent) -> Unit,
+    onSelectShort: (MediaContent, List<MediaContent>) -> Unit,
+    onSelectChannel: (LiveChannel) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val backFocus = remember { FocusRequester() }
+    LaunchedEffect(category.id) {
+        runCatching { backFocus.requestFocus() }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(horizontal = 36.dp)
+            .testTag("tv_expanded_category_${category.id}")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 18.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .focusRequester(backFocus)
+                    .tvButtonGrow(shape = RoundedCornerShape(50), focusScale = 1.07f, onClick = onBack)
+                    .clip(RoundedCornerShape(50))
+                    .background(NeliBlackBlueElevated)
+                    .border(1.dp, NeliBlackBlueBorder, RoundedCornerShape(50))
+                    .clickable(onClick = onBack)
+                    .padding(horizontal = 16.dp, vertical = 9.dp)
+                    .testTag("tv_expanded_category_back"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Back",
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = "Back",
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            Text(
+                text = category.title,
+                color = Color.White,
+                fontSize = 26.sp,
+                fontWeight = FontWeight.Black
+            )
+
+            val totalCount = if (category.liveChannels.isNotEmpty()) category.liveChannels.size else category.mediaItems.size
+            Text(
+                text = "$totalCount titles",
+                color = NeliWarmOrange,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+
+        if (category.liveChannels.isNotEmpty()) {
+            val rows = remember(category.liveChannels) { category.liveChannels.chunked(4) }
+            LazyColumn(
+                contentPadding = PaddingValues(bottom = 40.dp),
+                verticalArrangement = Arrangement.spacedBy(22.dp)
+            ) {
+                itemsIndexed(rows) { rowIdx, rowChannels ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(18.dp)
+                    ) {
+                        rowChannels.forEachIndexed { colIdx, channel ->
+                            val globalNum = orderedChannels.indexOfFirst { it.id == channel.id }.let {
+                                if (it >= 0) it + 1 else (rowIdx * 4 + colIdx + 1)
+                            }
+                            TvLiveChannelCard(
+                                channel = channel,
+                                channelNumber = globalNum,
+                                onClick = { onSelectChannel(channel) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        repeat(4 - rowChannels.size) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        } else if (category.isShorts) {
+            val rows = remember(category.mediaItems) { category.mediaItems.chunked(5) }
+            LazyColumn(
+                contentPadding = PaddingValues(bottom = 40.dp),
+                verticalArrangement = Arrangement.spacedBy(22.dp)
+            ) {
+                items(rows) { rowItems ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(18.dp)
+                    ) {
+                        rowItems.forEach { item ->
+                            TvShortPosterCard(
+                                media = item,
+                                onClick = { onSelectShort(item, shortsPool.ifEmpty { category.mediaItems }) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        repeat(5 - rowItems.size) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        } else {
+            val rows = remember(category.mediaItems) { category.mediaItems.chunked(4) }
+            LazyColumn(
+                contentPadding = PaddingValues(bottom = 40.dp),
+                verticalArrangement = Arrangement.spacedBy(22.dp)
+            ) {
+                items(rows) { rowItems ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(18.dp)
+                    ) {
+                        rowItems.forEach { media ->
+                            TvLandscapeMediaCard(
+                                media = media,
+                                showSwahiliBadge = category.showSwahiliBadge,
+                                onClick = { onSelectMedia(media) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        repeat(4 - rowItems.size) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvShortsDestinationGrid(
+    shorts: List<MediaContent>,
+    onSelectShort: (MediaContent) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val rows = remember(shorts) { shorts.chunked(5) }
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(horizontal = 36.dp)
+            .testTag("tv_destination_shorts")
+    ) {
+        Text(
+            text = "Shorts",
+            color = Color.White,
+            fontSize = 26.sp,
+            fontWeight = FontWeight.Black,
+            modifier = Modifier.padding(bottom = 16.dp)
+        )
+        if (shorts.isEmpty()) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(
+                    text = "No Shorts available right now.",
+                    color = Color(0xFF9AA8C7),
+                    fontSize = 16.sp
+                )
+            }
+        } else {
+            LazyColumn(
+                contentPadding = PaddingValues(bottom = 44.dp),
+                verticalArrangement = Arrangement.spacedBy(22.dp)
+            ) {
+                items(rows) { rowItems ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(18.dp)
+                    ) {
+                        rowItems.forEach { item ->
+                            TvShortPosterCard(
+                                media = item,
+                                onClick = { onSelectShort(item) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        repeat(5 - rowItems.size) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvLiveTvDestinationView(
+    channels: List<LiveChannel>,
+    onSelectChannel: (LiveChannel) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val categoryGroups = remember(channels) {
+        val grouped = linkedMapOf<String, MutableList<LiveChannel>>()
+        channels.forEach { ch ->
+            val primaryCat = ch.categories.firstOrNull { it.isNotBlank() && !it.equals("All", true) } ?: "Live Channels"
+            grouped.getOrPut(primaryCat) { mutableListOf() }.add(ch)
+        }
+        grouped.entries.filter { it.value.isNotEmpty() }.map { it.key to it.value.toList() }
+    }
+
+    LazyColumn(
+        modifier = modifier
+            .fillMaxSize()
+            .testTag("tv_destination_live_tv"),
+        contentPadding = PaddingValues(bottom = 44.dp),
+        verticalArrangement = Arrangement.spacedBy(26.dp)
+    ) {
+        if (channels.isNotEmpty()) {
+            item(key = "live_all_channels") {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    TvShelfHeaderRow(title = "All Live Channels", count = channels.size)
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 36.dp),
+                        horizontalArrangement = Arrangement.spacedBy(18.dp)
+                    ) {
+                        itemsIndexed(channels, key = { _, ch -> "all_${ch.id}" }) { idx, channel ->
+                            TvLiveChannelCard(
+                                channel = channel,
+                                channelNumber = idx + 1,
+                                onClick = { onSelectChannel(channel) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        categoryGroups.forEach { (catTitle, catChannels) ->
+            item(key = "live_cat_$catTitle") {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    TvShelfHeaderRow(title = catTitle, count = catChannels.size)
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 36.dp),
+                        horizontalArrangement = Arrangement.spacedBy(18.dp)
+                    ) {
+                        items(catChannels, key = { "${catTitle}_${it.id}" }) { channel ->
+                            val chNum = channels.indexOfFirst { it.id == channel.id }.let { if (it >= 0) it + 1 else 1 }
+                            TvLiveChannelCard(
+                                channel = channel,
+                                channelNumber = chNum,
+                                onClick = { onSelectChannel(channel) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private data class TvCatalogPartitions(
+    val movies: List<MediaContent>,
+    val series: List<MediaContent>,
+    val shorts: List<MediaContent>,
+    val midnight: List<MediaContent>
+)
+
+private fun MediaContent.matchesGenreKeyword(vararg keywords: String): Boolean {
+    val hay = buildString {
+        append(genre.lowercase()).append(' ')
+        subGenres.forEach { append(it.lowercase()).append(' ') }
+        append(contentTypeTag.lowercase())
+    }
+    return keywords.any { hay.contains(it) }
+}
+
+private fun buildHomeShelves(
+    movies: List<MediaContent>,
+    series: List<MediaContent>,
+    shorts: List<MediaContent>,
+    midnight: List<MediaContent>,
+    isSwahiliRegion: Boolean
+): List<TvMediaShelf> = buildList {
+    fun addIfNotEmpty(id: String, title: String, list: List<MediaContent>, isShorts: Boolean = false, swBadge: Boolean = false) {
+        val unique = list.distinctBy { it.id }
+        if (unique.isNotEmpty()) {
+            add(TvMediaShelf(id = id, title = title, items = unique, isShortsShelf = isShorts, showSwahiliBadge = swBadge))
+        }
+    }
+
+    val allGeneral = (movies + series).distinctBy { it.id }
+    val recommended = allGeneral
+        .sortedWith(
+            compareByDescending<MediaContent> { it.featured }
+                .thenByDescending { it.isTrending }
+                .thenByDescending { it.rating.toDoubleOrNull() ?: 0.0 }
+                .thenByDescending { it.viewsCount }
+        )
+    addIfNotEmpty("recommended", "Recommended for You", recommended)
+
+    val latestMovies = movies.sortedWith(
+        compareByDescending<MediaContent> { it.newlyAvailableAtMs.coerceAtLeast(it.createdAtEpochMs) }
+            .thenByDescending { it.releaseYear.toIntOrNull() ?: 0 }
+    )
+    addIfNotEmpty("latest_movies", "Latest Movies", latestMovies)
+
+    val newReleases = movies.filter { (it.releaseYear.toIntOrNull() ?: 0) >= 2024 }
+        .sortedByDescending { it.releaseYear.toIntOrNull() ?: 0 }
+    addIfNotEmpty("new_releases", "New Releases", newReleases)
+
+    val popularMovies = movies.sortedWith(
+        compareByDescending<MediaContent> { it.isTrending }
+            .thenByDescending { it.viewsCount }
+            .thenByDescending { it.rating.toDoubleOrNull() ?: 0.0 }
+    )
+    addIfNotEmpty("popular_movies", "Popular Movies", popularMovies)
+
+    addIfNotEmpty("action_movies", "Action Movies", movies.filter { it.matchesGenreKeyword("action", "war", "martial") })
+    addIfNotEmpty("comedy_movies", "Comedy Movies", movies.filter { it.matchesGenreKeyword("comedy") })
+    addIfNotEmpty("romance_movies", "Romance Movies", movies.filter { it.matchesGenreKeyword("romance", "romantic") })
+    addIfNotEmpty("horror_movies", "Horror Movies", movies.filter { it.matchesGenreKeyword("horror", "thriller") })
+    addIfNotEmpty("adventure_movies", "Adventure Movies", movies.filter { it.matchesGenreKeyword("adventure", "fantasy", "sci-fi") })
+    addIfNotEmpty("animation", "Animation", allGeneral.filter { it.isAnime || it.isKids || it.matchesGenreKeyword("animation", "anime", "cartoon", "family") })
+
+    // Strictly ONLY in Tanzania (TZ) and Kenya (KE)
+    if (isSwahiliRegion) {
+        val swahiliMovies = movies.filter { it.isSwahiliNarratedMovie || it.hasSwahiliBadge }
+        addIfNotEmpty("swahili_movies", "Swahili Movies", swahiliMovies, swBadge = true)
+    }
+
+    val internationalMovies = movies.filter { !it.isSwahiliNarratedMovie && !it.hasSwahiliBadge }
+    addIfNotEmpty("international_movies", "International Movies", internationalMovies)
+
+    val trendingSeries = series.sortedWith(
+        compareByDescending<MediaContent> { it.isTrending }
+            .thenByDescending { it.featured }
+            .thenByDescending { it.releaseYear.toIntOrNull() ?: 0 }
+    )
+    addIfNotEmpty("trending_series", "Trending Series", trendingSeries)
+
+    val popularSeries = series.sortedWith(
+        compareByDescending<MediaContent> { it.viewsCount }
+            .thenByDescending { it.rating.toDoubleOrNull() ?: 0.0 }
+    )
+    addIfNotEmpty("popular_series", "Popular Series", popularSeries)
+
+    addIfNotEmpty("shorts", "Shorts", shorts, isShorts = true)
+    addIfNotEmpty("midnight", "Midnight", midnight)
+}
+
+private fun buildMovieDestinationShelves(
+    movies: List<MediaContent>,
+    isSwahiliRegion: Boolean
+): List<TvMediaShelf> = buildList {
+    fun addIfNotEmpty(id: String, title: String, list: List<MediaContent>, swBadge: Boolean = false) {
+        val unique = list.distinctBy { it.id }
+        if (unique.isNotEmpty()) add(TvMediaShelf(id = id, title = title, items = unique, showSwahiliBadge = swBadge))
+    }
+    addIfNotEmpty("movies_latest", "Latest Movies", movies.sortedByDescending { it.newlyAvailableAtMs.coerceAtLeast(it.createdAtEpochMs) })
+    addIfNotEmpty("movies_popular", "Popular Movies", movies.sortedByDescending { it.viewsCount })
+    if (isSwahiliRegion) {
+        addIfNotEmpty("movies_swahili", "Swahili Movies", movies.filter { it.isSwahiliNarratedMovie || it.hasSwahiliBadge }, swBadge = true)
+    }
+    addIfNotEmpty("movies_action", "Action Movies", movies.filter { it.matchesGenreKeyword("action", "war") })
+    addIfNotEmpty("movies_comedy", "Comedy Movies", movies.filter { it.matchesGenreKeyword("comedy") })
+    addIfNotEmpty("movies_romance", "Romance Movies", movies.filter { it.matchesGenreKeyword("romance") })
+    addIfNotEmpty("movies_horror", "Horror & Thriller", movies.filter { it.matchesGenreKeyword("horror", "thriller") })
+    addIfNotEmpty("movies_adventure", "Adventure & Sci-Fi", movies.filter { it.matchesGenreKeyword("adventure", "sci-fi", "fantasy") })
+    addIfNotEmpty("movies_animation", "Animation", movies.filter { it.isAnime || it.isKids || it.matchesGenreKeyword("animation", "anime") })
+    addIfNotEmpty("movies_international", "International Movies", movies.filter { !it.isSwahiliNarratedMovie && !it.hasSwahiliBadge })
+}
+
+private fun buildSeriesDestinationShelves(
+    series: List<MediaContent>,
+    isSwahiliRegion: Boolean
+): List<TvMediaShelf> = buildList {
+    fun addIfNotEmpty(id: String, title: String, list: List<MediaContent>, swBadge: Boolean = false) {
+        val unique = list.distinctBy { it.id }
+        if (unique.isNotEmpty()) add(TvMediaShelf(id = id, title = title, items = unique, showSwahiliBadge = swBadge))
+    }
+    addIfNotEmpty("series_trending", "Trending Series", series.sortedByDescending { if (it.isTrending) 1 else 0 })
+    addIfNotEmpty("series_popular", "Popular Series", series.sortedByDescending { it.viewsCount })
+    if (isSwahiliRegion) {
+        addIfNotEmpty("series_swahili", "Swahili Series", series.filter { it.hasSwahiliBadge }, swBadge = true)
+    }
+    addIfNotEmpty("series_action", "Action & Thriller Series", series.filter { it.matchesGenreKeyword("action", "thriller", "crime") })
+    addIfNotEmpty("series_drama", "Drama & Romance Series", series.filter { it.matchesGenreKeyword("drama", "romance") })
+    addIfNotEmpty("series_animation", "Anime & Animation", series.filter { it.isAnime || it.matchesGenreKeyword("animation", "anime") })
+    addIfNotEmpty("series_all", "All Series", series)
+}
+
+private fun buildMidnightShelves(midnight: List<MediaContent>): List<TvMediaShelf> = buildList {
+    if (midnight.isEmpty()) return@buildList
+    add(TvMediaShelf("midnight_featured", "Midnight Spotlight", midnight.sortedByDescending { it.viewsCount }))
+    val latest = midnight.sortedByDescending { it.createdAtEpochMs }
+    if (latest.size > 4) {
+        add(TvMediaShelf("midnight_latest", "Latest Midnight Releases", latest))
     }
 }

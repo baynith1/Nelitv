@@ -157,6 +157,8 @@ object FirebaseGlobalManager {
             // Broadcast SMS announcement
             val smsSnap = snapshot.child("broadcast_sms")
             val smsId = smsSnap.child("id").getValue(String::class.java).orEmpty()
+            val smsTitle = smsSnap.child("title").getValue(String::class.java).orEmpty().ifBlank { "Taarifa Muhimu" }
+            val smsCategory = smsSnap.child("category").getValue(String::class.java).orEmpty().ifBlank { "TAARIFA" }
             val smsMessage = smsSnap.child("message").getValue(String::class.java).orEmpty()
             val smsCreatedAt = smsSnap.child("createdAtMs").getValue(Long::class.java) ?: 0L
             val smsPlacementKey = smsSnap.child("placement").getValue(String::class.java) ?: AdminBannerPlacement.BELOW_SLIDER.key
@@ -175,9 +177,18 @@ object FirebaseGlobalManager {
                 smsPlacementKey = smsPlacementKey
             )
 
-            // Trigger local push notification on this device if not yet notified for this smsId
-            if (smsMessage.isNotBlank() && smsId.isNotBlank() && sendPush) {
-                checkAndTriggerDeviceNotification(context, smsId, smsMessage)
+            // Route through single deduplicated notification path (prevents duplicate alerts across RTDB listeners)
+            if (smsMessage.isNotBlank() && smsId.isNotBlank()) {
+                NeliAdminManager.applyCloudAdminNotification(
+                    context = context,
+                    id = smsId,
+                    message = smsMessage,
+                    placement = AdminBannerPlacement.fromKey(smsPlacementKey),
+                    sendPushNotification = sendPush,
+                    createdAtMs = smsCreatedAt,
+                    title = smsTitle,
+                    category = smsCategory
+                )
             }
         } catch (_: Throwable) {
         }
@@ -246,6 +257,8 @@ object FirebaseGlobalManager {
 
                     val smsObj = root.optJSONObject("broadcast_sms")
                     val smsId = smsObj?.optString("id", "").orEmpty()
+                    val smsTitle = smsObj?.optString("title", "Taarifa Muhimu").orEmpty().ifBlank { "Taarifa Muhimu" }
+                    val smsCategory = smsObj?.optString("category", "TAARIFA").orEmpty().ifBlank { "TAARIFA" }
                     val smsMessage = smsObj?.optString("message", "").orEmpty()
                     val smsTime = smsObj?.optLong("createdAtMs", 0L) ?: 0L
                     val smsPlacement = smsObj?.optString("placement", AdminBannerPlacement.BELOW_SLIDER.key).orEmpty()
@@ -264,23 +277,22 @@ object FirebaseGlobalManager {
                             smsCreatedAtMs = smsTime,
                             smsPlacementKey = smsPlacement
                         )
-                    }
-
-                    if (smsMessage.isNotBlank() && smsId.isNotBlank() && sendPush) {
-                        checkAndTriggerDeviceNotification(context, smsId, smsMessage)
+                        if (smsMessage.isNotBlank() && smsId.isNotBlank()) {
+                            NeliAdminManager.applyCloudAdminNotification(
+                                context = context,
+                                id = smsId,
+                                message = smsMessage,
+                                placement = AdminBannerPlacement.fromKey(smsPlacement),
+                                sendPushNotification = sendPush,
+                                createdAtMs = smsTime,
+                                title = smsTitle,
+                                category = smsCategory
+                            )
+                        }
                     }
                 }
             }
         } catch (_: Throwable) {
-        }
-    }
-
-    private fun checkAndTriggerDeviceNotification(context: Context, smsId: String, message: String) {
-        val prefs = context.getSharedPreferences(PREFS_NOTIFIED, Context.MODE_PRIVATE)
-        val lastNotified = prefs.getString(KEY_LAST_NOTIFIED_SMS_ID, "").orEmpty()
-        if (lastNotified != smsId) {
-            prefs.edit().putString(KEY_LAST_NOTIFIED_SMS_ID, smsId).apply()
-            NeliNotificationScheduler.sendAdminBroadcastNotification(context, message)
         }
     }
 
@@ -372,6 +384,8 @@ object FirebaseGlobalManager {
         scope.launch {
             val payload = mapOf(
                 "id" to sms.id,
+                "title" to sms.title,
+                "category" to sms.category,
                 "message" to sms.message,
                 "createdAtMs" to sms.createdAtMs,
                 "placement" to sms.placement.key,

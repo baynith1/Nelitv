@@ -78,6 +78,9 @@ object NeliTvRemoteNumberController {
     private val _state = MutableStateFlow(NumberEntryState())
     val state: StateFlow<NumberEntryState> = _state.asStateFlow()
 
+    @Volatile
+    var isSearchInputActive: Boolean = false
+
     fun keyCodeToDigit(keyCode: Int): Int? = when (keyCode) {
         KeyEvent.KEYCODE_0, KeyEvent.KEYCODE_NUMPAD_0 -> 0
         KeyEvent.KEYCODE_1, KeyEvent.KEYCODE_NUMPAD_1 -> 1
