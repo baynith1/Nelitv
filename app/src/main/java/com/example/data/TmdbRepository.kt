@@ -152,9 +152,9 @@ object TmdbRepository {
         OkHttpClient.Builder()
             .dispatcher(dispatcher)
             .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
-            .connectTimeout(5000, TimeUnit.MILLISECONDS)
-            .readTimeout(6000, TimeUnit.MILLISECONDS)
-            .callTimeout(7000, TimeUnit.MILLISECONDS)
+            .connectTimeout(2500, TimeUnit.MILLISECONDS)
+            .readTimeout(3500, TimeUnit.MILLISECONDS)
+            .callTimeout(4500, TimeUnit.MILLISECONDS)
             .build()
     }
 
@@ -308,16 +308,42 @@ object TmdbRepository {
     }
 
     /**
-     * Pre-warms `searchHttpClient`'s DNS + TLS keep-alive socket to `api.themoviedb.org` on app launch
-     * so the user's very first search hits an already-open HTTP/2 connection (~150-250ms instead of ~2s).
+     * Pre-warms `searchHttpClient`'s DNS + TLS keep-alive sockets on app launch
+     * (TMDB when configured, IMDb suggestion CDN, and Cloudflare Edge Worker)
+     * so the user's very first search hits already-open HTTP/2 connections (~150-300ms instead of ~1.5s).
      */
     fun prewarmSearchConnection() {
-        if (!isTmdbAvailable()) return
         if (!hasPrewarmedSearchSocket.compareAndSet(false, true)) return
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        if (isTmdbAvailable()) {
+            scope.launch {
+                runCatching {
+                    val req = buildTmdbProxyRequest("configuration") ?: return@launch
+                    searchHttpClient.executeCancellable(req).use { it.body?.close() }
+                }
+            }
+        }
+        scope.launch {
             runCatching {
-                val req = buildTmdbProxyRequest("configuration") ?: return@launch
-                searchHttpClient.executeCancellable(req).use { it.body?.close() }
+                val imdbReq = Request.Builder()
+                    .url("https://v3.sg.media-imdb.com/suggestion/x/sp.json")
+                    .header("Accept", "application/json")
+                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
+                    .head()
+                    .build()
+                searchHttpClient.executeCancellable(imdbReq).use { it.body?.close() }
+            }
+        }
+        scope.launch {
+            runCatching {
+                val edgeBase = MediaContentRepository.resolveCdnBaseUrl()
+                if (edgeBase.startsWith("http://", true) || edgeBase.startsWith("https://", true)) {
+                    val edgeReq = Request.Builder()
+                        .url("$edgeBase/meta.json")
+                        .head()
+                        .build()
+                    searchHttpClient.executeCancellable(edgeReq).use { it.body?.close() }
+                }
             }
         }
     }
@@ -1341,25 +1367,35 @@ object TmdbRepository {
         var enJson: JSONObject? = null
         var imdbFallback = TmdbSearchBridgeResult()
 
-        // Race TMDB search/multi AND zero-key IMDb CDN IN PARALLEL (cap <= 1.8s); cancel IMDb immediately if TMDB wins
+        // Fast race: if TMDB is available, give it a tight 1.1s budget in parallel with IMDb CDN so
+        // slow/throttled TMDB connections NEVER block instant IMDb posters; cancel IMDb immediately if TMDB wins.
         coroutineScope {
-            val tmdbDef = if (hasDirectKeyOrCustomProxy) {
-                async { fetchEndpoint("search/multi", normalizedQuery, 1_800L) }
-            } else null
-            val imdbDef = async {
-                withTimeoutOrNull(1_600L) { fetchImdbSuggestionFallbackBridge(normalizedQuery) }
-                    ?: TmdbSearchBridgeResult()
-            }
-            enJson = tmdbDef?.await()
-            if ((enJson?.optJSONArray("results")?.length() ?: 0) > 0) {
-                imdbDef.cancel()
+            if (hasDirectKeyOrCustomProxy) {
+                val tmdbDef = async { fetchEndpoint("search/multi", normalizedQuery, 1_400L) }
+                val imdbDef = async {
+                    withTimeoutOrNull(1_300L) { fetchImdbSuggestionFallbackBridge(normalizedQuery) }
+                        ?: TmdbSearchBridgeResult()
+                }
+                enJson = withTimeoutOrNull(900L) { tmdbDef.await() }
+                if ((enJson?.optJSONArray("results")?.length() ?: 0) > 0) {
+                    imdbDef.cancel()
+                } else {
+                    imdbFallback = runCatching { imdbDef.await() }.getOrDefault(TmdbSearchBridgeResult())
+                    if (imdbFallback.discoveryItems.isEmpty()) {
+                        enJson = runCatching { tmdbDef.await() }.getOrNull()
+                    } else {
+                        tmdbDef.cancel()
+                    }
+                }
             } else {
-                imdbFallback = runCatching { imdbDef.await() }.getOrDefault(TmdbSearchBridgeResult())
+                imdbFallback = withTimeoutOrNull(1_500L) {
+                    fetchImdbSuggestionFallbackBridge(normalizedQuery)
+                } ?: TmdbSearchBridgeResult()
             }
         }
 
         if (hasDirectKeyOrCustomProxy && (enJson?.optJSONArray("results")?.length() ?: 0) == 0 && imdbFallback.discoveryItems.isEmpty()) {
-            enJson = fetchEndpoint("search/movie", normalizedQuery, 1_400L)
+            enJson = fetchEndpoint("search/movie", normalizedQuery, 1_100L)
         }
 
         var result = parseFastEnJsonToBridge(enJson)

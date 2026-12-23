@@ -61,6 +61,73 @@ object MediaContentRepository {
             .build()
     }
 
+    // Reused fast search client for Cloudflare Edge /api/search so sockets stay warm and timeouts cancel immediately
+    private val edgeSearchHttpClient: OkHttpClient by lazy {
+        highScaleHttpClient.newBuilder()
+            .connectTimeout(2, TimeUnit.SECONDS)
+            .readTimeout(3, TimeUnit.SECONDS)
+            .callTimeout(3500, TimeUnit.MILLISECONDS)
+            .retryOnConnectionFailure(false)
+            .build()
+    }
+
+    private val backgroundMergeScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + Dispatchers.Default
+    )
+
+    private val quickFranchiseZhAliases: List<Pair<String, String>> = listOf(
+        "spider" to "蜘蛛侠",
+        "batman" to "蝙蝠侠",
+        "superman" to "超人",
+        "iron man" to "钢铁侠",
+        "ironman" to "钢铁侠",
+        "avenger" to "复仇者联盟",
+        "deadpool" to "死侍",
+        "venom" to "毒液",
+        "thor" to "雷神",
+        "black panther" to "黑豹",
+        "doctor strange" to "奇异博士",
+        "captain america" to "美国队长",
+        "fast and furious" to "速度与激情",
+        "john wick" to "疾速追杀",
+        "mission impossible" to "碟中谍",
+        "harry potter" to "哈利波特",
+        "transformer" to "变形金刚",
+        "jurassic" to "侏罗纪",
+        "avatar" to "阿凡达",
+        "titanic" to "泰坦尼克号",
+        "godzilla" to "哥斯拉",
+        "joker" to "小丑",
+        "squid game" to "鱿鱼游戏",
+        "stranger things" to "怪奇物语",
+        "breaking bad" to "绝命毒师",
+        "game of thrones" to "权力的游戏",
+        "money heist" to "纸钞屋",
+        "wednesday" to "星期三",
+        "walking dead" to "行尸走肉",
+        "naruto" to "火影忍者",
+        "one piece" to "海贼王",
+        "dragon ball" to "七龙珠",
+        "demon slayer" to "鬼灭之刃",
+        "attack on titan" to "进击的巨人",
+        "jujutsu" to "咒术回战",
+        "solo leveling" to "我独自升级",
+        "zootopia" to "疯狂动物城",
+        "frozen" to "冰雪奇缘",
+        "minion" to "小黄人",
+        "dune" to "沙丘",
+        "sonic" to "刺猬索尼克",
+        "minecraft" to "我的世界"
+    )
+
+    private fun lookupQuickZhAlias(englishQuery: String): String? {
+        val lower = englishQuery.trim().lowercase(Locale.US)
+        if (lower.length < 3) return null
+        return quickFranchiseZhAliases.firstOrNull { (key, _) ->
+            lower.contains(key) || (lower.length >= 4 && key.startsWith(lower))
+        }?.second
+    }
+
     /**
      * Computes randomized backoff jitter (in milliseconds) so 10,000,000+ concurrent clients
      * stagger their background sync cycles smoothly without thundering-herd spikes.
@@ -1130,11 +1197,7 @@ object MediaContentRepository {
                 .header("Accept", "application/json")
                 .get()
                 .build()
-            val searchClient = highScaleHttpClient.newBuilder()
-                .connectTimeout(2, TimeUnit.SECONDS)
-                .readTimeout(3, TimeUnit.SECONDS)
-                .build()
-            val body = searchClient.newCall(req).execute().use { resp ->
+            val body = edgeSearchHttpClient.executeCancellable(req).use { resp ->
                 if (!resp.isSuccessful) return@use ""
                 resp.body?.string().orEmpty()
             }
@@ -1142,6 +1205,8 @@ object MediaContentRepository {
                 return@withContext emptyList<MediaContent>() to emptyMap()
             }
             parseCatalogSnapshotPayload(body)
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
         } catch (_: Throwable) {
             emptyList<MediaContent>() to emptyMap()
         }
@@ -2050,26 +2115,31 @@ object MediaContentRepository {
     suspend fun searchHongniuRemote(
         keyword: String,
         page: Int = 1,
-        prefetchedTmdbBridge: TmdbSearchBridgeResult? = null
+        prefetchedTmdbBridge: TmdbSearchBridgeResult? = null,
+        fastMode: Boolean = false
     ): com.example.model.HongniuCatalogPage = withContext(Dispatchers.IO) {
         val cleanKeyword = keyword.trim()
-        val cacheKey = "${NeliFuzzySearchMatcher.normalize(cleanKeyword)}_$page"
+        val cacheKey = "${NeliFuzzySearchMatcher.normalize(cleanKeyword)}_${page}_${if (fastMode) "f" else "s"}"
         val cached = remoteSearchCache[cacheKey]
+            ?: remoteSearchCache["${NeliFuzzySearchMatcher.normalize(cleanKeyword)}_${page}_s"]
         if (cached != null && cached.second.items.isNotEmpty() && (System.currentTimeMillis() - cached.first) < 180_000L) {
             return@withContext cached.second
         }
 
         // 1. Reuse already-fetched TMDB bridge when supplied by the UI to avoid duplicate TMDB network calls.
-        val tmdbBridge = prefetchedTmdbBridge ?: (kotlinx.coroutines.withTimeoutOrNull(3_200L) {
-            runCatching { TmdbRepository.searchTmdbAliasesAndIds(cleanKeyword) }.getOrNull()
-        } ?: TmdbSearchBridgeResult())
+        val tmdbBridge = prefetchedTmdbBridge ?: if (fastMode) {
+            TmdbSearchBridgeResult()
+        } else {
+            kotlinx.coroutines.withTimeoutOrNull(2_400L) {
+                runCatching { TmdbRepository.searchTmdbAliasesAndIds(cleanKeyword) }.getOrNull()
+            } ?: TmdbSearchBridgeResult()
+        }
 
         // Only query the optional custom web catalog API when NELIPLAY_CATALOG_API_BASE is explicitly configured
-        // (calling the unconfigured default domain stalled search for 20-40s on blocking socket timeouts).
         val configuredWebBase = HongniuApiService.neliplayBackendBaseUrl.trim()
-        val webCatalogDeferred = if (configuredWebBase.startsWith("http://", true) || configuredWebBase.startsWith("https://", true)) {
+        val webCatalogDeferred = if (!fastMode && (configuredWebBase.startsWith("http://", true) || configuredWebBase.startsWith("https://", true))) {
             async {
-                kotlinx.coroutines.withTimeoutOrNull(1_800L) {
+                kotlinx.coroutines.withTimeoutOrNull(1_600L) {
                     runCatching {
                         NeliDeepLinkManager.searchWebCatalog(cleanKeyword, webBaseUrl = configuredWebBase)
                     }.getOrNull()
@@ -2079,7 +2149,8 @@ object MediaContentRepository {
             null
         }
 
-        // 2. Build up to 2 high-precision Hongniu queries (prioritizing TMDB official Chinese title/franchise root + clean English query)
+        // 2. Build up to 2 high-precision Hongniu queries with ZERO sequential blocking in fastMode!
+        val instantZhAlias = lookupQuickZhAlias(cleanKeyword)
         val hongniuQueries = buildList {
             if (TitleTranslationService.containsCjk(cleanKeyword)) {
                 add(cleanKeyword)
@@ -2090,8 +2161,11 @@ object MediaContentRepository {
                     add(trimmed)
                 }
             }
-            if (isEmpty() && !TitleTranslationService.containsCjk(cleanKeyword) && cleanKeyword.length >= 2) {
-                val zhQuery = kotlinx.coroutines.withTimeoutOrNull(1_100L) {
+            if (instantZhAlias != null && none { it.equals(instantZhAlias, ignoreCase = true) }) {
+                add(instantZhAlias)
+            }
+            if (!fastMode && isEmpty() && !TitleTranslationService.containsCjk(cleanKeyword) && cleanKeyword.length >= 2) {
+                val zhQuery = kotlinx.coroutines.withTimeoutOrNull(850L) {
                     runCatching { TitleTranslationService.translateEnglishQueryToChinese(cleanKeyword) }.getOrNull()
                 }
                 if (!zhQuery.isNullOrBlank() && zhQuery != cleanKeyword) {
@@ -2103,61 +2177,117 @@ object MediaContentRepository {
             }
         }.take(2)
 
-        val edgeSearchDeferred = async {
-            kotlinx.coroutines.withTimeoutOrNull(1_800L) {
-                runCatching {
-                    searchCloudflareEdgeCatalog(
-                        keyword = cleanKeyword,
-                        chineseTitles = tmdbBridge.chineseTitles,
-                        tmdbId = tmdbBridge.tmdbIds.firstOrNull() ?: 0L,
-                        page = page
-                    )
-                }.getOrNull()
-            } ?: (emptyList<MediaContent>() to emptyMap())
-        }
-
-        val hongniuJobs = hongniuQueries.map { qTerm ->
-            async {
-                kotlinx.coroutines.withTimeoutOrNull(2_000L) {
-                    runCatching {
-                        HongniuApiService.searchProvider(keyword = qTerm, page = page, pageSize = 30)
-                    }.getOrNull()
-                }
-            }
-        }
-
-        val webCatalogHits = webCatalogDeferred?.await().orEmpty()
-        val (edgeItems, edgeEpisodes) = edgeSearchDeferred.await()
-        val hongniuResults = hongniuJobs.mapNotNull { it.await() }
+        val edgeZhHints = buildList {
+            addAll(tmdbBridge.chineseTitles)
+            if (instantZhAlias != null) add(instantZhAlias)
+        }.distinct().take(3)
 
         val collectedItems = mutableListOf<MediaContent>()
         val combinedEpisodes = linkedMapOf<String, List<EpisodeItem>>()
-        webCatalogHits.forEach { resolved ->
-            collectedItems.add(resolved.media)
-            if (resolved.episodes.isNotEmpty()) {
-                combinedEpisodes[resolved.media.id] = resolved.episodes
+        var directRes = com.example.model.HongniuCatalogPage(items = emptyList())
+
+        if (fastMode) {
+            // FAST RACE: Fire Cloudflare Edge + Hongniu in parallel and return IMMEDIATELY as soon as the
+            // FIRST source delivers hits (cancelling any slow hanging sibling instead of waiting 3-5s!).
+            val winnerChannel = kotlinx.coroutines.channels.Channel<Pair<List<MediaContent>, Map<String, List<EpisodeItem>>>>(
+                capacity = kotlinx.coroutines.channels.Channel.UNLIMITED
+            )
+            val totalProbes = 1 + hongniuQueries.size
+            coroutineScope {
+                val edgeJob = launch {
+                    val res = kotlinx.coroutines.withTimeoutOrNull(1_700L) {
+                        runCatching {
+                            searchCloudflareEdgeCatalog(
+                                keyword = cleanKeyword,
+                                chineseTitles = edgeZhHints,
+                                tmdbId = tmdbBridge.tmdbIds.firstOrNull() ?: 0L,
+                                page = page
+                            )
+                        }.getOrNull()
+                    } ?: (emptyList<MediaContent>() to emptyMap())
+                    winnerChannel.trySend(res)
+                }
+                val hnJobs = hongniuQueries.map { qTerm ->
+                    launch {
+                        val res = kotlinx.coroutines.withTimeoutOrNull(1_800L) {
+                            runCatching {
+                                HongniuApiService.searchProvider(keyword = qTerm, page = page, pageSize = 24)
+                            }.getOrNull()
+                        }
+                        winnerChannel.trySend(
+                            (res?.items.orEmpty()) to (res?.episodesBySeriesId.orEmpty())
+                        )
+                    }
+                }
+
+                var receivedCount = 0
+                while (receivedCount < totalProbes) {
+                    val timeoutForNext = if (collectedItems.isNotEmpty()) 140L else 1_900L
+                    val next = kotlinx.coroutines.withTimeoutOrNull(timeoutForNext) {
+                        winnerChannel.receive()
+                    } ?: break
+                    receivedCount++
+                    if (next.first.isNotEmpty()) {
+                        collectedItems.addAll(next.first)
+                        combinedEpisodes.putAll(next.second)
+                    }
+                }
+                edgeJob.cancel()
+                hnJobs.forEach { it.cancel() }
             }
-        }
-        // Cloudflare Edge hits (already TMDB-enriched from sharded archive + live upstream mirrors)
-        collectedItems.addAll(edgeItems)
-        combinedEpisodes.putAll(edgeEpisodes)
-        hongniuResults.forEach { res ->
-            collectedItems.addAll(res.items)
-            combinedEpisodes.putAll(res.episodesBySeriesId)
+            winnerChannel.close()
+        } else {
+            val edgeSearchDeferred = async {
+                kotlinx.coroutines.withTimeoutOrNull(2_000L) {
+                    runCatching {
+                        searchCloudflareEdgeCatalog(
+                            keyword = cleanKeyword,
+                            chineseTitles = edgeZhHints,
+                            tmdbId = tmdbBridge.tmdbIds.firstOrNull() ?: 0L,
+                            page = page
+                        )
+                    }.getOrNull()
+                } ?: (emptyList<MediaContent>() to emptyMap())
+            }
+
+            val hongniuJobs = hongniuQueries.map { qTerm ->
+                async {
+                    kotlinx.coroutines.withTimeoutOrNull(2_000L) {
+                        runCatching {
+                            HongniuApiService.searchProvider(keyword = qTerm, page = page, pageSize = 30)
+                        }.getOrNull()
+                    }
+                }
+            }
+
+            val webCatalogHits = webCatalogDeferred?.await().orEmpty()
+            val (edgeItems, edgeEpisodes) = edgeSearchDeferred.await()
+            val hongniuResults = hongniuJobs.mapNotNull { it.await() }
+
+            webCatalogHits.forEach { resolved ->
+                collectedItems.add(resolved.media)
+                if (resolved.episodes.isNotEmpty()) {
+                    combinedEpisodes[resolved.media.id] = resolved.episodes
+                }
+            }
+            collectedItems.addAll(edgeItems)
+            combinedEpisodes.putAll(edgeEpisodes)
+            hongniuResults.forEach { res ->
+                collectedItems.addAll(res.items)
+                combinedEpisodes.putAll(res.episodesBySeriesId)
+            }
+            directRes = hongniuResults.firstOrNull() ?: directRes
         }
 
-        val directRes = hongniuResults.firstOrNull() ?: com.example.model.HongniuCatalogPage(items = emptyList())
         val combinedRaw = collectedItems.distinctBy { it.providerId.ifBlank { it.id } }
 
-        // 3. Apply TMDB bridge metadata + cached English titles in 0ms; if top returned Hongniu items
-        //    are still raw Chinese (e.g. deployed APK without TMDB_API_KEY), translate top 8 quickly within 1.5s
-        //    so users immediately see readable English titles that match their search query!
+        // 3. Apply TMDB bridge metadata + cached English titles in 0ms; cap quick CJK title translation strictly
         val initialResolvedPlayable = combinedRaw.map { item ->
             applyCachedEnglishFields(TmdbRepository.applyTmdbBridgeMetadataToItem(item, tmdbBridge))
         }
-        val cjkSubset = initialResolvedPlayable.filter { TitleTranslationService.containsCjk(it.title) }.take(8)
+        val cjkSubset = initialResolvedPlayable.filter { TitleTranslationService.containsCjk(it.title) }.take(if (fastMode) 6 else 8)
         val resolvedPlayable = if (cjkSubset.isNotEmpty()) {
-            val translatedNow = kotlinx.coroutines.withTimeoutOrNull(900L) {
+            val translatedNow = kotlinx.coroutines.withTimeoutOrNull(if (fastMode) 550L else 850L) {
                 runCatching { translateItemListTitlesToEnglish(cjkSubset) }.getOrNull()
             }.orEmpty()
             if (translatedNow.isNotEmpty()) {
@@ -2170,36 +2300,46 @@ object MediaContentRepository {
             initialResolvedPlayable
         }
 
+        // 4. Commit to the central catalog ASYNCHRONOUSLY so Search UI receives posters immediately without
+        //    blocking on 3,500-item Regex re-indexing or triggering mid-search full-app recompositions!
         val canonicalPlayable = if (resolvedPlayable.isNotEmpty()) {
-            val counts = mergeProviderRecordsSafely(resolvedPlayable, combinedEpisodes)
-            val mergedResult = directRes.copy(
-                items = resolvedPlayable,
-                episodesBySeriesId = combinedEpisodes
-            )
-            recordPageMetricsLocked(mergedResult, counts, syncMode = "search")
+            val episodesSnapshot = combinedEpisodes.toMap()
+            backgroundMergeScope.launch {
+                runCatching {
+                    val counts = mergeProviderRecordsSafely(resolvedPlayable, episodesSnapshot)
+                    val mergedResult = directRes.copy(
+                        items = resolvedPlayable,
+                        episodesBySeriesId = episodesSnapshot
+                    )
+                    recordPageMetricsLocked(mergedResult, counts, syncMode = "search")
+                }
+            }
 
+            // O(1) lightweight canonical merge against current snapshot if an item already exists in catalog
             val currentCatalog = _mediaCatalog.value
-            val byProv = currentCatalog.filter { it.providerId.isNotBlank() }
-                .associateBy { "${it.providerName}:${it.providerId}" }
-            val byId = currentCatalog.associateBy { it.id }
-            val byTmdb = currentCatalog.filter { it.tmdbId > 0L }
-                .associateBy { "${it.tmdbId}_${it.isSeries}" }
-
+            val byId = HashMap<String, MediaContent>(currentCatalog.size)
+            val byProv = HashMap<String, MediaContent>(currentCatalog.size)
+            currentCatalog.forEach { existing ->
+                byId[existing.id] = existing
+                if (existing.providerId.isNotBlank()) {
+                    byProv["${existing.providerName}:${existing.providerId}"] = existing
+                }
+            }
             resolvedPlayable.map { item ->
                 val provKey = if (item.providerId.isNotBlank()) "${item.providerName}:${item.providerId}" else ""
-                val tmdbKey = if (item.tmdbId > 0L) "${item.tmdbId}_${item.isSeries}" else ""
-                val existing = byProv[provKey] ?: byTmdb[tmdbKey] ?: byId[item.id] ?: item
-                if (item.tmdbId > 0L && (existing.tmdbId <= 0L || !existing.posterUrl.contains("image.tmdb.org", ignoreCase = true))) {
-                    TmdbRepository.applyTmdbBridgeMetadataToItem(existing, tmdbBridge)
-                } else {
-                    existing
+                val existing = byProv[provKey] ?: byId[item.id]
+                when {
+                    existing == null -> item
+                    item.tmdbId > 0L && (existing.tmdbId <= 0L || !existing.posterUrl.contains("image.tmdb.org", ignoreCase = true)) ->
+                        TmdbRepository.applyTmdbBridgeMetadataToItem(existing, tmdbBridge)
+                    else -> existing
                 }
             }.distinctBy { it.id }
         } else {
             emptyList()
         }
 
-        // 4. Append deduplicated TMDB discovery items WITHOUT looping ensureMediaInCatalog 8x (which spammed StateFlow emissions)
+        // 5. Append deduplicated TMDB discovery items WITHOUT looping ensureMediaInCatalog 8x
         val existingTmdbIds = canonicalPlayable.mapNotNull { it.tmdbId.takeIf { id -> id > 0L } }.toSet()
         val existingNormTitles = canonicalPlayable.map { normalizeDedupTitleKey(it.title) }.toSet()
         val tmdbExtras = tmdbBridge.discoveryItems

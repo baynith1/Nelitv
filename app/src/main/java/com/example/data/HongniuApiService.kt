@@ -121,7 +121,7 @@ object HongniuApiService {
     )
 
     private const val MIN_REQUEST_INTERVAL_MS = 180L
-    private const val SEARCH_REQUEST_INTERVAL_MS = 100L
+    private const val SEARCH_REQUEST_INTERVAL_MS = 0L
     private const val PAGE_CACHE_TTL_MS = 5 * 60 * 1_000L
     private const val CATEGORY_CACHE_TTL_MS = 30 * 60 * 1_000L
     const val DEFAULT_FAILOVER_THRESHOLD = 1
@@ -176,16 +176,16 @@ object HongniuApiService {
             .build()
     }
 
-    // Resilient fast client for interactive search across East Africa -> Asia routes
+    // Ultra-fast client for interactive search so slow/unreachable Hongniu mirrors fail fast instead of stalling Search UI
     private val searchHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectionPool(ConnectionPool(8, 2, TimeUnit.MINUTES))
-            .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(7, TimeUnit.SECONDS)
-            .callTimeout(9, TimeUnit.SECONDS)
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .readTimeout(4, TimeUnit.SECONDS)
+            .callTimeout(5, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
-            .retryOnConnectionFailure(true)
+            .retryOnConnectionFailure(false)
             .build()
     }
 
@@ -201,6 +201,7 @@ object HongniuApiService {
 
     private suspend fun awaitRateLimitSlot(isInteractiveSearch: Boolean = false) {
         if (isInteractiveSearch) {
+            if (SEARCH_REQUEST_INTERVAL_MS <= 0L) return
             searchRateLimitMutex.withLock {
                 val now = System.currentTimeMillis()
                 val elapsed = now - lastSearchRequestAtMs
@@ -373,11 +374,14 @@ object HongniuApiService {
         val primaryOutcome = executeSingleGet(url, isInteractiveSearch = isInteractiveSearch)
         if (primaryOutcome.success) return@withContext primaryOutcome
 
-        // Provider-documented fallback: retry Hongniu hosts over http:// ("remove the 's'") when HTTPS fails
-        val httpFallbackUrl = buildHttpDowngradeUrl(url)
-        if (httpFallbackUrl != null) {
-            val fallbackOutcome = executeSingleGet(httpFallbackUrl, isInteractiveSearch = isInteractiveSearch)
-            if (fallbackOutcome.success) return@withContext fallbackOutcome
+        // Provider-documented fallback: retry Hongniu hosts over http:// ("remove the 's'") when HTTPS fails quickly.
+        // During interactive search, skip redundant HTTP retry if HTTPS already burned >2.2s timing out.
+        if (!isInteractiveSearch || primaryOutcome.responseTimeMs < 2_200L) {
+            val httpFallbackUrl = buildHttpDowngradeUrl(url)
+            if (httpFallbackUrl != null) {
+                val fallbackOutcome = executeSingleGet(httpFallbackUrl, isInteractiveSearch = isInteractiveSearch)
+                if (fallbackOutcome.success) return@withContext fallbackOutcome
+            }
         }
         primaryOutcome
     }
