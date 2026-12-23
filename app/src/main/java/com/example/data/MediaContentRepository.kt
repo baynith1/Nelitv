@@ -2258,7 +2258,8 @@ object MediaContentRepository {
                     val eOrig = normalizeDedupTitleKey(existing.originalTitle.ifBlank { existing.title })
                     val eDisp = normalizeDedupTitleKey(existing.title)
                     (normOrig.length >= 4 && (eOrig == normOrig || eDisp == normOrig)) ||
-                        (normDisp.length >= 4 && (eOrig == normDisp || eDisp == normDisp))
+                        (normDisp.length >= 4 && (eOrig == normDisp || eDisp == normDisp)) ||
+                        areTitlesEquivalentAlias(existing.title, media.title)
                 }.takeIf { it >= 0 }
             } else {
                 null
@@ -2292,8 +2293,28 @@ object MediaContentRepository {
             val hasAnyPlayable = resolvedStreamUrl.isNotBlank() ||
                 resolvedPlaybackUrl.isNotBlank() ||
                 mergedSources.any { it.streamUrl.isNotBlank() }
+            val incomingHasBetterTmdbMeta = media.tmdbId > 0L && old.tmdbId <= 0L
             val enriched = old.copy(
-                title = choosePreferredUnifiedTitle(old.title, media.title, old.tmdbMatchStatus, mergedSources),
+                title = if (incomingHasBetterTmdbMeta && media.title.isNotBlank() && !TitleTranslationService.containsCjk(media.title)) {
+                    media.title
+                } else {
+                    choosePreferredUnifiedTitle(old.title, media.title, old.tmdbMatchStatus, mergedSources)
+                },
+                posterUrl = if (media.posterUrl.contains("image.tmdb.org", ignoreCase = true) && !old.posterUrl.contains("image.tmdb.org", ignoreCase = true)) {
+                    media.posterUrl
+                } else {
+                    old.posterUrl.ifBlank { media.posterUrl }
+                },
+                backdropUrl = if (media.backdropUrl.contains("image.tmdb.org", ignoreCase = true) && !old.backdropUrl.contains("image.tmdb.org", ignoreCase = true)) {
+                    media.backdropUrl
+                } else {
+                    old.backdropUrl.ifBlank { media.backdropUrl }
+                },
+                synopsis = if (old.synopsis.length < 30 && media.synopsis.length >= 30 && !TitleTranslationService.containsCjk(media.synopsis)) {
+                    media.synopsis
+                } else {
+                    old.synopsis.ifBlank { media.synopsis }
+                },
                 watchId = old.watchId.ifBlank { media.watchId },
                 shareId = old.shareId.ifBlank { media.shareId },
                 contentId = old.contentId.ifBlank { media.contentId },
@@ -2316,7 +2337,8 @@ object MediaContentRepository {
                 audioTracks = (old.audioTracks + media.audioTracks).distinctBy { it.streamUrl },
                 narrated = old.narrated || media.narrated,
                 narrationLanguage = old.narrationLanguage.ifBlank { media.narrationLanguage },
-                tmdbId = if (old.tmdbId > 0L) old.tmdbId else media.tmdbId
+                tmdbId = if (old.tmdbId > 0L) old.tmdbId else media.tmdbId,
+                tmdbMatchStatus = if (incomingHasBetterTmdbMeta) media.tmdbMatchStatus else old.tmdbMatchStatus
             )
             if (enriched != old) {
                 val mutable = current.toMutableList()
@@ -2485,11 +2507,12 @@ object MediaContentRepository {
             val cTitle = normalizeDedupTitleKey(cand.title)
             val cOrig = normalizeDedupTitleKey(cand.originalTitle)
             if (normTitle.length >= 4 && (cTitle == normTitle || cOrig == normTitle)) return 1300
+            if (areTitlesEquivalentAlias(media.title, cand.title) && areReleaseYearsCompatible(media.releaseYear, cand.releaseYear)) return 1280
             if (normOrig.length >= 2 && (cOrig == normOrig || cTitle == normOrig)) return 1250
             val bestFuzzy = searchCandidates.maxOfOrNull { q -> NeliFuzzySearchMatcher.scoreMedia(cand, q) } ?: 0
             val typeBonus = if (cand.isSeries == media.isSeries) 80 else 0
             if (bestFuzzy >= 560) return bestFuzzy + typeBonus
-            // Franchise/root title match (e.g., "Spider-Man: Brand New Day" -> "Spider-Man" / "蜘蛛侠" when exact title isn't indexed separately)
+            // Franchise/root title match (e.g., "Spider-Man: Brand New Day" -> "Spider: New Day" / "蜘蛛侠" when exact title isn't indexed separately)
             val rootEn = media.title.substringBefore(":").substringBefore("：").trim()
             if (rootEn.length >= 4 && !rootEn.equals(media.title.trim(), ignoreCase = true)) {
                 val rootFuzzy = NeliFuzzySearchMatcher.scoreMedia(cand, rootEn)
@@ -2795,6 +2818,72 @@ object MediaContentRepository {
             .replace(Regex("\\([^)]*\\)|\\[[^\\]]*\\]"), " ")
             .replace(Regex("[^a-z0-9\\u4e00-\\u9fff]+"), " ")
             .trim()
+    }
+
+    /**
+     * Canonical franchise/alias deduplication key that unifies shortened provider titles with full
+     * TMDB titles (e.g. "Spider-Man: Brand New Day" and "Spider: New Day" both -> "spider new day").
+     */
+    internal fun canonicalAliasDedupKey(title: String): String {
+        val norm = normalizeDedupTitleKey(title)
+        if (norm.isBlank()) return ""
+        val aliasNormalized = norm
+            .replace(Regex("\\bspider\\s*man\\b"), "spider")
+            .replace(Regex("\\bspiderman\\b"), "spider")
+            .replace(Regex("\\biron\\s*man\\b"), "ironman")
+            .replace(Regex("\\bbat\\s*man\\b"), "batman")
+            .replace(Regex("\\bant\\s*man\\b"), "antman")
+            .replace(Regex("\\bsuper\\s*man\\b"), "superman")
+            .replace(Regex("\\bx\\s*men\\b"), "xmen")
+            .replace(Regex("\\bbrand\\s+new\\b"), "new")
+        val stopWords = setOf("the", "a", "an", "of", "movie", "film", "hd", "4k", "cam", "ts", "tc")
+        val tokens = aliasNormalized.split(" ").filter { it.isNotBlank() && it !in stopWords }
+        return if (tokens.isEmpty()) aliasNormalized else tokens.joinToString(" ")
+    }
+
+    internal fun areTitlesEquivalentAlias(titleA: String, titleB: String): Boolean {
+        val keyA = canonicalAliasDedupKey(titleA)
+        val keyB = canonicalAliasDedupKey(titleB)
+        if (keyA.length < 4 || keyB.length < 4) return false
+        if (keyA == keyB) return true
+        if (keyA.replace(" ", "") == keyB.replace(" ", "")) return true
+        val tokA = keyA.split(" ").filter { it.length >= 2 }
+        val tokB = keyB.split(" ").filter { it.length >= 2 }
+        if (tokA.size >= 3 && tokB.size >= 3 && tokA.first() == tokB.first()) {
+            val shorter = if (tokA.size <= tokB.size) tokA else tokB
+            val longerSet = (if (tokA.size <= tokB.size) tokB else tokA).toSet()
+            if (shorter.all { it in longerSet }) return true
+        }
+        return false
+    }
+
+    /**
+     * Combines a playable provider record (e.g. "Spider: New Day" with working streamUrl) and a rich
+     * TMDB discovery record (e.g. "Spider-Man: Brand New Day" with official poster/synopsis/tmdbId)
+     * into ONE playable entry so users never see duplicate cards or unplayable TMDB stubs.
+     */
+    internal fun mergeDiscoveryIntoPlayable(playable: MediaContent, discovery: MediaContent): MediaContent {
+        val (mergedSources, _) = mergePlaybackSourcesSafely(playable.playbackSources, discovery.playbackSources)
+        val cleanTmdbTitle = discovery.title.takeIf {
+            it.isNotBlank() && !TitleTranslationService.containsCjk(it) &&
+                (discovery.tmdbId > 0L || it.length > playable.title.length)
+        } ?: playable.title
+        return playable.copy(
+            title = cleanTmdbTitle,
+            posterUrl = if (discovery.posterUrl.contains("image.tmdb.org", ignoreCase = true) &&
+                !playable.posterUrl.contains("image.tmdb.org", ignoreCase = true)
+            ) discovery.posterUrl else playable.posterUrl.ifBlank { discovery.posterUrl },
+            backdropUrl = if (discovery.backdropUrl.contains("image.tmdb.org", ignoreCase = true) &&
+                !playable.backdropUrl.contains("image.tmdb.org", ignoreCase = true)
+            ) discovery.backdropUrl else playable.backdropUrl.ifBlank { discovery.backdropUrl },
+            synopsis = if (playable.synopsis.length < 30 && discovery.synopsis.length >= 30) discovery.synopsis else playable.synopsis.ifBlank { discovery.synopsis },
+            releaseYear = playable.releaseYear.ifBlank { discovery.releaseYear },
+            rating = if (playable.rating.isBlank() || playable.rating == "0.0") discovery.rating else playable.rating,
+            tmdbId = if (playable.tmdbId > 0L) playable.tmdbId else discovery.tmdbId,
+            tmdbMatchStatus = if (discovery.tmdbId > 0L) com.example.model.TmdbMatchStatus.MATCHED else playable.tmdbMatchStatus,
+            isTmdbDiscoveryOnly = false,
+            playbackSources = mergedSources
+        )
     }
 
     internal fun mergePlaybackSourcesSafely(

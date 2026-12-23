@@ -697,7 +697,13 @@ fun MediaDetailScreen(
     }
 
     val launchFullscreenPlayer: () -> Unit = {
-        if (isTvDevice) {
+        if (activePlayableChannel.streamUrl.isBlank()) {
+            versionFallbackNotice = if (isResolvingStream) {
+                "Finding fastest stream server..."
+            } else {
+                "No direct stream available yet — try another server below"
+            }
+        } else if (isTvDevice) {
             // On Smart TV: NEVER play in portrait — open Landscape PlayerScreen directly
             onPlayChannel(activePlayableChannel)
         } else {

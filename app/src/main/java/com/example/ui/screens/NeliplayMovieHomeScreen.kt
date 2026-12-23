@@ -3834,6 +3834,10 @@ internal fun NeliCinemaArtworkImage(
         return
     }
 
+    val isTvNow = com.example.ui.tv.LocalTvConfiguration.current.isTvDevice
+    val targetW = widthPx ?: if (isBackdrop) 480 else 300
+    val targetH = heightPx ?: if (isBackdrop) 270 else 450
+
     Box(modifier = modifier) {
         if (!isPosterLoaded) {
             NeliAppLogoArtPlaceholder(
@@ -3843,21 +3847,18 @@ internal fun NeliCinemaArtworkImage(
             )
         }
         AsyncImage(
-            model = remember(mediaId, candidateUrl, widthPx, heightPx) {
+            model = remember(mediaId, candidateUrl, targetW, targetH, isTvNow) {
                 ImageRequest.Builder(context)
                     .data(candidateUrl)
-                    .apply {
-                        if (widthPx != null && heightPx != null) {
-                            size(widthPx, heightPx)
-                        }
-                    }
-                    .crossfade(280)
+                    .size(targetW, targetH)
+                    .allowHardware(true)
+                    .crossfade(if (isTvNow) 0 else 120)
                     .diskCachePolicy(CachePolicy.ENABLED)
                     .memoryCachePolicy(CachePolicy.ENABLED)
                     .build()
             },
             onSuccess = {
-                isPosterLoaded = true
+                if (!isPosterLoaded) isPosterLoaded = true
             },
             onError = {
                 isPosterLoaded = false

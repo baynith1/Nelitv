@@ -150,33 +150,21 @@ fun Modifier.growingInteractiveEffect(
     if (!LocalTvConfiguration.current.isTvDevice) return this
 
     var isFocused by remember { mutableStateOf(false) }
-    val isPressed by interactionSource.collectIsPressedAsState()
-
-    val targetScale = when {
-        isFocused -> focusScale
-        isPressed -> pressScale
-        else -> 1.0f
-    }
-
-    // Snappy 90ms non-overshooting tween keeps TV D-Pad navigation ultra-responsive
-    val animatedScale by animateFloatAsState(
-        targetValue = targetScale,
-        animationSpec = tween(durationMillis = 90, easing = FastOutSlowInEasing),
-        label = "neli_growing_scale"
-    )
+    val currentScale = if (isFocused) focusScale else 1.0f
 
     val staticHaloBrush = remember {
         Brush.linearGradient(colors = GeminiFocusGradientColors)
     }
 
     return this
-        .zIndex(if (isFocused || isPressed) 12f else 0f)
+        .zIndex(if (isFocused) 12f else 0f)
         .graphicsLayer {
-            scaleX = animatedScale
-            scaleY = animatedScale
+            scaleX = currentScale
+            scaleY = currentScale
         }
         .onFocusChanged { state ->
-            isFocused = state.isFocused || state.hasFocus
+            val nextFocused = state.isFocused || state.hasFocus
+            if (isFocused != nextFocused) isFocused = nextFocused
         }
         .focusable(interactionSource = interactionSource)
         .then(
@@ -184,12 +172,6 @@ fun Modifier.growingInteractiveEffect(
                 Modifier.border(
                     width = borderWidth,
                     brush = staticHaloBrush,
-                    shape = shape
-                )
-            } else if (isPressed) {
-                Modifier.border(
-                    width = 1.5.dp,
-                    color = Color(0xFFFF2A85).copy(alpha = 0.85f),
                     shape = shape
                 )
             } else {

@@ -110,7 +110,15 @@ object NeliDirectAdsManager {
     @Volatile
     private var hasShownPopupThisSession: Boolean = false
 
+    // Temporarily disabled to keep the app ultra-lightweight and fast (0 extra network calls, 0 sponsor popups/overlays)
+    const val DIRECT_ADS_ENABLED: Boolean = false
+
     fun initialize(context: Context) {
+        if (!DIRECT_ADS_ENABLED) {
+            _ads.value = emptyList()
+            _isDirectPopupVisible.value = false
+            return
+        }
         val appCtx = context.applicationContext
         if (com.example.ui.tv.NeliTvDetector.isTelevision(appCtx)) {
             _ads.value = emptyList()
@@ -327,6 +335,7 @@ object NeliDirectAdsManager {
         isMidnightContext: Boolean = false,
         placement: String? = null
     ): Boolean {
+        if (!DIRECT_ADS_ENABLED) return false
         // Strict TV-only rule: ZERO advertisements anywhere on Android TV
         if (com.example.ui.tv.NeliTvDetector.isTelevision(context)) return false
         if (isAccountAdFree(context)) return false
@@ -343,6 +352,7 @@ object NeliDirectAdsManager {
         countryCode: String = UserLocationManager.regionInfo.value.countryCode,
         isMidnightContext: Boolean = false
     ): List<NeliDirectAdItem> {
+        if (!DIRECT_ADS_ENABLED) return emptyList()
         if (!canShowDirectAdsNow(context, countryCode, isMidnightContext, placement)) return emptyList()
         return _ads.value.filter { item ->
             item.enabled &&
@@ -355,6 +365,7 @@ object NeliDirectAdsManager {
         context: Context,
         countryCode: String = UserLocationManager.regionInfo.value.countryCode
     ): NeliDirectAdItem? {
+        if (!DIRECT_ADS_ENABLED) return null
         if (com.example.ui.tv.NeliTvDetector.isTelevision(context)) return null
         if (hasShownPopupThisSession) return null
         if (!canShowDirectAdsNow(context, countryCode, isMidnightContext = false, placement = PLACEMENT_POPUP)) return null

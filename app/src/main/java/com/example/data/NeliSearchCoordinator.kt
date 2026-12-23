@@ -909,17 +909,48 @@ class NeliSearchCoordinator(
     ): List<MediaContent> {
         val discoveryItems = tmdbBridge.discoveryItems
         val merged = LinkedHashMap<String, MediaContent>(local.size + remote.size + discoveryItems.size)
-        val seenTmdbIds = HashSet<Long>()
-        val seenNormalizedTitles = HashSet<String>()
+        val idByTmdbId = HashMap<Long, String>()
+        val idByAliasKey = HashMap<String, String>()
 
-        fun register(item: MediaContent) {
-            val existing = merged[item.id]
-            if (existing == null || (!existing.hasPlayableStream && item.hasPlayableStream)) {
-                merged[item.id] = item
+        fun aliasKeyFor(item: MediaContent): String {
+            val base = MediaContentRepository.canonicalAliasDedupKey(item.title)
+            if (base.length < 4) return ""
+            return "${if (item.isSeries) "s" else "m"}:${if (item.isAdult) "a" else "g"}:$base"
+        }
+
+        fun register(item: MediaContent, isDiscoveryStub: Boolean = false) {
+            val aKey = aliasKeyFor(item)
+            val matchedId = when {
+                merged.containsKey(item.id) -> item.id
+                item.tmdbId > 0L && idByTmdbId.containsKey(item.tmdbId) -> idByTmdbId[item.tmdbId]
+                aKey.isNotEmpty() && idByAliasKey.containsKey(aKey) -> idByAliasKey[aKey]
+                else -> null
             }
-            if (item.tmdbId > 0L) seenTmdbIds.add(item.tmdbId)
-            val normTitle = NeliFuzzySearchMatcher.compact(item.title)
-            if (normTitle.length >= 3) seenNormalizedTitles.add(normTitle)
+            if (matchedId != null) {
+                val existing = merged[matchedId]
+                if (existing != null) {
+                    val combined = when {
+                        existing.hasPlayableStream && !item.hasPlayableStream ->
+                            MediaContentRepository.mergeDiscoveryIntoPlayable(existing, item)
+                        !existing.hasPlayableStream && item.hasPlayableStream ->
+                            MediaContentRepository.mergeDiscoveryIntoPlayable(item, existing)
+                        isDiscoveryStub -> existing
+                        else -> existing
+                    }
+                    if (combined.id != matchedId) {
+                        merged.remove(matchedId)
+                    }
+                    merged[combined.id] = combined
+                    if (combined.tmdbId > 0L) idByTmdbId[combined.tmdbId] = combined.id
+                    val combinedKey = aliasKeyFor(combined)
+                    if (combinedKey.isNotEmpty()) idByAliasKey[combinedKey] = combined.id
+                    if (aKey.isNotEmpty()) idByAliasKey[aKey] = combined.id
+                }
+                return
+            }
+            merged[item.id] = item
+            if (item.tmdbId > 0L) idByTmdbId[item.tmdbId] = item.id
+            if (aKey.isNotEmpty()) idByAliasKey[aKey] = item.id
         }
 
         // Prefer playable remote Hongniu records first, then local catalog, then TMDB discovery cards
@@ -928,11 +959,7 @@ class NeliSearchCoordinator(
             if (!merged.containsKey(item.id)) register(item)
         }
         for (disc in discoveryItems) {
-            val normTitle = NeliFuzzySearchMatcher.compact(disc.title)
-            val alreadyCovered = merged.containsKey(disc.id) ||
-                (disc.tmdbId > 0L && disc.tmdbId in seenTmdbIds) ||
-                (normTitle.length >= 3 && normTitle in seenNormalizedTitles)
-            if (!alreadyCovered) register(disc)
+            register(disc, isDiscoveryStub = true)
         }
         return scoreAndFilterMedia(query, merged.values.toList(), allowMature, tmdbBridge)
     }

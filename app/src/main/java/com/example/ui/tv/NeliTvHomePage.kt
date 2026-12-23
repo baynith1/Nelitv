@@ -377,10 +377,16 @@ fun NeliTvHomePage(
                                         key = "tv_featured_hero_${selectedDestination.name}",
                                         contentType = "hero_slider"
                                     ) {
+                                        val isHeroVisible by remember(homeScrollState) {
+                                            androidx.compose.runtime.derivedStateOf {
+                                                homeScrollState.firstVisibleItemIndex == 0
+                                            }
+                                        }
                                         TvFeaturedContentArea(
                                             items = featuredSliderItems,
                                             bannerHeight = heroBannerHeight,
                                             playFocusRequester = initialPlayFocusRequester,
+                                            isAutoAdvanceEnabled = isHeroVisible,
                                             onPlay = { activeHero ->
                                                 if (activeHero.isVerticalShortDrama || activeHero.isShortDrama) {
                                                     onSelectShortTv(activeHero, partitioned.shorts)
@@ -515,6 +521,7 @@ private fun TvFeaturedContentArea(
     items: List<MediaContent>,
     bannerHeight: Dp,
     playFocusRequester: FocusRequester,
+    isAutoAdvanceEnabled: Boolean = true,
     onPlay: (MediaContent) -> Unit,
     onMoreInfo: (MediaContent) -> Unit
 ) {
@@ -524,9 +531,9 @@ private fun TvFeaturedContentArea(
     val media = items[safeIndex]
     var isHeroFocused by remember { mutableStateOf(false) }
 
-    // Gentle auto-advance every 8 seconds when user is not actively interacting with hero buttons
-    LaunchedEffect(items.size, safeIndex, isHeroFocused) {
-        if (items.size > 1 && !isHeroFocused) {
+    // Gentle auto-advance every 8 seconds ONLY when hero is visible on screen and not focused
+    LaunchedEffect(items.size, safeIndex, isHeroFocused, isAutoAdvanceEnabled) {
+        if (items.size > 1 && !isHeroFocused && isAutoAdvanceEnabled) {
             delay(8_000L)
             activeIndex = (safeIndex + 1) % items.size
         }
@@ -560,8 +567,8 @@ private fun TvFeaturedContentArea(
             secondaryUrl = heroSecondaryUrl,
             isBackdrop = true,
             alignment = if (heroHasTrueBackdrop) Alignment.Center else androidx.compose.ui.BiasAlignment(0f, -0.35f),
-            widthPx = 1280,
-            heightPx = 720,
+            widthPx = 960,
+            heightPx = 540,
             contentDescription = media.cleanDisplayTitle,
             modifier = Modifier.fillMaxSize()
         )

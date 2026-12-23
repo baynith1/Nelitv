@@ -72,7 +72,7 @@ data class AdPlacementConfig(
     val movieDetailsMrecEnabled: Boolean = true,
     val seriesDetailsAdEnabled: Boolean = true,
     val playerPortraitBannerEnabled: Boolean = true,
-    val exitInterstitialCooldownMs: Long = 5 * 60 * 1_000L, // 5-minute production cooldown
+    val exitInterstitialCooldownMs: Long = 2 * 60 * 1_000L, // 2-minute production cooldown
     val shortsFeedNativeEnabled: Boolean = true,
     val shortsPlayerBannerEnabled: Boolean = true,
     val optionalRewardedEnabled: Boolean = true
@@ -118,8 +118,8 @@ object NeliAdManager {
     const val IS_TEST_MODE_ENABLED: Boolean = false
 
     // Frequency & Quota Policies
-    const val DAILY_INTERSTITIAL_CAP: Int = 12
-    const val INTERSTITIAL_COOLDOWN_MS: Long = 5 * 60 * 1_000L // 5 minutes
+    const val DAILY_INTERSTITIAL_CAP: Int = 18
+    const val INTERSTITIAL_COOLDOWN_MS: Long = 2 * 60 * 1_000L // 2 minutes
     const val USAGE_REWARDED_AD_INTERVAL_MS: Long = 20 * 60 * 1_000L // 20 minutes active use
     const val CONTENT_UNLOCK_DURATION_MS: Long = 24 * 60 * 60 * 1_000L // 24 hours
     const val DOWNLOAD_QUOTA_WINDOW_MS: Long = 24 * 60 * 60 * 1_000L // 24-hour rolling reset
@@ -128,9 +128,9 @@ object NeliAdManager {
     const val FREE_SERIES_PER_DAY: Int = 5
     const val MAX_EXTRA_DOWNLOAD_TOKENS_PER_DAY: Int = 50 // Unlimited extra downloads via 1 rewarded ad each
 
-    private const val NO_FILL_COOLDOWN_MS: Long = 45_000L // 45-second base cooldown on transient NO_FILL
-    private const val MAX_NO_FILL_COOLDOWN_MS: Long = 3 * 60_000L // 3-minute max exponential backoff
-    private const val INLINE_SERIAL_GAP_MS: Long = 800L
+    private const val NO_FILL_COOLDOWN_MS: Long = 15_000L // 15-second per-slot cooldown on transient NO_FILL
+    private const val MAX_NO_FILL_COOLDOWN_MS: Long = 45_000L // 45-second max backoff
+    private const val INLINE_SERIAL_GAP_MS: Long = 250L
     private const val PREFS_NAME = "neli_unity_ads_quota_prefs"
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -429,10 +429,9 @@ object NeliAdManager {
             model.contains("emulator") ||
             model.contains("android sdk built for") ||
             model.contains("cuttlefish") ||
-            fingerprint.startsWith("generic") ||
             fingerprint.contains("emulator") ||
             manufacturer.contains("genymotion") ||
-            (brand.startsWith("generic") && device.startsWith("generic"))
+            (brand.startsWith("generic") && device.startsWith("generic") && product.contains("sdk"))
     }
 
     internal fun findActivity(context: Context): Activity? {
@@ -538,19 +537,23 @@ object NeliAdManager {
         inlineAdFailedAtByTag[tag] = nowMs
         lastBannerFailedAtMs = nowMs
         if (isNoFillOrEmptyError(reason)) {
-            consecutiveBannerNoFillCount = (consecutiveBannerNoFillCount + 1).coerceAtMost(4)
-            val multiplier = 1L shl (consecutiveBannerNoFillCount - 1)
-            val backoffMs = (NO_FILL_COOLDOWN_MS * multiplier).coerceAtMost(MAX_NO_FILL_COOLDOWN_MS)
-            globalNoFillPausedUntilMs = nowMs + backoffMs
-            _isInventoryPaused.value = true
-            mainHandler.postDelayed({
-                if (System.currentTimeMillis() >= globalNoFillPausedUntilMs) {
-                    _isInventoryPaused.value = false
-                }
-            }, backoffMs + 250L)
+            consecutiveBannerNoFillCount = (consecutiveBannerNoFillCount + 1).coerceAtMost(5)
+            // Only apply a brief global pause after 4+ consecutive banner NO_FILLs so a single transient
+            // miss on one screen NEVER hides Unity banners across the rest of the app!
+            if (consecutiveBannerNoFillCount >= 4) {
+                val backoffMs = 20_000L
+                globalNoFillPausedUntilMs = nowMs + backoffMs
+                _isInventoryPaused.value = true
+                mainHandler.postDelayed({
+                    if (System.currentTimeMillis() >= globalNoFillPausedUntilMs) {
+                        consecutiveBannerNoFillCount = 0
+                        _isInventoryPaused.value = false
+                    }
+                }, backoffMs + 250L)
+            }
         }
         _diagnosticsState.value = _diagnosticsState.value.copy(
-            lastBannerStatus = "No Fill / Hidden ($reason)",
+            lastBannerStatus = "No Fill / Retry ($reason)",
             lastErrorReason = reason,
             isInventoryPaused = _isInventoryPaused.value,
             cooldownRemainingMs = (globalNoFillPausedUntilMs - nowMs).coerceAtLeast(0L)
@@ -826,13 +829,17 @@ object NeliAdManager {
                             isInterstitialReady = false
                             val isNoFill = error == UnityAds.UnityAdsLoadError.NO_FILL || isNoFillOrEmptyError(message)
                             if (isNoFill) {
-                                interstitialConsecutiveNoFillCount = (interstitialConsecutiveNoFillCount + 1).coerceAtMost(4)
-                                val multiplier = 1L shl (interstitialConsecutiveNoFillCount - 1)
-                                val backoffMs = (NO_FILL_COOLDOWN_MS * multiplier).coerceAtMost(MAX_NO_FILL_COOLDOWN_MS)
+                                interstitialConsecutiveNoFillCount = (interstitialConsecutiveNoFillCount + 1).coerceAtMost(3)
+                                val backoffMs = (NO_FILL_COOLDOWN_MS * interstitialConsecutiveNoFillCount).coerceAtMost(MAX_NO_FILL_COOLDOWN_MS)
                                 interstitialNoFillUntilMs = System.currentTimeMillis() + backoffMs
+                                mainHandler.postDelayed({
+                                    if (!isInterstitialReady && _isSdkReady.value && isAdsAllowed(appContext)) {
+                                        preloadInterstitialAd(appContext)
+                                    }
+                                }, backoffMs + 500L)
                             }
                             _diagnosticsState.value = _diagnosticsState.value.copy(
-                                lastInterstitialStatus = if (isNoFill) "No Fill (Cooldown)" else "Failed (${error?.name.orEmpty()})",
+                                lastInterstitialStatus = if (isNoFill) "No Fill (Retry queued)" else "Failed (${error?.name.orEmpty()})",
                                 lastErrorReason = message.orEmpty()
                             )
                         }
@@ -877,13 +884,17 @@ object NeliAdManager {
                             isRewardedReady = false
                             val isNoFill = error == UnityAds.UnityAdsLoadError.NO_FILL || isNoFillOrEmptyError(message)
                             if (isNoFill) {
-                                rewardedConsecutiveNoFillCount = (rewardedConsecutiveNoFillCount + 1).coerceAtMost(4)
-                                val multiplier = 1L shl (rewardedConsecutiveNoFillCount - 1)
-                                val backoffMs = (NO_FILL_COOLDOWN_MS * multiplier).coerceAtMost(MAX_NO_FILL_COOLDOWN_MS)
+                                rewardedConsecutiveNoFillCount = (rewardedConsecutiveNoFillCount + 1).coerceAtMost(3)
+                                val backoffMs = (NO_FILL_COOLDOWN_MS * rewardedConsecutiveNoFillCount).coerceAtMost(MAX_NO_FILL_COOLDOWN_MS)
                                 rewardedNoFillUntilMs = System.currentTimeMillis() + backoffMs
+                                mainHandler.postDelayed({
+                                    if (!isRewardedReady && _isSdkReady.value && isAdsAllowed(appContext)) {
+                                        preloadRewardedVideoAd(appContext)
+                                    }
+                                }, backoffMs + 500L)
                             }
                             _diagnosticsState.value = _diagnosticsState.value.copy(
-                                lastRewardedStatus = if (isNoFill) "No Fill (Cooldown)" else "Failed (${error?.name.orEmpty()})",
+                                lastRewardedStatus = if (isNoFill) "No Fill (Retry queued)" else "Failed (${error?.name.orEmpty()})",
                                 lastErrorReason = message.orEmpty()
                             )
                         }
@@ -1271,12 +1282,19 @@ fun NeliUnityBannerAd(
         adTag.contains("player_portrait", ignoreCase = true)
 
     LaunchedEffect(adTag, isSdkReady, isInventoryPaused, retryAttempt) {
-        // Wait for MainActivity's deferred Unity SDK init instead of forcing synchronous WebView init on frame 1
-        if (!isSdkReady) return@LaunchedEffect
-        if (!hasLoadedOnce && isFailed && !isInventoryPaused && NeliAdManager.canRequestInlineAd(bannerKey)) {
-            isFailed = false
-            slotTurnGranted = false
-            retryAttempt += 1
+        if (!isSdkReady) {
+            NeliAdManager.initialize(context)
+            return@LaunchedEffect
+        }
+        if (!hasLoadedOnce && isFailed && !isInventoryPaused) {
+            if (!NeliAdManager.canRequestInlineAd(bannerKey)) {
+                delay(15_500L)
+            }
+            if (!isInventoryPaused && NeliAdManager.canRequestInlineAd(bannerKey)) {
+                isFailed = false
+                slotTurnGranted = false
+                retryAttempt += 1
+            }
             return@LaunchedEffect
         }
         if (!hasLoadedOnce && isSdkReady && !isInventoryPaused && !slotTurnGranted && !isFailed) {
@@ -1284,9 +1302,9 @@ fun NeliUnityBannerAd(
                 isFailed = true
                 return@LaunchedEffect
             }
-            // Priority docked banners (Short TV player, Short TV tab, Movie player) skip LazyColumn scroll delay
+            // Brief settle delay so fast scroll flings don't waste requests while normal viewing loads promptly
             if (!isPriorityBanner) {
-                delay(1_200L)
+                delay(250L)
             }
             if (NeliAdManager.isInventoryPaused.value || !NeliAdManager.canRequestInlineAd(bannerKey)) {
                 isFailed = true
@@ -1294,14 +1312,13 @@ fun NeliUnityBannerAd(
             }
             val waitMs = NeliAdManager.reserveInlineRequestDelayMs()
             if (waitMs > 0L) delay(waitMs)
-            // Strictly serialize BP_Banner_Android initial load+show and abort immediately if global NO_FILL triggers
             var attempts = 0
-            while (!NeliAdManager.tryAcquireBannerLoadSlot(bannerKey) && attempts < 24) {
+            while (!NeliAdManager.tryAcquireBannerLoadSlot(bannerKey) && attempts < 20) {
                 if (NeliAdManager.isInventoryPaused.value || !NeliAdManager.canRequestInlineAd(bannerKey)) {
                     isFailed = true
                     return@LaunchedEffect
                 }
-                delay(450L)
+                delay(250L)
                 attempts++
             }
             if (NeliAdManager.isInventoryPaused.value || !NeliAdManager.canRequestInlineAd(bannerKey)) {

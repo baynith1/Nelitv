@@ -163,32 +163,18 @@ private fun TvGlobalNavPill(
 ) {
     var isFocused by remember { mutableStateOf(false) }
 
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.07f else 1.0f,
-        animationSpec = tween(durationMillis = 130, easing = FastOutSlowInEasing),
-        label = "tv_nav_pill_scale"
-    )
-
-    val containerColor by animateColorAsState(
-        targetValue = when {
-            isFocused -> Color.White
-            isSelected -> NeliBlackBlueElevated.copy(alpha = 0.96f)
-            isAccentAction -> Color(0xFF161D36)
-            else -> Color.Transparent
-        },
-        animationSpec = tween(durationMillis = 130),
-        label = "tv_nav_pill_bg"
-    )
-
-    val contentColor by animateColorAsState(
-        targetValue = when {
-            isFocused -> NeliBlackBlueDeep
-            isSelected -> Color.White
-            else -> Color(0xFFD0D8EE)
-        },
-        animationSpec = tween(durationMillis = 130),
-        label = "tv_nav_pill_fg"
-    )
+    val scale = if (isFocused) 1.06f else 1.0f
+    val containerColor = when {
+        isFocused -> Color.White
+        isSelected -> NeliBlackBlueElevated.copy(alpha = 0.96f)
+        isAccentAction -> Color(0xFF161D36)
+        else -> Color.Transparent
+    }
+    val contentColor = when {
+        isFocused -> NeliBlackBlueDeep
+        isSelected -> Color.White
+        else -> Color(0xFFD0D8EE)
+    }
 
     val shape = RoundedCornerShape(50)
 
@@ -201,7 +187,8 @@ private fun TvGlobalNavPill(
                 scaleY = scale
             }
             .onFocusChanged { state ->
-                isFocused = state.isFocused || state.hasFocus
+                val nextFocused = state.isFocused || state.hasFocus
+                if (isFocused != nextFocused) isFocused = nextFocused
             }
             .focusable()
             .onKeyEvent { keyEvent ->

@@ -99,7 +99,7 @@ import kotlinx.coroutines.withContext
 object TvBackdropArtworkResolver {
     private val resolvedCache = ConcurrentHashMap<String, String>()
     private val attemptedIds = ConcurrentHashMap.newKeySet<String>()
-    private val tmdbSemaphore = Semaphore(2)
+    private val tmdbSemaphore = Semaphore(1)
 
     fun hasDistinctBackdrop(media: MediaContent): Boolean {
         val rawBackdrop = media.backdropUrl.trim()
@@ -156,6 +156,8 @@ fun rememberTvBackdropUrl(media: MediaContent): Pair<String, Boolean> {
 
     LaunchedEffect(media.id, immediateBackdrop) {
         if (resolvedBackdrop.isBlank()) {
+            // Defer network backdrop enrichment until D-pad scrolling settles so fast TV navigation stays 60fps
+            kotlinx.coroutines.delay(500L)
             val fetched = TvBackdropArtworkResolver.resolveBackdropAsync(media)
             if (fetched.isNotBlank()) {
                 resolvedBackdrop = fetched
@@ -185,11 +187,7 @@ fun TvLandscapeMediaCard(
     rankBadge: Int? = null
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.055f else 1.0f,
-        animationSpec = tween(durationMillis = 90, easing = FastOutSlowInEasing),
-        label = "tv_media_card_scale"
-    )
+    val scale = if (isFocused) 1.055f else 1.0f
     val cardShape = RoundedCornerShape(14.dp)
 
     val subtitleLine = remember(media.id, media.releaseYear, media.genre, media.availableLanguages) {
@@ -258,8 +256,8 @@ fun TvLandscapeMediaCard(
                 secondaryUrl = secondaryFallback,
                 isBackdrop = true,
                 alignment = if (hasTrueBackdrop) Alignment.Center else BiasAlignment(0f, -0.35f),
-                widthPx = 480,
-                heightPx = 270,
+                widthPx = 360,
+                heightPx = 202,
                 contentDescription = media.cleanDisplayTitle,
                 modifier = Modifier.fillMaxSize()
             )
@@ -394,11 +392,7 @@ fun TvContinueWatchingCard(
     onFocused: (() -> Unit)? = null
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.055f else 1.0f,
-        animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing),
-        label = "tv_continue_card_scale"
-    )
+    val scale = if (isFocused) 1.055f else 1.0f
     val cardShape = RoundedCornerShape(14.dp)
     val progressFraction = (entry.progressPercent / 100f).coerceIn(0.03f, 0.99f)
     val resolvedPair = if (resolvedMedia != null) rememberTvBackdropUrl(resolvedMedia) else (entry.posterUrl to false)
@@ -451,8 +445,8 @@ fun TvContinueWatchingCard(
                 secondaryUrl = entry.posterUrl,
                 isBackdrop = true,
                 alignment = if (hasTrueBackdrop) Alignment.Center else BiasAlignment(0f, -0.35f),
-                widthPx = 480,
-                heightPx = 270,
+                widthPx = 360,
+                heightPx = 202,
                 contentDescription = entry.title,
                 modifier = Modifier.fillMaxSize()
             )
@@ -557,11 +551,7 @@ fun TvShortPosterCard(
     onFocused: (() -> Unit)? = null
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.06f else 1.0f,
-        animationSpec = tween(durationMillis = 90, easing = FastOutSlowInEasing),
-        label = "tv_short_card_scale"
-    )
+    val scale = if (isFocused) 1.06f else 1.0f
     val shape = RoundedCornerShape(16.dp)
 
     Column(
@@ -670,11 +660,7 @@ fun TvLiveChannelCard(
 ) {
     val context = LocalContext.current
     var isFocused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.055f else 1.0f,
-        animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing),
-        label = "tv_live_card_scale"
-    )
+    val scale = if (isFocused) 1.055f else 1.0f
     val shape = RoundedCornerShape(14.dp)
 
     Column(
@@ -726,7 +712,8 @@ fun TvLiveChannelCard(
                 AsyncImage(
                     model = ImageRequest.Builder(context)
                         .data(channel.thumbnailUrl)
-                        .crossfade(true)
+                        .size(240, 135)
+                        .crossfade(false)
                         .diskCachePolicy(CachePolicy.ENABLED)
                         .memoryCachePolicy(CachePolicy.ENABLED)
                         .build(),

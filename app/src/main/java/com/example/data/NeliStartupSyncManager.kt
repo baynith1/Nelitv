@@ -77,7 +77,9 @@ object NeliStartupSyncManager {
 
                 runCatching { UserLocationManager.initialize(appCtx) }
                 runCatching { ChannelRepository.refreshLiveChannels() }
-                runCatching { NeliDirectAdsManager.initialize(appCtx) }
+                if (NeliDirectAdsManager.DIRECT_ADS_ENABLED) {
+                    runCatching { NeliDirectAdsManager.initialize(appCtx) }
+                }
                 runCatching { NeliAppUpdateManager.initialize(appCtx) }
                 runCatching { TmdbRepository.initSearchDiskCache(appCtx) }
 

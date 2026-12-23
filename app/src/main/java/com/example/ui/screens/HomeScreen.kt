@@ -356,8 +356,11 @@ fun HomeScreen(
     }
 
     val tvDirectPlayScope = rememberCoroutineScope()
-    val openMediaSafely: (MediaContent) -> Unit = { media ->
-        MediaContentRepository.ensureMediaInCatalog(media)
+    val openMediaSafely: (MediaContent) -> Unit = { rawMedia ->
+        // CRITICAL: Always use the canonical MediaContent returned by ensureMediaInCatalog.
+        // If rawMedia merged into an existing catalog entry under a different canonical ID (e.g. TMDB stub
+        // merged into a playable Hongniu record), opening rawMedia.id would resolve to null and kick the user out!
+        val media = MediaContentRepository.ensureMediaInCatalog(rawMedia)
         val hasDirectPlayable = media.hasPlayableStream
         if (!hasDirectPlayable) {
             // Never launch PlayerScreen for metadata-only/upcoming items without a stream URL
@@ -436,9 +439,13 @@ fun HomeScreen(
         if (isOfflineMode) {
             isSearchOpen = false
             neliViewModel.closeGenrePage()
-            neliViewModel.navigateBackFromMediaDetails()
-            activeLibrarySection = LibrarySectionTab.DOWNLOADS
-            neliViewModel.selectTab(BottomNavTab.LIBRARY)
+            val curSelectedId = neliViewModel.selectedMediaId.value
+            val watchingDownloadedItem = curSelectedId != null && downloadedIds.contains(curSelectedId)
+            if (!watchingDownloadedItem) {
+                neliViewModel.navigateBackFromMediaDetails()
+                activeLibrarySection = LibrarySectionTab.DOWNLOADS
+                neliViewModel.selectTab(BottomNavTab.LIBRARY)
+            }
             while (isOfflineMode) {
                 delay(2_000L)
                 neliViewModel.refreshConnectivityState()
@@ -459,9 +466,22 @@ fun HomeScreen(
         }
     }
 
-    val selectedMedia = remember(selectedMediaId, mediaCatalog) {
+    var stickySelectedMedia by remember { mutableStateOf<MediaContent?>(null) }
+    val selectedMedia = remember(selectedMediaId, mediaCatalog, stickySelectedMedia) {
         val id = selectedMediaId ?: return@remember null
-        mediaCatalog.find { it.id == id } ?: MediaContentRepository.getMediaById(id)
+        val found = mediaCatalog.find { it.id == id } ?: MediaContentRepository.getMediaById(id)
+        if (found != null) {
+            found
+        } else {
+            stickySelectedMedia?.takeIf { it.id == id }
+        }
+    }
+    LaunchedEffect(selectedMediaId, selectedMedia) {
+        if (selectedMediaId == null) {
+            stickySelectedMedia = null
+        } else if (selectedMedia != null) {
+            stickySelectedMedia = selectedMedia
+        }
     }
 
     LaunchedEffect(Unit) {
