@@ -373,28 +373,50 @@ fun HomeScreen(
             if (distinctLanguages.size > 1 && !media.isShortDrama) {
                 neliViewModel.openMediaDetails(media.id)
             } else {
-                // Single-language Android TV content opens directly into fullscreen landscape player
-                tvDirectPlayScope.launch {
-                    val (hydrated, hydratedEpisodes) = MediaContentRepository.hydrateHongniuDetailIfNeeded(media)
-                    val seriesEps = hydratedEpisodes.ifEmpty {
-                        if (hydrated.isSeries) {
-                            MediaContentRepository.getEpisodesForSeries(hydrated.id)
-                        } else {
-                            emptyList()
-                        }
-                    }
-                    val rawPlayable = seriesEps.firstOrNull()?.toPlayableChannel(hydrated.title)
-                        ?: hydrated.toPlayableChannel()
-                    if (rawPlayable.streamUrl.isBlank()) {
-                        neliViewModel.openMediaDetails(hydrated.id)
-                        return@launch
-                    }
+                // Single-language Android TV content opens directly into fullscreen landscape player in 0ms
+                // whenever a playable stream or cached episode is already ready (no pre-playback network block!).
+                val cachedSeriesEps = if (media.isSeries) {
+                    MediaContentRepository.getEpisodesForSeries(media.id)
+                } else {
+                    emptyList()
+                }
+                val instantPlayable = when {
+                    media.isSeries && cachedSeriesEps.isNotEmpty() ->
+                        cachedSeriesEps.first().toPlayableChannel(media.title)
+                    !media.isSeries && media.hasPlayableStream ->
+                        media.toPlayableChannel()
+                    else -> null
+                }
+                if (instantPlayable != null && instantPlayable.streamUrl.isNotBlank()) {
                     val resolved = OfflineDownloadManager.resolveOfflineAwareChannel(
                         context = context,
-                        channel = rawPlayable,
+                        channel = instantPlayable,
                         downloads = downloads
                     )
                     handleChannelSelection(resolved)
+                } else {
+                    tvDirectPlayScope.launch {
+                        val (hydrated, hydratedEpisodes) = MediaContentRepository.hydrateHongniuDetailIfNeeded(media)
+                        val seriesEps = hydratedEpisodes.ifEmpty {
+                            if (hydrated.isSeries) {
+                                MediaContentRepository.getEpisodesForSeries(hydrated.id)
+                            } else {
+                                emptyList()
+                            }
+                        }
+                        val rawPlayable = seriesEps.firstOrNull()?.toPlayableChannel(hydrated.title)
+                            ?: hydrated.toPlayableChannel()
+                        if (rawPlayable.streamUrl.isBlank()) {
+                            neliViewModel.openMediaDetails(hydrated.id)
+                            return@launch
+                        }
+                        val resolved = OfflineDownloadManager.resolveOfflineAwareChannel(
+                            context = context,
+                            channel = rawPlayable,
+                            downloads = downloads
+                        )
+                        handleChannelSelection(resolved)
+                    }
                 }
             }
         } else if (media.isVerticalShortDrama || media.isShortDrama) {

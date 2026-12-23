@@ -1867,16 +1867,13 @@ class LivePlayerController(
 
         val loadControl = if (channel.isLiveBroadcast) {
             if (isTvDevice) {
-                // Smart TV Fast-Start + Deep Anti-Jitter Cushion:
-                // - Starts playback in ~0.55s (bufferForPlaybackMs = 550ms) on normal quality
-                // - Continuously builds a 15s-42s safety cushion so unstable TV Wi-Fi dips never pause playback
-                // - After any real rebuffer, collects a solid 2.2s cushion before resuming to prevent stutter loops
+                // Smart TV Ultra-Fast Start (~0.3s) + Deep Anti-Jitter Cushion (12s-40s)
                 DefaultLoadControl.Builder()
                     .setBufferDurationsMs(
-                        /* minBufferMs = */ 15_000,
-                        /* maxBufferMs = */ 42_000,
-                        /* bufferForPlaybackMs = */ 550,
-                        /* bufferForPlaybackAfterRebufferMs = */ 2_200
+                        /* minBufferMs = */ 12_000,
+                        /* maxBufferMs = */ 40_000,
+                        /* bufferForPlaybackMs = */ 300,
+                        /* bufferForPlaybackAfterRebufferMs = */ 1_500
                     )
                     .setBackBuffer(
                         /* backBufferDurationMs = */ 3_000,
@@ -1885,13 +1882,13 @@ class LivePlayerController(
                     .setPrioritizeTimeOverSizeThresholds(true)
                     .build()
             } else {
-                // Mobile Fast-Start + Stable Live Cushion (10s-30s absorbs minor 4G/Wi-Fi dips without rebuffering)
+                // Mobile Ultra-Fast Start (~0.3s) + Stable Live Cushion (10s-30s)
                 DefaultLoadControl.Builder()
                     .setBufferDurationsMs(
                         /* minBufferMs = */ 10_000,
                         /* maxBufferMs = */ 30_000,
-                        /* bufferForPlaybackMs = */ 550,
-                        /* bufferForPlaybackAfterRebufferMs = */ 1_800
+                        /* bufferForPlaybackMs = */ 300,
+                        /* bufferForPlaybackAfterRebufferMs = */ 1_200
                     )
                     .setBackBuffer(
                         /* backBufferDurationMs = */ 2_000,
@@ -1901,13 +1898,13 @@ class LivePlayerController(
                     .build()
             }
         } else if (channel.isShortDramaChannel) {
-            // Ultra-Fast Short TV LoadControl: instant start (~180ms) + 30s forward/back cache for zero-buffering scrolling
+            // Instant Short TV LoadControl: ~150ms start + 30s forward/back cache for zero-buffering scrolling
             DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
                     /* minBufferMs = */ 4_000,
                     /* maxBufferMs = */ 30_000,
-                    /* bufferForPlaybackMs = */ 180,
-                    /* bufferForPlaybackAfterRebufferMs = */ 450
+                    /* bufferForPlaybackMs = */ 150,
+                    /* bufferForPlaybackAfterRebufferMs = */ 400
                 )
                 .setBackBuffer(
                     /* backBufferDurationMs = */ 30_000,
@@ -1916,14 +1913,14 @@ class LivePlayerController(
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .build()
         } else {
-            // YouTube-style VOD LoadControl: ultra-fast start (~0.45s) + deep forward pre-cache (up to 150s)
-            // + offline Back-Seek RAM cache (retains up to 3 minutes of already-watched video for instant offline rewind!)
+            // Instant-Start VOD LoadControl: ~250ms first-frame start + deep 150s forward pre-cache
+            // + offline Back-Seek RAM cache (retains up to 3 minutes of already-watched video)
             DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
-                    /* minBufferMs = */ 24_000,
+                    /* minBufferMs = */ 15_000,
                     /* maxBufferMs = */ 150_000,
-                    /* bufferForPlaybackMs = */ if (isTvDevice) 400 else 450,
-                    /* bufferForPlaybackAfterRebufferMs = */ 1_200
+                    /* bufferForPlaybackMs = */ 250,
+                    /* bufferForPlaybackAfterRebufferMs = */ 900
                 )
                 .setBackBuffer(
                     /* backBufferDurationMs = */ 180_000,
@@ -2920,7 +2917,7 @@ class LivePlayerController(
                 .build()
 
             val audioMediaSource = HlsMediaSource.Factory(dataSourceFactory)
-                .setAllowChunklessPreparation(false)
+                .setAllowChunklessPreparation(true)
                 .setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
                 .createMediaSource(audioMediaItem)
 

@@ -158,7 +158,8 @@ object TmdbRepository {
             .build()
     }
 
-    private const val ENRICHMENT_DISK_CACHE_KEY = "tmdb_enrichment_disk_cache_v1"
+    // Bumped to v2 to clear any stale mismatched posters cached by the previous looser matcher
+    private const val ENRICHMENT_DISK_CACHE_KEY = "tmdb_enrichment_disk_cache_v2"
 
     fun initSearchDiskCache(context: Context) {
         if (searchDiskCachePrefs == null) {
@@ -482,7 +483,8 @@ object TmdbRepository {
                         mediaType = altType,
                         translatedEnglishHint = translatedEnglishHint
                     )
-                    if (altMatch.status == TmdbMatchStatus.MATCHED && altMatch.tmdbId > 0) {
+                    // Require very high confidence (>= 82) before crossing movie <-> tv types so a movie never grabs a TV show's poster
+                    if (altMatch.status == TmdbMatchStatus.MATCHED && altMatch.tmdbId > 0 && altMatch.confidenceScore >= 82) {
                         tmdbId = altMatch.tmdbId
                         mediaType = altType
                         matchStatus = altMatch.status
@@ -742,57 +744,135 @@ object TmdbRepository {
         }
     }
 
+    private val TMDB_STOP_WORDS = setOf(
+        "the", "a", "an", "of", "in", "on", "at", "to", "for", "and", "or", "is", "are",
+        "my", "by", "from", "with", "into", "as", "it", "its", "be", "this", "that",
+        "movie", "film", "series", "season", "episode", "part", "vol", "volume", "hd", "4k", "official", "full"
+    )
+
+    private fun extractSequelNumber(raw: String): String? {
+        val cleaned = raw.lowercase(Locale.US)
+            .replace(Regex("\\b(19|20)\\d{2}\\b"), "")
+            .replace(Regex("\\b(1080p|720p|480p|2160p|4k)\\b"), "")
+            .trim()
+        val trailingNum = Regex("(?:part|chapter|vol|volume|season|episode|第)?\\s*([2-9]|1[0-9]|ii|iii|iv|v|vi)\\s*$")
+            .find(cleaned)?.groupValues?.getOrNull(1)
+        if (!trailingNum.isNullOrBlank()) {
+            return when (trailingNum) {
+                "ii" -> "2"
+                "iii" -> "3"
+                "iv" -> "4"
+                "v" -> "5"
+                "vi" -> "6"
+                else -> trailingNum
+            }
+        }
+        val midPart = Regex("\\b(?:part|chapter|vol|volume)\\s*([2-9]|ii|iii|iv|v)\\b")
+            .find(cleaned)?.groupValues?.getOrNull(1)
+        return when (midPart) {
+            "ii" -> "2"
+            "iii" -> "3"
+            "iv" -> "4"
+            "v" -> "5"
+            else -> midPart
+        }
+    }
+
+    private fun areSequelNumbersCompatible(titleA: String, titleB: String): Boolean {
+        val seqA = extractSequelNumber(titleA)
+        val seqB = extractSequelNumber(titleB)
+        return when {
+            seqA == null && seqB == null -> true
+            seqA != null && seqB != null -> seqA == seqB
+            else -> false
+        }
+    }
+
     /**
-     * Guards against applying a mismatched TMDB title/poster onto a Hongniu/catalog stream.
-     * Note: Never rejects a playable stream just because its TMDB release date is in the future,
-     * and trusts verified CJK `originalTitle` matches even when machine-translated English differed.
+     * Strictly guards against applying a mismatched TMDB title/poster onto a Hongniu/catalog stream.
+     * Enforces release-year proximity, sequel-number consistency, stop-word-filtered token coverage,
+     * and verified exact CJK original title matches so wrong posters are rejected instead of overwriting real artwork.
      */
     fun isTmdbResultCompatibleWithMedia(
         media: MediaContent,
         tmdb: TmdbEnrichmentResult
     ): Boolean {
         if (media.tmdbId > 0L && tmdb.tmdbId.toLong() == media.tmdbId) return true
+
         val mediaYear = media.releaseYear.trim().take(4).toIntOrNull()
         val tmdbYear = tmdb.releaseYear.trim().take(4).toIntOrNull()
-        if (mediaYear != null && tmdbYear != null && kotlin.math.abs(mediaYear - tmdbYear) > 3) {
+        val yearDiff = if (mediaYear != null && tmdbYear != null) kotlin.math.abs(mediaYear - tmdbYear) else null
+        if (yearDiff != null && yearDiff > 3) {
             return false
         }
-        // If TMDB matched directly on the upstream Chinese/CJK original title, trust TMDB's official English title
-        if (tmdb.matchedByCjkOriginal) return true
+
+        // Only bypass Latin title comparison if TMDB matched EXACTLY on the upstream CJK original title
+        if (tmdb.matchedByCjkOriginal) {
+            return yearDiff == null || yearDiff <= 2
+        }
 
         val tmdbTitleVariants = listOf(tmdb.englishTitle, tmdb.originalTitle)
-            .map { it.lowercase(Locale.US).replace(Regex("[^a-z0-9\\s]"), " ").trim() }
+            .map { it.lowercase(Locale.US).replace(Regex("[^a-z0-9\\s]"), " ").replace(Regex("\\s+"), " ").trim() }
             .filter { it.isNotBlank() }
-        if (tmdbTitleVariants.isEmpty()) return true
+        if (tmdbTitleVariants.isEmpty()) return false
 
         val candidateTitles = listOf(media.title, media.alternativeTitle, media.originalTitle)
-            .map { it.lowercase(Locale.US).replace(Regex("[^a-z0-9\\s]"), " ").trim() }
+            .map { it.lowercase(Locale.US).replace(Regex("[^a-z0-9\\s]"), " ").replace(Regex("\\s+"), " ").trim() }
             .filter { it.isNotBlank() }
 
-        // If media only has non-Latin title (e.g., CJK before translation), allow TMDB match if year isn't wildly off
         val hasLatinCandidate = candidateTitles.any { it.any { c -> c in 'a'..'z' } }
-        val titleMatches = if (!hasLatinCandidate) {
-            true
-        } else {
-            tmdbTitleVariants.any { tmdbTitleNorm ->
-                val tmdbTokens = tmdbTitleNorm.split(Regex("\\s+")).filter { it.length >= 2 }.toSet()
-                candidateTitles.any { cand ->
-                    cand == tmdbTitleNorm ||
-                        cand.contains(tmdbTitleNorm) ||
-                        tmdbTitleNorm.contains(cand) ||
-                        run {
-                            val candTokens = cand.split(Regex("\\s+")).filter { it.length >= 2 }.toSet()
-                            if (candTokens.isEmpty() || tmdbTokens.isEmpty()) false
-                            else {
-                                val overlap = candTokens.intersect(tmdbTokens).size
-                                val ratio = overlap.toDouble() / minOf(candTokens.size, tmdbTokens.size).toDouble()
-                                overlap >= 1 && ratio >= 0.5
-                            }
-                        }
+        if (!hasLatinCandidate) {
+            // Non-Latin media without an exact CJK match cannot safely bypass title validation
+            return false
+        }
+
+        // Reject sequel mismatches (e.g., "Dune 2" must never receive "Dune" poster, or vice versa)
+        val sequelOk = candidateTitles.any { cand ->
+            tmdbTitleVariants.any { tv -> areSequelNumbersCompatible(cand, tv) }
+        }
+        if (!sequelOk) return false
+
+        val exactTitleMatch = tmdbTitleVariants.any { tv ->
+            val tvCompact = tv.replace(" ", "")
+            candidateTitles.any { cand ->
+                cand == tv || (tvCompact.length >= 4 && cand.replace(" ", "") == tvCompact)
+            }
+        }
+        if (exactTitleMatch) {
+            return yearDiff == null || yearDiff <= 3
+        }
+
+        // Non-exact matches require tight release year (<= 2 years) and strong significant-word coverage
+        if (yearDiff != null && yearDiff > 2) return false
+
+        return tmdbTitleVariants.any { tmdbTitleNorm ->
+            val tmdbCompact = tmdbTitleNorm.replace(" ", "")
+            val tmdbTokens = tmdbTitleNorm.split(" ")
+                .filter { it.length >= 2 && it !in TMDB_STOP_WORDS }
+                .toSet()
+            candidateTitles.any { cand ->
+                val candCompact = cand.replace(" ", "")
+                val tightContainment = (
+                    (candCompact.length >= 5 && tmdbCompact.length >= 5) && (
+                        (tmdbCompact.contains(candCompact) && candCompact.length * 100 / tmdbCompact.length >= 70) ||
+                            (candCompact.contains(tmdbCompact) && tmdbCompact.length * 100 / candCompact.length >= 70)
+                        )
+                    )
+                if (tightContainment) return@any true
+                val candTokens = cand.split(" ")
+                    .filter { it.length >= 2 && it !in TMDB_STOP_WORDS }
+                    .toSet()
+                if (candTokens.isEmpty() || tmdbTokens.isEmpty()) {
+                    false
+                } else {
+                    val overlap = candTokens.intersect(tmdbTokens).size
+                    val maxLen = maxOf(candTokens.size, tmdbTokens.size)
+                    val coverage = overlap.toDouble() / maxLen.toDouble()
+                    (maxLen >= 2 && overlap >= 2 && coverage >= 0.65) ||
+                        (maxLen == 1 && overlap == 1)
                 }
             }
         }
-        return titleMatches
     }
 
     /**
@@ -872,7 +952,8 @@ object TmdbRepository {
     private data class TmdbConfidenceMatch(
         val tmdbId: Int,
         val status: TmdbMatchStatus,
-        val matchedViaCjkOriginal: Boolean = false
+        val matchedViaCjkOriginal: Boolean = false,
+        val confidenceScore: Int = 0
     )
 
     private fun searchTmdbIdWithConfidenceDetailed(
@@ -908,7 +989,7 @@ object TmdbRepository {
             }
             .filter { it.length >= 2 }
 
-        // Expand common Hongniu Google-Translate / sequel aliases (e.g. "Spider-man: New Day" / "Spider-man 4" -> "Spider-Man: Brand New Day")
+        // Expand known sequel/alias titles WITHOUT ever stripping sequel numbers (so Part 2/3 never matches Part 1's poster!)
         val targetYear = media.releaseYear.filter { it.isDigit() }.take(4).toIntOrNull()
         val candidateTitles = buildList {
             rawCleaned.forEach { title ->
@@ -933,14 +1014,6 @@ object TmdbRepository {
                 }
             }
             addAll(rawCleaned)
-            if (targetYear != null) {
-                rawCleaned.forEach { title ->
-                    val strippedSequel = title.replace(Regex("\\s+[0-9]{1,2}$"), "").trim()
-                    if (strippedSequel.length >= 4 && strippedSequel != title) {
-                        add(strippedSequel)
-                    }
-                }
-            }
         }.distinct()
 
         var bestId = 0
@@ -980,73 +1053,90 @@ object TmdbRepository {
                             val rLang = item.optString("original_language", "").lowercase(Locale.US)
                             val hasPoster = item.optString("poster_path", "").startsWith("/")
 
+                            // Hard release-year gate: a 2026 movie must never inherit a 2018 movie's poster
+                            if (targetYear != null && rDate != null && kotlin.math.abs(targetYear - rDate) >= 4) {
+                                continue
+                            }
+
                             var score = 0
                             val normQuery = normalizeForCompare(q)
                             val normTitle = normalizeForCompare(rTitle)
                             val normOrig = normalizeForCompare(rOrig)
-                            val normOrigMedia = normalizeForCompare(media.originalTitle)
+                            val normOrigMedia = normalizeForCompare(cleanCjkEditionTitle(media.originalTitle))
 
                             val qWords = q.lowercase(Locale.US).replace(Regex("[^a-z0-9\\s]"), " ")
-                                .split(Regex("\\s+")).filter { it.length >= 2 }.toSet()
+                                .split(Regex("\\s+")).filter { it.length >= 2 && it !in TMDB_STOP_WORDS }.toSet()
                             val rWords = rTitle.lowercase(Locale.US).replace(Regex("[^a-z0-9\\s]"), " ")
-                                .split(Regex("\\s+")).filter { it.length >= 2 }.toSet()
+                                .split(Regex("\\s+")).filter { it.length >= 2 && it !in TMDB_STOP_WORDS }.toSet()
                             val wordOverlap = if (qWords.isNotEmpty() && rWords.isNotEmpty()) {
                                 qWords.intersect(rWords).size
                             } else 0
-                            val wordRatio = if (qWords.isNotEmpty() && rWords.isNotEmpty()) {
-                                wordOverlap.toDouble() / minOf(qWords.size, rWords.size).toDouble()
-                            } else 0.0
+                            val maxWords = maxOf(qWords.size, rWords.size)
+                            val wordCoverage = if (maxWords > 0) wordOverlap.toDouble() / maxWords.toDouble() else 0.0
 
-                            val isExactTitleMatch = normQuery == normTitle || normQuery == normOrig ||
+                            val isExactTitleMatch = (normQuery.length >= 2 && (normQuery == normTitle || normQuery == normOrig)) ||
                                 (normOrigMedia.length >= 2 && (normOrigMedia == normTitle || normOrigMedia == normOrig))
+                            val tightContainment = (normQuery.length >= 4 && normTitle.length >= 4 && (
+                                (normTitle.contains(normQuery) && normQuery.length * 100 / normTitle.length >= 68) ||
+                                    (normQuery.contains(normTitle) && normTitle.length * 100 / normQuery.length >= 68)
+                                )) || (normQuery.length >= 4 && normOrig.length >= 4 && (
+                                (normOrig.contains(normQuery) && normQuery.length * 100 / normOrig.length >= 68) ||
+                                    (normQuery.contains(normOrig) && normOrig.length * 100 / normQuery.length >= 68)
+                                ))
+
                             when {
-                                isExactTitleMatch -> score += 68
-                                normTitle.contains(normQuery) || normOrig.contains(normQuery) ||
-                                    (normQuery.contains(normTitle) && normTitle.length >= 3) -> score += 48
-                                wordOverlap >= 2 && wordRatio >= 0.5 -> score += 46
-                                wordOverlap >= 1 && wordRatio >= 0.65 && qWords.size <= 2 -> score += 38
+                                isExactTitleMatch -> score += 70
+                                tightContainment -> score += 52
+                                maxWords >= 2 && wordOverlap >= 2 && wordCoverage >= 0.65 -> score += 50
+                                maxWords == 1 && wordOverlap == 1 -> score += 48
+                                else -> continue // Reject weak/unrelated title hits completely
+                            }
+
+                            // Strict sequel-number check so sequels never steal Part 1's poster
+                            if (!isCjkQuery && !areSequelNumbersCompatible(q, rTitle) && !areSequelNumbersCompatible(q, rOrig)) {
+                                score -= 45
                             }
 
                             if (targetYear != null && rDate != null) {
                                 val diff = kotlin.math.abs(targetYear - rDate)
                                 score += when {
-                                    diff == 0 -> 30
-                                    diff == 1 -> 20
-                                    diff == 2 -> 10
-                                    isExactTitleMatch && rDate >= 2024 && targetYear >= 2024 -> 6
-                                    else -> -12
+                                    diff == 0 -> 32
+                                    diff == 1 -> 22
+                                    diff == 2 -> 8
+                                    diff == 3 && isExactTitleMatch -> 0
+                                    else -> -25
                                 }
                             } else if (isExactTitleMatch) {
                                 // Exact title match when provider/TMDB release date is not finalized yet (e.g. upcoming 2026/2027 titles)
-                                score += 14
+                                score += 12
                             }
 
                             if (media.originalLanguage.isNotBlank() &&
                                 media.originalLanguage.lowercase(Locale.US).startsWith(rLang) &&
                                 rLang.isNotBlank()
                             ) {
-                                score += 10
+                                score += 8
                             }
-                            if (hasPoster) score += 4
+                            if (hasPoster) score += 3
 
                             if (score > bestScore) {
                                 bestScore = score
                                 bestId = id
-                                bestWasCjk = isCjkQuery && score >= 60
+                                bestWasCjk = isCjkQuery && isExactTitleMatch && score >= 74
                             }
                         }
                     }
                 } catch (_: Exception) {
                 }
-                if (bestScore >= 75) break
+                if (bestScore >= 88) break
             }
-            if (bestScore >= 75) break
+            if (bestScore >= 88) break
         }
 
         return when {
-            bestId > 0 && bestScore >= 60 -> TmdbConfidenceMatch(bestId, TmdbMatchStatus.MATCHED, bestWasCjk)
-            bestId > 0 && bestScore >= 40 -> TmdbConfidenceMatch(0, TmdbMatchStatus.MANUAL_REVIEW, false)
-            else -> TmdbConfidenceMatch(0, TmdbMatchStatus.UNMATCHED, false)
+            bestId > 0 && bestScore >= 74 -> TmdbConfidenceMatch(bestId, TmdbMatchStatus.MATCHED, bestWasCjk, bestScore)
+            bestId > 0 && bestScore >= 52 -> TmdbConfidenceMatch(0, TmdbMatchStatus.MANUAL_REVIEW, false, bestScore)
+            else -> TmdbConfidenceMatch(0, TmdbMatchStatus.UNMATCHED, false, bestScore)
         }
     }
 
@@ -1695,19 +1785,19 @@ object TmdbRepository {
         if (item.isAdult || (bridge.tmdbIdToItem.isEmpty() && bridge.enTitleToTmdbItem.isEmpty() && bridge.zhTitleToTmdbItem.isEmpty())) {
             return item
         }
+        val exactIdMatch = item.tmdbId > 0L && bridge.tmdbIdToItem.containsKey(item.tmdbId)
         val match = when {
-            item.tmdbId > 0L -> bridge.tmdbIdToItem[item.tmdbId]
+            exactIdMatch -> bridge.tmdbIdToItem[item.tmdbId]
             else -> null
         } ?: run {
             val cleanedOrig = normalizeForCompare(cleanCjkEditionTitle(item.originalTitle))
             val cleanedTitle = normalizeForCompare(cleanCjkEditionTitle(item.title))
+            // Exact normalized title lookup ONLY (never loose substring matching, which wrongly stamps
+            // "Spider-Man (2002)" onto "Spider-Man: Brand New Day" or unrelated franchise entries!)
             bridge.zhTitleToTmdbItem[cleanedOrig]
                 ?: bridge.zhTitleToTmdbItem[cleanedTitle]
                 ?: bridge.enTitleToTmdbItem[cleanedTitle]
                 ?: bridge.enTitleToTmdbItem[cleanedOrig]
-                ?: bridge.zhTitleToTmdbItem.entries.firstOrNull { (zhKey, _) ->
-                    zhKey.length >= 3 && (cleanedOrig.contains(zhKey) || cleanedTitle.contains(zhKey))
-                }?.value
                 ?: item.alternativeTitle.split("/", "|")
                     .asSequence()
                     .map { normalizeForCompare(cleanCjkEditionTitle(it)) }
@@ -1716,10 +1806,14 @@ object TmdbRepository {
                     .firstOrNull()
         } ?: return item
 
-        // Guard year compatibility when both years exist
+        // Guard media type (movie vs series), sequel numbers, and release-year compatibility
+        if (!exactIdMatch) {
+            if (item.isSeries != match.isSeries) return item
+            if (!areSequelNumbersCompatible(item.title, match.title)) return item
+        }
         val itemYr = item.releaseYear.take(4).toIntOrNull()
         val matchYr = match.releaseYear.take(4).toIntOrNull()
-        if (itemYr != null && matchYr != null && kotlin.math.abs(itemYr - matchYr) > 3) {
+        if (itemYr != null && matchYr != null && kotlin.math.abs(itemYr - matchYr) > if (exactIdMatch) 3 else 2) {
             return item
         }
 

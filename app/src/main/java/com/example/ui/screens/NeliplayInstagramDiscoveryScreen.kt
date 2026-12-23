@@ -215,7 +215,7 @@ fun NeliplayInstagramDiscoveryScreen(
                 onExternalQueryChange?.invoke("")
             }
         } else if (draftQuery != activeQuery) {
-            kotlinx.coroutines.delay(220L)
+            kotlinx.coroutines.delay(120L)
             activeQuery = draftQuery
             if (draftQuery != lastSyncedExternal) {
                 lastSyncedExternal = draftQuery
@@ -311,13 +311,10 @@ fun NeliplayInstagramDiscoveryScreen(
             val fastBridge = if (instantCached != null) {
                 instantCached
             } else {
-                val debounceMs = if (searchTriggerTick > 0 && isQueryCommitted) 0L else 120L
-                if (debounceMs > 0L) {
-                    kotlinx.coroutines.delay(debounceMs)
-                }
+                // activeQuery is already debounced on draftQuery, so start remote search immediately (0ms extra wait)
                 TmdbRepository.isInteractiveSearchActive.set(true)
                 val fetched = try {
-                    kotlinx.coroutines.withTimeoutOrNull(5_000L) {
+                    kotlinx.coroutines.withTimeoutOrNull(4_500L) {
                         runCatching {
                             TmdbRepository.searchTmdbFastEn(cleanQuery)
                         }.getOrNull()
@@ -326,7 +323,7 @@ fun NeliplayInstagramDiscoveryScreen(
                     TmdbRepository.isInteractiveSearchActive.set(false)
                 }
                 tmdbBridgeState = targetKey to fetched
-                if (fetched.discoveryItems.isNotEmpty() || fetched.tmdbIds.isNotEmpty()) {
+                if (fetched.discoveryItems.isNotEmpty()) {
                     completedRemoteQuery = cleanQuery
                     isSearchingRemote = false
                 }
@@ -397,20 +394,33 @@ fun NeliplayInstagramDiscoveryScreen(
             queryLower.contains("erotic")
     }
 
+    // Track the exact (query, filterTab, remote/bridge signature) that produceState actually finished computing
+    // so we NEVER flash "No exact match" while Dispatchers.Default scoring or typing debounce is still in flight!
+    val searchInputsSignature = remember(
+        cleanQuery,
+        resultFilterTab,
+        safeCatalog,
+        remoteSearchResults.size,
+        tmdbSearchBridge.discoveryItems.size,
+        tmdbSearchBridge.tmdbIds.size,
+        allowMatureSearch,
+        isFamilyMode
+    ) {
+        "$cleanQuery|$resultFilterTab|${safeCatalog.size}|${System.identityHashCode(safeCatalog)}|${remoteSearchResults.size}|${tmdbSearchBridge.discoveryItems.size}|${tmdbSearchBridge.tmdbIds.size}|$allowMatureSearch|$isFamilyMode"
+    }
+
     // Off-thread search scoring + alias deduplication on Dispatchers.Default so the Main UI Thread
     // stays 100% 60fps while typing and equivalent titles (e.g. "Spider-Man: Brand New Day" & "Spider: New Day")
     // merge cleanly into ONE playable card.
-    val searchResultsMedia by produceState<List<MediaContent>>(
-        initialValue = emptyList(),
-        key1 = cleanQuery,
-        key2 = Triple(safeCatalog.size, remoteSearchResults, tmdbSearchBridge),
-        key3 = Triple(resultFilterTab, allowMatureSearch, isFamilyMode)
+    val searchResultsSnapshot by produceState(
+        initialValue = Pair("", emptyList<MediaContent>()),
+        key1 = searchInputsSignature
     ) {
         if (cleanQuery.isBlank()) {
-            value = emptyList()
+            value = searchInputsSignature to emptyList()
             return@produceState
         }
-        value = withContext(Dispatchers.Default) {
+        val computed = withContext(Dispatchers.Default) {
             val preparedMain = com.example.data.NeliFuzzySearchMatcher.prepareQuery(cleanQuery)
                 ?: return@withContext emptyList()
             val discoveryItems = tmdbSearchBridge.discoveryItems
@@ -488,6 +498,7 @@ fun NeliplayInstagramDiscoveryScreen(
                 }
             }
 
+            val compactLowerQuery = preparedMain.compactQ
             pool.mapNotNull { media ->
                 val isMatureItem = MediaContentRepository.isMidnightMedia(media)
                 if (isFamilyMode && isMatureItem) return@mapNotNull null
@@ -499,7 +510,16 @@ fun NeliplayInstagramDiscoveryScreen(
                 }
                 if (!matchesTab) return@mapNotNull null
 
-                val directScore = com.example.data.NeliFuzzySearchMatcher.scoreMediaPrepared(media, preparedMain)
+                var directScore = com.example.data.NeliFuzzySearchMatcher.scoreMediaPrepared(media, preparedMain)
+                if (directScore == 0 && compactLowerQuery.length >= 3) {
+                    val titleCompact = com.example.data.NeliFuzzySearchMatcher.compact(media.title)
+                    val altCompact = com.example.data.NeliFuzzySearchMatcher.compact(media.alternativeTitle)
+                    if (titleCompact == compactLowerQuery || altCompact == compactLowerQuery) {
+                        directScore = 1080
+                    } else if (titleCompact.contains(compactLowerQuery) || altCompact.contains(compactLowerQuery)) {
+                        directScore = 760
+                    }
+                }
                 val tmdbIdScore = if (media.tmdbId > 0L && media.tmdbId in tmdbSearchBridge.tmdbIds) {
                     val rankIdx = tmdbRankById[media.tmdbId] ?: -1
                     val rankBonus = if (rankIdx in 0..19) (20 - rankIdx) * 8 else 0
@@ -537,10 +557,16 @@ fun NeliplayInstagramDiscoveryScreen(
                 .take(40)
                 .map { it.first }
         }
+        value = searchInputsSignature to computed
     }
-    val isSearchPending = cleanQuery.length >= 2 &&
-        searchResultsMedia.isEmpty() &&
-        (isSearchingRemote || completedRemoteQuery != cleanQuery)
+    val searchResultsMedia = searchResultsSnapshot.second
+    val isLocalScoringPending = cleanQuery.isNotBlank() && searchResultsSnapshot.first != searchInputsSignature
+    val isTypingDebouncePending = draftQuery.trim().trimStart('#').trim() != cleanQuery
+    val isSearchPending = cleanQuery.length >= 2 && (
+        isLocalScoringPending ||
+            isTypingDebouncePending ||
+            (searchResultsMedia.isEmpty() && (isSearchingRemote || completedRemoteQuery != cleanQuery))
+        )
 
     // Enrich top 6 visible un-enriched search results in parallel and commit in ONE single catalog emission
     val unenrichedSearchKey = remember(searchResultsMedia) {
@@ -590,39 +616,7 @@ fun NeliplayInstagramDiscoveryScreen(
         }
     }
 
-    // Off-thread autocomplete suggestions & cast profile matching on Dispatchers.Default (0ms Main Thread cost)
-    val youtubeStyleSuggestions by produceState<List<String>>(
-        initialValue = emptyList(),
-        key1 = cleanQuery,
-        key2 = Triple(safeCatalog.size, remoteSearchResults, tmdbSearchBridge.discoveryItems),
-        key3 = Pair(recentSearches, isQueryCommitted)
-    ) {
-        if (cleanQuery.length < 2 || isQueryCommitted) {
-            value = emptyList()
-            return@produceState
-        }
-        value = withContext(Dispatchers.Default) {
-            val suggestionPool = if (remoteSearchResults.isEmpty() && tmdbSearchBridge.discoveryItems.isEmpty()) {
-                safeCatalog
-            } else {
-                (tmdbSearchBridge.discoveryItems + remoteSearchResults + safeCatalog).distinctBy { it.id }
-            }
-            val fuzzy = com.example.data.NeliFuzzySearchMatcher.buildSuggestions(
-                rawQuery = cleanQuery,
-                catalog = suggestionPool,
-                recentSearches = recentSearches,
-                allowMature = false,
-                limit = 6
-            )
-            val normQ = com.example.data.NeliFuzzySearchMatcher.normalize(cleanQuery)
-            val directDiscoveryTitles = (tmdbSearchBridge.discoveryItems + remoteSearchResults)
-                .map { it.title.trim() }
-                .filter { it.length >= 2 && !com.example.data.NeliFuzzySearchMatcher.normalize(it).equals(normQ, ignoreCase = true) }
-            (fuzzy + directDiscoveryTitles)
-                .distinctBy { com.example.data.NeliFuzzySearchMatcher.normalize(it) }
-                .take(6)
-        }
-    }
+    // Poster-first search experience: text-only autocomplete rows removed so users see movie/series posters directly.
 
     val matchingCastProfiles by produceState(
         initialValue = emptyList<MediaContentRepository.CategoryCastProfile>(),
@@ -1172,52 +1166,6 @@ fun NeliplayInstagramDiscoveryScreen(
                     }
                     HorizontalDivider(color = Color.White.copy(alpha = 0.06f))
 
-                    // YouTube-style live clickable autocomplete suggestions while typing (hidden after committing a Recent/Search click so #1 original result shows right at the top)
-                    if (!isQueryCommitted && youtubeStyleSuggestions.isNotEmpty()) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(Color(0xFF111118))
-                                .padding(horizontal = 14.dp, vertical = 4.dp)
-                                .testTag("youtube_search_suggestions_panel")
-                        ) {
-                            youtubeStyleSuggestions.forEach { suggestion ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .clickable { commitSearch(suggestion) }
-                                        .padding(vertical = 8.dp, horizontal = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Search,
-                                        contentDescription = null,
-                                        tint = NeliGenreCyan,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Text(
-                                        text = suggestion,
-                                        color = NeliTextPrimary,
-                                        fontSize = 13.5.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Text(
-                                        text = "Search",
-                                        color = NeliMagenta,
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
-                        }
-                        HorizontalDivider(color = Color.White.copy(alpha = 0.06f))
-                    }
-
                     LazyColumn(
                         state = searchListState,
                         modifier = Modifier.fillMaxSize(),
@@ -1363,27 +1311,23 @@ fun NeliplayInstagramDiscoveryScreen(
                             }
                         }
 
-                        if (isSearchPending) {
+                        if (isSearchPending && searchResultsMedia.isEmpty() && searchResultsLive.isEmpty()) {
                             item(key = "search_remote_loading") {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(vertical = if (searchResultsMedia.isEmpty()) 26.dp else 10.dp),
+                                        .padding(vertical = 26.dp),
                                     horizontalArrangement = Arrangement.Center,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     androidx.compose.material3.CircularProgressIndicator(
                                         color = NeliMagenta,
                                         strokeWidth = 2.5.dp,
-                                        modifier = Modifier.size(if (searchResultsMedia.isEmpty()) 20.dp else 15.dp)
+                                        modifier = Modifier.size(20.dp)
                                     )
                                     Spacer(modifier = Modifier.width(10.dp))
                                     Text(
-                                        text = if (searchResultsMedia.isEmpty() && searchResultsLive.isEmpty()) {
-                                            "Searching for \"$cleanQuery\"..."
-                                        } else {
-                                            "Checking for more matches..."
-                                        },
+                                        text = "Searching for \"$cleanQuery\"...",
                                         color = NeliTextSecondary,
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Medium
@@ -1392,8 +1336,8 @@ fun NeliplayInstagramDiscoveryScreen(
                             }
                         }
 
-                        // Show compact fallback suggestions ONLY when search completely finished with 0 exact results
-                        if (!isSearchPending && searchResultsMedia.isEmpty() && searchResultsLive.isEmpty()) {
+                        // Show compact fallback suggestions ONLY when both local scoring AND remote search completely finished with 0 results
+                        if (!isSearchPending && !isSearchingRemote && completedRemoteQuery == cleanQuery && searchResultsMedia.isEmpty() && searchResultsLive.isEmpty()) {
                             if (relatedMediaItems.isNotEmpty()) {
                                 item(key = "search_related_notice") {
                                     Column(
@@ -1403,7 +1347,7 @@ fun NeliplayInstagramDiscoveryScreen(
                                         verticalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
                                         Text(
-                                            text = "No exact match for \"$cleanQuery\" — Suggested:",
+                                            text = "Related to \"$cleanQuery\":",
                                             color = NeliGenreCyan,
                                             fontSize = 14.sp,
                                             fontWeight = FontWeight.ExtraBold

@@ -270,39 +270,53 @@ fun NeliTvPlayerPage(
         }
     }
 
-    // Preserve working Media3 ExoPlayer + SafeMedia3RenderersFactory + forward/back RAM buffer cache
+    // Ultra-fast Android TV Media3 ExoPlayer: pooled HTTP/2 + cached DNS + chunkless HLS prep + 250ms first-frame start
     val exoPlayer = remember(target.id, activeStreamUrl, retryTick) {
         val renderersFactory = com.example.player.SafeMedia3RenderersFactory(context)
-        val httpFactory = DefaultHttpDataSource.Factory()
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(14_000)
-            .setReadTimeoutMs(24_000)
-            .setDefaultRequestProperties(mapOf("Accept" to "*/*"))
-            .setUserAgent("Mozilla/5.0 (Linux; Android 14; Android TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
-        val mediaSourceFactory = DefaultMediaSourceFactory(DefaultDataSource.Factory(context, httpFactory))
-            .setLoadErrorHandlingPolicy(androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy(2))
+        val pooledUpstreamFactory = com.example.player.NeliLocalStreamEngine.createPooledHttpDataSourceFactory(
+            streamUrl = activeStreamUrl,
+            isLive = target.isLive
+        )
+        val dataSourceFactory = DefaultDataSource.Factory(context, pooledUpstreamFactory)
+        val errorPolicy = androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy(2)
+        val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
+            .setLoadErrorHandlingPolicy(errorPolicy)
 
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                if (target.isShortTv) 10_000 else 28_000,
-                if (target.isShortTv) 60_000 else 180_000,
-                if (target.isShortTv) 400 else 650,
-                if (target.isShortTv) 900 else 1_500
+                if (target.isShortTv) 6_000 else 15_000,
+                if (target.isShortTv) 45_000 else 150_000,
+                if (target.isShortTv) 150 else 250,
+                if (target.isShortTv) 450 else 900
             )
             .setBackBuffer(
-                if (target.isShortTv) 45_000 else 180_000,
+                if (target.isShortTv) 35_000 else 180_000,
                 true
             )
+            .setTargetBufferBytes(64 * 1024 * 1024)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
+
+        val isHlsStream = activeStreamUrl.contains(".m3u8", ignoreCase = true) ||
+            activeStreamUrl.contains("m3u8", ignoreCase = true)
 
         ExoPlayer.Builder(context, renderersFactory)
             .setTrackSelector(trackSelector)
             .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(loadControl)
+            .setSeekParameters(androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC)
             .build()
             .apply {
-                setMediaItem(MediaItem.fromUri(activeStreamUrl))
+                val mediaItem = MediaItem.fromUri(activeStreamUrl)
+                if (isHlsStream) {
+                    val hlsSource = androidx.media3.exoplayer.hls.HlsMediaSource.Factory(dataSourceFactory)
+                        .setAllowChunklessPreparation(true)
+                        .setLoadErrorHandlingPolicy(errorPolicy)
+                        .createMediaSource(mediaItem)
+                    setMediaSource(hlsSource)
+                } else {
+                    setMediaItem(mediaItem)
+                }
                 if (!target.isLive) {
                     playbackParameters = PlaybackParameters(playbackSpeed)
                 }
@@ -318,10 +332,10 @@ fun NeliTvPlayerPage(
         }
     }
 
-    // Fast 18-second initial buffering watchdog: prevents broken streams from spinning for 5 minutes!
+    // Fast 10-second initial buffering watchdog: switches to backup mirror quickly if primary CDN stalls
     LaunchedEffect(activeStreamUrl, retryTick, isBuffering, hasStreamError, orderedUrls) {
         if (isBuffering && !hasStreamError && currentPosMs <= 500L && !isOfflineMode) {
-            delay(18_000L)
+            delay(10_000L)
             if (isBuffering && !hasStreamError && exoPlayer.currentPosition <= 500L && !exoPlayer.isPlaying) {
                 if (activeUrlIndex + 1 < orderedUrls.size) {
                     activeUrlIndex += 1

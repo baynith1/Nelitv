@@ -420,6 +420,12 @@ fun MediaDetailScreen(
         )
     }
 
+    LaunchedEffect(activePlayableChannel.streamUrl) {
+        if (activePlayableChannel.streamUrl.startsWith("http", ignoreCase = true)) {
+            com.example.player.NeliLocalStreamEngine.prefetchStreamDnsAsync(activePlayableChannel.streamUrl)
+        }
+    }
+
     val isMidnightProtected = media.isAdult
     var selectedCastTarget by remember(media.id) { mutableStateOf<com.example.ui.components.SelectedCastTarget?>(null) }
 
