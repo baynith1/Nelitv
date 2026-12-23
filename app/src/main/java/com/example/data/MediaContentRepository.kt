@@ -1131,8 +1131,8 @@ object MediaContentRepository {
                 .get()
                 .build()
             val searchClient = highScaleHttpClient.newBuilder()
-                .connectTimeout(4, TimeUnit.SECONDS)
-                .readTimeout(6, TimeUnit.SECONDS)
+                .connectTimeout(2, TimeUnit.SECONDS)
+                .readTimeout(3, TimeUnit.SECONDS)
                 .build()
             val body = searchClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use ""
@@ -2104,7 +2104,7 @@ object MediaContentRepository {
         }.take(2)
 
         val edgeSearchDeferred = async {
-            kotlinx.coroutines.withTimeoutOrNull(3_000L) {
+            kotlinx.coroutines.withTimeoutOrNull(1_800L) {
                 runCatching {
                     searchCloudflareEdgeCatalog(
                         keyword = cleanKeyword,
@@ -2118,7 +2118,7 @@ object MediaContentRepository {
 
         val hongniuJobs = hongniuQueries.map { qTerm ->
             async {
-                kotlinx.coroutines.withTimeoutOrNull(2_400L) {
+                kotlinx.coroutines.withTimeoutOrNull(2_000L) {
                     runCatching {
                         HongniuApiService.searchProvider(keyword = qTerm, page = page, pageSize = 30)
                     }.getOrNull()
@@ -2157,7 +2157,7 @@ object MediaContentRepository {
         }
         val cjkSubset = initialResolvedPlayable.filter { TitleTranslationService.containsCjk(it.title) }.take(8)
         val resolvedPlayable = if (cjkSubset.isNotEmpty()) {
-            val translatedNow = kotlinx.coroutines.withTimeoutOrNull(1_500L) {
+            val translatedNow = kotlinx.coroutines.withTimeoutOrNull(900L) {
                 runCatching { translateItemListTitlesToEnglish(cjkSubset) }.getOrNull()
             }.orEmpty()
             if (translatedNow.isNotEmpty()) {

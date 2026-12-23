@@ -1339,37 +1339,32 @@ object TmdbRepository {
 
         val hasDirectKeyOrCustomProxy = isTmdbAvailable()
         var enJson: JSONObject? = null
-        if (hasDirectKeyOrCustomProxy) {
-            enJson = fetchEndpoint("search/multi", normalizedQuery, 4_200L)
-            if ((enJson?.optJSONArray("results")?.length() ?: 0) == 0) {
-                // Try direct movie search for exact single-word / upcoming titles like "hexed"
-                enJson = fetchEndpoint("search/movie", normalizedQuery, 2_500L)
+        var imdbFallback = TmdbSearchBridgeResult()
+
+        // Race TMDB search/multi AND zero-key IMDb CDN IN PARALLEL (cap <= 1.8s); cancel IMDb immediately if TMDB wins
+        coroutineScope {
+            val tmdbDef = if (hasDirectKeyOrCustomProxy) {
+                async { fetchEndpoint("search/multi", normalizedQuery, 1_800L) }
+            } else null
+            val imdbDef = async {
+                withTimeoutOrNull(1_600L) { fetchImdbSuggestionFallbackBridge(normalizedQuery) }
+                    ?: TmdbSearchBridgeResult()
             }
-            if ((enJson?.optJSONArray("results")?.length() ?: 0) == 0) {
-                val words = normalizedQuery.split(Regex("\\s+")).filter { it.length >= 2 }
-                val fallbackQuery = when {
-                    !normalizedQuery.equals(clean, ignoreCase = true) -> clean
-                    words.size >= 3 -> words.take(2).joinToString(" ")
-                    else -> ""
-                }
-                if (fallbackQuery.length >= 2) {
-                    enJson = fetchEndpoint("search/multi", fallbackQuery, 2_200L)
-                }
+            enJson = tmdbDef?.await()
+            if ((enJson?.optJSONArray("results")?.length() ?: 0) > 0) {
+                imdbDef.cancel()
+            } else {
+                imdbFallback = runCatching { imdbDef.await() }.getOrDefault(TmdbSearchBridgeResult())
             }
         }
-        // When no TMDB_API_KEY is bundled, skip dead backend proxy with 0ms delay and go straight to zero-key IMDb CDN!
+
+        if (hasDirectKeyOrCustomProxy && (enJson?.optJSONArray("results")?.length() ?: 0) == 0 && imdbFallback.discoveryItems.isEmpty()) {
+            enJson = fetchEndpoint("search/movie", normalizedQuery, 1_400L)
+        }
 
         var result = parseFastEnJsonToBridge(enJson)
-        if (result.discoveryItems.isEmpty()) {
-            // Zero-key global fallback (handles typos like "hexade" -> "Hexed" AND works even if TMDB proxy is 402/down!)
-            val imdbFallback = fetchImdbSuggestionFallbackBridge(normalizedQuery).let { first ->
-                if (first.discoveryItems.isEmpty() && !normalizedQuery.equals(clean, ignoreCase = true)) {
-                    fetchImdbSuggestionFallbackBridge(clean)
-                } else first
-            }
-            if (imdbFallback.discoveryItems.isNotEmpty()) {
-                result = imdbFallback
-            }
+        if (result.discoveryItems.isEmpty() && imdbFallback.discoveryItems.isNotEmpty()) {
+            result = imdbFallback
         }
 
         if (result.tmdbIds.isNotEmpty() || result.discoveryItems.isNotEmpty()) {
