@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
@@ -49,9 +50,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
@@ -107,6 +110,7 @@ data class TvTrackChoice(
  * Full-width YouTube-TV timeline scrub bar with floating Seek Preview card
  * (artwork preview + target timestamp + relative delta + confirm hint).
  */
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun TvSeekTimelineWithPreview(
     currentPosMs: Long,
@@ -115,8 +119,15 @@ fun TvSeekTimelineWithPreview(
     isSeekingMode: Boolean,
     seekPreviewMs: Long,
     previewImageUrl: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    timelineFocusRequester: FocusRequester? = null,
+    downFocusRequester: FocusRequester? = null,
+    onTimelineFocusChanged: (Boolean) -> Unit = {},
+    onSeekStep: (direction: Int, repeatCount: Int) -> Unit = { _, _ -> },
+    onSeekConfirm: () -> Unit = {}
 ) {
+    var isTimelineFocused by remember { mutableStateOf(false) }
+    val isActive = isSeekingMode || isTimelineFocused
     val safeDuration = durationMs.coerceAtLeast(1L)
     val displayPos = if (isSeekingMode) seekPreviewMs else currentPosMs
     val playedFraction = (displayPos.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
@@ -134,10 +145,10 @@ fun TvSeekTimelineWithPreview(
             .testTag("tv_player_timeline"),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Floating Seek Preview Card above the exact scrub thumb position
-        if (isSeekingMode && durationMs > 0L) {
+        // Floating Seek Preview Card above the exact scrub thumb position when seeking OR focused on timeline
+        if (isActive && durationMs > 0L) {
             BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                val cardWidth = 212.dp
+                val cardWidth = 224.dp
                 val usableWidth = (maxWidth - cardWidth).coerceAtLeast(0.dp)
                 val xOffset = usableWidth * playedFraction
                 val context = LocalContext.current
@@ -165,6 +176,7 @@ fun TvSeekTimelineWithPreview(
                             AsyncImage(
                                 model = ImageRequest.Builder(context)
                                     .data(previewImageUrl)
+                                    .size(320, 180)
                                     .crossfade(false)
                                     .diskCachePolicy(CachePolicy.ENABLED)
                                     .build(),
@@ -186,13 +198,13 @@ fun TvSeekTimelineWithPreview(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = NeliWatchProgressManager.formatTimeMs(seekPreviewMs),
+                                    text = NeliWatchProgressManager.formatTimeMs(displayPos),
                                     color = Color.White,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Black
                                 )
                                 Text(
-                                    text = deltaLabel,
+                                    text = if (isSeekingMode) deltaLabel else "SCRUB",
                                     color = NeliWarmOrange,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.ExtraBold
@@ -202,7 +214,7 @@ fun TvSeekTimelineWithPreview(
                     }
 
                     Text(
-                        text = "OK to jump • Back to cancel",
+                        text = if (isSeekingMode) "◀ ▶ Scrub • OK Jump • Back Cancel" else "◀ ▶ Scrub Timeline • ▼ Controls",
                         color = Color(0xFFB7C4E0),
                         fontSize = 10.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -218,29 +230,97 @@ fun TvSeekTimelineWithPreview(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = NeliWatchProgressManager.formatTimeMs(displayPos),
-                color = if (isSeekingMode) NeliWarmOrange else Color.White,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.ExtraBold
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = NeliWatchProgressManager.formatTimeMs(displayPos),
+                    color = if (isActive) NeliWarmOrange else Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+                if (isTimelineFocused) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(NeliPinkOrangeBrush)
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = "TIMELINE SELECTED • ◀ ▶ SEEK",
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = 0.5.sp
+                        )
+                    }
+                }
+            }
             Text(
                 text = if (durationMs > 0L) NeliWatchProgressManager.formatTimeMs(durationMs) else "--:--",
                 color = Color(0xFFC5D0E8),
-                fontSize = 13.sp,
+                fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold
             )
         }
 
-        // Clean YouTube-TV progress track with buffered fill & glowing thumb
+        // Interactive YouTube-TV D-pad focusable progress track with buffered fill & glowing thumb
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(if (isSeekingMode) 18.dp else 14.dp),
+                .then(
+                    if (timelineFocusRequester != null) {
+                        Modifier.focusRequester(timelineFocusRequester)
+                    } else Modifier
+                )
+                .then(
+                    if (downFocusRequester != null) {
+                        Modifier.focusProperties { down = downFocusRequester }
+                    } else Modifier
+                )
+                .onFocusChanged { state ->
+                    val nowFocused = state.isFocused || state.hasFocus
+                    if (nowFocused != isTimelineFocused) {
+                        isTimelineFocused = nowFocused
+                        onTimelineFocusChanged(nowFocused)
+                    }
+                }
+                .focusable()
+                .onKeyEvent { keyEvent ->
+                    val native = keyEvent.nativeKeyEvent
+                    val isDown = keyEvent.type == KeyEventType.KeyDown
+                    val isUp = keyEvent.type == KeyEventType.KeyUp
+                    when (keyEvent.key) {
+                        Key.DirectionLeft -> {
+                            if (isDown) onSeekStep(-1, native.repeatCount)
+                            true
+                        }
+                        Key.DirectionRight -> {
+                            if (isDown) onSeekStep(+1, native.repeatCount)
+                            true
+                        }
+                        Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
+                            if (isUp) onSeekConfirm()
+                            true
+                        }
+                        else -> false
+                    }
+                }
+                .clip(RoundedCornerShape(10.dp))
+                .background(if (isTimelineFocused) Color(0x33FFFFFF) else Color.Transparent)
+                .then(
+                    if (isTimelineFocused) {
+                        Modifier.border(1.5.dp, NeliPinkOrangeBrush, RoundedCornerShape(10.dp))
+                    } else Modifier
+                )
+                .padding(horizontal = if (isTimelineFocused) 8.dp else 0.dp, vertical = 8.dp)
+                .height(if (isActive) 22.dp else 16.dp)
+                .testTag("tv_player_timeline_scrub_bar"),
             contentAlignment = Alignment.CenterStart
         ) {
-            val trackHeight = if (isSeekingMode) 7.dp else 5.dp
-            val thumbSize = if (isSeekingMode) 18.dp else 13.dp
+            val trackHeight = if (isActive) 9.dp else 5.dp
+            val thumbSize = if (isActive) 20.dp else 13.dp
             val thumbOffset = ((maxWidth - thumbSize).coerceAtLeast(0.dp)) * playedFraction
 
             Box(
@@ -270,7 +350,7 @@ fun TvSeekTimelineWithPreview(
                     .size(thumbSize)
                     .clip(CircleShape)
                     .background(Color.White)
-                    .border(2.dp, NeliPink, CircleShape)
+                    .border(if (isActive) 3.dp else 2.dp, NeliPink, CircleShape)
             )
         }
     }
@@ -290,7 +370,8 @@ fun TvPlayerEpisodeSidePanel(
     episodeProgressMap: Map<String, EpisodeProgressSnapshot>,
     onSelectEpisodeIndex: (Int) -> Unit,
     onClose: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isLoadingEpisodes: Boolean = false
 ) {
     val context = LocalContext.current
     val seasons = remember(episodes) {
@@ -308,8 +389,10 @@ fun TvPlayerEpisodeSidePanel(
     }
     val activeEpisodeFocus = remember { FocusRequester() }
 
-    LaunchedEffect(selectedSeason) {
-        runCatching { activeEpisodeFocus.requestFocus() }
+    LaunchedEffect(selectedSeason, episodes.size) {
+        if (episodes.isNotEmpty()) {
+            runCatching { activeEpisodeFocus.requestFocus() }
+        }
     }
 
     Column(
@@ -400,13 +483,46 @@ fun TvPlayerEpisodeSidePanel(
             }
         }
 
-        // Episode list
-        LazyColumn(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            contentPadding = PaddingValues(bottom = 18.dp)
-        ) {
-            itemsIndexed(visibleSeasonEpisodes, key = { _, pair -> pair.second.id }) { rowPos, (globalIdx, ep) ->
+        // Episode list (or clean loading state while hydrating series episodes in background)
+        if (visibleSeasonEpisodes.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isLoadingEpisodes) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            color = NeliWarmOrange,
+                            strokeWidth = 3.dp,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Text(
+                            text = "Loading episodes...",
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "Single episode available for this title.",
+                        color = Color(0xFFB7C4E0),
+                        fontSize = 14.sp
+                    )
+                }
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(bottom = 18.dp)
+            ) {
+                itemsIndexed(visibleSeasonEpisodes, key = { _, pair -> pair.second.id }) { rowPos, (globalIdx, ep) ->
                 val isCurrent = globalIdx == currentEpisodeIndex
                 val epProgress = episodeProgressMap[ep.id]
                 var isFocused by remember { mutableStateOf(false) }
@@ -548,6 +664,7 @@ fun TvPlayerEpisodeSidePanel(
                     }
                 }
             }
+        }
         }
     }
 }

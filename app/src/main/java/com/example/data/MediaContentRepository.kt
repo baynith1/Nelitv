@@ -535,10 +535,21 @@ object MediaContentRepository {
     @Volatile
     private var lastPosterPrefetchAtMs = 0L
 
+    @Volatile
+    private var hasCompletedInstantPrewarm = false
+
     private val instantPrewarmLock = Any()
 
     fun initializeAndPrewarmFromCache(context: Context) {
+        // Lock-free fast exit: prevents NeliViewModel / Home / Splash callers from ever blocking on
+        // synchronized(instantPrewarmLock) once initial disk/asset hydration has completed.
+        if (hasCompletedInstantPrewarm && _mediaCatalog.value.any { it.published && !it.isAdult }) {
+            return
+        }
         synchronized(instantPrewarmLock) {
+            if (hasCompletedInstantPrewarm && _mediaCatalog.value.any { it.published && !it.isAdult }) {
+                return
+            }
             val appCtx = context.applicationContext ?: context
             // Step 1 (FASTEST — <60ms): Load saved disk snapshot + bundled offline bootstrap FIRST
             // so Trending, Movies, Series, Anime, Kids & ShortTV are populated immediately on Frame 1
@@ -560,6 +571,7 @@ object MediaContentRepository {
                 _hasSyncedRealFirebaseMovies.value = true
                 _firebaseSyncStatus.value = "Neliplay Catalog • ${_mediaCatalog.value.size} Titles Ready"
                 com.example.ads.NeliAdManager.setCatalogLoadingOrErrorState(isLoading = false, hasError = false)
+                hasCompletedInstantPrewarm = true
             }
 
             // Step 2: Hydrate secondary preferences & search caches safely (never blocks Step 1)
@@ -679,15 +691,29 @@ object MediaContentRepository {
                     val so = srcArr.optJSONObject(s) ?: continue
                     val sUrl = so.optString("u", "").trim()
                     if (sUrl.isBlank()) continue
+                    val srcName = so.optString("n", "primary").trim()
+                    val rawFmt = so.optString("f", "hls").trim().lowercase(Locale.US)
+                    val cleanUrlPath = sUrl.substringBefore("?").lowercase(Locale.US)
+                    val isWebOrYun = rawFmt == "web" || rawFmt == "embed" || srcName.equals("hnyun", ignoreCase = true) ||
+                        (!cleanUrlPath.endsWith(".m3u8") && !cleanUrlPath.endsWith(".mp4") && !cleanUrlPath.endsWith(".mpd") &&
+                            !so.optBoolean("d", true))
+                    val normalizedFmt = if (isWebOrYun) "embed" else rawFmt.ifBlank { "hls" }
+                    val isDirect = !isWebOrYun && so.optBoolean("d", true)
+                    val provName = so.optString("p", "").trim()
+                    val isHongniuSrc = provName.equals(HongniuApiService.PROVIDER_NAME, ignoreCase = true) ||
+                        id.startsWith("hn_") ||
+                        HongniuApiService.isHongniuStreamOrParserUrl(sUrl)
                     sources.add(
                         com.example.model.PlaybackSourceOption(
-                            sourceName = so.optString("n", "primary"),
-                            label = so.optString("l", "Server 1"),
+                            sourceName = srcName,
+                            label = so.optString("l", if (isWebOrYun) "Server 2 (Cloud)" else "Server 1 (HD)"),
                             streamUrl = sUrl,
-                            format = so.optString("f", "hls"),
-                            isDirectPlayable = so.optBoolean("d", true),
+                            format = normalizedFmt,
+                            isDirectPlayable = isDirect,
+                            parserUrl = if (isHongniuSrc) HongniuApiService.buildAcceleratedParserUrl(sUrl, useBackup = false) else "",
+                            backupParserUrl = if (isHongniuSrc) HongniuApiService.buildAcceleratedParserUrl(sUrl, useBackup = true) else "",
                             isAuthorized = true,
-                            providerName = so.optString("p", ""),
+                            providerName = provName,
                             providerRecordId = so.optString("r", ""),
                             audioLanguage = so.optString("a", "Unknown Language"),
                             versionLabel = so.optString("v", ""),
@@ -697,7 +723,8 @@ object MediaContentRepository {
                 }
             }
             val rankedSources = com.example.model.rankPlaybackSourcesPreferEnglish(sources)
-            val primaryUrl = rankedSources.firstOrNull()?.streamUrl
+            val primaryUrl = rankedSources.firstOrNull { it.isDirectPlayable }?.streamUrl
+                ?: rankedSources.firstOrNull()?.streamUrl
                 ?: o.optString("streamUrl", "")
 
             val subGenresList = mutableListOf<String>()
@@ -1248,7 +1275,7 @@ object MediaContentRepository {
 
                     val hongniuJob = async {
                         if (forceRefresh || !hasSyncedInitialCatalog || _mediaCatalog.value.none { it.providerName == HongniuApiService.PROVIDER_NAME }) {
-                            kotlinx.coroutines.withTimeoutOrNull(5_500L) {
+                            kotlinx.coroutines.withTimeoutOrNull(14_000L) {
                                 val count = syncHongniuInitialCatalogLocked(forceRefresh = forceRefresh)
                                 val hongniuOk = _mediaCatalog.value.any { it.providerName == HongniuApiService.PROVIDER_NAME }
                                 hasSyncedInitialCatalog = hongniuOk
@@ -1705,6 +1732,98 @@ object MediaContentRepository {
                     _catalogSyncStatus.value = _catalogSyncStatus.value.copy(
                         totalItems = _mediaCatalog.value.size,
                         midnightItemsCount = _mediaCatalog.value.count { isMidnightMedia(it) && it.published }
+                    )
+                    if (context != null) {
+                        runCatching { saveDiskCatalogSnapshot(context.applicationContext ?: context, force = false) }
+                    }
+                }
+                Result.success(imported)
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+    }
+
+    private val shortDramaSyncMutex = Mutex()
+    @Volatile
+    private var lastShortDramaPageFetched: Int = 0
+    @Volatile
+    private var maxKnownShortDramaPages: Int = 100
+
+    /**
+     * Progressively fetches dedicated Short Drama (短剧 / t=30, fallback t=43/51) pages from Hongniu,
+     * merges them into the live catalog, translates CJK titles, and caches to disk.
+     */
+    suspend fun syncMoreShortDramaPages(
+        context: Context? = null,
+        pagesToFetch: Int = 2,
+        forceRefresh: Boolean = false
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        shortDramaSyncMutex.withLock {
+            try {
+                var imported = 0
+                val startPage = if (forceRefresh && lastShortDramaPageFetched == 0) {
+                    1
+                } else {
+                    (lastShortDramaPageFetched + 1).coerceAtLeast(1)
+                }
+                if (startPage > maxKnownShortDramaPages) {
+                    return@withLock Result.success(0)
+                }
+                val shortTypeIds = listOf(30, 43, 44, 45, 51)
+                for (offset in 0 until pagesToFetch.coerceIn(1, 4)) {
+                    val targetPage = startPage + offset
+                    if (targetPage > maxKnownShortDramaPages) break
+                    var pageRes = HongniuApiService.fetchCatalogPage(
+                        typeId = shortTypeIds.first(),
+                        page = targetPage,
+                        pageSize = 60,
+                        forceRefresh = forceRefresh || targetPage > 1
+                    )
+                    if (pageRes.items.isEmpty() && targetPage == 1) {
+                        for (fallbackTid in shortTypeIds.drop(1)) {
+                            val alt = HongniuApiService.fetchCatalogPage(
+                                typeId = fallbackTid,
+                                page = 1,
+                                pageSize = 60,
+                                forceRefresh = forceRefresh
+                            )
+                            if (alt.items.isNotEmpty()) {
+                                pageRes = alt
+                                break
+                            }
+                        }
+                    }
+                    if (pageRes.errorMessage.isNotBlank()) break
+                    if (pageRes.pageCount > 0) {
+                        maxKnownShortDramaPages = pageRes.pageCount
+                    }
+                    lastShortDramaPageFetched = targetPage
+                    if (pageRes.items.isNotEmpty()) {
+                        val taggedItems = pageRes.items.map { item ->
+                            if (item.isShortDrama || item.isVerticalShortDrama) {
+                                item
+                            } else {
+                                item.copy(
+                                    type = "short_drama",
+                                    categoryId = "short_drama"
+                                )
+                            }
+                        }
+                        val counts = mergeProviderRecordsSafely(
+                            taggedItems,
+                            pageRes.episodesBySeriesId,
+                            includeAdult = false
+                        )
+                        imported += counts.savedNew + counts.updated
+                    } else {
+                        break
+                    }
+                }
+                if (imported > 0) {
+                    runCatching { translateCatalogCjkTitlesToEnglish(context = context) }
+                    _catalogSyncStatus.value = _catalogSyncStatus.value.copy(
+                        totalItems = _mediaCatalog.value.size
                     )
                     if (context != null) {
                         runCatching { saveDiskCatalogSnapshot(context.applicationContext ?: context, force = false) }
@@ -2251,7 +2370,10 @@ object MediaContentRepository {
      * Hydrates complete provider detail (all episodes + playback sources + English synopsis) on-demand
      * when opening Details or Vertical Short Drama Player.
      */
-    suspend fun hydrateHongniuDetailIfNeeded(media: MediaContent): Pair<MediaContent, List<EpisodeItem>> =
+    suspend fun hydrateHongniuDetailIfNeeded(
+        media: MediaContent,
+        forceRefresh: Boolean = false
+    ): Pair<MediaContent, List<EpisodeItem>> =
         withContext(Dispatchers.IO) {
             val existingEps = getEpisodesForSeries(media.id)
 
@@ -2260,24 +2382,30 @@ object MediaContentRepository {
             // its real Hongniu / catalog stream link and episodes automatically!
             val missingPlayableStream = !media.hasPlayableStream &&
                 !(media.isSeries && existingEps.any { it.streamUrl.isNotBlank() })
-            if (missingPlayableStream || media.providerName != HongniuApiService.PROVIDER_NAME || media.providerId.isBlank()) {
-                if (missingPlayableStream) {
+            val derivedHongniuId = media.providerId.trim().ifBlank {
+                if (media.id.startsWith("hn_")) media.id.removePrefix("hn_").trim() else ""
+            }
+            val hasDirectHongniuId = derivedHongniuId.isNotBlank() &&
+                (media.providerName == HongniuApiService.PROVIDER_NAME || media.id.startsWith("hn_"))
+            if (!hasDirectHongniuId) {
+                if (missingPlayableStream || forceRefresh) {
                     val resolvedPair = resolveStreamForUnlinkedMedia(media)
                     if (resolvedPair != null) {
                         return@withContext resolvedPair
                     }
                 }
-                if (media.providerName != HongniuApiService.PROVIDER_NAME || media.providerId.isBlank()) {
-                    val englishFixed = ensureEnglishTitleAndSynopsis(media)
-                    return@withContext englishFixed to getEpisodesForSeries(englishFixed.id)
-                }
+                val englishFixed = ensureEnglishTitleAndSynopsis(media)
+                return@withContext englishFixed to getEpisodesForSeries(englishFixed.id)
             }
-            // Always hydrate if it's a series/short drama with <= 1 episode so multi-episode dramas pull ALL episodes!
+            // Always hydrate if forceRefresh, stream is missing, OR series/short drama has <= 1 episode
             val needsEpisodeHydration = (media.isSeries || media.isShortDrama) && existingEps.size <= 1
-            if (media.playbackSources.isNotEmpty() && !needsEpisodeHydration && !TitleTranslationService.containsCjk(media.synopsis)) {
+            if (!forceRefresh && !missingPlayableStream && media.playbackSources.isNotEmpty() && !needsEpisodeHydration && !TitleTranslationService.containsCjk(media.synopsis)) {
                 return@withContext media to existingEps
             }
-            val (freshMedia, freshEps) = HongniuApiService.fetchDetailByProviderId(media.providerId)
+            val (freshMedia, freshEps) = HongniuApiService.fetchDetailByProviderId(
+                providerVodId = derivedHongniuId,
+                forceRefresh = forceRefresh
+            )
             if (freshMedia != null) {
                 val keepTitle = if (media.tmdbMatchStatus == com.example.model.TmdbMatchStatus.MATCHED ||
                     (!TitleTranslationService.containsCjk(media.title) && TitleTranslationService.containsCjk(freshMedia.title))
@@ -2360,7 +2488,14 @@ object MediaContentRepository {
             if (normOrig.length >= 2 && (cOrig == normOrig || cTitle == normOrig)) return 1250
             val bestFuzzy = searchCandidates.maxOfOrNull { q -> NeliFuzzySearchMatcher.scoreMedia(cand, q) } ?: 0
             val typeBonus = if (cand.isSeries == media.isSeries) 80 else 0
-            return if (bestFuzzy >= 620) bestFuzzy + typeBonus else 0
+            if (bestFuzzy >= 560) return bestFuzzy + typeBonus
+            // Franchise/root title match (e.g., "Spider-Man: Brand New Day" -> "Spider-Man" / "蜘蛛侠" when exact title isn't indexed separately)
+            val rootEn = media.title.substringBefore(":").substringBefore("：").trim()
+            if (rootEn.length >= 4 && !rootEn.equals(media.title.trim(), ignoreCase = true)) {
+                val rootFuzzy = NeliFuzzySearchMatcher.scoreMedia(cand, rootEn)
+                if (rootFuzzy >= 620) return rootFuzzy + typeBonus - 80
+            }
+            return 0
         }
 
         // 1. Instant 0ms match against already-loaded catalog items
@@ -2377,44 +2512,83 @@ object MediaContentRepository {
             return@coroutineScope attachResolvedStreamToMedia(media, localMatch, eps)
         }
 
-        // 2. Build bilingual Hongniu queries (official TMDB zh-CN title + franchise root + English title)
-        val queries = linkedSetOf<String>()
+        // 2. Build immediate bilingual queries and launch English Edge + Hongniu searches IN PARALLEL with TMDB/translation alias lookup
+        val initialQueries = linkedSetOf<String>()
         if (TitleTranslationService.containsCjk(media.originalTitle)) {
             val zh = media.originalTitle.trim()
-            queries.add(zh)
+            initialQueries.add(zh)
             val root = zh.substringBefore("：").substringBefore(":").trim()
-            if (root.length >= 2) queries.add(root)
+            if (root.length >= 2) initialQueries.add(root)
         }
         media.alternativeTitle.split("/").map { it.trim() }.forEach { alt ->
             if (alt.length >= 2 && TitleTranslationService.containsCjk(alt)) {
-                queries.add(alt)
+                initialQueries.add(alt)
                 val root = alt.substringBefore("：").substringBefore(":").trim()
-                if (root.length >= 2) queries.add(root)
+                if (root.length >= 2) initialQueries.add(root)
             }
         }
-        if (queries.isEmpty() && media.title.length >= 2) {
-            val bridge = kotlinx.coroutines.withTimeoutOrNull(1_800L) {
-                runCatching { TmdbRepository.searchTmdbAliasesAndIds(media.title) }.getOrNull()
-            }
-            bridge?.chineseTitles?.forEach { zh ->
-                if (zh.length >= 2) queries.add(zh)
-            }
-            if (queries.isEmpty() && !TitleTranslationService.containsCjk(media.title)) {
-                val zhTrans = kotlinx.coroutines.withTimeoutOrNull(1_000L) {
-                    runCatching { TitleTranslationService.translateEnglishQueryToChinese(media.title) }.getOrNull()
-                }
-                if (!zhTrans.isNullOrBlank() && zhTrans != media.title) queries.add(zhTrans.trim())
-            }
-        }
-        if (media.title.length >= 2) queries.add(media.title.trim())
+        val cleanTitle = media.title.trim()
+        val franchiseRootEn = cleanTitle.substringBefore(":").substringBefore("：").trim()
 
-        val zhTermsForEdge = queries.filter { TitleTranslationService.containsCjk(it) }
+        // Start immediate English Hongniu search right away so we don't wait 2.8s before touching the server
+        val immediateEnglishDeferred = if (cleanTitle.length >= 2) {
+            async {
+                kotlinx.coroutines.withTimeoutOrNull(2_600L) {
+                    runCatching {
+                        HongniuApiService.searchProvider(keyword = cleanTitle, page = 1, pageSize = 25)
+                    }.getOrNull()
+                }
+            }
+        } else null
+
+        val immediateFranchiseEnDeferred = if (franchiseRootEn.length >= 4 && !franchiseRootEn.equals(cleanTitle, ignoreCase = true)) {
+            async {
+                kotlinx.coroutines.withTimeoutOrNull(2_600L) {
+                    runCatching {
+                        HongniuApiService.searchProvider(keyword = franchiseRootEn, page = 1, pageSize = 25)
+                    }.getOrNull()
+                }
+            }
+        } else null
+
+        // Run TMDB Chinese alias lookup + translation concurrently with the English queries above
+        val aliasDeferred = if (initialQueries.isEmpty() && cleanTitle.length >= 2) {
+            async {
+                val aliases = linkedSetOf<String>()
+                val bridge = kotlinx.coroutines.withTimeoutOrNull(1_600L) {
+                    runCatching { TmdbRepository.searchTmdbAliasesAndIds(cleanTitle) }.getOrNull()
+                }
+                bridge?.chineseTitles?.forEach { zh ->
+                    val trimmed = zh.trim()
+                    if (trimmed.length >= 2) {
+                        aliases.add(trimmed)
+                        val zhRoot = trimmed.substringBefore("：").substringBefore(":").trim()
+                        if (zhRoot.length >= 2) aliases.add(zhRoot)
+                    }
+                }
+                if (aliases.isEmpty() && !TitleTranslationService.containsCjk(cleanTitle)) {
+                    val zhTrans = kotlinx.coroutines.withTimeoutOrNull(900L) {
+                        runCatching { TitleTranslationService.translateEnglishQueryToChinese(cleanTitle) }.getOrNull()
+                    }
+                    if (!zhTrans.isNullOrBlank() && zhTrans != cleanTitle) {
+                        aliases.add(zhTrans.trim())
+                    }
+                }
+                aliases
+            }
+        } else null
+
+        val zhQueries = linkedSetOf<String>().apply {
+            addAll(initialQueries)
+            aliasDeferred?.await()?.let { addAll(it) }
+        }
+
         val edgeDeferred = async {
-            kotlinx.coroutines.withTimeoutOrNull(3_000L) {
+            kotlinx.coroutines.withTimeoutOrNull(2_800L) {
                 runCatching {
                     searchCloudflareEdgeCatalog(
-                        keyword = media.title,
-                        chineseTitles = zhTermsForEdge,
+                        keyword = cleanTitle,
+                        chineseTitles = zhQueries.filter { TitleTranslationService.containsCjk(it) },
                         tmdbId = media.tmdbId,
                         page = 1
                     )
@@ -2422,7 +2596,7 @@ object MediaContentRepository {
             } ?: (emptyList<MediaContent>() to emptyMap())
         }
 
-        val pages = queries.take(3).map { qTerm ->
+        val zhPages = zhQueries.take(3).map { qTerm ->
             async {
                 kotlinx.coroutines.withTimeoutOrNull(2_600L) {
                     runCatching {
@@ -2431,6 +2605,12 @@ object MediaContentRepository {
                 }
             }
         }.mapNotNull { it.await() }
+
+        val pages = buildList {
+            immediateEnglishDeferred?.await()?.let { add(it) }
+            immediateFranchiseEnDeferred?.await()?.let { add(it) }
+            addAll(zhPages)
+        }
 
         val (edgeItems, edgeEpisodes) = edgeDeferred.await()
         val allItems = (edgeItems + pages.flatMap { it.items }).distinctBy { it.providerId.ifBlank { it.id } }
@@ -4172,7 +4352,9 @@ object MediaContentRepository {
         val appCtx = context?.applicationContext
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO).launch {
             try {
-                enrichAllCatalogItemsWithTmdb(maxItems = 60, gentleBatchDelayMs = 600L, contextToPersist = appCtx)
+                // Let Home screen settle for 5 seconds before running progressive TMDB background enrichment
+                kotlinx.coroutines.delay(5_000L)
+                enrichAllCatalogItemsWithTmdb(maxItems = 40, gentleBatchDelayMs = 1_500L, contextToPersist = appCtx)
             } finally {
                 isProgressiveTmdbEnriching.set(false)
             }
@@ -4215,9 +4397,11 @@ object MediaContentRepository {
                         .thenByDescending { it.isMovie && !it.isSeries }
                         .thenByDescending { it.releaseYear.take(4).toIntOrNull() ?: 0 }
                 )
-                .take(maxItems.coerceAtMost(80))
+                .take(maxItems.coerceAtMost(60))
 
             var totalUpdated = 0
+            // Accumulate into larger 18-item UI emissions so background poster enrichment NEVER triggers rapid recomposition storms
+            val pendingUiBatch = mutableListOf<MediaContent>()
             for (batch in candidates.chunked(6)) {
                 // Yield immediately to user interactive search so TMDB search gets 100% network & CPU priority
                 while (TmdbRepository.isInteractiveSearchActive.get()) {
@@ -4233,18 +4417,25 @@ object MediaContentRepository {
                 }
                 val batchUpdated = jobs.mapNotNull { it.await() }
                 if (batchUpdated.isNotEmpty()) {
-                    // Single batched StateFlow emission per 6 items (eliminates UI recomposition storms!)
-                    updateEnrichedMediaBatch(batchUpdated)
+                    pendingUiBatch.addAll(batchUpdated)
                     totalUpdated += batchUpdated.size
+                }
+                if (pendingUiBatch.size >= 18) {
+                    updateEnrichedMediaBatch(pendingUiBatch.toList())
+                    pendingUiBatch.clear()
                 }
                 if (gentleBatchDelayMs > 0L) {
                     kotlinx.coroutines.delay(gentleBatchDelayMs)
                 }
             }
+            if (pendingUiBatch.isNotEmpty()) {
+                updateEnrichedMediaBatch(pendingUiBatch.toList())
+                pendingUiBatch.clear()
+            }
             if (contextToPersist != null && totalUpdated > 0) {
                 persistTmdbPosterCache(contextToPersist)
                 saveDiskCatalogSnapshot(contextToPersist, force = true)
-                prefetchTopCatalogPostersToDisk(contextToPersist, maxPosters = 56, force = false)
+                prefetchTopCatalogPostersToDisk(contextToPersist, maxPosters = 24, force = false)
             }
         } catch (_: Exception) {
         }

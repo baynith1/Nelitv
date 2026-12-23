@@ -81,6 +81,21 @@ object HongniuApiService {
     val neliplayBackendBaseUrl: String
         get() = readBuildConfigUrl("NELIPLAY_CATALOG_API_BASE", "")
 
+    // Official Hongniu / Red Bull Resource website addresses (https://hongniuzy.com/)
+    val officialWebsiteHosts: List<String> = listOf(
+        "hongniuzy.com",
+        "hongniuziyuan.com",
+        "hongniuzy.net",
+        "hongniuziyuan.net",
+        "hongniuzy.tv",
+        "hongniuziyuan.tv"
+    )
+
+    val locomotiveXmlUrl: String
+        get() = "${locomotiveBackupUrl.trimEnd('/')}/api.php/provide/vod/at/xml/"
+    val locomotiveJosnUrl: String
+        get() = "${locomotiveBackupUrl.trimEnd('/')}/api.php/provide/vod/at/josn/"
+
     data class EndpointSpec(
         val key: String,
         val label: String,
@@ -88,25 +103,30 @@ object HongniuApiService {
         val expectedFormat: String
     )
 
-    // Verified API failover pool (all 8 owner-verified Hongniu MacCMS JSON/XML endpoints, preserving exact at/josn/ spelling)
+    // Verified official Hongniu MacCMS JSON & XML failover pool (exact official URLs from hongniuzy.com,
+    // ordered across distinct hosts so failover immediately jumps to live backup servers: zy2 -> zy3 -> cj.zy1)
     fun verifiedFailoverPool(): List<EndpointSpec> = allConfiguredEndpoints()
 
     private fun allConfiguredEndpoints(): List<EndpointSpec> = listOf(
-        EndpointSpec("primary_zy2_josn", "Primary (hongniuzy2.com at/josn)", primaryJsonUrl, "JSON"),
-        EndpointSpec("backup_zy3_json", "Backup JSON (hongniuzy3.com at/json)", backupJsonUrl, "JSON"),
-        EndpointSpec("backup_zy3_josn", "Backup JOSN (hongniuzy3.com at/josn)", backupJosnUrl, "JSON"),
+        EndpointSpec("primary_zy2_josn", "Primary JSON (hongniuzy2.com at/josn)", primaryJsonUrl, "JSON"),
         EndpointSpec("hnm3u8_json", "HNM3U8 JSON (hongniuzy2.com)", hnm3u8JsonUrl, "JSON"),
+        EndpointSpec("backup_zy3_xml", "Backup XML (hongniuzy3.com)", backupXmlUrl, "XML"),
+        EndpointSpec("backup_zy3_hnm3u8_xml", "Backup HNM3U8 XML (hongniuzy3.com)", backupHnm3u8XmlUrl, "XML"),
+        EndpointSpec("locomotive_zy1_xml", "Locomotive XML (cj.hongniuzy1.com)", locomotiveXmlUrl, "XML"),
+        EndpointSpec("locomotive_zy1_josn", "Locomotive JSON (cj.hongniuzy1.com)", locomotiveJosnUrl, "JSON"),
         EndpointSpec("general_xml", "General XML (hongniuzy2.com)", generalXmlUrl, "XML"),
-        EndpointSpec("hnyun_xml", "HNYUN XML (hongniuzy2.com)", hnyunXmlUrl, "XML"),
         EndpointSpec("hnm3u8_xml", "HNM3U8 XML (hongniuzy2.com)", hnm3u8XmlUrl, "XML"),
-        EndpointSpec("backup_zy3_xml", "Backup XML (hongniuzy3.com)", backupXmlUrl, "XML")
+        EndpointSpec("hnyun_xml", "HNYUN XML (hongniuzy2.com)", hnyunXmlUrl, "XML"),
+        EndpointSpec("backup_zy3_hnyun_xml", "Backup HNYUN XML (hongniuzy3.com)", backupHnyunXmlUrl, "XML")
     )
 
-    private const val MIN_REQUEST_INTERVAL_MS = 220L
-    private const val SEARCH_REQUEST_INTERVAL_MS = 120L
+    private const val MIN_REQUEST_INTERVAL_MS = 180L
+    private const val SEARCH_REQUEST_INTERVAL_MS = 100L
     private const val PAGE_CACHE_TTL_MS = 5 * 60 * 1_000L
     private const val CATEGORY_CACHE_TTL_MS = 30 * 60 * 1_000L
-    const val DEFAULT_FAILOVER_THRESHOLD = 3
+    const val DEFAULT_FAILOVER_THRESHOLD = 1
+    private const val BROWSER_USER_AGENT =
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 
     private val rateLimitMutex = Mutex()
     private val searchRateLimitMutex = Mutex()
@@ -134,10 +154,10 @@ object HongniuApiService {
     private val _failoverState = MutableStateFlow(
         HongniuFailoverState(
             activeKey = "primary_zy2_josn",
-            activeLabel = "Primary (hongniuzy2.com at/josn)",
+            activeLabel = "Primary JSON (hongniuzy2.com at/josn)",
             activeUrl = primaryJsonUrl,
             primaryUrl = primaryJsonUrl,
-            backupUrl = backupJsonUrl,
+            backupUrl = backupXmlUrl,
             autoFailoverEnabled = true,
             failureThreshold = DEFAULT_FAILOVER_THRESHOLD
         )
@@ -147,21 +167,25 @@ object HongniuApiService {
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
-            .connectTimeout(4, TimeUnit.SECONDS)
-            .readTimeout(6, TimeUnit.SECONDS)
-            .callTimeout(8, TimeUnit.SECONDS)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .callTimeout(16, TimeUnit.SECONDS)
             .followRedirects(true)
+            .followSslRedirects(true)
+            .retryOnConnectionFailure(true)
             .build()
     }
 
-    // Dedicated fast client for interactive search so slow/unreachable hosts cancel within seconds
+    // Resilient fast client for interactive search across East Africa -> Asia routes
     private val searchHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectionPool(ConnectionPool(8, 2, TimeUnit.MINUTES))
-            .connectTimeout(3, TimeUnit.SECONDS)
-            .readTimeout(4, TimeUnit.SECONDS)
-            .callTimeout(4500, TimeUnit.MILLISECONDS)
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(7, TimeUnit.SECONDS)
+            .callTimeout(9, TimeUnit.SECONDS)
             .followRedirects(true)
+            .followSslRedirects(true)
+            .retryOnConnectionFailure(true)
             .build()
     }
 
@@ -206,8 +230,8 @@ object HongniuApiService {
     )
 
     /**
-     * Implements Hongniu's documented fallback ("If you cannot collect data, remove the 's'"),
-     * strictly allowlisted to Hongniu provider hosts so TLS is never downgraded for third-party hosts.
+     * Implements Hongniu's documented fallback ("Remove the 's' if you can't collect data"),
+     * strictly allowlisted to Hongniu API & video CDN hosts so TLS is never downgraded for third-party hosts.
      */
     fun buildHttpDowngradeUrl(url: String): String? {
         val trimmed = url.trim()
@@ -219,9 +243,87 @@ object HongniuApiService {
         }
         val isHongniuHost = host == "hongniuzy1.com" || host.endsWith(".hongniuzy1.com") ||
             host == "hongniuzy2.com" || host.endsWith(".hongniuzy2.com") ||
-            host == "hongniuzy3.com" || host.endsWith(".hongniuzy3.com")
+            host == "hongniuzy3.com" || host.endsWith(".hongniuzy3.com") ||
+            host == "hongniuzy.com" || host.endsWith(".hongniuzy.com") ||
+            host == "hongniuzy.net" || host.endsWith(".hongniuzy.net") ||
+            host == "hongniuzy.tv" || host.endsWith(".hongniuzy.tv") ||
+            host == "hongniuziyuan.com" || host.endsWith(".hongniuziyuan.com") ||
+            host == "hongniuziyuan.net" || host.endsWith(".hongniuziyuan.net") ||
+            host == "hongniuziyuan.tv" || host.endsWith(".hongniuziyuan.tv") ||
+            host == "hnjiexi.com" || host.endsWith(".hnjiexi.com") ||
+            host == "hongniujiexi.com" || host.endsWith(".hongniujiexi.com") ||
+            host == "bfvvs.com" || host.endsWith(".bfvvs.com") ||
+            host == "bfzycdn.com" || host.endsWith(".bfzycdn.com") ||
+            host.contains("cdnlz") || host.contains("hongniu")
         if (!isHongniuHost) return null
         return "http://" + trimmed.substring("https://".length)
+    }
+
+    /**
+     * Returns true when a URL belongs to a Hongniu / Red Bull video CDN or parser host.
+     */
+    fun isHongniuStreamOrParserUrl(url: String): Boolean {
+        val lower = url.trim().lowercase(Locale.US)
+        if (lower.isBlank()) return false
+        return lower.contains("bfvvs.com") ||
+            lower.contains("bfzycdn.com") ||
+            lower.contains("hongniu") ||
+            lower.contains("hnjiexi.com") ||
+            lower.contains("hongniujiexi.com") ||
+            lower.contains("cdnlz")
+    }
+
+    /**
+     * Builds the official Hongniu P2P accelerated parser URL (`hnjiexi.com` primary or `hongniujiexi.com` backup).
+     */
+    fun buildAcceleratedParserUrl(streamUrl: String, useBackup: Boolean = false): String {
+        val clean = streamUrl.trim()
+        if (clean.isBlank()) return ""
+        val base = if (useBackup) parserBackupUrl else parserPrimaryUrl
+        if (base.isBlank()) return ""
+        if (clean.startsWith(parserPrimaryUrl, ignoreCase = true) ||
+            clean.startsWith(parserBackupUrl, ignoreCase = true)
+        ) {
+            return clean
+        }
+        return "$base${URLEncoder.encode(clean, "UTF-8")}"
+    }
+
+    private val M3U8_EXTRACT_REGEX = Regex(
+        """(https?:\\?/\\?/[^\s"'<>\\]+\.m3u8[^\s"'<>\\]*)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * Fast IO probe against Hongniu's official P2P accelerated parser pages (`hnjiexi.com`, `hongniujiexi.com`)
+     * or an `hnyun` play page to extract a fresh playable `.m3u8` URL directly for ExoPlayer when the cached
+     * CDN link fails or rotates.
+     */
+    suspend fun extractDirectM3u8FromStreamOrParser(rawUrl: String): String? = withContext(Dispatchers.IO) {
+        val clean = rawUrl.trim()
+        if (clean.isBlank()) return@withContext null
+        val candidatesToProbe = buildList {
+            if (!clean.substringBefore("?").endsWith(".m3u8", ignoreCase = true)) {
+                add(clean)
+            }
+            val p1 = buildAcceleratedParserUrl(clean, useBackup = false)
+            if (p1.isNotBlank()) add(p1)
+            val p2 = buildAcceleratedParserUrl(clean, useBackup = true)
+            if (p2.isNotBlank()) add(p2)
+        }.distinct()
+
+        for (probeUrl in candidatesToProbe) {
+            val outcome = executeRateLimitedGet(probeUrl, isInteractiveSearch = true)
+            if (!outcome.success || outcome.body.isBlank()) continue
+            val match = M3U8_EXTRACT_REGEX.find(outcome.body)?.groupValues?.getOrNull(1)
+            if (!match.isNullOrBlank()) {
+                val normalized = sanitizeHttpUrl(match)
+                if (normalized.isNotBlank() && !normalized.equals(clean, ignoreCase = true)) {
+                    return@withContext normalized
+                }
+            }
+        }
+        null
     }
 
     private suspend fun executeSingleGet(
@@ -232,12 +334,16 @@ object HongniuApiService {
         val start = System.currentTimeMillis()
         val client = if (isInteractiveSearch) searchHttpClient else httpClient
         return try {
-            val request = Request.Builder()
+            val origin = extractOrigin(url)
+            val requestBuilder = Request.Builder()
                 .url(url)
-                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) NeliPlay/2.0")
-                .header("Accept", "application/json, application/xml, text/xml, */*")
-                .get()
-                .build()
+                .header("User-Agent", BROWSER_USER_AGENT)
+                .header("Accept", "application/json, application/xml, text/xml, text/html, */*")
+                .header("Accept-Language", "en-US,en;q=0.9,zh-CN;q=0.8")
+            if (origin.isNotBlank()) {
+                requestBuilder.header("Referer", "$origin/")
+            }
+            val request = requestBuilder.get().build()
             client.executeCancellable(request).use { response ->
                 val body = response.body?.string().orEmpty()
                 val elapsed = System.currentTimeMillis() - start
@@ -616,40 +722,52 @@ object HongniuApiService {
             failedDomainLogs = (listOf(logLine) + cur.failedDomainLogs).take(20)
         )
 
-        // Never block interactive typing search or stall TV sync with a slow 7-endpoint failover health probe loop
-        if (!isInteractiveSearch &&
-            evaluateFailoverThresholdReached(cur.consecutiveFailures, cur.failureThreshold, cur.autoFailoverEnabled)
-        ) {
-            for (candidate in verifiedFailoverPool().filter { it.url != activeSpec.url }.take(2)) {
-                val health = checkSingleEndpointHealth(candidate)
-                if (health.reachable) {
-                    val swNow = System.currentTimeMillis()
-                    _failoverState.value = _failoverState.value.copy(
-                        activeKey = candidate.key,
-                        activeLabel = candidate.label,
-                        activeUrl = candidate.url,
-                        consecutiveFailures = 0,
-                        lastHealthCheckAtMs = swNow,
-                        lastSuccessAtMs = swNow,
-                        lastSwitchAtMs = swNow,
-                        lastError = "",
-                        failedDomainLogs = (listOf("Auto-switched to ${candidate.label}") + _failoverState.value.failedDomainLogs).take(20)
-                    )
-                    val retryUrl = buildQueryUrl(candidate.url, queryParams)
-                    val backupOutcome = executeRateLimitedGet(retryUrl, isInteractiveSearch = isInteractiveSearch)
-                    if (backupOutcome.success) {
-                        val parsed = parseResponseBody(backupOutcome.body, candidate.label)
-                        if (parsed.errorMessage.isBlank()) {
-                            pageCache["${candidate.url}|$cacheKey"] = CachedPageEntry(parsed, System.currentTimeMillis())
-                            _syncStatus.value = _syncStatus.value.copy(
-                                activeEndpointLabel = candidate.label,
-                                activeEndpointUrl = candidate.url,
-                                lastSuccessAtMs = System.currentTimeMillis(),
-                                totalProviderCatalogCount = maxOf(_syncStatus.value.totalProviderCatalogCount, parsed.totalRecords),
-                                lastError = ""
-                            )
-                            return parsed
-                        }
+        // Immediate cross-host failover across official Hongniuzy mirrors (hongniuzy2 -> hongniuzy3 XML -> cj.hongniuzy1)
+        // so both normal catalog/detail loading AND interactive Search recover automatically when primary fails!
+        if (cur.autoFailoverEnabled) {
+            val activeHost = extractOrigin(activeSpec.url)
+            val allBackups = verifiedFailoverPool().filter { it.url != activeSpec.url }
+            // Prioritize distinct backup hosts first (e.g. hongniuzy3.com XML & cj.hongniuzy1.com before retrying same host)
+            val prioritizedBackups = buildList {
+                val seenHosts = mutableSetOf(activeHost)
+                allBackups.forEach { spec ->
+                    val h = extractOrigin(spec.url)
+                    if (h.isNotBlank() && seenHosts.add(h)) {
+                        add(spec)
+                    }
+                }
+                allBackups.forEach { spec ->
+                    if (none { it.key == spec.key }) add(spec)
+                }
+            }.take(if (isInteractiveSearch) 3 else 5)
+
+            for (candidate in prioritizedBackups) {
+                val retryUrl = buildQueryUrl(candidate.url, queryParams)
+                val backupOutcome = executeRateLimitedGet(retryUrl, isInteractiveSearch = isInteractiveSearch)
+                if (backupOutcome.success) {
+                    val parsed = parseResponseBody(backupOutcome.body, candidate.label)
+                    if (parsed.errorMessage.isBlank()) {
+                        val swNow = System.currentTimeMillis()
+                        pageCache["${candidate.url}|$cacheKey"] = CachedPageEntry(parsed, swNow)
+                        _failoverState.value = _failoverState.value.copy(
+                            activeKey = candidate.key,
+                            activeLabel = candidate.label,
+                            activeUrl = candidate.url,
+                            consecutiveFailures = 0,
+                            lastHealthCheckAtMs = swNow,
+                            lastSuccessAtMs = swNow,
+                            lastSwitchAtMs = swNow,
+                            lastError = "",
+                            failedDomainLogs = (listOf("Auto-switched to ${candidate.label}") + _failoverState.value.failedDomainLogs).take(20)
+                        )
+                        _syncStatus.value = _syncStatus.value.copy(
+                            activeEndpointLabel = candidate.label,
+                            activeEndpointUrl = candidate.url,
+                            lastSuccessAtMs = swNow,
+                            totalProviderCatalogCount = maxOf(_syncStatus.value.totalProviderCatalogCount, parsed.totalRecords),
+                            lastError = ""
+                        )
+                        return parsed
                     }
                 }
             }

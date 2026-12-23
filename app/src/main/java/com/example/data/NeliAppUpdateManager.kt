@@ -218,6 +218,14 @@ object NeliAppUpdateManager {
         if (!cached.isNullOrBlank() && cachedInstalledApkUpdateTimeMs == currentUpdateMs) {
             return cached
         }
+        // CRITICAL ANR GUARD: Never read & SHA-256 hash an 80-120MB APK on the Main UI thread!
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            val appCtx = ctx.applicationContext ?: ctx
+            updateDownloadScope.launch {
+                runCatching { getInstalledApkSha256(appCtx) }
+            }
+            return cached.orEmpty()
+        }
         val sourcePath = try {
             ctx.applicationInfo?.sourceDir.orEmpty()
         } catch (_: Throwable) {
@@ -580,28 +588,30 @@ object NeliAppUpdateManager {
      * centered Force Update on Android TV when a genuinely newer release is available.
      */
     fun onAppEnteredForeground(context: Context) {
-        cachedAppContext = context.applicationContext ?: context
-        reconcileInstalledPackageState(context)
-        val info = _releaseInfo.value
-        val isTv = isTelevisionDevice(context)
-        if (info.isNewUpdateAvailable && isUpdateRequiredForRelease(context, info)) {
-            val dismissedTag = dismissedPopupTagInSession
-            val shouldShow = isTv ||
-                dismissedTag.isNullOrBlank() ||
-                !dismissedTag.equals(info.versionTag.trim(), ignoreCase = true)
-            if (shouldShow) {
-                _isMandatoryUpdateRequired.value = isTv && !isRunningOnSimulatorOrEmulator()
-                _showHomepageUpdatePopup.value = !isRunningOnSimulatorOrEmulator()
-            }
-        } else {
-            _isMandatoryUpdateRequired.value = false
-            _isUserTriggeredPopup.value = false
-            _showHomepageUpdatePopup.value = false
-            val staleOrUnchecked = info.lastCheckedTimestamp <= 0L ||
-                (System.currentTimeMillis() - info.lastCheckedTimestamp) > 10 * 60 * 1000L
-            if (staleOrUnchecked && !_isCheckingUpdate.value) {
-                val appCtx = context.applicationContext ?: context
-                updateDownloadScope.launch {
+        val appCtx = context.applicationContext ?: context
+        cachedAppContext = appCtx
+        // Run ALL package/prefs/SHA reconciliation & staleness checks strictly off the Main Thread
+        // so MainActivity.onStart() and onResume() return in <1ms with zero ANR risk.
+        updateDownloadScope.launch {
+            runCatching { reconcileInstalledPackageState(appCtx) }
+            val info = _releaseInfo.value
+            val isTv = isTelevisionDevice(appCtx)
+            if (info.isNewUpdateAvailable && isUpdateRequiredForRelease(appCtx, info)) {
+                val dismissedTag = dismissedPopupTagInSession
+                val shouldShow = isTv ||
+                    dismissedTag.isNullOrBlank() ||
+                    !dismissedTag.equals(info.versionTag.trim(), ignoreCase = true)
+                if (shouldShow) {
+                    _isMandatoryUpdateRequired.value = isTv && !isRunningOnSimulatorOrEmulator()
+                    _showHomepageUpdatePopup.value = !isRunningOnSimulatorOrEmulator()
+                }
+            } else {
+                _isMandatoryUpdateRequired.value = false
+                _isUserTriggeredPopup.value = false
+                _showHomepageUpdatePopup.value = false
+                val staleOrUnchecked = info.lastCheckedTimestamp <= 0L ||
+                    (System.currentTimeMillis() - info.lastCheckedTimestamp) > 10 * 60 * 1000L
+                if (staleOrUnchecked && !_isCheckingUpdate.value) {
                     runCatching { checkForUpdates(appCtx, triggeredByUser = false) }
                 }
             }

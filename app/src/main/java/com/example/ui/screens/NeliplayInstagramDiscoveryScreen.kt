@@ -317,7 +317,7 @@ fun NeliplayInstagramDiscoveryScreen(
                     } else {
                         fastBridge
                     }
-                    val remotePage = kotlinx.coroutines.withTimeoutOrNull(4_000L) {
+                    val remotePage = kotlinx.coroutines.withTimeoutOrNull(9_500L) {
                         runCatching {
                             MediaContentRepository.searchHongniuRemote(
                                 keyword = cleanQuery,

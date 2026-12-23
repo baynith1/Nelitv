@@ -88,8 +88,12 @@ object NeliStartupSyncManager {
                 val safePreloadedCount = MediaContentRepository.mediaCatalog.value.count { it.published && !it.isAdult }
                 hadRichDiskCacheOnLaunch = hasSavedDiskSnapshot && safePreloadedCount >= 120
 
-                // Start warming hero/top-row posters immediately from cached/bundled items during Splash!
-                launch { prefetchTopPostersIntoAutoCache(appCtx) }
+                // Gently warm ONLY the top few downsampled hero/poster images after a brief yield so
+                // Splash & first Home frame never face Coil memory spikes or GC pauses.
+                launch {
+                    delay(350L)
+                    prefetchTopPostersIntoAutoCache(appCtx)
+                }
 
                 if (!isOnline && safePreloadedCount >= 20) {
                     // Offline launch: release Splash immediately with full cached/bundled catalog
@@ -135,7 +139,7 @@ object NeliStartupSyncManager {
                                 }
                             }
                             val cdnAndCatalogJob = async {
-                                withTimeoutOrNull(12_000L) {
+                                withTimeoutOrNull(24_000L) {
                                     runCatching {
                                         MediaContentRepository.syncCdnCatalogSnapshot(appCtx, forceRefresh = false)
                                     }
@@ -273,8 +277,7 @@ object NeliStartupSyncManager {
         runCatching {
             val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
             val isLowRam = am != null && (am.isLowRamDevice || am.memoryClass <= 192)
-            val maxItems = if (isLowRam) 8 else 16
-            val maxUrls = if (isLowRam) 10 else 20
+            val maxItems = if (isLowRam) 4 else 8
 
             val loader = context.imageLoader
             val catalog = MediaContentRepository.mediaCatalog.value
@@ -284,19 +287,29 @@ object NeliStartupSyncManager {
                         .thenByDescending { it.hasPlayableStream }
                         .thenByDescending { it.posterUrl.contains("image.tmdb.org", ignoreCase = true) }
                 )
-            val urls = buildList {
-                catalog.take(maxItems).forEach { item ->
-                    if (item.backdropUrl.startsWith("http", ignoreCase = true)) add(item.backdropUrl)
-                    if (item.posterUrl.startsWith("http", ignoreCase = true)) add(item.posterUrl)
+            val seen = HashSet<String>(maxItems * 2)
+            catalog.take(maxItems).forEachIndexed { idx, item ->
+                // Downsample aggressively so Splash/Home startup NEVER causes bitmap OOM or GC pauses
+                if (idx < 3 && item.backdropUrl.startsWith("http", ignoreCase = true) && seen.add(item.backdropUrl)) {
+                    val req = ImageRequest.Builder(context)
+                        .data(item.backdropUrl)
+                        .size(720, 405)
+                        .allowHardware(true)
+                        .memoryCachePolicy(CachePolicy.ENABLED)
+                        .diskCachePolicy(CachePolicy.ENABLED)
+                        .build()
+                    loader.enqueue(req)
                 }
-            }.distinct().take(maxUrls)
-            urls.forEach { url ->
-                val req = ImageRequest.Builder(context)
-                    .data(url)
-                    .memoryCachePolicy(CachePolicy.ENABLED)
-                    .diskCachePolicy(CachePolicy.ENABLED)
-                    .build()
-                loader.enqueue(req)
+                if (item.posterUrl.startsWith("http", ignoreCase = true) && seen.add(item.posterUrl)) {
+                    val req = ImageRequest.Builder(context)
+                        .data(item.posterUrl)
+                        .size(240, 360)
+                        .allowHardware(true)
+                        .memoryCachePolicy(CachePolicy.ENABLED)
+                        .diskCachePolicy(CachePolicy.ENABLED)
+                        .build()
+                    loader.enqueue(req)
+                }
             }
         }
     }

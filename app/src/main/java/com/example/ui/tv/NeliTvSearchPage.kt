@@ -101,6 +101,7 @@ fun NeliTvSearchPage(
     channels: List<LiveChannel>,
     mediaCatalog: List<MediaContent>,
     initialQuery: String = "",
+    onQueryChange: (String) -> Unit = {},
     onSelectDestination: (TvNavDestination) -> Unit,
     onBack: () -> Unit,
     onSelectMedia: (MediaContent) -> Unit,
@@ -109,14 +110,20 @@ fun NeliTvSearchPage(
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
-    val coordinator = remember { NeliSearchCoordinator(scope = scope, debounceMs = 110L) }
+    // 420ms debounce matches YouTube TV so moving between remote letters (S -> P -> I) never lags
+    val coordinator = remember { NeliSearchCoordinator(scope = scope, debounceMs = 420L) }
     val searchState by coordinator.state.collectAsState()
 
     var query by remember { mutableStateOf(initialQuery) }
     var isNumericMode by remember { mutableStateOf(false) }
-    var isKeyboardVisible by remember { mutableStateOf(true) }
+    var isKeyboardVisible by remember { mutableStateOf(initialQuery.isBlank()) }
     var showSuggestions by remember { mutableStateOf(true) }
-    var activeFocusZone by remember { mutableStateOf(TvSearchFocusZone.KEYBOARD) }
+    // Non-state holder so moving D-pad focus across keyboard keys causes ZERO parent recompositions
+    val activeFocusZoneRef = remember {
+        object {
+            var current: TvSearchFocusZone = if (initialQuery.isBlank()) TvSearchFocusZone.KEYBOARD else TvSearchFocusZone.RESULTS
+        }
+    }
 
     val firstKeyFocusRequester = remember { FocusRequester() }
     val queryBarFocusRequester = remember { FocusRequester() }
@@ -135,6 +142,7 @@ fun NeliTvSearchPage(
     }
 
     LaunchedEffect(query) {
+        onQueryChange(query)
         if (query.isBlank()) {
             coordinator.clear()
         } else {
@@ -143,42 +151,44 @@ fun NeliTvSearchPage(
                 localCatalog = mediaCatalog,
                 channels = channels,
                 allowMature = true,
-                immediate = false
+                immediate = query == initialQuery && initialQuery.isNotBlank()
             )
         }
     }
 
     LaunchedEffect(Unit) {
-        runCatching { firstKeyFocusRequester.requestFocus() }
+        if (initialQuery.isBlank()) {
+            runCatching { firstKeyFocusRequester.requestFocus() }
+        } else {
+            runCatching { queryBarFocusRequester.requestFocus() }
+        }
     }
 
     val orderedChannels = remember(channels) {
         ChannelRepository.getPrioritizedAllChannels(channels)
     }
 
-    // Build clean real-catalog suggestions (never fake/static titles)
-    val liveSuggestions = remember(query, searchState.suggestions, mediaCatalog, orderedChannels) {
+    // Precompute idle suggestions once when catalog loads (never scans catalog per keystroke!)
+    val idleSuggestions = remember(mediaCatalog, orderedChannels) {
+        buildList {
+            mediaCatalog
+                .filter { it.published && it.cleanDisplayTitle.isNotBlank() }
+                .sortedWith(compareByDescending<MediaContent> { it.isTrending }.thenByDescending { it.viewsCount })
+                .map { it.cleanDisplayTitle }
+                .distinct()
+                .take(5)
+                .forEach { add(it) }
+            orderedChannels.firstOrNull()?.name?.let { if (!contains(it)) add(it) }
+        }.take(6)
+    }
+
+    // Live suggestions come purely from off-thread NeliSearchCoordinator + fast channel match (0ms UI thread cost)
+    val liveSuggestions = remember(query, searchState.suggestions, idleSuggestions) {
         val cleanQ = query.trim()
         if (cleanQ.isBlank()) {
-            buildList {
-                mediaCatalog
-                    .filter { it.published && it.cleanDisplayTitle.isNotBlank() }
-                    .sortedWith(compareByDescending<MediaContent> { it.isTrending }.thenByDescending { it.viewsCount })
-                    .map { it.cleanDisplayTitle }
-                    .distinct()
-                    .take(5)
-                    .forEach { add(it) }
-                orderedChannels.firstOrNull()?.name?.let { if (!contains(it)) add(it) }
-            }.take(6)
+            idleSuggestions
         } else {
-            val fromCoord = searchState.suggestions
-            val fromCatalog = mediaCatalog
-                .filter { it.published && it.cleanDisplayTitle.contains(cleanQ, ignoreCase = true) }
-                .map { it.cleanDisplayTitle }
-            val fromChannels = orderedChannels
-                .filter { it.name.contains(cleanQ, ignoreCase = true) }
-                .map { it.name }
-            (fromCoord + fromCatalog + fromChannels)
+            searchState.suggestions
                 .map { it.trim() }
                 .filter { it.isNotBlank() }
                 .distinctBy { it.lowercase() }
@@ -186,9 +196,11 @@ fun NeliTvSearchPage(
         }
     }
 
-    // Partition deduplicated search results across Movies/Series, Shorts, and Live TV
+    // Partition deduplicated search results across Movies/Series, Shorts, and Live TV — always showing playable titles first
     val deduplicatedMedia = remember(searchState.mediaResults) {
-        searchState.mediaResults.distinctBy { it.id }
+        searchState.mediaResults
+            .distinctBy { it.id }
+            .sortedByDescending { it.hasPlayableStream }
     }
     val matchedShorts = remember(deduplicatedMedia) {
         deduplicatedMedia.filter { it.isVerticalShortDrama || it.isShortDrama }
@@ -229,27 +241,27 @@ fun NeliTvSearchPage(
     BackHandler(enabled = true) {
         when {
             // 1. If custom keyboard is currently focused/open -> close keyboard cleanly
-            activeFocusZone == TvSearchFocusZone.KEYBOARD && isKeyboardVisible -> {
+            activeFocusZoneRef.current == TvSearchFocusZone.KEYBOARD && isKeyboardVisible -> {
                 isKeyboardVisible = false
                 if (hasAnyResults) {
-                    activeFocusZone = TvSearchFocusZone.RESULTS
+                    activeFocusZoneRef.current = TvSearchFocusZone.RESULTS
                     runCatching { firstResultFocusRequester.requestFocus() }
                 } else {
-                    activeFocusZone = TvSearchFocusZone.ROOT_INPUT
+                    activeFocusZoneRef.current = TvSearchFocusZone.ROOT_INPUT
                     runCatching { queryBarFocusRequester.requestFocus() }
                 }
             }
             // 2. If suggestions column is focused -> close suggestions focus & return to Search input
-            activeFocusZone == TvSearchFocusZone.SUGGESTIONS -> {
+            activeFocusZoneRef.current == TvSearchFocusZone.SUGGESTIONS -> {
                 showSuggestions = false
-                activeFocusZone = TvSearchFocusZone.ROOT_INPUT
+                activeFocusZoneRef.current = TvSearchFocusZone.ROOT_INPUT
                 runCatching { queryBarFocusRequester.requestFocus() }
             }
             // 3. If browsing search results -> return to Search input (re-open keyboard for quick editing)
-            activeFocusZone == TvSearchFocusZone.RESULTS -> {
+            activeFocusZoneRef.current == TvSearchFocusZone.RESULTS -> {
                 isKeyboardVisible = true
                 showSuggestions = true
-                activeFocusZone = TvSearchFocusZone.ROOT_INPUT
+                activeFocusZoneRef.current = TvSearchFocusZone.ROOT_INPUT
                 runCatching { queryBarFocusRequester.requestFocus() }
             }
             // 4. From Search root -> return cleanly to Home Page
@@ -300,7 +312,7 @@ fun NeliTvSearchPage(
                     .focusRequester(queryBarFocusRequester)
                     .onFocusChanged {
                         queryBarFocused = it.isFocused || it.hasFocus
-                        if (queryBarFocused) activeFocusZone = TvSearchFocusZone.ROOT_INPUT
+                        if (queryBarFocused) activeFocusZoneRef.current = TvSearchFocusZone.ROOT_INPUT
                     }
                     .focusable()
                     .onKeyEvent { ev ->
@@ -475,7 +487,7 @@ fun NeliTvSearchPage(
                                 liveSuggestions.forEachIndexed { idx, suggestion ->
                                     TvSearchSuggestionPill(
                                         text = suggestion,
-                                        onFocused = { activeFocusZone = TvSearchFocusZone.SUGGESTIONS },
+                                        onFocused = { activeFocusZoneRef.current = TvSearchFocusZone.SUGGESTIONS },
                                         onClick = {
                                             query = suggestion
                                             coordinator.updateQuery(
@@ -498,7 +510,7 @@ fun NeliTvSearchPage(
                         TvCustomOnScreenKeyboard(
                             isNumericMode = isNumericMode,
                             firstKeyFocusRequester = firstKeyFocusRequester,
-                            onKeyFocused = { activeFocusZone = TvSearchFocusZone.KEYBOARD },
+                            onKeyFocused = { activeFocusZoneRef.current = TvSearchFocusZone.KEYBOARD },
                             onCharacter = { ch ->
                                 if (query.length < 64) {
                                     query += ch
@@ -549,7 +561,7 @@ fun NeliTvSearchPage(
                                 itemsIndexed(fallbackPopularMedia, key = { _, m -> "trend_${m.id}" }) { idx, media ->
                                     TvLandscapeMediaCard(
                                         media = media,
-                                        onFocused = { activeFocusZone = TvSearchFocusZone.RESULTS },
+                                        onFocused = { activeFocusZoneRef.current = TvSearchFocusZone.RESULTS },
                                         onClick = { onSelectMedia(media) },
                                         modifier = if (idx == 0) Modifier.focusRequester(firstResultFocusRequester) else Modifier
                                     )
@@ -610,7 +622,7 @@ fun NeliTvSearchPage(
                                 itemsIndexed(matchedMoviesAndSeries.take(30), key = { _, m -> "res_${m.id}" }) { idx, media ->
                                     TvLandscapeMediaCard(
                                         media = media,
-                                        onFocused = { activeFocusZone = TvSearchFocusZone.RESULTS },
+                                        onFocused = { activeFocusZoneRef.current = TvSearchFocusZone.RESULTS },
                                         onClick = { onSelectMedia(media) },
                                         modifier = if (useFirstFocus && idx == 0) {
                                             Modifier.focusRequester(firstResultFocusRequester)
@@ -643,7 +655,7 @@ fun NeliTvSearchPage(
                                 itemsIndexed(matchedShorts.take(20), key = { _, m -> "short_res_${m.id}" }) { idx, media ->
                                     TvShortPosterCard(
                                         media = media,
-                                        onFocused = { activeFocusZone = TvSearchFocusZone.RESULTS },
+                                        onFocused = { activeFocusZoneRef.current = TvSearchFocusZone.RESULTS },
                                         onClick = { onSelectShortTv(media, matchedShorts) },
                                         modifier = if (useFirstFocus && idx == 0) {
                                             Modifier.focusRequester(firstResultFocusRequester)
@@ -677,7 +689,7 @@ fun NeliTvSearchPage(
                                     TvLiveChannelCard(
                                         channel = channel,
                                         channelNumber = chNum,
-                                        onFocused = { activeFocusZone = TvSearchFocusZone.RESULTS },
+                                        onFocused = { activeFocusZoneRef.current = TvSearchFocusZone.RESULTS },
                                         onClick = { onSelectChannel(channel) },
                                         modifier = if (useFirstFocus && idx == 0) {
                                             Modifier.focusRequester(firstResultFocusRequester)
@@ -890,24 +902,18 @@ private fun TvKeyboardKeyButton(
     isPrimary: Boolean = false
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.09f else 1.0f,
-        animationSpec = tween(110, easing = FastOutSlowInEasing),
-        label = "tv_kb_scale"
-    )
     val shape = RoundedCornerShape(10.dp)
 
+    // Instant crisp highlight (zero per-key scale animation overhead) for YouTube-TV rapid typing speed
     Box(
         modifier = modifier
             .height(44.dp)
-            .zIndex(if (isFocused) 10f else 0f)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
             .onFocusChanged {
-                isFocused = it.isFocused || it.hasFocus
-                if (isFocused) onFocused()
+                val now = it.isFocused || it.hasFocus
+                if (now != isFocused) {
+                    isFocused = now
+                    if (now) onFocused()
+                }
             }
             .focusable()
             .onKeyEvent { ev ->
@@ -928,7 +934,7 @@ private fun TvKeyboardKeyButton(
                 }
             )
             .then(
-                if (isFocused) Modifier.border(2.dp, NeliPinkOrangeBrush, shape)
+                if (isFocused) Modifier.border(2.5.dp, NeliPinkOrangeBrush, shape)
                 else Modifier.border(1.dp, NeliBlackBlueBorder.copy(alpha = 0.55f), shape)
             )
             .clickable(onClick = onClick),
@@ -937,7 +943,7 @@ private fun TvKeyboardKeyButton(
         Text(
             text = label,
             color = if (isFocused) NeliBlackBlueDeep else Color.White,
-            fontSize = if (label.length == 1) 17.sp else 13.sp,
+            fontSize = if (label.length == 1) 18.sp else 13.sp,
             fontWeight = if (isFocused || isPrimary) FontWeight.Black else FontWeight.Bold,
             textAlign = TextAlign.Center,
             maxLines = 1
@@ -953,24 +959,17 @@ private fun TvKeyboardIconKeyButton(
     modifier: Modifier = Modifier
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.09f else 1.0f,
-        animationSpec = tween(110, easing = FastOutSlowInEasing),
-        label = "tv_kb_icon_scale"
-    )
     val shape = RoundedCornerShape(10.dp)
 
     Box(
         modifier = modifier
             .height(44.dp)
-            .zIndex(if (isFocused) 10f else 0f)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
             .onFocusChanged {
-                isFocused = it.isFocused || it.hasFocus
-                if (isFocused) onFocused()
+                val now = it.isFocused || it.hasFocus
+                if (now != isFocused) {
+                    isFocused = now
+                    if (now) onFocused()
+                }
             }
             .focusable()
             .onKeyEvent { ev ->
@@ -984,7 +983,7 @@ private fun TvKeyboardIconKeyButton(
             .clip(shape)
             .background(if (isFocused) Color.White else Color(0xFF1A2544))
             .border(
-                width = if (isFocused) 2.dp else 1.dp,
+                width = if (isFocused) 2.5.dp else 1.dp,
                 color = if (isFocused) NeliPink else NeliBlackBlueBorder.copy(alpha = 0.65f),
                 shape = shape
             )

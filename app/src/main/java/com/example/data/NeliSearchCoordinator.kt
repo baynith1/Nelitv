@@ -559,9 +559,11 @@ class NeliSearchCoordinator(
         }
     }
 
+    private var localMatchJob: Job? = null
+
     /**
-     * Re-scores the current query against a refreshed local catalog WITHOUT cancelling an in-flight
-     * remote TMDB/Hongniu request or restarting debounce (prevents background sync livelock on TV & phone).
+     * Re-scores the current query against a refreshed local catalog OFF the Main thread WITHOUT
+     * cancelling an in-flight remote TMDB/Hongniu request or restarting debounce.
      */
     fun onCatalogUpdated(
         localCatalog: List<MediaContent>,
@@ -571,27 +573,32 @@ class NeliSearchCoordinator(
         latestChannels = channels
         val clean = latestRawQuery.trim()
         if (clean.isEmpty()) return
-        val current = _state.value
-        val merged = mergeAndScore(
-            query = clean,
-            local = localCatalog,
-            remote = latestRemoteItems,
-            allowMature = latestAllowMature,
-            tmdbBridge = latestBridge
-        )
-        val matchedChannels = filterChannels(clean, channels)
-        val nextPhase = when {
-            merged.isNotEmpty() || matchedChannels.isNotEmpty() -> {
-                if (current.phase == SearchUiPhase.LOADING) SearchUiPhase.PARTIAL else current.phase
+        val expectedSeq = sequenceCounter.get()
+        localMatchJob?.cancel()
+        localMatchJob = scope.launch(Dispatchers.Default) {
+            val merged = mergeAndScore(
+                query = clean,
+                local = localCatalog,
+                remote = latestRemoteItems,
+                allowMature = latestAllowMature,
+                tmdbBridge = latestBridge
+            )
+            val matchedChannels = filterChannels(clean, channels)
+            if (sequenceCounter.get() != expectedSeq) return@launch
+            val current = _state.value
+            val nextPhase = when {
+                merged.isNotEmpty() || matchedChannels.isNotEmpty() -> {
+                    if (current.phase == SearchUiPhase.LOADING) SearchUiPhase.PARTIAL else current.phase
+                }
+                else -> current.phase
             }
-            else -> current.phase
+            _state.value = current.copy(
+                phase = nextPhase,
+                mediaResults = merged,
+                channelResults = matchedChannels,
+                hasMore = merged.size > current.visibleCount
+            )
         }
-        _state.value = current.copy(
-            phase = nextPhase,
-            mediaResults = merged,
-            channelResults = matchedChannels,
-            hasMore = merged.size > current.visibleCount
-        )
     }
 
     fun updateQuery(
@@ -613,6 +620,7 @@ class NeliSearchCoordinator(
         latestRawQuery = rawQuery
         latestAllowMature = allowMature
         activeJob?.cancel()
+        localMatchJob?.cancel()
 
         if (clean.isEmpty()) {
             sequenceCounter.incrementAndGet()
@@ -631,62 +639,79 @@ class NeliSearchCoordinator(
             TmdbRepository.getCachedFastSearchSync(clean)
         } else null
 
-        val matchedChannels = filterChannels(clean, channels)
+        // Immediately reflect typed query on UI thread with ZERO heavy O(N) work so TV D-pad stays 60fps
+        _state.value = _state.value.copy(
+            query = rawQuery,
+            phase = if (cachedEntry != null) SearchUiPhase.COMPLETED else SearchUiPhase.LOADING
+        )
 
         if (cachedEntry != null) {
             val (cachedRemote, cachedBridge) = cachedEntry
             latestRemoteItems = cachedRemote
             latestBridge = cachedBridge
-            val merged = mergeAndScore(clean, localCatalog, cachedRemote, allowMature, cachedBridge)
-            val suggestions = NeliFuzzySearchMatcher.buildSuggestions(
-                rawQuery = clean,
-                catalog = (cachedBridge.discoveryItems + cachedRemote + localCatalog).distinctBy { it.id },
-                allowMature = allowMature
-            )
-            val phase = if (merged.isEmpty() && matchedChannels.isEmpty()) SearchUiPhase.EMPTY else SearchUiPhase.COMPLETED
-            _state.value = NeliSearchUiState(
-                query = rawQuery,
-                phase = phase,
-                mediaResults = merged,
-                channelResults = matchedChannels,
-                suggestions = suggestions,
-                visibleCount = pageSize,
-                hasMore = merged.size > pageSize
-            )
+            localMatchJob = scope.launch(Dispatchers.Default) {
+                val matchedChannels = filterChannels(clean, channels)
+                val merged = mergeAndScore(clean, localCatalog, cachedRemote, allowMature, cachedBridge)
+                val suggestions = NeliFuzzySearchMatcher.buildSuggestions(
+                    rawQuery = clean,
+                    catalog = (cachedBridge.discoveryItems + cachedRemote + localCatalog).distinctBy { it.id },
+                    allowMature = allowMature
+                )
+                if (sequenceCounter.get() != requestSeq) return@launch
+                val phase = if (merged.isEmpty() && matchedChannels.isEmpty()) SearchUiPhase.EMPTY else SearchUiPhase.COMPLETED
+                _state.value = NeliSearchUiState(
+                    query = rawQuery,
+                    phase = phase,
+                    mediaResults = merged,
+                    channelResults = matchedChannels,
+                    suggestions = suggestions,
+                    visibleCount = pageSize,
+                    hasMore = merged.size > pageSize
+                )
+            }
             return
         }
 
         latestRemoteItems = emptyList()
         latestBridge = instantDiskBridge ?: TmdbSearchBridgeResult()
 
-        // 0ms synchronous merge of local catalog + disk-cached TMDB discovery hits
-        val immediateMedia = mergeAndScore(
-            query = clean,
-            local = localCatalog,
-            remote = emptyList(),
-            allowMature = allowMature,
-            tmdbBridge = latestBridge
-        )
-        val localSuggestions = NeliFuzzySearchMatcher.buildSuggestions(
-            rawQuery = clean,
-            catalog = if (latestBridge.discoveryItems.isEmpty()) localCatalog else (latestBridge.discoveryItems + localCatalog),
-            allowMature = allowMature
-        )
-
-        val initialPhase = when {
-            instantDiskBridge != null && (immediateMedia.isNotEmpty() || matchedChannels.isNotEmpty()) -> SearchUiPhase.COMPLETED
-            immediateMedia.isNotEmpty() || matchedChannels.isNotEmpty() -> SearchUiPhase.PARTIAL
-            else -> SearchUiPhase.LOADING
+        // Run local catalog matching + suggestions OFF the Main thread on Dispatchers.Default
+        localMatchJob = scope.launch(Dispatchers.Default) {
+            val matchedChannels = filterChannels(clean, channels)
+            val immediateMedia = mergeAndScore(
+                query = clean,
+                local = localCatalog,
+                remote = emptyList(),
+                allowMature = allowMature,
+                tmdbBridge = latestBridge
+            )
+            val localSuggestions = NeliFuzzySearchMatcher.buildSuggestions(
+                rawQuery = clean,
+                catalog = if (latestBridge.discoveryItems.isEmpty()) localCatalog else (latestBridge.discoveryItems + localCatalog),
+                allowMature = allowMature
+            )
+            if (sequenceCounter.get() != requestSeq) return@launch
+            val initialPhase = when {
+                instantDiskBridge != null && (immediateMedia.isNotEmpty() || matchedChannels.isNotEmpty()) -> SearchUiPhase.COMPLETED
+                immediateMedia.isNotEmpty() || matchedChannels.isNotEmpty() -> SearchUiPhase.PARTIAL
+                clean.length < 2 -> SearchUiPhase.PARTIAL
+                else -> SearchUiPhase.LOADING
+            }
+            _state.value = NeliSearchUiState(
+                query = rawQuery,
+                phase = initialPhase,
+                mediaResults = immediateMedia,
+                channelResults = matchedChannels,
+                suggestions = localSuggestions,
+                visibleCount = pageSize,
+                hasMore = immediateMedia.size > pageSize
+            )
         }
-        _state.value = NeliSearchUiState(
-            query = rawQuery,
-            phase = initialPhase,
-            mediaResults = immediateMedia,
-            channelResults = matchedChannels,
-            suggestions = localSuggestions,
-            visibleCount = pageSize,
-            hasMore = immediateMedia.size > pageSize
-        )
+
+        // Do not hit remote TMDB/Hongniu servers for 1-character prefixes while user is still typing
+        if (clean.length < 2 && !immediate) {
+            return
+        }
 
         activeJob = scope.launch {
             try {
@@ -767,7 +792,7 @@ class NeliSearchCoordinator(
                         } else {
                             fastBridge
                         }
-                        val hongniuItems = kotlinx.coroutines.withTimeoutOrNull(4_200L) {
+                        val hongniuItems = kotlinx.coroutines.withTimeoutOrNull(7_500L) {
                             runCatching {
                                 MediaContentRepository.searchHongniuRemote(
                                     keyword = clean,
@@ -839,7 +864,7 @@ class NeliSearchCoordinator(
                         phase = SearchUiPhase.COMPLETED,
                         mediaResults = fallbackMerged,
                         channelResults = fallbackChannels,
-                        suggestions = localSuggestions,
+                        suggestions = _state.value.suggestions,
                         visibleCount = pageSize,
                         hasMore = fallbackMerged.size > pageSize
                     )
@@ -866,6 +891,7 @@ class NeliSearchCoordinator(
 
     fun clear() {
         activeJob?.cancel()
+        localMatchJob?.cancel()
         sequenceCounter.incrementAndGet()
         TmdbRepository.isInteractiveSearchActive.set(false)
         latestRawQuery = ""
@@ -972,8 +998,12 @@ class NeliSearchCoordinator(
                 val remoteFallback = if (
                     direct == 0 && tmdbIdBoost == 0 && discoveryBoost == 0 && aliasScore == 0 && item.id in remoteIds
                 ) 480 else 0
-                val score = maxOf(direct, tmdbIdBoost, discoveryBoost, aliasScore, remoteFallback)
-                if (score > 0) item to score else null
+                val baseScore = maxOf(direct, tmdbIdBoost, discoveryBoost, aliasScore, remoteFallback)
+                if (baseScore > 0) {
+                    // Always rank real playable movies & series ahead of unlinked TMDB discovery cards so TV & Mobile play instantly
+                    val playableBoost = if (item.hasPlayableStream) 450 else 0
+                    item to (baseScore + playableBoost)
+                } else null
             }
             .sortedByDescending { it.second }
             .map { it.first }

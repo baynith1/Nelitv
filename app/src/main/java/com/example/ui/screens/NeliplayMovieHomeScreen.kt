@@ -122,8 +122,515 @@ import com.example.ui.theme.NeliThemeManager
 import com.example.ui.theme.NeliWarmOrange
 import com.example.ui.theme.rememberNeliScreenProfile
 import com.example.ui.tv.tvGeminiFocusable
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private val HERO_NON_ALNUM_REGEX = Regex("[^a-z0-9]")
+
+private data class HomeComputedSectionsState(
+    val hasComputedInitial: Boolean = false,
+    val safeCatalog: List<MediaContent> = emptyList(),
+    val matureCatalog: List<MediaContent> = emptyList(),
+    val activeTabCatalog: List<MediaContent> = emptyList(),
+    val becauseYouWatchedRail: com.example.data.BecauseYouWatchedRail? = null,
+    val topTenTodayItems: List<MediaContent> = emptyList(),
+    val heroItems: List<MediaContent> = emptyList(),
+    val smartRecommendedItems: List<MediaContent> = emptyList(),
+    val recentAddedItems: List<MediaContent> = emptyList(),
+    val searchHintTitles: List<String> = listOf("Search Movies, Series, Shorts..."),
+    val seriesSubFilters: List<String> = listOf("Popular", "TOP100"),
+    val rankedSeries: List<MediaContent> = emptyList(),
+    val movieSubFilters: List<String> = listOf("Popular"),
+    val rankedMovies: List<MediaContent> = emptyList(),
+    val animeSubFilters: List<String> = listOf("Trending", "TOP100"),
+    val rankedAnime: List<MediaContent> = emptyList(),
+    val swahiliItems: List<MediaContent> = emptyList(),
+    val shortDramas: List<MediaContent> = emptyList(),
+    val newReleases2026: List<MediaContent> = emptyList(),
+    val hotReturnings2026: List<MediaContent> = emptyList(),
+    val freeNowItems: List<MediaContent> = emptyList(),
+    val kDramaItems: List<MediaContent> = emptyList(),
+    val cDramaItems: List<MediaContent> = emptyList(),
+    val actionMovieItems: List<MediaContent> = emptyList(),
+    val comingSoonItems: List<MediaContent> = emptyList(),
+    val quickCategoryTiles: List<Pair<String, String>> = emptyList(),
+    val endlessFeedItems: List<MediaContent> = emptyList(),
+    val endlessRows: List<List<MediaContent>> = emptyList()
+)
+
+private fun computeHomeSectionsOffMainThread(
+    mediaCatalog: List<MediaContent>,
+    continueWatchingAll: List<ContinueWatchingEntry>,
+    continueMovies: List<ContinueWatchingEntry>,
+    watchlistIds: Set<String>,
+    userInterests: Set<String>,
+    regionInfo: com.example.data.UserRegionInfo,
+    tmdbSpotlight: TmdbRepository.TmdbTrendingSpotlight,
+    rotationSeed: Long,
+    monthlyEffectiveSeed: Long,
+    isFamilyMode: Boolean,
+    selectedTopTab: String,
+    activeLanguageFilter: String,
+    selectedSeriesFilter: String,
+    selectedMovieFilter: String,
+    selectedAnimeFilter: String,
+    selectedShortFilter: String,
+    endlessColumns: Int
+): HomeComputedSectionsState {
+    val isLightweightDedicatedTab = selectedTopTab == "ShortTV" || selectedTopTab == "Midnight" || selectedTopTab == "Swahili"
+
+    val matureCatalog = if (isFamilyMode) {
+        emptyList()
+    } else {
+        val allMature = mediaCatalog.filter {
+            it.published && MediaContentRepository.isMidnightMedia(it)
+        }
+        val realMature = allMature.filter { !MediaContentRepository.isSeededLocalMidnightId(it.id) }
+        if (realMature.isNotEmpty()) realMature else allMature
+    }
+
+    val safeBase = mediaCatalog.filter {
+        !it.isAdult &&
+            it.classification != com.example.model.ContentClassification.MIDNIGHT &&
+            !it.type.equals("adult", ignoreCase = true) &&
+            !it.isSportsCategory &&
+            it.contentTypeTag != "mature_romance" &&
+            !it.rating.equals("18+", true) &&
+            it.published
+    }
+    val safeCatalog = if (regionInfo.isSwahiliRegion) {
+        safeBase
+    } else {
+        safeBase.filter { !isSwahiliNarratedItem(it) }.ifEmpty { safeBase }
+    }
+
+    val tabPool = when (selectedTopTab) {
+        "Movie" -> safeCatalog.filter { it.isMovie && !it.isSeries }
+        "TV" -> safeCatalog.filter { it.isSeries && !it.isVerticalShortDrama }
+        "ShortTV" -> safeCatalog.filter {
+            it.isVerticalShortDrama || it.isShortDrama || it.genre.contains("Short Drama", true)
+        }
+        "Anime" -> safeCatalog.filter {
+            it.isAnime || it.genre.contains("Anime", true) || it.genre.contains("Animation", true)
+        }
+        "Kids" -> safeCatalog.filter {
+            it.isKids || it.genre.contains("Animation", true) || it.genre.contains("Family", true) || it.genre.contains("Kids", true)
+        }
+        "Midnight" -> matureCatalog
+        "Swahili" -> safeCatalog.filter { isSwahiliNarratedItem(it) }
+        else -> safeCatalog
+    }
+    val activeTabCatalog = MediaContentRepository.filterCatalogByLanguage(activeLanguageFilter, tabPool)
+
+    val becauseYouWatchedRail = if (isLightweightDedicatedTab) {
+        null
+    } else {
+        com.example.data.NeliUserTasteEngine.buildBecauseYouWatchedRail(
+            mediaCatalog = safeCatalog,
+            continueWatching = continueMovies,
+            limit = 14
+        )
+    }
+
+    // Precompute score ONCE per item instead of recomputing inside O(N log N) comparator
+    val topTenTodayItems = if (isLightweightDedicatedTab) {
+        emptyList()
+    } else {
+        val scored = safeCatalog.mapNotNull { item ->
+            if (item.isVerticalShortDrama || isSwahiliNarratedItem(item)) return@mapNotNull null
+            val poster = MediaContentRepository.resolveMediaImageUrlForContent(item, isBackdrop = false)
+            if (poster.isBlank()) return@mapNotNull null
+            val score = (if (item.hasPlayableStream) 10_000 else 0) +
+                TmdbRepository.tmdbLatestAndTrendingBoost(item, tmdbSpotlight) +
+                UserLocationManager.countryAffinityScore(item, regionInfo.countryCode) +
+                ((item.rating.toDoubleOrNull() ?: 6.5) * 8.0).toInt() +
+                (if (item.releaseYear.startsWith("2026")) 45 else if (item.releaseYear.startsWith("2025")) 25 else 0)
+            Triple(item, score, poster)
+        }
+        val seenPosters = HashSet<String>(24)
+        val pool = scored
+            .sortedByDescending { it.second }
+            .mapNotNull { (item, _, poster) ->
+                if (seenPosters.add("p:$poster")) item else null
+            }
+            .take(18)
+        val rotated = if (rotationSeed > 0L && pool.size > 10) {
+            MediaContentRepository.rotateMediaListForSeed(pool, rotationSeed, "top10_today")
+        } else pool
+        rotated.take(10)
+    }
+
+    val heroItems = when (selectedTopTab) {
+        "Trending", "Movie" -> pickInternationalActionHeroMovies(
+            catalog = safeCatalog,
+            rotationSeed = monthlyEffectiveSeed,
+            limit = 10,
+            userCountryCode = regionInfo.countryCode,
+            tmdbSpotlight = tmdbSpotlight,
+            continueWatching = continueWatchingAll,
+            watchlistIds = watchlistIds
+        )
+        "Midnight" -> {
+            val withRealArt = activeTabCatalog.filter {
+                MediaContentRepository.resolveMediaImageUrlForContent(it, isBackdrop = true).isNotBlank() ||
+                    MediaContentRepository.resolveMediaImageUrlForContent(it, isBackdrop = false).isNotBlank()
+            }
+            (if (withRealArt.isNotEmpty()) withRealArt else activeTabCatalog)
+                .sortedByDescending {
+                    (it.releaseYear.take(4).toIntOrNull() ?: 0) * 10 + (it.rating.toDoubleOrNull()?.toInt() ?: 6)
+                }
+                .take(10)
+        }
+        else -> activeTabCatalog
+            .filter { it.backdropUrl.isNotBlank() || it.posterUrl.isNotBlank() }
+            .sortedByDescending {
+                (it.releaseYear.take(4).toIntOrNull() ?: 0) * 10 + (it.rating.toDoubleOrNull()?.toInt() ?: 6)
+            }
+            .take(10)
+    }
+
+    val smartRecommendedItems = if (isLightweightDedicatedTab) {
+        emptyList()
+    } else {
+        val sourcePool = if (selectedTopTab == "Trending") safeCatalog else activeTabCatalog
+        buildSmartRecommendedForYou(
+            catalog = sourcePool,
+            continueWatching = continueWatchingAll,
+            watchlistIds = watchlistIds,
+            selectedInterests = userInterests,
+            excludeIds = heroItems.take(3).map { it.id }.toSet(),
+            userCountryCode = regionInfo.countryCode,
+            tmdbSpotlight = tmdbSpotlight,
+            rotationSeed = monthlyEffectiveSeed,
+            limit = 16
+        )
+    }
+
+    val recentPool = if (selectedTopTab == "Trending") safeCatalog else activeTabCatalog
+    val recentRanked = recentPool
+        .filter {
+            val yr = it.releaseYear.trim().take(4).toIntOrNull() ?: 0
+            yr >= 2024 || it.isComingSoon || it.newlyAvailableAtMs > 0L
+        }
+        .map { item ->
+            val yr = item.releaseYear.trim().take(4).toIntOrNull() ?: 0
+            val tier = when {
+                yr >= 2026 && !item.isComingSoon -> 500
+                item.isComingSoon || yr >= 2026 -> 450
+                yr == 2025 -> 350
+                yr == 2024 -> 250
+                else -> 100
+            }
+            val score = tier * 1000L + (if (item.hasPlayableStream) 500L else 0L) + ((item.rating.toDoubleOrNull() ?: 0.0) * 10).toLong()
+            item to score
+        }
+        .sortedByDescending { it.second }
+        .map { it.first }
+        .take(28)
+    val recentAddedItems = (if (rotationSeed > 0L) {
+        MediaContentRepository.rotateMediaListForSeed(recentRanked, rotationSeed, "recent_added_pull")
+    } else recentRanked).take(16)
+
+    val searchHintTitles = (heroItems + safeCatalog.take(10))
+        .map { it.title.trim() }
+        .filter { it.length in 3..34 }
+        .distinct()
+        .ifEmpty { listOf("Search Movies, Series, Shorts...") }
+
+    val allSeries = if (isLightweightDedicatedTab) {
+        emptyList()
+    } else {
+        safeCatalog.filter { it.isSeries && !it.isVerticalShortDrama }
+            .map { item ->
+                val score = (if (item.posterUrl.isNotBlank() || item.backdropUrl.isNotBlank()) 100_000 else 0) +
+                    (if (item.hasPlayableStream) 10_000 else 0) +
+                    (if (item.releaseYear.startsWith("2026")) 30 else if (item.releaseYear.startsWith("2025")) 20 else 0) +
+                    (item.rating.toDoubleOrNull()?.times(3)?.toInt() ?: 15) +
+                    (if (item.tmdbId > 0L) 15 else 0)
+                item to score
+            }
+            .sortedByDescending { it.second }
+            .map { it.first }
+            .distinctBy { item ->
+                val poster = item.posterUrl.ifBlank { item.backdropUrl }
+                if (poster.isNotBlank()) "p:$poster" else "id:${item.id}"
+            }
+    }
+    val seriesSubFilters = buildList {
+        add("Popular")
+        add("TOP100")
+        if (allSeries.any { it.isAnime }) add("Anime")
+        if (allSeries.any { it.production.contains("Korea", true) || it.originalLanguage.equals("ko", true) || it.productionCountries.any { c -> c.contains("Korea", true) } }) add("K-Drama")
+        if (allSeries.any { it.production.contains("China", true) || it.originalLanguage.equals("zh", true) || it.productionCountries.any { c -> c.contains("China", true) } }) add("C-Drama")
+        if (allSeries.any { it.production.contains("Nigeria", true) || it.production.contains("Africa", true) || it.genre.contains("Drama", true) }) add("Black Drama")
+        if (allSeries.any { it.genre.contains("Action", true) }) add("Action")
+        if (allSeries.any { it.genre.contains("Crime", true) }) add("Crime")
+    }
+    val rankedSeries = if (allSeries.isEmpty()) {
+        emptyList()
+    } else {
+        val base = when (selectedSeriesFilter) {
+            "TOP100" -> allSeries.sortedByDescending {
+                (if (it.posterUrl.isNotBlank() || it.backdropUrl.isNotBlank()) 1000.0 else 0.0) +
+                    (it.rating.toDoubleOrNull() ?: 6.5) * 10.0 + (if (it.tmdbId > 0L) 8.0 else 0.0)
+            }
+            "Anime" -> allSeries.filter { it.isAnime }
+            "K-Drama" -> allSeries.filter { it.production.contains("Korea", true) || it.originalLanguage.equals("ko", true) || it.productionCountries.any { c -> c.contains("Korea", true) } }
+            "C-Drama" -> allSeries.filter { it.production.contains("China", true) || it.originalLanguage.equals("zh", true) || it.productionCountries.any { c -> c.contains("China", true) } }
+            "Black Drama" -> allSeries.filter { it.production.contains("Nigeria", true) || it.production.contains("South Africa", true) || it.production.contains("Africa", true) || it.genre.contains("Drama", true) }
+            "Popular" -> allSeries
+            else -> allSeries.filter { it.genre.contains(selectedSeriesFilter, true) }
+        }.ifEmpty { allSeries }.take(24)
+        (if (rotationSeed > 0L) MediaContentRepository.rotateMediaListForSeed(base, rotationSeed, "ranked_series_$selectedSeriesFilter") else base).take(12)
+    }
+
+    val allMovies = if (isLightweightDedicatedTab) {
+        emptyList()
+    } else {
+        safeCatalog.filter { it.isMovie && !it.isSeries && !isSwahiliNarratedItem(it) }
+            .map { item ->
+                val score = (if (item.posterUrl.isNotBlank() || item.backdropUrl.isNotBlank()) 100_000 else 0) +
+                    (if (item.hasPlayableStream) 10_000 else 0) +
+                    UserLocationManager.countryAffinityScore(item, regionInfo.countryCode) +
+                    TmdbRepository.tmdbLatestAndTrendingBoost(item, tmdbSpotlight) +
+                    (if (item.releaseYear.startsWith("2026")) 50 else if (item.releaseYear.startsWith("2025")) 30 else 0)
+                item to score
+            }
+            .sortedByDescending { it.second }
+            .map { it.first }
+            .distinctBy { item ->
+                val poster = item.posterUrl.ifBlank { item.backdropUrl }
+                if (poster.isNotBlank()) "p:$poster" else "id:${item.id}"
+            }
+    }
+    val movieSubFilters = buildList {
+        add("Popular")
+        if (allMovies.any { it.production.contains("Nigeria", true) || it.productionCountries.any { c -> c.contains("Nigeria", true) } }) {
+            add("Nollywood")
+        }
+        listOf("Action", "Crime", "Horror", "Romance", "Comedy", "Sci-Fi", "Thriller", "Drama").forEach { g ->
+            if (allMovies.any { it.genre.contains(g, true) || it.primaryGenre.equals(g, true) }) {
+                add(g)
+            }
+        }
+    }
+    val rankedMovies = if (allMovies.isEmpty()) {
+        emptyList()
+    } else {
+        val base = when (selectedMovieFilter) {
+            "Popular" -> allMovies
+            "Nollywood" -> allMovies.filter { it.production.contains("Nigeria", true) || it.productionCountries.any { c -> c.contains("Nigeria", true) } }
+            else -> allMovies.filter { it.genre.contains(selectedMovieFilter, true) || it.primaryGenre.equals(selectedMovieFilter, true) }
+        }.ifEmpty { allMovies }.take(24)
+        (if (rotationSeed > 0L) MediaContentRepository.rotateMediaListForSeed(base, rotationSeed, "ranked_movies_$selectedMovieFilter") else base).take(12)
+    }
+
+    val allAnime = if (isLightweightDedicatedTab) {
+        emptyList()
+    } else {
+        safeCatalog.filter { it.isAnime || it.genre.contains("Anime", true) }
+            .sortedWith(
+                compareByDescending<MediaContent> { it.posterUrl.isNotBlank() || it.backdropUrl.isNotBlank() }
+                    .thenByDescending { it.hasPlayableStream }
+                    .thenByDescending { it.rating.toDoubleOrNull() ?: 6.8 }
+            )
+            .distinctBy { item ->
+                val poster = item.posterUrl.ifBlank { item.backdropUrl }
+                if (poster.isNotBlank()) "p:$poster" else "id:${item.id}"
+            }
+    }
+    val animeSubFilters = buildList {
+        add("Trending")
+        add("TOP100")
+        if (allAnime.any { it.genre.contains("Action", true) || it.subGenres.any { sg -> sg.contains("Fantasy", true) } }) add("Super Power")
+        listOf("Action", "Fantasy", "Adventure", "Comedy").forEach { g ->
+            if (allAnime.any { it.genre.contains(g, true) || it.subGenres.any { sg -> sg.contains(g, true) } }) add(g)
+        }
+    }
+    val rankedAnime = if (allAnime.isEmpty()) {
+        emptyList()
+    } else {
+        val base = when (selectedAnimeFilter) {
+            "Trending" -> allAnime
+            "TOP100" -> allAnime.sortedByDescending { (it.rating.toDoubleOrNull() ?: 7.0) * 10 + (if (it.releaseYear.startsWith("2026")) 6 else 0) }
+            "Super Power" -> allAnime.filter { it.genre.contains("Action", true) || it.subGenres.any { sg -> sg.contains("Fantasy", true) || sg.contains("Sci-Fi", true) } }
+            else -> allAnime.filter { it.genre.contains(selectedAnimeFilter, true) || it.subGenres.any { sg -> sg.contains(selectedAnimeFilter, true) } }
+        }.ifEmpty { allAnime }.take(24)
+        (if (rotationSeed > 0L) MediaContentRepository.rotateMediaListForSeed(base, rotationSeed, "ranked_anime_$selectedAnimeFilter") else base).take(12)
+    }
+
+    val swahiliItems = if (!regionInfo.isSwahiliRegion) {
+        emptyList()
+    } else {
+        MediaContentRepository.rotateMediaListForSeed(
+            safeCatalog.filter { isSwahiliNarratedItem(it) },
+            monthlyEffectiveSeed,
+            "swahili_cinema"
+        ).take(18)
+    }
+
+    val shortDramasBase = safeCatalog.filter {
+        it.isVerticalShortDrama || it.isShortDrama || it.genre.contains("Short Drama", true)
+    }
+    val shortDramas = when (selectedShortFilter) {
+        "Hottest" -> shortDramasBase.sortedByDescending { it.viewsCount + (it.rating.toDoubleOrNull()?.times(1000)?.toLong() ?: 0L) }
+        "Latest" -> shortDramasBase.sortedByDescending { it.releaseYear.take(4).toIntOrNull() ?: 0 }
+        else -> shortDramasBase
+    }
+
+    val newReleases2026 = if (isLightweightDedicatedTab) emptyList() else {
+        val ranked = safeCatalog
+            .filter { (it.releaseYear.startsWith("2026") || it.releaseDate.startsWith("2026")) && !it.isComingSoon }
+            .ifEmpty { recentAddedItems }
+            .sortedByDescending { (if (it.hasPlayableStream) 40 else 0) + (it.rating.toDoubleOrNull()?.times(4)?.toInt() ?: 16) }
+            .take(28)
+        (if (rotationSeed > 0L) MediaContentRepository.rotateMediaListForSeed(ranked, rotationSeed, "new_releases_2026") else ranked).take(14)
+    }
+
+    val hotReturnings2026 = if (isLightweightDedicatedTab) emptyList() else {
+        val ranked = allSeries
+            .filter { it.numberOfSeasons >= 2 || it.releaseYear.startsWith("2026") || it.releaseYear.startsWith("2025") }
+            .ifEmpty { allSeries }
+            .sortedByDescending { (it.numberOfSeasons * 12) + (it.rating.toDoubleOrNull()?.times(4)?.toInt() ?: 16) }
+            .take(26)
+        (if (rotationSeed > 0L) MediaContentRepository.rotateMediaListForSeed(ranked, rotationSeed, "hot_returnings_2026") else ranked).take(14)
+    }
+
+    val freeNowItems = if (isLightweightDedicatedTab) emptyList() else {
+        MediaContentRepository.rotateMediaListForSeed(
+            safeCatalog.filter { it.hasPlayableStream && !isSwahiliNarratedItem(it) },
+            monthlyEffectiveSeed,
+            "free_now_2026"
+        ).take(14)
+    }
+
+    val kDramaItems = if (isLightweightDedicatedTab) emptyList() else {
+        safeCatalog.filter {
+            it.originalLanguage.equals("ko", true) ||
+                it.production.contains("Korea", true) ||
+                it.productionCountries.any { c -> c.contains("Korea", true) } ||
+                it.providerCategoryName.contains("韩", true)
+        }.sortedByDescending { (if (it.releaseYear.startsWith("2026")) 30 else 0) + (it.rating.toDoubleOrNull()?.times(3)?.toInt() ?: 15) }
+            .take(14)
+    }
+
+    val cDramaItems = if (isLightweightDedicatedTab) emptyList() else {
+        safeCatalog.filter {
+            !it.isVerticalShortDrama && (
+                it.originalLanguage.equals("zh", true) ||
+                    it.production.contains("China", true) ||
+                    it.productionCountries.any { c -> c.contains("China", true) }
+                ) && (it.isSeries || it.genre.contains("Drama", true) || it.genre.contains("Romance", true))
+        }.sortedByDescending { (if (it.releaseYear.startsWith("2026")) 30 else 0) + (it.rating.toDoubleOrNull()?.times(3)?.toInt() ?: 15) }
+            .take(14)
+    }
+
+    val actionMovieItems = if (isLightweightDedicatedTab) emptyList() else {
+        allMovies.filter {
+            it.genre.contains("Action", true) ||
+                it.primaryGenre.equals("Action", true) ||
+                it.subGenres.any { g -> g.contains("Action", true) }
+        }.take(14)
+    }
+
+    val comingSoonItems = if (isLightweightDedicatedTab) emptyList() else {
+        safeCatalog.filter {
+            it.isComingSoon || (!it.hasPlayableStream && it.releaseYear.startsWith("2026"))
+        }.ifEmpty {
+            safeCatalog.filter { it.releaseYear.startsWith("2026") }.take(10)
+        }.take(12)
+    }
+
+    val quickCategoryTiles = if (selectedTopTab != "Trending") {
+        emptyList()
+    } else {
+        buildList {
+            add("All" to safeCatalog.firstOrNull { it.backdropUrl.isNotBlank() }?.backdropUrl.orEmpty())
+            val candidates = buildList {
+                add("Hollywood")
+                add("Bollywood")
+                add("Nollywood")
+                add("K-Drama")
+                add("C-Drama")
+                add("Anime")
+                add("Action")
+                add("Sci-Fi")
+                add("Horror")
+                add("Comedy")
+                if (regionInfo.isSwahiliRegion && safeCatalog.any { isSwahiliNarratedItem(it) }) add("Swahili")
+            }
+            candidates.forEach { cat ->
+                val sample = safeCatalog.firstOrNull { m ->
+                    when (cat) {
+                        "Hollywood" -> m.originalLanguage.equals("en", true) || m.production.contains("USA", true) || m.productionCountries.any { it.contains("United States", true) }
+                        "Bollywood" -> m.originalLanguage.equals("hi", true) || m.production.contains("India", true) || m.productionCountries.any { it.contains("India", true) }
+                        "Nollywood" -> m.production.contains("Nigeria", true) || m.productionCountries.any { it.contains("Nigeria", true) }
+                        "K-Drama" -> m.originalLanguage.equals("ko", true) || m.production.contains("Korea", true)
+                        "C-Drama" -> m.originalLanguage.equals("zh", true) || m.production.contains("China", true)
+                        "Swahili" -> isSwahiliNarratedItem(m)
+                        else -> m.genre.contains(cat, true) || m.primaryGenre.equals(cat, true)
+                    }
+                }
+                if (sample != null) {
+                    add(cat to (sample.backdropUrl.ifBlank { sample.posterUrl }))
+                }
+            }
+        }
+    }
+
+    val endlessFeedItems = if (selectedTopTab == "Swahili" || selectedTopTab == "Midnight" || selectedTopTab == "ShortTV") {
+        activeTabCatalog
+    } else {
+        val moviesFirst = UserLocationManager.prioritizeByCountry(
+            MediaContentRepository.rotateMediaListForSeed(
+                activeTabCatalog.filter { it.isMovie && !isSwahiliNarratedItem(it) },
+                monthlyEffectiveSeed,
+                "mb_endless_movies_$selectedTopTab"
+            ),
+            regionInfo.countryCode
+        )
+        val rest = MediaContentRepository.rotateMediaListForSeed(
+            activeTabCatalog.filter { !it.isMovie && !isSwahiliNarratedItem(it) },
+            monthlyEffectiveSeed,
+            "mb_endless_rest_$selectedTopTab"
+        )
+        (moviesFirst + rest).distinctBy { it.id }
+    }
+    val endlessRows = endlessFeedItems.chunked(endlessColumns.coerceAtLeast(2))
+
+    return HomeComputedSectionsState(
+        hasComputedInitial = true,
+        safeCatalog = safeCatalog,
+        matureCatalog = matureCatalog,
+        activeTabCatalog = activeTabCatalog,
+        becauseYouWatchedRail = becauseYouWatchedRail,
+        topTenTodayItems = topTenTodayItems,
+        heroItems = heroItems,
+        smartRecommendedItems = smartRecommendedItems,
+        recentAddedItems = recentAddedItems,
+        searchHintTitles = searchHintTitles,
+        seriesSubFilters = seriesSubFilters,
+        rankedSeries = rankedSeries,
+        movieSubFilters = movieSubFilters,
+        rankedMovies = rankedMovies,
+        animeSubFilters = animeSubFilters,
+        rankedAnime = rankedAnime,
+        swahiliItems = swahiliItems,
+        shortDramas = shortDramas,
+        newReleases2026 = newReleases2026,
+        hotReturnings2026 = hotReturnings2026,
+        freeNowItems = freeNowItems,
+        kDramaItems = kDramaItems,
+        cDramaItems = cDramaItems,
+        actionMovieItems = actionMovieItems,
+        comingSoonItems = comingSoonItems,
+        quickCategoryTiles = quickCategoryTiles,
+        endlessFeedItems = endlessFeedItems,
+        endlessRows = endlessRows
+    )
+}
 
 /**
  * MovieBox-Style NeliPlay Home Screen in NeliPlay's Signature OLED Dark & Magenta/Cyan/Gold Palette:
@@ -160,11 +667,7 @@ fun NeliplayMovieHomeTab(
 ) {
     val continueWatchingAll by NeliWatchProgressManager.continueWatching.collectAsState()
     val rotationSeed by MediaContentRepository.catalogRotationSeed.collectAsState()
-    val syncStatus by HongniuApiService.syncStatus.collectAsState()
-    val catalogSyncStatus by MediaContentRepository.catalogSyncStatus.collectAsState()
     val isPhase1CatalogHydrated by com.example.data.NeliStartupSyncManager.isPhase1CatalogHydrated.collectAsState()
-    val isStartupSyncCompleted by com.example.data.NeliStartupSyncManager.isInitialSyncCompleted.collectAsState()
-    val pipelineMetrics by HongniuApiService.pipelineMetrics.collectAsState()
     val regionInfo by UserLocationManager.regionInfo.collectAsState()
     val releaseInfo by NeliAppUpdateManager.releaseInfo.collectAsState()
     val tmdbSpotlight by TmdbRepository.tmdbTrendingSpotlight.collectAsState()
@@ -192,7 +695,7 @@ fun NeliplayMovieHomeTab(
     var isAutoRecoveringCatalog by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        withContext(Dispatchers.IO) {
             runCatching { MediaContentRepository.loadUserInterests(movieHomeContext) }
             runCatching { TmdbRepository.refreshTmdbTrendingAndLatest() }
         }
@@ -208,53 +711,147 @@ fun NeliplayMovieHomeTab(
         if (!isTvDevice) emptyList()
         else NeliWatchProgressManager.filterRecentForHomeContinueWatching(continueWatchingAll)
     }
-    val userTasteProfile by com.example.data.NeliUserTasteEngine.tasteProfile.collectAsState()
 
-    val matureCatalog = remember(mediaCatalog, isFamilyMode) {
-        if (isFamilyMode) {
-            emptyList()
-        } else {
-            val allMature = mediaCatalog.filter {
-                it.published && MediaContentRepository.isMidnightMedia(it)
-            }
-            // Prefer real synced Midnight provider titles over local adult_* fallback seeds (keep adult_hn_* CDN items!)
-            val realMature = allMature.filter {
-                !MediaContentRepository.isSeededLocalMidnightId(it.id)
-            }
-            if (realMature.isNotEmpty()) realMature else allMature
+    var localSelectedTopTab by rememberSaveable { mutableStateOf("Trending") }
+    val selectedTopTab = externalSelectedTopTab ?: localSelectedTopTab
+    val setSelectedTopTab: (String) -> Unit = { tab ->
+        localSelectedTopTab = tab
+        onExternalSelectTopTab?.invoke(tab)
+    }
+
+    var localLanguageFilter by rememberSaveable { mutableStateOf("All Languages") }
+    val activeLanguageFilter = if (onLanguageFilterSelected != null) selectedLanguageFilter else localLanguageFilter
+    val setActiveLanguageFilter: (String) -> Unit = { lang ->
+        localLanguageFilter = lang
+        onLanguageFilterSelected?.invoke(lang)
+    }
+
+    var selectedSeriesFilter by rememberSaveable { mutableStateOf("Popular") }
+    var selectedMovieFilter by rememberSaveable { mutableStateOf("Popular") }
+    var selectedAnimeFilter by rememberSaveable { mutableStateOf("Trending") }
+    var selectedShortFilter by rememberSaveable { mutableStateOf("Latest") }
+
+    // Keep top navigation tabs ALWAYS stable from frame 0 so ShortTV / Anime / Kids NEVER disappear & jump back in!
+    val topTabs = remember(regionInfo.isSwahiliRegion, isFamilyMode) {
+        buildList {
+            add("Trending")
+            add("Movie")
+            add("TV")
+            add("ShortTV")
+            if (!isFamilyMode) add("Midnight")
+            add("Anime")
+            add("Kids")
+            if (regionInfo.isSwahiliRegion) add("Swahili")
         }
     }
+
+    val monthlyEffectiveSeed = remember(rotationSeed) {
+        val cal = java.util.Calendar.getInstance()
+        val monthBucket = cal.get(java.util.Calendar.YEAR) * 12L + cal.get(java.util.Calendar.MONTH)
+        rotationSeed xor (monthBucket * 31_337L)
+    }
+
+    // Responsive 3/4/5 column endless feed
+    val endlessColumns = when {
+        isTvDevice || screenProfile.sizeClass == NeliScreenSizeClass.EXPANDED_TABLET -> 5
+        screenProfile.sizeClass == NeliScreenSizeClass.MEDIUM_TABLET -> 4
+        else -> 3
+    }
+
+    // Compute ALL heavy Home catalog sorting, scoring, ranking & shelf partitions OFF THE MAIN THREAD
+    // on Dispatchers.Default with automatic cancellation + coalescing so Home NEVER freezes or ANRs!
+    var computedSections by remember { mutableStateOf(HomeComputedSectionsState()) }
+    LaunchedEffect(
+        mediaCatalog,
+        continueWatchingAll,
+        continueMovies,
+        watchlistIds,
+        userInterests,
+        regionInfo.countryCode,
+        regionInfo.isSwahiliRegion,
+        tmdbSpotlight,
+        rotationSeed,
+        monthlyEffectiveSeed,
+        isFamilyMode,
+        selectedTopTab,
+        activeLanguageFilter,
+        selectedSeriesFilter,
+        selectedMovieFilter,
+        selectedAnimeFilter,
+        selectedShortFilter,
+        endlessColumns
+    ) {
+        // Coalesce rapid background catalog updates (after first frame is already painted) so sync bursts
+        // never cause back-to-back recalculations or main-thread jank.
+        if (computedSections.hasComputedInitial && computedSections.safeCatalog.isNotEmpty()) {
+            delay(75L)
+        }
+        val next = withContext(Dispatchers.Default) {
+            computeHomeSectionsOffMainThread(
+                mediaCatalog = mediaCatalog,
+                continueWatchingAll = continueWatchingAll,
+                continueMovies = continueMovies,
+                watchlistIds = watchlistIds,
+                userInterests = userInterests,
+                regionInfo = regionInfo,
+                tmdbSpotlight = tmdbSpotlight,
+                rotationSeed = rotationSeed,
+                monthlyEffectiveSeed = monthlyEffectiveSeed,
+                isFamilyMode = isFamilyMode,
+                selectedTopTab = selectedTopTab,
+                activeLanguageFilter = activeLanguageFilter,
+                selectedSeriesFilter = selectedSeriesFilter,
+                selectedMovieFilter = selectedMovieFilter,
+                selectedAnimeFilter = selectedAnimeFilter,
+                selectedShortFilter = selectedShortFilter,
+                endlessColumns = endlessColumns
+            )
+        }
+        computedSections = next
+    }
+
+    val safeCatalog = computedSections.safeCatalog
+    val matureCatalog = computedSections.matureCatalog
+    val activeTabCatalog = computedSections.activeTabCatalog
+    val becauseYouWatchedRail = computedSections.becauseYouWatchedRail
+    val topTenTodayItems = computedSections.topTenTodayItems
+    val heroItems = computedSections.heroItems
+    val smartRecommendedItems = computedSections.smartRecommendedItems
+    val recentAddedItems = computedSections.recentAddedItems
+    val searchHintTitles = computedSections.searchHintTitles
+    val seriesSubFilters = computedSections.seriesSubFilters
+    val rankedSeries = computedSections.rankedSeries
+    val movieSubFilters = computedSections.movieSubFilters
+    val rankedMovies = computedSections.rankedMovies
+    val animeSubFilters = computedSections.animeSubFilters
+    val rankedAnime = computedSections.rankedAnime
+    val swahiliItems = computedSections.swahiliItems
+    val shortDramas = computedSections.shortDramas
+    val newReleases2026 = computedSections.newReleases2026
+    val hotReturnings2026 = computedSections.hotReturnings2026
+    val freeNowItems = computedSections.freeNowItems
+    val kDramaItems = computedSections.kDramaItems
+    val cDramaItems = computedSections.cDramaItems
+    val actionMovieItems = computedSections.actionMovieItems
+    val comingSoonItems = computedSections.comingSoonItems
+    val quickCategoryTiles = computedSections.quickCategoryTiles
+    val endlessFeedItems = computedSections.endlessFeedItems
+    val endlessRows = computedSections.endlessRows
 
     LaunchedEffect(matureCatalog.size) {
         if (matureCatalog.isNotEmpty()) {
-            NeliWatchProgressManager.purgeMidnightHistory(movieHomeContext)
+            withContext(Dispatchers.IO) {
+                NeliWatchProgressManager.purgeMidnightHistory(movieHomeContext)
+            }
         }
     }
 
-    val safeCatalog = remember(mediaCatalog, regionInfo.isSwahiliRegion) {
-        val base = mediaCatalog.filter {
-            !it.isAdult &&
-                it.classification != com.example.model.ContentClassification.MIDNIGHT &&
-                !it.type.equals("adult", ignoreCase = true) &&
-                !it.isSportsCategory &&
-                it.contentTypeTag != "mature_romance" &&
-                !it.rating.equals("18+", true) &&
-                it.published
-        }
-        if (regionInfo.isSwahiliRegion) {
-            base
-        } else {
-            base.filter { !isSwahiliNarratedItem(it) }.ifEmpty { base }
-        }
-    }
-
-    // Self-healing startup hydration for BOTH Mobile and TV: if Home ever opens while safeCatalog
-    // is still empty, immediately hydrate from disk/bundled assets and sync CDN while showing skeletons.
-    LaunchedEffect(safeCatalog.isEmpty(), isPhase1CatalogHydrated) {
-        if (safeCatalog.isEmpty()) {
+    // Self-healing startup hydration for BOTH Mobile and TV: only runs if catalog is genuinely empty.
+    LaunchedEffect(mediaCatalog.isEmpty(), isPhase1CatalogHydrated) {
+        if (mediaCatalog.none { it.published && !it.isAdult }) {
             isAutoRecoveringCatalog = true
             try {
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                withContext(Dispatchers.IO) {
                     runCatching { MediaContentRepository.initializeAndPrewarmFromCache(movieHomeContext) }
                     if (MediaContentRepository.mediaCatalog.value.none { it.published && !it.isAdult }) {
                         runCatching {
@@ -273,82 +870,13 @@ fun NeliplayMovieHomeTab(
         }
     }
 
-    val isCatalogLoading = syncStatus.isSyncing ||
-        catalogSyncStatus.isSyncing ||
-        isRefreshing ||
-        isAutoRecoveringCatalog ||
-        !isPhase1CatalogHydrated ||
-        (!isStartupSyncCompleted && safeCatalog.isEmpty())
-
-    var localSelectedTopTab by rememberSaveable { mutableStateOf("Trending") }
-    val selectedTopTab = externalSelectedTopTab ?: localSelectedTopTab
-    val setSelectedTopTab: (String) -> Unit = { tab ->
-        localSelectedTopTab = tab
-        onExternalSelectTopTab?.invoke(tab)
-    }
-    val isLightweightDedicatedTab = selectedTopTab == "ShortTV" || selectedTopTab == "Midnight" || selectedTopTab == "Swahili"
-
-    val becauseYouWatchedRail = remember(safeCatalog, continueMovies, userTasteProfile.updatedAtMs, isLightweightDedicatedTab) {
-        if (isLightweightDedicatedTab) {
-            null
-        } else {
-            com.example.data.NeliUserTasteEngine.buildBecauseYouWatchedRail(
-                mediaCatalog = safeCatalog,
-                continueWatching = continueMovies,
-                limit = 14
-            )
-        }
-    }
-
-    val topTenTodayItems = remember(safeCatalog, regionInfo.countryCode, tmdbSpotlight, rotationSeed, isLightweightDedicatedTab) {
-        if (isLightweightDedicatedTab) {
-            emptyList()
-        } else {
-            val pool = safeCatalog
-                .filter {
-                    !it.isVerticalShortDrama &&
-                        !isSwahiliNarratedItem(it) &&
-                        MediaContentRepository.resolveMediaImageUrlForContent(it, isBackdrop = false).isNotBlank()
-                }
-                .sortedWith(
-                    compareByDescending<MediaContent> { it.hasPlayableStream }
-                        .thenByDescending { item ->
-                            TmdbRepository.tmdbLatestAndTrendingBoost(item, tmdbSpotlight) +
-                                UserLocationManager.countryAffinityScore(item, regionInfo.countryCode) +
-                                ((item.rating.toDoubleOrNull() ?: 6.5) * 8.0).toInt() +
-                                (if (item.releaseYear.startsWith("2026")) 45 else if (item.releaseYear.startsWith("2025")) 25 else 0)
-                        }
-                )
-                .distinctBy { item ->
-                    val poster = MediaContentRepository.resolveMediaImageUrlForContent(item, isBackdrop = false)
-                    if (poster.isNotBlank()) "p:$poster" else "id:${item.id}"
-                }
-                .take(18)
-            val rotated = if (rotationSeed > 0L && pool.size > 10) {
-                MediaContentRepository.rotateMediaListForSeed(pool, rotationSeed, "top10_today")
-            } else pool
-            rotated.take(10)
-        }
-    }
-
-    // Build top MovieBox tabs strictly from real NeliPlay catalog sections (Midnight placed next to ShortTV)
-    val topTabs = remember(safeCatalog, matureCatalog, regionInfo.isSwahiliRegion, isFamilyMode) {
-        buildList {
-            add("Trending")
-            add("Movie")
-            add("TV")
-            if (safeCatalog.any { it.isVerticalShortDrama || it.isShortDrama }) add("ShortTV")
-            if (!isFamilyMode) add("Midnight")
-            if (safeCatalog.any { it.isAnime }) add("Anime")
-            if (safeCatalog.any {
-                    it.isKids || it.genre.contains("Animation", true) || it.genre.contains("Family", true)
-                }
-            ) add("Kids")
-            if (regionInfo.isSwahiliRegion && safeCatalog.any { isSwahiliNarratedItem(it) }) add("Swahili")
-        }
-    }
-
-    // selectedTopTab initialized above so lightweight tabs skip unused catalog sorts
+    // Only show loading skeletons when no movies are painted yet — never keep "loading" state once titles are visible!
+    val isCatalogLoading = safeCatalog.isEmpty() && (
+        !computedSections.hasComputedInitial ||
+            !isPhase1CatalogHydrated ||
+            isAutoRecoveringCatalog ||
+            isRefreshing
+        )
 
     val tzSliderAds = remember(directSponsorAds, regionInfo.countryCode, isTvDevice, selectedTopTab) {
         if (selectedTopTab == "Midnight") {
@@ -375,15 +903,8 @@ fun NeliplayMovieHomeTab(
         }
     }
 
-    var localLanguageFilter by rememberSaveable { mutableStateOf("All Languages") }
-    val activeLanguageFilter = if (onLanguageFilterSelected != null) selectedLanguageFilter else localLanguageFilter
-    val setActiveLanguageFilter: (String) -> Unit = { lang ->
-        localLanguageFilter = lang
-        onLanguageFilterSelected?.invoke(lang)
-    }
-
-    LaunchedEffect(topTabs, selectedTopTab, syncStatus.isSyncing) {
-        if (selectedTopTab !in topTabs && !(selectedTopTab == "Midnight" && syncStatus.isSyncing)) {
+    LaunchedEffect(topTabs, selectedTopTab) {
+        if (selectedTopTab !in topTabs) {
             setSelectedTopTab("Trending")
         }
     }
@@ -392,12 +913,25 @@ fun NeliplayMovieHomeTab(
         NeliAdManager.setMidnightContentActive(selectedTopTab == "Midnight")
         NeliMidnightSecurityManager.setMidnightSensitiveUiActive(false)
         if (selectedTopTab == "Midnight") {
-            val realCount = mediaCatalog.count {
+            val realCount = MediaContentRepository.mediaCatalog.value.count {
                 it.published && MediaContentRepository.isMidnightMedia(it) && !MediaContentRepository.isSeededLocalMidnightId(it.id)
             }
             if (realCount < 20) {
                 kotlinx.coroutines.withTimeoutOrNull(9_000L) {
                     MediaContentRepository.syncMoreMidnightPages(
+                        context = movieHomeContext,
+                        pagesToFetch = 3,
+                        forceRefresh = false
+                    )
+                }
+            }
+        } else if (selectedTopTab == "ShortTV") {
+            val currentShorts = MediaContentRepository.mediaCatalog.value.count {
+                it.published && !it.isAdult && (it.isVerticalShortDrama || it.isShortDrama)
+            }
+            if (currentShorts < 15) {
+                kotlinx.coroutines.withTimeoutOrNull(8_000L) {
+                    MediaContentRepository.syncMoreShortDramaPages(
                         context = movieHomeContext,
                         pagesToFetch = 3,
                         forceRefresh = false
@@ -414,147 +948,6 @@ fun NeliplayMovieHomeTab(
         }
     }
 
-    val availableLanguages = remember(safeCatalog) {
-        MediaContentRepository.getAvailableLanguages(safeCatalog)
-    }
-
-    val monthlyEffectiveSeed = remember(rotationSeed) {
-        val cal = java.util.Calendar.getInstance()
-        val monthBucket = cal.get(java.util.Calendar.YEAR) * 12L + cal.get(java.util.Calendar.MONTH)
-        rotationSeed xor (monthBucket * 31_337L)
-    }
-
-    val activeTabCatalog = remember(safeCatalog, matureCatalog, selectedTopTab, activeLanguageFilter) {
-        val tabPool = when (selectedTopTab) {
-            "Movie" -> safeCatalog.filter { it.isMovie && !it.isSeries }
-            "TV" -> safeCatalog.filter { it.isSeries && !it.isVerticalShortDrama }
-            "ShortTV" -> safeCatalog.filter {
-                it.isVerticalShortDrama || it.isShortDrama || it.genre.contains("Short Drama", true)
-            }
-            "Anime" -> safeCatalog.filter {
-                it.isAnime || it.genre.contains("Anime", true) || it.genre.contains("Animation", true)
-            }
-            "Kids" -> safeCatalog.filter {
-                it.isKids || it.genre.contains("Animation", true) || it.genre.contains("Family", true) || it.genre.contains("Kids", true)
-            }
-            "Midnight" -> matureCatalog
-            "Swahili" -> safeCatalog.filter { isSwahiliNarratedItem(it) }
-            else -> safeCatalog
-        }
-        MediaContentRepository.filterCatalogByLanguage(activeLanguageFilter, tabPool)
-    }
-
-    // Hero Slider: strictly prioritizes 2026 & 2025 TMDB single movies on Trending/Movie,
-    // enriched with personal genre affinity from watch history & watchlist so the slider stays fresh
-    val heroItems = remember(
-        safeCatalog,
-        activeTabCatalog,
-        selectedTopTab,
-        monthlyEffectiveSeed,
-        regionInfo.countryCode,
-        tmdbSpotlight,
-        continueWatchingAll,
-        watchlistIds
-    ) {
-        when (selectedTopTab) {
-            "Trending", "Movie" -> pickInternationalActionHeroMovies(
-                catalog = safeCatalog,
-                rotationSeed = monthlyEffectiveSeed,
-                limit = 10,
-                userCountryCode = regionInfo.countryCode,
-                tmdbSpotlight = tmdbSpotlight,
-                continueWatching = continueWatchingAll,
-                watchlistIds = watchlistIds
-            )
-            "Midnight" -> {
-                val withRealArt = activeTabCatalog.filter {
-                    MediaContentRepository.resolveMediaImageUrlForContent(it, isBackdrop = true).isNotBlank() ||
-                        MediaContentRepository.resolveMediaImageUrlForContent(it, isBackdrop = false).isNotBlank()
-                }
-                (if (withRealArt.isNotEmpty()) withRealArt else activeTabCatalog)
-                    .sortedByDescending {
-                        (it.releaseYear.take(4).toIntOrNull() ?: 0) * 10 + (it.rating.toDoubleOrNull()?.toInt() ?: 6)
-                    }
-                    .take(10)
-            }
-            else -> activeTabCatalog
-                .filter { it.backdropUrl.isNotBlank() || it.posterUrl.isNotBlank() }
-                .sortedByDescending {
-                    (it.releaseYear.take(4).toIntOrNull() ?: 0) * 10 + (it.rating.toDoubleOrNull()?.toInt() ?: 6)
-                }
-                .take(10)
-        }
-    }
-
-    // Smart Personalized Recommendation System:
-    // Combines watch history genre/language affinity, watchlist affinity, 2026/2025 TMDB trending boost,
-    // regional preference, and anti-repetition filtering.
-    val smartRecommendedItems = remember(
-        activeTabCatalog,
-        safeCatalog,
-        continueWatchingAll,
-        watchlistIds,
-        userInterests,
-        heroItems,
-        regionInfo.countryCode,
-        tmdbSpotlight,
-        monthlyEffectiveSeed,
-        selectedTopTab,
-        isLightweightDedicatedTab
-    ) {
-        if (isLightweightDedicatedTab) {
-            emptyList()
-        } else {
-            val sourcePool = if (selectedTopTab == "Trending") safeCatalog else activeTabCatalog
-            buildSmartRecommendedForYou(
-                catalog = sourcePool,
-                continueWatching = continueWatchingAll,
-                watchlistIds = watchlistIds,
-                selectedInterests = userInterests,
-                excludeIds = heroItems.take(3).map { it.id }.toSet(),
-                userCountryCode = regionInfo.countryCode,
-                tmdbSpotlight = tmdbSpotlight,
-                rotationSeed = monthlyEffectiveSeed,
-                limit = 16
-            )
-        }
-    }
-
-    // Recent Added section ABOVE Picked For You: 2026 & upcoming first, then 2025, then 2024
-    val recentAddedItems = remember(activeTabCatalog, safeCatalog, selectedTopTab, rotationSeed) {
-        val pool = if (selectedTopTab == "Trending") safeCatalog else activeTabCatalog
-        val freshPool = pool.filter {
-            val yr = it.releaseYear.trim().take(4).toIntOrNull() ?: 0
-            yr >= 2024 || it.isComingSoon || it.newlyAvailableAtMs > 0L
-        }
-        val ranked = freshPool.sortedWith(
-            compareByDescending<MediaContent> { item ->
-                val yr = item.releaseYear.trim().take(4).toIntOrNull() ?: 0
-                when {
-                    yr >= 2026 && !item.isComingSoon -> 500
-                    item.isComingSoon || yr >= 2026 -> 450
-                    yr == 2025 -> 350
-                    yr == 2024 -> 250
-                    else -> 100
-                }
-            }.thenByDescending { it.newlyAvailableAtMs }
-                .thenByDescending { it.hasPlayableStream }
-                .thenByDescending { it.rating.toDoubleOrNull() ?: 0.0 }
-        ).take(28)
-        val finalList = if (rotationSeed > 0L) {
-            MediaContentRepository.rotateMediaListForSeed(ranked, rotationSeed, "recent_added_pull")
-        } else ranked
-        finalList.take(16)
-    }
-
-    // Rotating search placeholder hint from real latest titles
-    val searchHintTitles = remember(heroItems, safeCatalog) {
-        val picks = (heroItems + safeCatalog.take(10))
-            .map { it.title.trim() }
-            .filter { it.length in 3..34 }
-            .distinct()
-        picks.ifEmpty { listOf("Search Movies, Series, Shorts...") }
-    }
     var hintIndex by remember { mutableIntStateOf(0) }
     LaunchedEffect(searchHintTitles) {
         if (searchHintTitles.size > 1) {
@@ -565,314 +958,11 @@ fun NeliplayMovieHomeTab(
         }
     }
 
-    // Ranked Series, Movies & Anime pools with inline MovieBox sub-filter pills
-    var selectedSeriesFilter by rememberSaveable { mutableStateOf("Popular") }
-    var selectedMovieFilter by rememberSaveable { mutableStateOf("Popular") }
-    var selectedAnimeFilter by rememberSaveable { mutableStateOf("Trending") }
-    var selectedShortFilter by rememberSaveable { mutableStateOf("Latest") }
-
-    val allSeries = remember(safeCatalog) {
-        safeCatalog.filter { it.isSeries && !it.isVerticalShortDrama }
-            .sortedWith(
-                compareByDescending<MediaContent> {
-                    it.posterUrl.isNotBlank() || it.backdropUrl.isNotBlank()
-                }.thenByDescending { it.hasPlayableStream }
-                    .thenByDescending {
-                        (if (it.releaseYear.startsWith("2026")) 30 else if (it.releaseYear.startsWith("2025")) 20 else 0) +
-                            (it.rating.toDoubleOrNull()?.times(3)?.toInt() ?: 15) +
-                            (if (it.tmdbId > 0L) 15 else 0)
-                    }
-            )
-            .distinctBy { item ->
-                val poster = item.posterUrl.ifBlank { item.backdropUrl }
-                if (poster.isNotBlank()) "p:$poster" else "id:${item.id}"
-            }
-    }
-    val seriesSubFilters = remember(allSeries) {
-        buildList {
-            add("Popular")
-            add("TOP100")
-            if (allSeries.any { it.isAnime }) add("Anime")
-            if (allSeries.any { it.production.contains("Korea", true) || it.originalLanguage.equals("ko", true) || it.productionCountries.any { c -> c.contains("Korea", true) } }) add("K-Drama")
-            if (allSeries.any { it.production.contains("China", true) || it.originalLanguage.equals("zh", true) || it.productionCountries.any { c -> c.contains("China", true) } }) add("C-Drama")
-            if (allSeries.any { it.production.contains("Nigeria", true) || it.production.contains("Africa", true) || it.genre.contains("Drama", true) }) add("Black Drama")
-            if (allSeries.any { it.genre.contains("Action", true) }) add("Action")
-            if (allSeries.any { it.genre.contains("Crime", true) }) add("Crime")
-        }
-    }
-    val rankedSeries = remember(allSeries, selectedSeriesFilter, rotationSeed) {
-        val base = when (selectedSeriesFilter) {
-            "TOP100" -> allSeries.sortedWith(
-                compareByDescending<MediaContent> {
-                    it.posterUrl.isNotBlank() || it.backdropUrl.isNotBlank()
-                }.thenByDescending { (it.rating.toDoubleOrNull() ?: 6.5) * 10 + (if (it.tmdbId > 0L) 8 else 0) }
-            )
-            "Anime" -> allSeries.filter { it.isAnime }
-            "K-Drama" -> allSeries.filter { it.production.contains("Korea", true) || it.originalLanguage.equals("ko", true) || it.productionCountries.any { c -> c.contains("Korea", true) } }
-            "C-Drama" -> allSeries.filter { it.production.contains("China", true) || it.originalLanguage.equals("zh", true) || it.productionCountries.any { c -> c.contains("China", true) } }
-            "Black Drama" -> allSeries.filter { it.production.contains("Nigeria", true) || it.production.contains("South Africa", true) || it.production.contains("Africa", true) || it.genre.contains("Drama", true) }
-            "Popular" -> allSeries
-            else -> allSeries.filter { it.genre.contains(selectedSeriesFilter, true) }
-        }.ifEmpty { allSeries }.take(24)
-        val rotated = if (rotationSeed > 0L) {
-            MediaContentRepository.rotateMediaListForSeed(base, rotationSeed, "ranked_series_$selectedSeriesFilter")
-        } else base
-        rotated.take(12)
-    }
-
-    val allMovies = remember(safeCatalog, regionInfo.countryCode, tmdbSpotlight) {
-        safeCatalog.filter { it.isMovie && !it.isSeries && !isSwahiliNarratedItem(it) }
-            .sortedWith(
-                compareByDescending<MediaContent> {
-                    it.posterUrl.isNotBlank() || it.backdropUrl.isNotBlank()
-                }.thenByDescending { it.hasPlayableStream }
-                    .thenByDescending { item ->
-                        UserLocationManager.countryAffinityScore(item, regionInfo.countryCode) +
-                            TmdbRepository.tmdbLatestAndTrendingBoost(item, tmdbSpotlight) +
-                            (if (item.releaseYear.startsWith("2026")) 50 else if (item.releaseYear.startsWith("2025")) 30 else 0)
-                    }
-            )
-            .distinctBy { item ->
-                val poster = item.posterUrl.ifBlank { item.backdropUrl }
-                if (poster.isNotBlank()) "p:$poster" else "id:${item.id}"
-            }
-    }
-    val movieSubFilters = remember(allMovies) {
-        buildList {
-            add("Popular")
-            if (allMovies.any { it.production.contains("Nigeria", true) || it.productionCountries.any { c -> c.contains("Nigeria", true) } }) {
-                add("Nollywood")
-            }
-            listOf("Action", "Crime", "Horror", "Romance", "Comedy", "Sci-Fi", "Thriller", "Drama").forEach { g ->
-                if (allMovies.any { it.genre.contains(g, true) || it.primaryGenre.equals(g, true) }) {
-                    add(g)
-                }
-            }
-        }
-    }
-    val rankedMovies = remember(allMovies, selectedMovieFilter, rotationSeed) {
-        val base = when (selectedMovieFilter) {
-            "Popular" -> allMovies
-            "Nollywood" -> allMovies.filter { it.production.contains("Nigeria", true) || it.productionCountries.any { c -> c.contains("Nigeria", true) } }
-            else -> allMovies.filter { it.genre.contains(selectedMovieFilter, true) || it.primaryGenre.equals(selectedMovieFilter, true) }
-        }.ifEmpty { allMovies }.take(24)
-        val rotated = if (rotationSeed > 0L) {
-            MediaContentRepository.rotateMediaListForSeed(base, rotationSeed, "ranked_movies_$selectedMovieFilter")
-        } else base
-        rotated.take(12)
-    }
-
-    val allAnime = remember(safeCatalog) {
-        safeCatalog.filter { it.isAnime || it.genre.contains("Anime", true) }
-            .sortedWith(
-                compareByDescending<MediaContent> {
-                    it.posterUrl.isNotBlank() || it.backdropUrl.isNotBlank()
-                }.thenByDescending { it.hasPlayableStream }
-                    .thenByDescending { it.rating.toDoubleOrNull() ?: 6.8 }
-            )
-            .distinctBy { item ->
-                val poster = item.posterUrl.ifBlank { item.backdropUrl }
-                if (poster.isNotBlank()) "p:$poster" else "id:${item.id}"
-            }
-    }
-    val animeSubFilters = remember(allAnime) {
-        buildList {
-            add("Trending")
-            add("TOP100")
-            if (allAnime.any { it.genre.contains("Action", true) || it.subGenres.any { sg -> sg.contains("Fantasy", true) } }) add("Super Power")
-            listOf("Action", "Fantasy", "Adventure", "Comedy").forEach { g ->
-                if (allAnime.any { it.genre.contains(g, true) || it.subGenres.any { sg -> sg.contains(g, true) } }) add(g)
-            }
-        }
-    }
-    val rankedAnime = remember(allAnime, selectedAnimeFilter, rotationSeed) {
-        val base = when (selectedAnimeFilter) {
-            "Trending" -> allAnime
-            "TOP100" -> allAnime.sortedByDescending { (it.rating.toDoubleOrNull() ?: 7.0) * 10 + (if (it.releaseYear.startsWith("2026")) 6 else 0) }
-            "Super Power" -> allAnime.filter { it.genre.contains("Action", true) || it.subGenres.any { sg -> sg.contains("Fantasy", true) || sg.contains("Sci-Fi", true) } }
-            else -> allAnime.filter { it.genre.contains(selectedAnimeFilter, true) || it.subGenres.any { sg -> sg.contains(selectedAnimeFilter, true) } }
-        }.ifEmpty { allAnime }.take(24)
-        val rotated = if (rotationSeed > 0L) {
-            MediaContentRepository.rotateMediaListForSeed(base, rotationSeed, "ranked_anime_$selectedAnimeFilter")
-        } else base
-        rotated.take(12)
-    }
-
-    val swahiliItems = remember(safeCatalog, regionInfo.isSwahiliRegion, monthlyEffectiveSeed) {
-        if (!regionInfo.isSwahiliRegion) emptyList()
-        else MediaContentRepository.rotateMediaListForSeed(
-            safeCatalog.filter { isSwahiliNarratedItem(it) },
-            monthlyEffectiveSeed,
-            "swahili_cinema"
-        ).take(18)
-    }
-
-    val shortDramas = remember(safeCatalog, selectedShortFilter) {
-        val base = safeCatalog.filter {
-            it.isVerticalShortDrama || it.isShortDrama || it.genre.contains("Short Drama", true)
-        }
-        when (selectedShortFilter) {
-            "Hottest" -> base.sortedByDescending { (it.viewsCount) + (it.rating.toDoubleOrNull()?.times(1000)?.toLong() ?: 0L) }
-            "Latest" -> base.sortedByDescending { it.releaseYear.take(4).toIntOrNull() ?: 0 }
-            else -> base
-        }
-    }
-
-    // MovieBox-style dedicated category carousels (skipped in O(1) on ShortTV/Midnight/Swahili for instant scrolling)
-    val newReleases2026 = remember(safeCatalog, rotationSeed, isLightweightDedicatedTab) {
-        if (isLightweightDedicatedTab) emptyList() else {
-            val ranked = safeCatalog
-                .filter { (it.releaseYear.startsWith("2026") || it.releaseDate.startsWith("2026")) && !it.isComingSoon }
-                .ifEmpty { recentAddedItems }
-                .sortedByDescending { (if (it.hasPlayableStream) 40 else 0) + (it.rating.toDoubleOrNull()?.times(4)?.toInt() ?: 16) }
-                .take(28)
-            val rotated = if (rotationSeed > 0L) {
-                MediaContentRepository.rotateMediaListForSeed(ranked, rotationSeed, "new_releases_2026")
-            } else ranked
-            rotated.take(14)
-        }
-    }
-
-    val hotReturnings2026 = remember(allSeries, safeCatalog, rotationSeed, isLightweightDedicatedTab) {
-        if (isLightweightDedicatedTab) emptyList() else {
-            val ranked = allSeries
-                .filter { it.numberOfSeasons >= 2 || it.releaseYear.startsWith("2026") || it.releaseYear.startsWith("2025") }
-                .ifEmpty { allSeries }
-                .sortedByDescending { (it.numberOfSeasons * 12) + (it.rating.toDoubleOrNull()?.times(4)?.toInt() ?: 16) }
-                .take(26)
-            val rotated = if (rotationSeed > 0L) {
-                MediaContentRepository.rotateMediaListForSeed(ranked, rotationSeed, "hot_returnings_2026")
-            } else ranked
-            rotated.take(14)
-        }
-    }
-
-    val freeNowItems = remember(safeCatalog, monthlyEffectiveSeed, isLightweightDedicatedTab) {
-        if (isLightweightDedicatedTab) emptyList() else {
-            MediaContentRepository.rotateMediaListForSeed(
-                safeCatalog.filter { it.hasPlayableStream && !isSwahiliNarratedItem(it) },
-                monthlyEffectiveSeed,
-                "free_now_2026"
-            ).take(14)
-        }
-    }
-
-    val kDramaItems = remember(safeCatalog, isLightweightDedicatedTab) {
-        if (isLightweightDedicatedTab) emptyList() else {
-            safeCatalog.filter {
-                it.originalLanguage.equals("ko", true) ||
-                    it.production.contains("Korea", true) ||
-                    it.productionCountries.any { c -> c.contains("Korea", true) } ||
-                    it.providerCategoryName.contains("韩", true)
-            }.sortedByDescending { (if (it.releaseYear.startsWith("2026")) 30 else 0) + (it.rating.toDoubleOrNull()?.times(3)?.toInt() ?: 15) }
-                .take(14)
-        }
-    }
-
-    val cDramaItems = remember(safeCatalog, isLightweightDedicatedTab) {
-        if (isLightweightDedicatedTab) emptyList() else {
-            safeCatalog.filter {
-                !it.isVerticalShortDrama && (
-                    it.originalLanguage.equals("zh", true) ||
-                        it.production.contains("China", true) ||
-                        it.productionCountries.any { c -> c.contains("China", true) }
-                    ) && (it.isSeries || it.genre.contains("Drama", true) || it.genre.contains("Romance", true))
-            }.sortedByDescending { (if (it.releaseYear.startsWith("2026")) 30 else 0) + (it.rating.toDoubleOrNull()?.times(3)?.toInt() ?: 15) }
-                .take(14)
-        }
-    }
-
-    val actionMovieItems = remember(allMovies, isLightweightDedicatedTab) {
-        if (isLightweightDedicatedTab) emptyList() else {
-            allMovies.filter {
-                it.genre.contains("Action", true) ||
-                    it.primaryGenre.equals("Action", true) ||
-                    it.subGenres.any { g -> g.contains("Action", true) }
-            }.take(14)
-        }
-    }
-
-    val comingSoonItems = remember(safeCatalog, isLightweightDedicatedTab) {
-        if (isLightweightDedicatedTab) emptyList() else {
-            safeCatalog.filter {
-                it.isComingSoon || (!it.hasPlayableStream && it.releaseYear.startsWith("2026"))
-            }.ifEmpty {
-                safeCatalog.filter { it.releaseYear.startsWith("2026") }.take(10)
-            }.take(12)
-        }
-    }
-
     val livePreviewChannelsRaw by com.example.data.ChannelRepository.liveChannelsFlow.collectAsState()
     val livePreviewChannels = remember(livePreviewChannelsRaw, regionInfo.isTanzania) {
         livePreviewChannelsRaw.filter { com.example.data.ChannelRepository.isChannelAllowedInCurrentRegion(it) }
     }
     var remindedMediaIds by rememberSaveable { mutableStateOf(emptySet<String>()) }
-
-    // Categories visual quick tiles (MovieBox style: All, Hollywood, Bollywood, Nollywood, K-Drama, C-Drama, Anime, Action, Sci-Fi, Swahili)
-    val quickCategoryTiles = remember(safeCatalog, regionInfo.isSwahiliRegion) {
-        buildList {
-            add("All" to safeCatalog.firstOrNull { it.backdropUrl.isNotBlank() }?.backdropUrl.orEmpty())
-            val candidates = buildList {
-                add("Hollywood")
-                add("Bollywood")
-                add("Nollywood")
-                add("K-Drama")
-                add("C-Drama")
-                add("Anime")
-                add("Action")
-                add("Sci-Fi")
-                add("Horror")
-                add("Comedy")
-                if (regionInfo.isSwahiliRegion && safeCatalog.any { isSwahiliNarratedItem(it) }) add("Swahili")
-            }
-            candidates.forEach { cat ->
-                val sample = safeCatalog.firstOrNull { m ->
-                    when (cat) {
-                        "Hollywood" -> m.originalLanguage.equals("en", true) || m.production.contains("USA", true) || m.productionCountries.any { it.contains("United States", true) }
-                        "Bollywood" -> m.originalLanguage.equals("hi", true) || m.production.contains("India", true) || m.productionCountries.any { it.contains("India", true) }
-                        "Nollywood" -> m.production.contains("Nigeria", true) || m.productionCountries.any { it.contains("Nigeria", true) }
-                        "K-Drama" -> m.originalLanguage.equals("ko", true) || m.production.contains("Korea", true)
-                        "C-Drama" -> m.originalLanguage.equals("zh", true) || m.production.contains("China", true)
-                        "Swahili" -> isSwahiliNarratedItem(m)
-                        else -> m.genre.contains(cat, true) || m.primaryGenre.equals(cat, true)
-                    }
-                }
-                if (sample != null) {
-                    add(cat to (sample.backdropUrl.ifBlank { sample.posterUrl }))
-                }
-            }
-        }
-    }
-
-    // Responsive 3/4/5 column endless feed
-    val endlessColumns = when {
-        isTvDevice || screenProfile.sizeClass == NeliScreenSizeClass.EXPANDED_TABLET -> 5
-        screenProfile.sizeClass == NeliScreenSizeClass.MEDIUM_TABLET -> 4
-        else -> 3
-    }
-    val endlessFeedItems = remember(activeTabCatalog, monthlyEffectiveSeed, selectedTopTab, regionInfo) {
-        if (selectedTopTab == "Swahili" || selectedTopTab == "Midnight" || selectedTopTab == "ShortTV") {
-            activeTabCatalog
-        } else {
-            val moviesFirst = UserLocationManager.prioritizeByCountry(
-                MediaContentRepository.rotateMediaListForSeed(
-                    activeTabCatalog.filter { it.isMovie && !isSwahiliNarratedItem(it) },
-                    monthlyEffectiveSeed,
-                    "mb_endless_movies_$selectedTopTab"
-                ),
-                regionInfo.countryCode
-            )
-            val rest = MediaContentRepository.rotateMediaListForSeed(
-                activeTabCatalog.filter { !it.isMovie && !isSwahiliNarratedItem(it) },
-                monthlyEffectiveSeed,
-                "mb_endless_rest_$selectedTopTab"
-            )
-            (moviesFirst + rest).distinctBy { it.id }
-        }
-    }
-    val endlessRows = remember(endlessFeedItems, endlessColumns) {
-        endlessFeedItems.chunked(endlessColumns)
-    }
 
     var isLoadingMoreEndless by remember { mutableStateOf(false) }
     var endlessExhausted by remember(selectedTopTab) { mutableStateOf(false) }
@@ -1432,7 +1522,7 @@ fun NeliplayMovieHomeTab(
                 // ── 9. Endless 3/4/5-Column Poster Feed (Explore More / All ShortTV / All Midnight) ──
                 if (endlessRows.isNotEmpty()) {
                     item(key = "endless_feed_header", contentType = "header") {
-                        val providerTotal = syncStatus.totalProviderCatalogCount
+                        val providerTotal = HongniuApiService.syncStatus.value.totalProviderCatalogCount
                         val countLabel = if (providerTotal > safeCatalog.size && selectedTopTab == "Trending") {
                             "${"%,d".format(providerTotal)}+ titles >"
                         } else {
@@ -1516,8 +1606,13 @@ fun NeliplayMovieHomeTab(
                                     )
                                 }
                                 else -> {
+                                    val pagesSynced = HongniuApiService.pipelineMetrics.value.apiPagesFetched
                                     Text(
-                                        text = "Scroll down to load more • ${pipelineMetrics.apiPagesFetched} pages synced",
+                                        text = if (pagesSynced > 0) {
+                                            "Scroll down to load more • $pagesSynced pages synced"
+                                        } else {
+                                            "Scroll down to load more"
+                                        },
                                         color = NeliTextSecondary.copy(alpha = 0.65f),
                                         fontSize = 11.sp
                                     )
@@ -1885,6 +1980,8 @@ private fun MovieBoxHeroCarouselSection(
                                 isBackdrop = true,
                                 contentDescription = media.title,
                                 alignment = Alignment.TopCenter,
+                                widthPx = if (isTvDevice) 1280 else 960,
+                                heightPx = if (isTvDevice) 720 else 540,
                                 useAppLogoFallback = isMidnightHero,
                                 modifier = Modifier.fillMaxSize()
                             )
@@ -3146,7 +3243,7 @@ internal fun pickInternationalActionHeroMovies(
 
     fun isTmdbVerifiedOrTrending(item: MediaContent): Boolean {
         if (item.tmdbId > 0L) return true
-        val normTitle = item.title.lowercase().replace(Regex("[^a-z0-9]"), "")
+        val normTitle = item.title.lowercase().replace(HERO_NON_ALNUM_REGEX, "")
         return normTitle.isNotBlank() && normTitle in tmdbSpotlight.trendingNormalizedTitles
     }
 

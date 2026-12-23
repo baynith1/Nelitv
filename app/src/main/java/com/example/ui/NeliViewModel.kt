@@ -289,28 +289,53 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
     private val connectivityManager =
         appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
 
+    private val hasProcessedInitialNetworkAvailable = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private var pendingOfflineJob: kotlinx.coroutines.Job? = null
+
+    private fun scheduleDebouncedOfflineTransition() {
+        if (_isOfflineMode.value) return
+        if (pendingOfflineJob?.isActive == true) return
+        pendingOfflineJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(2_800L)
+            val stillOffline = !OfflineDownloadManager.isDeviceOnline(appContext)
+            if (stillOffline && !_isOfflineMode.value) {
+                updateOfflineState(true)
+            }
+        }
+    }
+
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
+            pendingOfflineJob?.cancel()
+            pendingOfflineJob = null
             if (_isOfflineMode.value) {
+                hasProcessedInitialNetworkAvailable.set(true)
                 handleNetworkRestored()
             } else {
                 _isOfflineMode.value = false
-                OfflineDownloadManager.resumeInterruptedDownloads(appContext, dao)
-                triggerAutomaticBackgroundSync()
+                // Android always fires a sticky onAvailable immediately after registerDefaultNetworkCallback().
+                // Skip duplicate startup sync on that first sticky callback because NeliStartupSyncManager
+                // already handles launch hydration cleanly without hammering CPU/network twice.
+                val isFirstStickyCallback = hasProcessedInitialNetworkAvailable.compareAndSet(false, true)
+                viewModelScope.launch(Dispatchers.IO) {
+                    runCatching { OfflineDownloadManager.resumeInterruptedDownloads(appContext, dao) }
+                }
+                if (!isFirstStickyCallback) {
+                    triggerAutomaticBackgroundSync()
+                }
             }
         }
 
         override fun onLost(network: Network) {
             val nowOffline = !OfflineDownloadManager.isDeviceOnline(appContext)
-            if (nowOffline != _isOfflineMode.value) {
-                updateOfflineState(nowOffline)
+            if (nowOffline) {
+                scheduleDebouncedOfflineTransition()
             }
         }
 
         override fun onUnavailable() {
-            if (!_isOfflineMode.value) {
-                updateOfflineState(true)
-            }
+            scheduleDebouncedOfflineTransition()
         }
 
         override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
@@ -319,21 +344,21 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
                 networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
                 networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
                 networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
-            val nowOffline = !hasInternet
-            if (nowOffline != _isOfflineMode.value) {
-                if (!nowOffline) {
+            if (hasInternet) {
+                pendingOfflineJob?.cancel()
+                pendingOfflineJob = null
+                if (_isOfflineMode.value) {
                     handleNetworkRestored()
-                } else {
-                    updateOfflineState(true)
                 }
+            } else {
+                scheduleDebouncedOfflineTransition()
             }
         }
     }
 
     init {
-        com.example.data.NeliTvRepository.preloadOnStartup(appContext)
-        com.example.data.AzamResolverRepository.init(appContext)
-        // Immediately detect startup offline state on frame 0 so offline users land straight on Downloads
+        // Keep ViewModel constructor ultra-fast (<2ms on Main Thread) — move ALL disk, SharedPreferences,
+        // JSON parsing, Room, and network init strictly onto Dispatchers.IO so Splash->Home NEVER stalls!
         val initialOffline = !OfflineDownloadManager.isDeviceOnline(appContext)
         if (initialOffline) {
             updateOfflineState(true)
@@ -341,6 +366,8 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
         registerConnectivityMonitor()
 
         viewModelScope.launch(Dispatchers.IO) {
+            com.example.data.NeliTvRepository.preloadOnStartup(appContext)
+            com.example.data.AzamResolverRepository.init(appContext)
             refreshConnectivityState()
             MediaContentRepository.initializeAndPrewarmFromCache(appContext)
             MediaContentRepository.loadUserInterests(appContext)
@@ -423,9 +450,10 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Refresh NeliTv bootstrap & Discovery catalog silently after initial UI settles (keeps cold start ultra-fast)
+        // Refresh NeliTv bootstrap & Discovery catalog silently well after startup sync finishes
+        // so the first 60 seconds of browsing stay 100% silky smooth with zero duplicate sync churn.
         viewModelScope.launch(Dispatchers.IO) {
-            delay(8_000L)
+            delay(45_000L)
             while (isActive) {
                 performAutomaticSyncCycle()
                 val refreshSec = com.example.data.NeliTvRepository.bootstrapState.value
@@ -438,7 +466,7 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun triggerAutomaticBackgroundSync() {
         val now = System.currentTimeMillis()
-        if (now - lastSyncCompletedAtMs < 15_000L) return
+        if (now - lastSyncCompletedAtMs < 45_000L) return
         viewModelScope.launch(Dispatchers.IO) {
             performAutomaticSyncCycle()
         }
@@ -530,7 +558,7 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             var cdnSyncedCount = 0
             try {
-                withTimeoutOrNull(8_500L) {
+                withTimeoutOrNull(14_000L) {
                     coroutineScope {
                         val regionJob = async {
                             runCatching {
@@ -545,11 +573,6 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
                         val localCatalogJob = async {
                             runCatching {
                                 MediaContentRepository.syncLocalJsonCatalogWithTmdb(appContext, forceRefresh = true)
-                            }
-                        }
-                        val freshJob = async {
-                            runCatching {
-                                MediaContentRepository.syncDailyFreshCatalog(appContext, force = true)
                             }
                         }
                         val tmdbJob = async {
@@ -567,7 +590,6 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         cdnSyncedCount = cdnJob.await()
                         localCatalogJob.await()
-                        freshJob.await()
                         tmdbJob.await()
                         azamJob.await()
                         liveJob.await()
@@ -576,9 +598,8 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (cdnSyncedCount <= 0 && OfflineDownloadManager.isDeviceOnline(appContext)) {
                     delay(1_800L)
-                    withTimeoutOrNull(6_000L) {
+                    withTimeoutOrNull(10_000L) {
                         coroutineScope {
-                            async { runCatching { MediaContentRepository.syncCdnCatalogSnapshot(appContext, forceRefresh = true) } }
                             async { runCatching { MediaContentRepository.syncLocalJsonCatalogWithTmdb(appContext, forceRefresh = true) } }
                             async { runCatching { TmdbRepository.refreshTmdbTrendingAndLatest(force = true) } }
                             async { runCatching { ChannelRepository.refreshLiveChannels() } }

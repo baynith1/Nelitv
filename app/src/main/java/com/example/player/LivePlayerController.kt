@@ -1359,14 +1359,14 @@ class LivePlayerController(
                 return
             }
 
-            // Smart 3-Tier VOD Movie Recovery Path (fixes slow/stuck/403 movies on Android TV & Mobile)
+            // Smart Multi-Tier VOD Movie Recovery Path (fixes slow/stuck/expired/TLS-blocked Hongniu & VOD streams on Mobile & TV)
             if (vodRecoveryTier == 0) {
                 vodRecoveryTier = 1
                 useCleanDirectHttpForVod = true
                 _uiState.value = PlayerUiState.Buffering
                 mainHandler.postDelayed({
                     exoPlayer?.let { p ->
-                        // Reload with clean Android DefaultHttpDataSource (no foreign Neli/Azam headers)
+                        // Tier 1: Reload with clean Android DefaultHttpDataSource (HTTP/1.1, Chrome UA, no foreign headers)
                         loadChannelStream(p, preserveVodPosition = lastKnownVodPositionMs > 5_000L)
                     }
                 }, 250L)
@@ -1375,12 +1375,21 @@ class LivePlayerController(
 
             if (vodRecoveryTier == 1) {
                 vodRecoveryTier = 2
-                val distinctBackup = originalBackupStreamUrl.trim()
-                if (distinctBackup.isNotBlank() && !distinctBackup.equals(channel.streamUrl.trim(), ignoreCase = true)) {
+                val currentTrimmed = channel.streamUrl.trim()
+                val httpDowngrade = com.example.data.HongniuApiService.buildHttpDowngradeUrl(currentTrimmed)
+                val distinctBackup = originalBackupStreamUrl.trim().takeIf { cand ->
+                    cand.isNotBlank() &&
+                        !cand.equals(currentTrimmed, ignoreCase = true) &&
+                        (cand.substringBefore("?").endsWith(".m3u8", ignoreCase = true) ||
+                            cand.substringBefore("?").endsWith(".mp4", ignoreCase = true) ||
+                            cand.substringBefore("?").endsWith(".mpd", ignoreCase = true))
+                }
+                val nextDirectCandidate = distinctBackup ?: httpDowngrade
+                if (!nextDirectCandidate.isNullOrBlank()) {
                     _uiState.value = PlayerUiState.Buffering
                     mainHandler.postDelayed({
                         exoPlayer?.let { p ->
-                            channel = channel.copy(streamUrl = distinctBackup)
+                            channel = channel.copy(streamUrl = nextDirectCandidate)
                             _currentChannel.value = channel
                             forcedContainerMode = ForcedContainerMode.NONE
                             loadChannelStream(p, preserveVodPosition = lastKnownVodPositionMs > 5_000L)
@@ -1408,6 +1417,72 @@ class LivePlayerController(
             if (vodRecoveryTier == 2) {
                 vodRecoveryTier = 3
                 val primaryUrl = originalLiveStreamUrl.ifBlank { channel.streamUrl }.trim()
+                val rawLookupId = channel.seriesId.ifBlank {
+                    channel.id.removePrefix("vod_").removePrefix("ep_").removePrefix("dl_")
+                }
+                val hongniuVodId = when {
+                    rawLookupId.startsWith("hn_") -> rawLookupId.removePrefix("hn_").substringBefore("_")
+                    else -> ""
+                }
+                val isHongniuVod = hongniuVodId.isNotBlank() ||
+                    com.example.data.HongniuApiService.isHongniuStreamOrParserUrl(primaryUrl)
+
+                if (isHongniuVod) {
+                    // Tier 3 (Hongniu): Re-fetch fresh live stream URL across official Hongniu mirrors
+                    // (hongniuzy2 -> hongniuzy3 XML -> cj.hongniuzy1) + P2P accelerated parser extraction
+                    _uiState.value = PlayerUiState.Buffering
+                    val epNumTarget = channel.episodeNumber
+                    Thread {
+                        var freshUrl: String? = null
+                        try {
+                            kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                                if (hongniuVodId.isNotBlank()) {
+                                    val (freshMedia, freshEps) = com.example.data.HongniuApiService.fetchDetailByProviderId(
+                                        providerVodId = hongniuVodId,
+                                        forceRefresh = true
+                                    )
+                                    val matchedEpUrl = if (epNumTarget > 0 && freshEps.isNotEmpty()) {
+                                        val ep = freshEps.firstOrNull { it.episodeNumber == epNumTarget }
+                                            ?: freshEps.getOrNull((epNumTarget - 1).coerceIn(0, freshEps.lastIndex))
+                                        ep?.playbackSources?.firstOrNull { it.isDirectPlayable && it.streamUrl.isNotBlank() }?.streamUrl
+                                            ?: ep?.streamUrl
+                                    } else {
+                                        null
+                                    }
+                                    val candidate = matchedEpUrl?.takeIf { it.isNotBlank() }
+                                        ?: freshMedia?.playbackSources?.firstOrNull { it.isDirectPlayable && it.streamUrl.isNotBlank() }?.streamUrl
+                                        ?: freshMedia?.streamUrl
+                                    if (!candidate.isNullOrBlank() && !candidate.equals(channel.streamUrl.trim(), ignoreCase = true)) {
+                                        freshUrl = candidate
+                                    }
+                                }
+                                if (freshUrl.isNullOrBlank()) {
+                                    val parsed = com.example.data.HongniuApiService.extractDirectM3u8FromStreamOrParser(primaryUrl)
+                                    if (!parsed.isNullOrBlank() && !parsed.equals(channel.streamUrl.trim(), ignoreCase = true)) {
+                                        freshUrl = parsed
+                                    }
+                                }
+                            }
+                        } catch (_: Throwable) {
+                        }
+                        mainHandler.post {
+                            val p = exoPlayer ?: return@post
+                            val resolved = freshUrl
+                            if (!resolved.isNullOrBlank()) {
+                                channel = channel.copy(streamUrl = resolved)
+                                _currentChannel.value = channel
+                                useCleanDirectHttpForVod = true
+                                forcedContainerMode = ForcedContainerMode.NONE
+                                loadChannelStream(p, preserveVodPosition = lastKnownVodPositionMs > 5_000L)
+                            } else {
+                                val friendlyMsg = mapPlaybackError(error)
+                                _uiState.value = PlayerUiState.Error(friendlyMsg, "${error.errorCodeName}: ${error.message ?: "Unable to connect"}")
+                            }
+                        }
+                    }.start()
+                    return
+                }
+
                 val alreadyProxied = primaryUrl.contains("/api/proxy-stream", ignoreCase = true)
                 if (primaryUrl.startsWith("http", ignoreCase = true) && !alreadyProxied) {
                     val proxyRelay = NeliLocalStreamEngine.buildNeliTvProxyStreamUrl(primaryUrl)
@@ -2653,9 +2728,10 @@ class LivePlayerController(
         val baseHttpDataSourceFactory = if (isVodCleanDirect) {
             DefaultHttpDataSource.Factory()
                 .setAllowCrossProtocolRedirects(true)
-                .setConnectTimeoutMs(10_000)
-                .setReadTimeoutMs(20_000)
-                .setUserAgent(TokenManager.USER_AGENT)
+                .setConnectTimeoutMs(14_000)
+                .setReadTimeoutMs(24_000)
+                .setUserAgent("Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
+                .setDefaultRequestProperties(mapOf("Accept" to "*/*"))
         } else {
             val targetLower = effectiveStreamUrl.lowercase()
             val attachNeliHeaders = liveServerChannel.isLiveBroadcast ||

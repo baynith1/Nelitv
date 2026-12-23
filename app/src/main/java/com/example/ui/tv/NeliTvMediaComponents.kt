@@ -99,7 +99,7 @@ import kotlinx.coroutines.withContext
 object TvBackdropArtworkResolver {
     private val resolvedCache = ConcurrentHashMap<String, String>()
     private val attemptedIds = ConcurrentHashMap.newKeySet<String>()
-    private val tmdbSemaphore = Semaphore(4)
+    private val tmdbSemaphore = Semaphore(2)
 
     fun hasDistinctBackdrop(media: MediaContent): Boolean {
         val rawBackdrop = media.backdropUrl.trim()
@@ -187,7 +187,7 @@ fun TvLandscapeMediaCard(
     var isFocused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
         targetValue = if (isFocused) 1.055f else 1.0f,
-        animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 90, easing = FastOutSlowInEasing),
         label = "tv_media_card_scale"
     )
     val cardShape = RoundedCornerShape(14.dp)
@@ -258,6 +258,8 @@ fun TvLandscapeMediaCard(
                 secondaryUrl = secondaryFallback,
                 isBackdrop = true,
                 alignment = if (hasTrueBackdrop) Alignment.Center else BiasAlignment(0f, -0.35f),
+                widthPx = 480,
+                heightPx = 270,
                 contentDescription = media.cleanDisplayTitle,
                 modifier = Modifier.fillMaxSize()
             )
@@ -449,6 +451,8 @@ fun TvContinueWatchingCard(
                 secondaryUrl = entry.posterUrl,
                 isBackdrop = true,
                 alignment = if (hasTrueBackdrop) Alignment.Center else BiasAlignment(0f, -0.35f),
+                widthPx = 480,
+                heightPx = 270,
                 contentDescription = entry.title,
                 modifier = Modifier.fillMaxSize()
             )
@@ -555,7 +559,7 @@ fun TvShortPosterCard(
     var isFocused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
         targetValue = if (isFocused) 1.06f else 1.0f,
-        animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 90, easing = FastOutSlowInEasing),
         label = "tv_short_card_scale"
     )
     val shape = RoundedCornerShape(16.dp)
@@ -600,11 +604,19 @@ fun TvShortPosterCard(
                     else Modifier.border(1.dp, NeliBlackBlueBorder.copy(alpha = 0.65f), shape)
                 )
         ) {
+            val shortPrimary = remember(media.id, media.posterUrl, media.backdropUrl) {
+                MediaContentRepository.resolveMediaImageUrlForContent(media, isBackdrop = false)
+            }
+            val shortSecondary = remember(media.id, media.backdropUrl) {
+                MediaContentRepository.resolveMediaImageUrlForContent(media, isBackdrop = true)
+            }
             NeliCinemaArtworkImage(
                 mediaId = media.id,
-                primaryUrl = media.posterUrl.ifBlank { media.backdropUrl },
-                secondaryUrl = media.backdropUrl,
+                primaryUrl = shortPrimary,
+                secondaryUrl = shortSecondary,
                 isBackdrop = false,
+                widthPx = 300,
+                heightPx = 450,
                 contentDescription = media.cleanDisplayTitle,
                 modifier = Modifier.fillMaxSize()
             )
@@ -859,9 +871,11 @@ fun TvMediaMoreInfoOverlay(
         NeliCinemaArtworkImage(
             mediaId = media.id,
             primaryUrl = overlayBackdropUrl,
-            secondaryUrl = media.posterUrl,
+            secondaryUrl = MediaContentRepository.resolveMediaImageUrlForContent(media, isBackdrop = false),
             isBackdrop = true,
             alignment = if (overlayHasBackdrop) Alignment.Center else BiasAlignment(0f, -0.35f),
+            widthPx = 1280,
+            heightPx = 720,
             contentDescription = "",
             modifier = Modifier.fillMaxSize()
         )

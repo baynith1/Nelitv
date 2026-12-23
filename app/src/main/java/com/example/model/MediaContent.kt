@@ -201,13 +201,29 @@ data class EpisodeItem(
         } else {
             "S${seasonNumber}E${episodeNumber} • $name"
         }
+        val cleanEpPath = rawStreamUrl.substringBefore("?").lowercase()
+        val isHongniuWebEmbed = chosenSource?.format.equals("web", ignoreCase = true) ||
+            chosenSource?.sourceName.equals("hnyun", ignoreCase = true) ||
+            rawStreamUrl.contains("hnjiexi.com/m3u8", ignoreCase = true) ||
+            rawStreamUrl.contains("hongniujiexi.com/m3u8", ignoreCase = true) ||
+            (chosenSource?.isDirectPlayable == false &&
+                !cleanEpPath.endsWith(".m3u8") &&
+                !cleanEpPath.endsWith(".mp4") &&
+                !cleanEpPath.endsWith(".mpd"))
         val isEmbedSource = chosenSource?.format.equals("embed", ignoreCase = true) ||
+            isHongniuWebEmbed ||
             isYoutubeSource ||
             playbackType.equals("embedded", ignoreCase = true) ||
             playbackType.equals("embed", ignoreCase = true) ||
+            playbackType.equals("web", ignoreCase = true) ||
             rawStreamUrl.contains("baynith-tv.base44.app/embed", ignoreCase = true)
 
-        val resolvedEmbedUrl = if (isEmbedSource) {
+        val isYtEmbed = isYoutubeSource ||
+            rawStreamUrl.contains("baynith-tv.base44.app/embed", ignoreCase = true) ||
+            rawStreamUrl.contains("/embed-video/", ignoreCase = true) ||
+            rawStreamUrl.contains("/embed-neli/", ignoreCase = true)
+
+        val resolvedEmbedUrl = if (isEmbedSource && isYtEmbed) {
             com.example.player.NeliEmbedPlayerHelper.resolveNeliEmbedUrl(
                 streamUrl = rawStreamUrl,
                 youtubeVideoId = youtubeVideoId,
@@ -219,13 +235,19 @@ data class EpisodeItem(
 
         val format = when {
             isEmbedSource -> "embedded"
-            playbackType.equals("mp4", ignoreCase = true) || rawStreamUrl.substringBefore("?").endsWith(".mp4", ignoreCase = true) -> "mp4"
+            playbackType.equals("mp4", ignoreCase = true) || cleanEpPath.endsWith(".mp4") -> "mp4"
             playbackType.equals("dash", ignoreCase = true) || rawStreamUrl.contains(".mpd", ignoreCase = true) -> "dash"
             else -> "hls"
         }
-        val isYtEmbed = isYoutubeSource ||
-            resolvedEmbedUrl.contains("/embed-video/", ignoreCase = true) ||
-            resolvedEmbedUrl.contains("/embed-neli/", ignoreCase = true)
+        val directBackupUrl = rankedSources.firstOrNull { src ->
+            src.isAuthorized &&
+                src.isDirectPlayable &&
+                !src.format.equals("embed", ignoreCase = true) &&
+                !src.format.equals("web", ignoreCase = true) &&
+                !src.sourceName.equals("hnyun", ignoreCase = true) &&
+                src.streamUrl.isNotBlank() &&
+                !src.streamUrl.equals(resolvedEmbedUrl, ignoreCase = true)
+        }?.streamUrl ?: com.example.data.HongniuApiService.buildHttpDowngradeUrl(resolvedEmbedUrl).orEmpty()
         return LiveChannel(
             id = "ep_$id",
             name = displayTitle,
@@ -235,6 +257,7 @@ data class EpisodeItem(
                 durationLabel
             },
             streamUrl = resolvedEmbedUrl,
+            backupStreamUrl = directBackupUrl,
             streamFormat = format,
             thumbnailUrl = stillPath,
             categories = listOf("Series", if (narrated) narrationLanguage else "Drama"),
@@ -247,7 +270,7 @@ data class EpisodeItem(
             episodeNumber = episodeNumber,
             isSwahiliNarratedMovie = false,
             isAdultContent = false,
-            embeddedHtml = if (isEmbedSource) {
+            embeddedHtml = if (isEmbedSource && isYtEmbed) {
                 com.example.player.NeliEmbedPlayerHelper.buildNeliEmbedHtml(
                     youtubeVideoId.ifBlank { youtubeUrl }.ifBlank { resolvedEmbedUrl }
                 )
@@ -538,13 +561,28 @@ data class MediaContent(
             ?: chosenSource?.streamUrl?.takeIf { it.isNotBlank() }
             ?: streamUrl.ifBlank { playbackUrl }.ifBlank { downloadUrl }
         val cleanPath = rawStreamUrl.substringBefore("?").lowercase()
+        val isHongniuWebEmbed = chosenSource?.format.equals("web", ignoreCase = true) ||
+            chosenSource?.sourceName.equals("hnyun", ignoreCase = true) ||
+            rawStreamUrl.contains("hnjiexi.com/m3u8", ignoreCase = true) ||
+            rawStreamUrl.contains("hongniujiexi.com/m3u8", ignoreCase = true) ||
+            (chosenSource?.isDirectPlayable == false &&
+                !cleanPath.endsWith(".m3u8") &&
+                !cleanPath.endsWith(".mp4") &&
+                !cleanPath.endsWith(".mpd"))
         val isEmbedSource = chosenSource?.format.equals("embed", ignoreCase = true) ||
+            isHongniuWebEmbed ||
             isYoutubeSource ||
             streamFormat.equals("embedded", ignoreCase = true) ||
             streamFormat.equals("embed", ignoreCase = true) ||
+            streamFormat.equals("web", ignoreCase = true) ||
             rawStreamUrl.contains("baynith-tv.base44.app/embed", ignoreCase = true)
 
-        val effectiveStreamUrl = if (isEmbedSource) {
+        val isYtEmbed = isYoutubeSource ||
+            rawStreamUrl.contains("baynith-tv.base44.app/embed", ignoreCase = true) ||
+            rawStreamUrl.contains("/embed-video/", ignoreCase = true) ||
+            rawStreamUrl.contains("/embed-neli/", ignoreCase = true)
+
+        val effectiveStreamUrl = if (isEmbedSource && isYtEmbed) {
             com.example.player.NeliEmbedPlayerHelper.resolveNeliEmbedUrl(
                 streamUrl = rawStreamUrl,
                 youtubeVideoId = youtubeVideoId,
@@ -561,9 +599,15 @@ data class MediaContent(
             cleanPath.endsWith(".mpd") || streamFormat.equals("dash", ignoreCase = true) -> "dash"
             else -> "hls"
         }
-        val isYtEmbed = isYoutubeSource ||
-            effectiveStreamUrl.contains("/embed-video/", ignoreCase = true) ||
-            effectiveStreamUrl.contains("/embed-neli/", ignoreCase = true)
+        val directBackupUrl = rankedSources.firstOrNull { src ->
+            src.isAuthorized &&
+                src.isDirectPlayable &&
+                !src.format.equals("embed", ignoreCase = true) &&
+                !src.format.equals("web", ignoreCase = true) &&
+                !src.sourceName.equals("hnyun", ignoreCase = true) &&
+                src.streamUrl.isNotBlank() &&
+                !src.streamUrl.equals(effectiveStreamUrl, ignoreCase = true)
+        }?.streamUrl ?: com.example.data.HongniuApiService.buildHttpDowngradeUrl(effectiveStreamUrl).orEmpty()
         val attribution = channelName.ifBlank {
             director.takeIf { it.isNotBlank() && !it.equals("Neli Studios", ignoreCase = true) }.orEmpty()
         }
@@ -612,6 +656,7 @@ data class MediaContent(
                 }
             },
             streamUrl = effectiveStreamUrl,
+            backupStreamUrl = directBackupUrl,
             streamFormat = detectedFormat,
             thumbnailUrl = backdropUrl.ifBlank { posterUrl },
             categories = subGenres,
@@ -621,7 +666,7 @@ data class MediaContent(
             seriesId = if (isSeries) id else "",
             isSwahiliNarratedMovie = effectiveIsSwahiliNarratedMovie,
             isAdultContent = isAdult,
-            embeddedHtml = if (isEmbedSource) {
+            embeddedHtml = if (isEmbedSource && isYtEmbed) {
                 com.example.player.NeliEmbedPlayerHelper.buildNeliEmbedHtml(
                     youtubeVideoId.ifBlank { youtubeUrl }.ifBlank { effectiveStreamUrl }
                 )

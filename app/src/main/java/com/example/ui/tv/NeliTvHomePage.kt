@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -23,19 +24,23 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -55,14 +60,17 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.ChannelRepository
 import com.example.data.ContinueWatchingEntry
+import com.example.data.MediaContentRepository
 import com.example.data.NeliWatchProgressManager
 import com.example.data.UserLocationManager
 import com.example.model.LiveChannel
 import com.example.model.MediaContent
+import kotlinx.coroutines.delay
 import com.example.ui.screens.NeliCinemaArtworkImage
 import com.example.ui.theme.NeliBlackBlueBorder
 import com.example.ui.theme.NeliBlackBlueDeep
@@ -125,15 +133,21 @@ fun NeliTvHomePage(
 
     val tvContext = androidx.compose.ui.platform.LocalContext.current
 
-    // Reset expanded category when switching top-level destination
-    LaunchedEffect(selectedDestination) {
-        expandedCategory = null
-    }
+    var isSyncingMidnight by remember { mutableStateOf(false) }
+    var isSyncingShorts by remember { mutableStateOf(false) }
 
     // Partition existing catalog strictly by existing classifications (zero duplicate catalogs)
     val partitioned = remember(mediaCatalog) {
         val playable = mediaCatalog.filter { it.published }
-        val midnight = playable.filter { it.isAdultContent }.distinctBy { it.id }
+        val allMidnight = playable.filter { it.isAdultContent }.distinctBy { it.id }
+        val realMidnight = allMidnight.filter { !MediaContentRepository.isSeededLocalMidnightId(it.id) }
+        // Hide blank local placeholder adult_* seeds once real provider Midnight items with thumbnails are available
+        val midnight = (if (realMidnight.isNotEmpty()) realMidnight else allMidnight)
+            .sortedByDescending { item ->
+                val hasArt = MediaContentRepository.resolveMediaImageUrlForContent(item, isBackdrop = true).isNotBlank() ||
+                    MediaContentRepository.resolveMediaImageUrlForContent(item, isBackdrop = false).isNotBlank()
+                if (hasArt) 1 else 0
+            }
         val shorts = playable.filter { !it.isAdultContent && (it.isVerticalShortDrama || it.isShortDrama) }.distinctBy { it.id }
         val movies = playable.filter { !it.isAdultContent && !it.isVerticalShortDrama && !it.isShortDrama && it.isMovie }.distinctBy { it.id }
         val series = playable.filter { !it.isAdultContent && !it.isVerticalShortDrama && !it.isShortDrama && it.isSeries }.distinctBy { it.id }
@@ -143,6 +157,55 @@ fun NeliTvHomePage(
             shorts = shorts,
             midnight = midnight
         )
+    }
+
+    // Automatically hydrate Midnight (with real cover thumbnails) and Short Dramas when entering those tabs or when sparse
+    LaunchedEffect(selectedDestination) {
+        expandedCategory = null
+        when (selectedDestination) {
+            TvNavDestination.MIDNIGHT -> {
+                val realCount = partitioned.midnight.count { !MediaContentRepository.isSeededLocalMidnightId(it.id) }
+                if (realCount < 24 && !isSyncingMidnight) {
+                    isSyncingMidnight = true
+                    runCatching {
+                        MediaContentRepository.syncMoreMidnightPages(
+                            context = tvContext,
+                            pagesToFetch = 3,
+                            forceRefresh = realCount == 0
+                        )
+                    }
+                    isSyncingMidnight = false
+                }
+            }
+            TvNavDestination.SHORTS -> {
+                if (partitioned.shorts.size < 25 && !isSyncingShorts) {
+                    isSyncingShorts = true
+                    runCatching {
+                        MediaContentRepository.syncMoreShortDramaPages(
+                            context = tvContext,
+                            pagesToFetch = 3,
+                            forceRefresh = partitioned.shorts.size < 10
+                        )
+                    }
+                    isSyncingShorts = false
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    // Gentle background prefetch of Short Dramas once on Home if catalog only has <= 10 shorts
+    LaunchedEffect(Unit) {
+        delay(2_200L)
+        if (partitioned.shorts.size < 15 && !isSyncingShorts) {
+            runCatching {
+                MediaContentRepository.syncMoreShortDramaPages(
+                    context = tvContext,
+                    pagesToFetch = 2,
+                    forceRefresh = false
+                )
+            }
+        }
     }
 
     val midnightIds = remember(partitioned.midnight) {
@@ -176,8 +239,8 @@ fun NeliTvHomePage(
             .distinctBy { it.id }
     }
 
-    // Featured hero item tailored to active destination (real catalog item only)
-    val featuredMedia = remember(selectedDestination, partitioned, isSwahiliRegion) {
+    // Featured hero slider items tailored to active destination (up to 6 real catalog items with artwork)
+    val featuredSliderItems = remember(selectedDestination, partitioned) {
         val pool = when (selectedDestination) {
             TvNavDestination.MOVIES -> partitioned.movies
             TvNavDestination.SERIES -> partitioned.series
@@ -185,45 +248,49 @@ fun NeliTvHomePage(
             TvNavDestination.SHORTS -> partitioned.shorts
             else -> (partitioned.movies + partitioned.series)
         }
-        pool.firstOrNull { it.featured && it.backdropUrl.isNotBlank() && it.hasPlayableStream }
-            ?: pool.firstOrNull { it.isTrending && it.backdropUrl.isNotBlank() && it.hasPlayableStream }
-            ?: pool.firstOrNull { it.backdropUrl.isNotBlank() && it.hasPlayableStream }
-            ?: pool.firstOrNull()
+        val withArt = pool.filter { item ->
+            MediaContentRepository.resolveMediaImageUrlForContent(item, isBackdrop = true).isNotBlank() ||
+                MediaContentRepository.resolveMediaImageUrlForContent(item, isBackdrop = false).isNotBlank()
+        }
+        val preferred = (
+            withArt.filter { it.featured && it.hasPlayableStream } +
+                withArt.filter { it.isTrending && it.hasPlayableStream } +
+                withArt.filter { it.hasPlayableStream } +
+                withArt +
+                pool
+            ).distinctBy { it.id }
+        preferred.take(6)
     }
 
     val countryName = regionInfo.countryName.trim()
 
-    // Build Home shelves (Trending by Country + 18 categories, skipping empty shelves, deduplicating within each shelf)
-    val homeShelves = remember(partitioned, isSwahiliRegion, countryName) {
-        buildHomeShelves(
-            movies = partitioned.movies,
-            series = partitioned.series,
-            shorts = partitioned.shorts,
-            midnight = partitioned.midnight,
-            isSwahiliRegion = isSwahiliRegion,
-            countryName = countryName
-        )
-    }
-
-    val moviesDestinationShelves = remember(partitioned, isSwahiliRegion, countryName) {
-        buildMovieDestinationShelves(partitioned.movies, isSwahiliRegion, countryName)
-    }
-
-    val seriesDestinationShelves = remember(partitioned, isSwahiliRegion) {
-        buildSeriesDestinationShelves(partitioned.series, isSwahiliRegion)
-    }
-
-    val midnightDestinationShelves = remember(partitioned) {
-        buildMidnightShelves(partitioned.midnight)
+    // Compute ONLY the active destination's shelves so Android TV never wastes CPU building hidden tabs
+    val shelvesToRender = remember(selectedDestination, partitioned, isSwahiliRegion, countryName) {
+        when (selectedDestination) {
+            TvNavDestination.MOVIES -> buildMovieDestinationShelves(partitioned.movies, isSwahiliRegion, countryName)
+            TvNavDestination.SERIES -> buildSeriesDestinationShelves(partitioned.series, isSwahiliRegion)
+            TvNavDestination.MIDNIGHT -> buildMidnightShelves(partitioned.midnight)
+            TvNavDestination.HOME -> buildHomeShelves(
+                movies = partitioned.movies,
+                series = partitioned.series,
+                shorts = partitioned.shorts,
+                midnight = partitioned.midnight,
+                isSwahiliRegion = isSwahiliRegion,
+                countryName = countryName
+            )
+            else -> emptyList()
+        }
     }
 
     // Request safe focus on first load when Home is visible
-    LaunchedEffect(selectedDestination, expandedCategory == null, moreInfoMedia == null) {
+    LaunchedEffect(selectedDestination, expandedCategory == null, moreInfoMedia == null, featuredSliderItems.isNotEmpty()) {
         if (moreInfoMedia == null && expandedCategory == null) {
-            if (selectedDestination == TvNavDestination.HOME ||
+            if (featuredSliderItems.isNotEmpty() && (
+                selectedDestination == TvNavDestination.HOME ||
                 selectedDestination == TvNavDestination.MOVIES ||
-                selectedDestination == TvNavDestination.SERIES
-            ) {
+                selectedDestination == TvNavDestination.SERIES ||
+                selectedDestination == TvNavDestination.MIDNIGHT
+            )) {
                 runCatching { initialPlayFocusRequester.requestFocus() }
             } else {
                 runCatching { headerFocusRequester.requestFocus() }
@@ -276,6 +343,7 @@ fun NeliTvHomePage(
                     TvNavDestination.SHORTS -> {
                         TvShortsDestinationGrid(
                             shorts = partitioned.shorts,
+                            isLoadingMore = isSyncingShorts,
                             onSelectShort = { chosen -> onSelectShortTv(chosen, partitioned.shorts) },
                             modifier = Modifier.weight(1f)
                         )
@@ -288,83 +356,120 @@ fun NeliTvHomePage(
                         )
                     }
                     else -> {
-                        val shelvesToRender = when (selectedDestination) {
-                            TvNavDestination.MOVIES -> moviesDestinationShelves
-                            TvNavDestination.SERIES -> seriesDestinationShelves
-                            TvNavDestination.MIDNIGHT -> midnightDestinationShelves
-                            else -> homeShelves
-                        }
-
-                        LazyColumn(
-                            state = homeScrollState,
+                        BoxWithConstraints(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
-                                .testTag("tv_home_shelves_list"),
-                            contentPadding = PaddingValues(bottom = 44.dp),
-                            verticalArrangement = Arrangement.spacedBy(26.dp)
                         ) {
-                            // B. Cinematic Featured Content Area (Replaces old slider/carousel)
-                            if (featuredMedia != null) {
-                                item(key = "tv_featured_hero_${selectedDestination.name}_${featuredMedia.id}") {
-                                    TvFeaturedContentArea(
-                                        media = featuredMedia,
-                                        playFocusRequester = initialPlayFocusRequester,
-                                        onPlay = {
-                                            if (featuredMedia.isVerticalShortDrama || featuredMedia.isShortDrama) {
-                                                onSelectShortTv(featuredMedia, partitioned.shorts)
-                                            } else {
-                                                onSelectMedia(featuredMedia)
-                                            }
-                                        },
-                                        onMoreInfo = { moreInfoMedia = featuredMedia }
-                                    )
-                                }
-                            }
+                            val heroBannerHeight = (maxHeight * 0.72f).coerceIn(410.dp, 500.dp)
 
-                            // F. Continue Watching Shelf (on Home)
-                            if (selectedDestination == TvNavDestination.HOME && continueWatchingItems.isNotEmpty()) {
-                                item(key = "tv_shelf_continue_watching") {
-                                    TvContinueWatchingShelfRow(
-                                        entries = continueWatchingItems,
-                                        mediaCatalog = mediaCatalog,
-                                        onResume = onResumeContinueWatching
-                                    )
-                                }
-                            }
-
-                            // C. Horizontal Content Shelves (Movies, Genres, Series, Shorts, Midnight)
-                            shelvesToRender.forEach { shelf ->
-                                if (shelf.items.isNotEmpty()) {
-                                    item(key = "tv_shelf_${selectedDestination.name}_${shelf.id}") {
-                                        TvMediaShelfRow(
-                                            shelf = shelf,
-                                            onOpenCategory = {
-                                                expandedCategory = TvExpandedCategoryState(
-                                                    id = shelf.id,
-                                                    title = shelf.title,
-                                                    mediaItems = shelf.items,
-                                                    isShorts = shelf.isShortsShelf,
-                                                    showSwahiliBadge = shelf.showSwahiliBadge
-                                                )
-                                            },
-                                            onSelectMedia = { media ->
-                                                if (shelf.isShortsShelf) {
-                                                    onSelectShortTv(media, shelf.items)
+                            LazyColumn(
+                                state = homeScrollState,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .testTag("tv_home_shelves_list"),
+                                contentPadding = PaddingValues(bottom = 44.dp),
+                                verticalArrangement = Arrangement.spacedBy(26.dp)
+                            ) {
+                                // B. Large Cinematic Featured Hero Slider
+                                if (featuredSliderItems.isNotEmpty()) {
+                                    item(
+                                        key = "tv_featured_hero_${selectedDestination.name}",
+                                        contentType = "hero_slider"
+                                    ) {
+                                        TvFeaturedContentArea(
+                                            items = featuredSliderItems,
+                                            bannerHeight = heroBannerHeight,
+                                            playFocusRequester = initialPlayFocusRequester,
+                                            onPlay = { activeHero ->
+                                                if (activeHero.isVerticalShortDrama || activeHero.isShortDrama) {
+                                                    onSelectShortTv(activeHero, partitioned.shorts)
                                                 } else {
-                                                    onSelectMedia(media)
+                                                    onSelectMedia(activeHero)
                                                 }
-                                            }
+                                            },
+                                            onMoreInfo = { activeHero -> moreInfoMedia = activeHero }
                                         )
                                     }
                                 }
 
-                                // Insert Live TV horizontal shelf cleanly right after Shorts on Home Page
+                                // F. Continue Watching Shelf (on Home)
+                                if (selectedDestination == TvNavDestination.HOME && continueWatchingItems.isNotEmpty()) {
+                                    item(
+                                        key = "tv_shelf_continue_watching",
+                                        contentType = "continue_watching"
+                                    ) {
+                                        TvContinueWatchingShelfRow(
+                                            entries = continueWatchingItems,
+                                            mediaCatalog = mediaCatalog,
+                                            onResume = onResumeContinueWatching
+                                        )
+                                    }
+                                }
+
+                                // C. Horizontal Content Shelves (Movies, Genres, Series, Shorts, Midnight)
+                                shelvesToRender.forEach { shelf ->
+                                    if (shelf.items.isNotEmpty()) {
+                                        item(
+                                            key = "tv_shelf_${selectedDestination.name}_${shelf.id}",
+                                            contentType = if (shelf.isShortsShelf) "shorts_shelf" else "media_shelf"
+                                        ) {
+                                            TvMediaShelfRow(
+                                                shelf = shelf,
+                                                onOpenCategory = {
+                                                    expandedCategory = TvExpandedCategoryState(
+                                                        id = shelf.id,
+                                                        title = shelf.title,
+                                                        mediaItems = shelf.items,
+                                                        isShorts = shelf.isShortsShelf,
+                                                        showSwahiliBadge = shelf.showSwahiliBadge
+                                                    )
+                                                },
+                                                onSelectMedia = { media ->
+                                                    if (shelf.isShortsShelf) {
+                                                        onSelectShortTv(media, shelf.items)
+                                                    } else {
+                                                        onSelectMedia(media)
+                                                    }
+                                                }
+                                            )
+                                        }
+                                    }
+
+                                    // Insert Live TV horizontal shelf cleanly right after Shorts on Home Page
+                                    if (selectedDestination == TvNavDestination.HOME &&
+                                        shelf.id == "shorts" &&
+                                        orderedChannels.isNotEmpty()
+                                    ) {
+                                        item(
+                                            key = "tv_shelf_live_tv_inline",
+                                            contentType = "live_tv_shelf"
+                                        ) {
+                                            TvLiveChannelShelfRow(
+                                                title = "Live TV",
+                                                channels = orderedChannels,
+                                                onOpenCategory = {
+                                                    expandedCategory = TvExpandedCategoryState(
+                                                        id = "live_tv",
+                                                        title = "Live TV",
+                                                        liveChannels = orderedChannels
+                                                    )
+                                                },
+                                                onSelectChannel = onSelectChannel
+                                            )
+                                        }
+                                    }
+                                }
+
+                                // If Home has no Shorts shelf, still show Live TV shelf cleanly on Home
                                 if (selectedDestination == TvNavDestination.HOME &&
-                                    shelf.id == "shorts" &&
+                                    shelvesToRender.none { it.id == "shorts" } &&
                                     orderedChannels.isNotEmpty()
                                 ) {
-                                    item(key = "tv_shelf_live_tv_inline") {
+                                    item(
+                                        key = "tv_shelf_live_tv_fallback",
+                                        contentType = "live_tv_shelf"
+                                    ) {
                                         TvLiveChannelShelfRow(
                                             title = "Live TV",
                                             channels = orderedChannels,
@@ -378,27 +483,6 @@ fun NeliTvHomePage(
                                             onSelectChannel = onSelectChannel
                                         )
                                     }
-                                }
-                            }
-
-                            // If Home has no Shorts shelf, still show Live TV shelf cleanly on Home
-                            if (selectedDestination == TvNavDestination.HOME &&
-                                homeShelves.none { it.id == "shorts" } &&
-                                orderedChannels.isNotEmpty()
-                            ) {
-                                item(key = "tv_shelf_live_tv_fallback") {
-                                    TvLiveChannelShelfRow(
-                                        title = "Live TV",
-                                        channels = orderedChannels,
-                                        onOpenCategory = {
-                                            expandedCategory = TvExpandedCategoryState(
-                                                id = "live_tv",
-                                                title = "Live TV",
-                                                liveChannels = orderedChannels
-                                            )
-                                        },
-                                        onSelectChannel = onSelectChannel
-                                    )
                                 }
                             }
                         }
@@ -428,11 +512,26 @@ fun NeliTvHomePage(
 
 @Composable
 private fun TvFeaturedContentArea(
-    media: MediaContent,
+    items: List<MediaContent>,
+    bannerHeight: Dp,
     playFocusRequester: FocusRequester,
-    onPlay: () -> Unit,
-    onMoreInfo: () -> Unit
+    onPlay: (MediaContent) -> Unit,
+    onMoreInfo: (MediaContent) -> Unit
 ) {
+    if (items.isEmpty()) return
+    var activeIndex by remember(items.map { it.id }) { mutableIntStateOf(0) }
+    val safeIndex = activeIndex.coerceIn(0, items.lastIndex)
+    val media = items[safeIndex]
+    var isHeroFocused by remember { mutableStateOf(false) }
+
+    // Gentle auto-advance every 8 seconds when user is not actively interacting with hero buttons
+    LaunchedEffect(items.size, safeIndex, isHeroFocused) {
+        if (items.size > 1 && !isHeroFocused) {
+            delay(8_000L)
+            activeIndex = (safeIndex + 1) % items.size
+        }
+    }
+
     val languageSummary = remember(media.id, media.availableLanguages, media.narrated, media.narrationLanguage) {
         media.availableLanguages
             .filter { it.isNotBlank() && !it.equals("Unknown Language", ignoreCase = true) }
@@ -443,20 +542,26 @@ private fun TvFeaturedContentArea(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 36.dp)
-            .height(344.dp)
-            .clip(RoundedCornerShape(22.dp))
+            .padding(horizontal = 24.dp)
+            .height(bannerHeight)
+            .clip(RoundedCornerShape(24.dp))
             .background(NeliBlackBlueElevated)
-            .border(1.dp, NeliBlackBlueBorder.copy(alpha = 0.7f), RoundedCornerShape(22.dp))
+            .border(1.dp, NeliBlackBlueBorder.copy(alpha = 0.7f), RoundedCornerShape(24.dp))
+            .onFocusChanged { isHeroFocused = it.hasFocus }
             .testTag("tv_featured_hero")
     ) {
         val (heroBackdropUrl, heroHasTrueBackdrop) = rememberTvBackdropUrl(media)
+        val heroSecondaryUrl = remember(media.id, media.posterUrl) {
+            MediaContentRepository.resolveMediaImageUrlForContent(media, isBackdrop = false)
+        }
         NeliCinemaArtworkImage(
             mediaId = media.id,
             primaryUrl = heroBackdropUrl,
-            secondaryUrl = media.posterUrl,
+            secondaryUrl = heroSecondaryUrl,
             isBackdrop = true,
             alignment = if (heroHasTrueBackdrop) Alignment.Center else androidx.compose.ui.BiasAlignment(0f, -0.35f),
+            widthPx = 1280,
+            heightPx = 720,
             contentDescription = media.cleanDisplayTitle,
             modifier = Modifier.fillMaxSize()
         )
@@ -468,9 +573,9 @@ private fun TvFeaturedContentArea(
                 .background(
                     Brush.horizontalGradient(
                         colors = listOf(
-                            NeliBlackBlueDeep.copy(alpha = 0.96f),
-                            NeliBlackBlueDeep.copy(alpha = 0.80f),
-                            Color(0x33040712),
+                            NeliBlackBlueDeep.copy(alpha = 0.95f),
+                            NeliBlackBlueDeep.copy(alpha = 0.72f),
+                            Color(0x28040712),
                             Color.Transparent
                         )
                     )
@@ -481,7 +586,7 @@ private fun TvFeaturedContentArea(
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        colors = listOf(Color.Transparent, NeliBlackBlueDeep.copy(alpha = 0.82f))
+                        colors = listOf(Color.Transparent, Color(0x33040712), NeliBlackBlueDeep.copy(alpha = 0.88f))
                     )
                 )
         )
@@ -489,9 +594,9 @@ private fun TvFeaturedContentArea(
         Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
-                .fillMaxWidth(0.58f)
-                .padding(horizontal = 34.dp, vertical = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .fillMaxWidth(0.62f)
+                .padding(horizontal = 38.dp, vertical = 34.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -501,10 +606,14 @@ private fun TvFeaturedContentArea(
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
                         .background(NeliPinkOrangeBrush)
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                        .padding(horizontal = 12.dp, vertical = 5.dp)
                 ) {
                     Text(
-                        text = if (media.isSeries) "FEATURED SERIES" else "FEATURED",
+                        text = when {
+                            media.isAdultContent -> "MIDNIGHT 18+"
+                            media.isSeries -> "FEATURED SERIES"
+                            else -> "FEATURED"
+                        },
                         color = Color.White,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Black,
@@ -516,7 +625,7 @@ private fun TvFeaturedContentArea(
                     Text(
                         text = media.releaseYear,
                         color = Color(0xFFDDE5F8),
-                        fontSize = 14.sp,
+                        fontSize = 15.sp,
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -530,12 +639,12 @@ private fun TvFeaturedContentArea(
                             imageVector = Icons.Default.Star,
                             contentDescription = "Rating",
                             tint = NeliWarmOrange,
-                            modifier = Modifier.size(15.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                         Text(
                             text = media.rating,
                             color = Color.White,
-                            fontSize = 14.sp,
+                            fontSize = 15.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -545,7 +654,7 @@ private fun TvFeaturedContentArea(
                     Text(
                         text = "•  $languageSummary",
                         color = NeliWarmOrange,
-                        fontSize = 13.sp,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -556,8 +665,8 @@ private fun TvFeaturedContentArea(
             Text(
                 text = media.cleanDisplayTitle,
                 color = Color.White,
-                fontSize = 36.sp,
-                lineHeight = 42.sp,
+                fontSize = 42.sp,
+                lineHeight = 48.sp,
                 fontWeight = FontWeight.Black,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
@@ -566,15 +675,15 @@ private fun TvFeaturedContentArea(
             if (media.synopsis.isNotBlank()) {
                 Text(
                     text = media.synopsis,
-                    color = Color(0xFFD2DCF2),
-                    fontSize = 15.sp,
-                    lineHeight = 21.sp,
-                    maxLines = 2,
+                    color = Color(0xFFDCE4F7),
+                    fontSize = 16.sp,
+                    lineHeight = 23.sp,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis
                 )
             }
 
-            Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
             Row(
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -583,11 +692,11 @@ private fun TvFeaturedContentArea(
                 Row(
                     modifier = Modifier
                         .focusRequester(playFocusRequester)
-                        .tvButtonGrow(shape = RoundedCornerShape(50), focusScale = 1.07f, onClick = onPlay)
+                        .tvButtonGrow(shape = RoundedCornerShape(50), focusScale = 1.07f, onClick = { onPlay(media) })
                         .clip(RoundedCornerShape(50))
                         .background(NeliPinkOrangeBrush)
-                        .clickable(onClick = onPlay)
-                        .padding(horizontal = 26.dp, vertical = 12.dp)
+                        .clickable { onPlay(media) }
+                        .padding(horizontal = 30.dp, vertical = 14.dp)
                         .testTag("tv_featured_play_button"),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -596,24 +705,24 @@ private fun TvFeaturedContentArea(
                         imageVector = Icons.Default.PlayArrow,
                         contentDescription = "Play",
                         tint = Color.White,
-                        modifier = Modifier.size(22.dp)
+                        modifier = Modifier.size(24.dp)
                     )
                     Text(
-                        text = "Play",
+                        text = "Watch Now",
                         color = Color.White,
-                        fontSize = 15.sp,
+                        fontSize = 16.sp,
                         fontWeight = FontWeight.ExtraBold
                     )
                 }
 
                 Row(
                     modifier = Modifier
-                        .tvButtonGrow(shape = RoundedCornerShape(50), focusScale = 1.07f, onClick = onMoreInfo)
+                        .tvButtonGrow(shape = RoundedCornerShape(50), focusScale = 1.07f, onClick = { onMoreInfo(media) })
                         .clip(RoundedCornerShape(50))
                         .background(Color(0xCC111B33))
                         .border(1.dp, Color(0x55FFFFFF), RoundedCornerShape(50))
-                        .clickable(onClick = onMoreInfo)
-                        .padding(horizontal = 22.dp, vertical = 12.dp)
+                        .clickable { onMoreInfo(media) }
+                        .padding(horizontal = 24.dp, vertical = 14.dp)
                         .testTag("tv_featured_more_info_button"),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -622,13 +731,87 @@ private fun TvFeaturedContentArea(
                         imageVector = Icons.Default.Info,
                         contentDescription = "More Info",
                         tint = Color.White,
-                        modifier = Modifier.size(19.dp)
+                        modifier = Modifier.size(20.dp)
                     )
                     Text(
-                        text = "More Info",
+                        text = if (media.isSeries) "Episodes & Info" else "More Info",
                         color = Color.White,
-                        fontSize = 15.sp,
+                        fontSize = 16.sp,
                         fontWeight = FontWeight.Bold
+                    )
+                }
+
+                if (items.size > 1) {
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .tvButtonGrow(
+                                shape = CircleShape,
+                                focusScale = 1.08f,
+                                onClick = { activeIndex = (safeIndex - 1 + items.size) % items.size }
+                            )
+                            .clip(CircleShape)
+                            .background(Color(0xB3111B33))
+                            .border(1.dp, Color(0x44FFFFFF), CircleShape)
+                            .clickable { activeIndex = (safeIndex - 1 + items.size) % items.size }
+                            .testTag("tv_featured_prev_slide"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                            contentDescription = "Previous featured slide",
+                            tint = Color.White,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .tvButtonGrow(
+                                shape = CircleShape,
+                                focusScale = 1.08f,
+                                onClick = { activeIndex = (safeIndex + 1) % items.size }
+                            )
+                            .clip(CircleShape)
+                            .background(Color(0xB3111B33))
+                            .border(1.dp, Color(0x44FFFFFF), CircleShape)
+                            .clickable { activeIndex = (safeIndex + 1) % items.size }
+                            .testTag("tv_featured_next_slide"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = "Next featured slide",
+                            tint = Color.White,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Slide indicator pills at bottom-right
+        if (items.size > 1) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 34.dp, bottom = 30.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                items.indices.forEach { idx ->
+                    val active = idx == safeIndex
+                    Box(
+                        modifier = Modifier
+                            .height(6.dp)
+                            .width(if (active) 28.dp else 8.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (active) NeliPinkOrangeBrush else Brush.horizontalGradient(
+                                    listOf(Color(0x66FFFFFF), Color(0x66FFFFFF))
+                                )
+                            )
                     )
                 }
             }
@@ -964,6 +1147,7 @@ private fun TvExpandedCategoryGridView(
 @Composable
 private fun TvShortsDestinationGrid(
     shorts: List<MediaContent>,
+    isLoadingMore: Boolean = false,
     onSelectShort: (MediaContent) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -974,20 +1158,55 @@ private fun TvShortsDestinationGrid(
             .padding(horizontal = 36.dp)
             .testTag("tv_destination_shorts")
     ) {
-        Text(
-            text = "Shorts",
-            color = Color.White,
-            fontSize = 26.sp,
-            fontWeight = FontWeight.Black,
-            modifier = Modifier.padding(bottom = 16.dp)
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = if (shorts.isNotEmpty()) "Shorts (${shorts.size})" else "Shorts",
+                color = Color.White,
+                fontSize = 26.sp,
+                fontWeight = FontWeight.Black
+            )
+            if (isLoadingMore) {
+                CircularProgressIndicator(
+                    color = NeliWarmOrange,
+                    strokeWidth = 2.5.dp,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = "Loading more Shorts...",
+                    color = NeliWarmOrange,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
         if (shorts.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(
-                    text = "No Shorts available right now.",
-                    color = Color(0xFF9AA8C7),
-                    fontSize = 16.sp
-                )
+                if (isLoadingMore) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        CircularProgressIndicator(color = NeliWarmOrange, modifier = Modifier.size(28.dp))
+                        Text(
+                            text = "Loading Short Dramas...",
+                            color = Color.White,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "No Shorts available right now.",
+                        color = Color(0xFF9AA8C7),
+                        fontSize = 16.sp
+                    )
+                }
             }
         } else {
             LazyColumn(

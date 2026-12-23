@@ -446,10 +446,12 @@ object NeliAdManager {
 
     fun initialize(context: Context) {
         val appContext = context.applicationContext
-        ensureQuotaDayFresh(appContext)
         if (NeliTvDetector.isTelevision(appContext) || isRunningInRobolectricTest() || isRunningOnEmulator()) {
             _isSdkReady.value = false
             return
+        }
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            ensureQuotaDayFresh(appContext)
         }
         if (!isAdsAllowed(appContext)) return
         if (sdkInitialized.getAndSet(true)) {
@@ -1269,7 +1271,8 @@ fun NeliUnityBannerAd(
         adTag.contains("player_portrait", ignoreCase = true)
 
     LaunchedEffect(adTag, isSdkReady, isInventoryPaused, retryAttempt) {
-        NeliAdManager.initialize(context.applicationContext)
+        // Wait for MainActivity's deferred Unity SDK init instead of forcing synchronous WebView init on frame 1
+        if (!isSdkReady) return@LaunchedEffect
         if (!hasLoadedOnce && isFailed && !isInventoryPaused && NeliAdManager.canRequestInlineAd(bannerKey)) {
             isFailed = false
             slotTurnGranted = false
@@ -1283,7 +1286,7 @@ fun NeliUnityBannerAd(
             }
             // Priority docked banners (Short TV player, Short TV tab, Movie player) skip LazyColumn scroll delay
             if (!isPriorityBanner) {
-                delay(450L)
+                delay(1_200L)
             }
             if (NeliAdManager.isInventoryPaused.value || !NeliAdManager.canRequestInlineAd(bannerKey)) {
                 isFailed = true

@@ -56,10 +56,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
@@ -119,6 +120,7 @@ import java.util.Locale
  *   Live TV overlay channel list, real Media3 Audio/Subtitle/Quality/Speed/Aspect Settings, and auto-reconnect.
  */
 @OptIn(UnstableApi::class)
+@kotlin.OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun NeliTvPlayerPage(
     target: TvPlayableTarget,
@@ -138,18 +140,28 @@ fun NeliTvPlayerPage(
 
     val rootFocusRequester = remember { FocusRequester() }
     val playPauseFocusRequester = remember { FocusRequester() }
+    val timelineFocusRequester = remember { FocusRequester() }
     val episodesBtnFocusRequester = remember { FocusRequester() }
     val settingsBtnFocusRequester = remember { FocusRequester() }
     val channelsBtnFocusRequester = remember { FocusRequester() }
+    var isTimelineFocused by remember { mutableStateOf(false) }
 
     val currentEpisodeEntry = target.seriesEpisodes.getOrNull(target.currentEpisodeIndex)
     val progressKeyId = remember(target.id, currentEpisodeEntry?.id) {
         if (target.isSeries && currentEpisodeEntry != null) currentEpisodeEntry.id else target.id
     }
 
-    // Stream URL failover ordering
-    val orderedUrls = remember(target.streamUrl, target.fallbackUrls) {
-        (listOf(target.streamUrl) + target.fallbackUrls)
+    // Stream URL failover ordering (includes Hongniu HTTP downgrade + live mirror-recovered URLs)
+    var liveRecoveredUrls by remember(target.id, target.streamUrl) { mutableStateOf<List<String>>(emptyList()) }
+    var liveRecoveryAttempted by remember(target.id, target.streamUrl) { mutableStateOf(false) }
+    val orderedUrls = remember(target.streamUrl, target.fallbackUrls, liveRecoveredUrls) {
+        val baseList = buildList {
+            add(target.streamUrl)
+            addAll(target.fallbackUrls)
+            com.example.data.HongniuApiService.buildHttpDowngradeUrl(target.streamUrl)?.let { add(it) }
+            addAll(liveRecoveredUrls)
+        }
+        baseList
             .map { it.trim() }
             .filter { it.isNotBlank() }
             .distinct()
@@ -263,11 +275,12 @@ fun NeliTvPlayerPage(
         val renderersFactory = com.example.player.SafeMedia3RenderersFactory(context)
         val httpFactory = DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(9_000)
-            .setReadTimeoutMs(15_000)
+            .setConnectTimeoutMs(14_000)
+            .setReadTimeoutMs(24_000)
+            .setDefaultRequestProperties(mapOf("Accept" to "*/*"))
             .setUserAgent("Mozilla/5.0 (Linux; Android 14; Android TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
         val mediaSourceFactory = DefaultMediaSourceFactory(DefaultDataSource.Factory(context, httpFactory))
-            .setLoadErrorHandlingPolicy(androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy(4))
+            .setLoadErrorHandlingPolicy(androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy(2))
 
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
@@ -302,6 +315,95 @@ fun NeliTvPlayerPage(
     LaunchedEffect(exoPlayer, playbackSpeed, target.isLive) {
         if (!target.isLive) {
             runCatching { exoPlayer.playbackParameters = PlaybackParameters(playbackSpeed) }
+        }
+    }
+
+    // Fast 18-second initial buffering watchdog: prevents broken streams from spinning for 5 minutes!
+    LaunchedEffect(activeStreamUrl, retryTick, isBuffering, hasStreamError, orderedUrls) {
+        if (isBuffering && !hasStreamError && currentPosMs <= 500L && !isOfflineMode) {
+            delay(18_000L)
+            if (isBuffering && !hasStreamError && exoPlayer.currentPosition <= 500L && !exoPlayer.isPlaying) {
+                if (activeUrlIndex + 1 < orderedUrls.size) {
+                    activeUrlIndex += 1
+                    statusBanner = "Switching to faster server..."
+                } else {
+                    hasStreamError = true
+                    isBuffering = false
+                    statusBanner = "Stream server timed out. Checking backup mirrors..."
+                }
+            }
+        }
+    }
+
+    // One-shot live Hongniu backup/XML/Locomotive/P2P parser recovery when cached URLs fail on Android TV
+    LaunchedEffect(hasStreamError, target.id, target.streamUrl, liveRecoveryAttempted, isOfflineMode) {
+        if (!hasStreamError || liveRecoveryAttempted || isOfflineMode || target.isLive) return@LaunchedEffect
+        val isHongniuTarget = target.id.startsWith("hn_", ignoreCase = true) ||
+            com.example.data.HongniuApiService.isHongniuStreamOrParserUrl(target.streamUrl) ||
+            com.example.data.HongniuApiService.isHongniuStreamOrParserUrl(activeStreamUrl)
+        if (!isHongniuTarget) return@LaunchedEffect
+
+        liveRecoveryAttempted = true
+        statusBanner = "Refreshing fresh stream from backup servers..."
+        isBuffering = true
+
+        val recovered = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val found = mutableListOf<String>()
+            val vodId = target.id.removePrefix("hn_").trim()
+            if (vodId.isNotBlank() && vodId.all { it.isDigit() }) {
+                val (freshMedia, freshEps) = runCatching {
+                    com.example.data.HongniuApiService.fetchDetailByProviderId(vodId, forceRefresh = true)
+                }.getOrDefault(null to emptyList())
+
+                if (target.isSeries && freshEps.isNotEmpty()) {
+                    val matchedEp = freshEps.firstOrNull {
+                        it.seasonNumber == target.seasonNumber && it.episodeNumber == target.episodeNumber
+                    } ?: freshEps.getOrNull(target.currentEpisodeIndex)
+                    matchedEp?.playbackSources
+                        ?.filter { it.isDirectPlayable && it.streamUrl.isNotBlank() }
+                        ?.forEach { src ->
+                            found.add(src.streamUrl.trim())
+                            com.example.data.HongniuApiService.buildHttpDowngradeUrl(src.streamUrl)?.let { found.add(it) }
+                        }
+                    matchedEp?.streamUrl?.takeIf { it.isNotBlank() }?.let { u ->
+                        found.add(u.trim())
+                        com.example.data.HongniuApiService.buildHttpDowngradeUrl(u)?.let { found.add(it) }
+                    }
+                } else if (freshMedia != null) {
+                    freshMedia.playbackSources
+                        .filter { it.isDirectPlayable && it.streamUrl.isNotBlank() }
+                        .forEach { src ->
+                            found.add(src.streamUrl.trim())
+                            com.example.data.HongniuApiService.buildHttpDowngradeUrl(src.streamUrl)?.let { found.add(it) }
+                        }
+                    freshMedia.streamUrl.takeIf { it.isNotBlank() }?.let { u ->
+                        found.add(u.trim())
+                        com.example.data.HongniuApiService.buildHttpDowngradeUrl(u)?.let { found.add(it) }
+                    }
+                }
+            }
+            // Also probe Hongniu P2P accelerated parsers (hnjiexi.com / hongniujiexi.com) for a fresh direct .m3u8
+            val extracted = runCatching {
+                com.example.data.HongniuApiService.extractDirectM3u8FromStreamOrParser(target.streamUrl)
+            }.getOrNull()
+            if (!extracted.isNullOrBlank()) {
+                found.add(extracted.trim())
+                com.example.data.HongniuApiService.buildHttpDowngradeUrl(extracted)?.let { found.add(it) }
+            }
+            found.distinct().filter { candidate ->
+                orderedUrls.none { existing -> existing.equals(candidate, ignoreCase = true) }
+            }
+        }
+
+        if (recovered.isNotEmpty()) {
+            val nextIdx = orderedUrls.size
+            liveRecoveredUrls = liveRecoveredUrls + recovered
+            hasStreamError = false
+            statusBanner = "Connected to fresh backup server"
+            activeUrlIndex = nextIdx
+        } else {
+            isBuffering = false
+            statusBanner = "Stream temporarily unavailable • Press Retry"
         }
     }
 
@@ -728,7 +830,18 @@ fun NeliTvPlayerPage(
                             }
                             return@onPreviewKeyEvent true
                         }
-                        KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        KeyEvent.KEYCODE_DPAD_DOWN -> {
+                            if (isDown) {
+                                // Smoothly commit seek when stepping down from timeline back to controls
+                                exoPlayer.seekTo(seekPreviewMs)
+                                exoPlayer.play()
+                                isPlaying = true
+                                isSeekingMode = false
+                                registerInteraction()
+                            }
+                            return@onPreviewKeyEvent false
+                        }
+                        KeyEvent.KEYCODE_DPAD_UP -> {
                             if (isDown) {
                                 isSeekingMode = false
                                 registerInteraction()
@@ -1055,6 +1168,11 @@ fun NeliTvPlayerPage(
                         .fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
+                    val canFocusTimeline = !target.isLive && durationMs > 0L
+                    val upToTimelineModifier = if (canFocusTimeline) {
+                        Modifier.focusProperties { up = timelineFocusRequester }
+                    } else Modifier
+
                     if (!target.isLive) {
                         TvSeekTimelineWithPreview(
                             currentPosMs = currentPosMs,
@@ -1062,7 +1180,32 @@ fun NeliTvPlayerPage(
                             bufferedPosMs = bufferedPosMs,
                             isSeekingMode = isSeekingMode,
                             seekPreviewMs = seekPreviewMs,
-                            previewImageUrl = previewArtwork
+                            previewImageUrl = previewArtwork,
+                            timelineFocusRequester = timelineFocusRequester,
+                            downFocusRequester = playPauseFocusRequester,
+                            onTimelineFocusChanged = { focused ->
+                                isTimelineFocused = focused
+                                if (focused) {
+                                    registerInteraction()
+                                    if (!isSeekingMode) {
+                                        seekPreviewMs = currentPosMs
+                                    }
+                                }
+                            },
+                            onSeekStep = { dir, repeatCount ->
+                                stepSeekPreview(dir, repeatCount)
+                            },
+                            onSeekConfirm = {
+                                if (isSeekingMode) {
+                                    exoPlayer.seekTo(seekPreviewMs)
+                                    exoPlayer.play()
+                                    isPlaying = true
+                                    isSeekingMode = false
+                                    registerInteraction()
+                                } else {
+                                    togglePlayPause()
+                                }
+                            }
                         )
                     }
 
@@ -1071,7 +1214,7 @@ fun NeliTvPlayerPage(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Left Controls: Back, Play/Pause, Prev/Next Episode or Channel
+                        // Left Controls: Back, Play/Pause, Prev/Next Episode or Restart
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -1080,18 +1223,48 @@ fun NeliTvPlayerPage(
                                 icon = Icons.AutoMirrored.Filled.ArrowBack,
                                 label = "Back",
                                 onClick = onBack,
-                                modifier = Modifier.testTag("tv_ctrl_back")
+                                modifier = upToTimelineModifier.testTag("tv_ctrl_back")
                             )
+
+                            if (target.isSeries && (target.hasPreviousEpisode || target.seriesEpisodes.size > 1)) {
+                                TvPlayerActionPill(
+                                    icon = Icons.Default.SkipPrevious,
+                                    label = "Prev Ep",
+                                    onClick = {
+                                        if (target.hasPreviousEpisode) {
+                                            onSelectEpisodeIndex(target.currentEpisodeIndex - 1)
+                                        } else {
+                                            statusBanner = "Already on Episode 1"
+                                        }
+                                    },
+                                    modifier = upToTimelineModifier.testTag("tv_ctrl_prev_ep")
+                                )
+                            }
 
                             TvPlayerActionPill(
                                 icon = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                                 label = if (isPlaying) "Pause" else "Play",
                                 isPrimary = true,
                                 onClick = { togglePlayPause() },
-                                modifier = Modifier
+                                modifier = upToTimelineModifier
                                     .focusRequester(playPauseFocusRequester)
                                     .testTag("tv_ctrl_play_pause")
                             )
+
+                            if (target.isSeries && (target.hasNextEpisode || target.seriesEpisodes.size > 1)) {
+                                TvPlayerActionPill(
+                                    icon = Icons.Default.SkipNext,
+                                    label = "Next Ep",
+                                    onClick = {
+                                        if (target.hasNextEpisode) {
+                                            onSelectEpisodeIndex(target.currentEpisodeIndex + 1)
+                                        } else {
+                                            statusBanner = "Last available episode"
+                                        }
+                                    },
+                                    modifier = upToTimelineModifier.testTag("tv_ctrl_next_ep")
+                                )
+                            }
 
                             if (!target.isLive) {
                                 TvPlayerActionPill(
@@ -1103,24 +1276,7 @@ fun NeliTvPlayerPage(
                                         exoPlayer.play()
                                         isPlaying = true
                                     },
-                                    modifier = Modifier.testTag("tv_ctrl_restart")
-                                )
-                            }
-
-                            if (target.isSeries && target.hasPreviousEpisode) {
-                                TvPlayerActionPill(
-                                    icon = Icons.Default.SkipPrevious,
-                                    label = "Prev Ep",
-                                    onClick = { onSelectEpisodeIndex(target.currentEpisodeIndex - 1) },
-                                    modifier = Modifier.testTag("tv_ctrl_prev_ep")
-                                )
-                            }
-                            if (target.isSeries && target.hasNextEpisode) {
-                                TvPlayerActionPill(
-                                    icon = Icons.Default.SkipNext,
-                                    label = "Next Ep",
-                                    onClick = { onSelectEpisodeIndex(target.currentEpisodeIndex + 1) },
-                                    modifier = Modifier.testTag("tv_ctrl_next_ep")
+                                    modifier = upToTimelineModifier.testTag("tv_ctrl_restart")
                                 )
                             }
                         }
@@ -1130,15 +1286,20 @@ fun NeliTvPlayerPage(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            if (target.isSeries && target.seriesEpisodes.size > 1) {
+                            if (target.isSeries || target.seriesEpisodes.size > 1) {
+                                val epBtnLabel = when {
+                                    target.seriesEpisodes.size > 1 -> "Episodes (${target.seriesEpisodes.size})"
+                                    target.isLoadingEpisodes -> "Episodes..."
+                                    else -> "Episodes"
+                                }
                                 TvPlayerActionPill(
                                     icon = Icons.AutoMirrored.Filled.List,
-                                    label = "Episodes",
+                                    label = epBtnLabel,
                                     onClick = {
                                         registerInteraction()
                                         activePanel = TvPlayerActivePanel.EPISODES
                                     },
-                                    modifier = Modifier
+                                    modifier = upToTimelineModifier
                                         .focusRequester(episodesBtnFocusRequester)
                                         .testTag("tv_ctrl_episodes")
                                 )
@@ -1167,7 +1328,7 @@ fun NeliTvPlayerPage(
                                         registerInteraction()
                                         subtitlesEnabled = !subtitlesEnabled
                                     },
-                                    modifier = Modifier.testTag("tv_ctrl_cc")
+                                    modifier = upToTimelineModifier.testTag("tv_ctrl_cc")
                                 )
                             }
 
@@ -1178,7 +1339,7 @@ fun NeliTvPlayerPage(
                                     registerInteraction()
                                     activePanel = TvPlayerActivePanel.SETTINGS
                                 },
-                                modifier = Modifier
+                                modifier = upToTimelineModifier
                                     .focusRequester(settingsBtnFocusRequester)
                                     .testTag("tv_ctrl_settings")
                             )
@@ -1190,7 +1351,7 @@ fun NeliTvPlayerPage(
 
         // 5. Series Episode Side Panel (slides smoothly from right over playing video)
         AnimatedVisibility(
-            visible = activePanel == TvPlayerActivePanel.EPISODES && target.seriesEpisodes.isNotEmpty(),
+            visible = activePanel == TvPlayerActivePanel.EPISODES && (target.seriesEpisodes.isNotEmpty() || target.isLoadingEpisodes || target.isSeries),
             enter = slideInHorizontally(initialOffsetX = { it }) + fadeIn(),
             exit = slideOutHorizontally(targetOffsetX = { it }) + fadeOut(),
             modifier = Modifier.align(Alignment.CenterEnd)
@@ -1201,6 +1362,7 @@ fun NeliTvPlayerPage(
                 currentEpisodeIndex = target.currentEpisodeIndex,
                 seriesPosterFallback = target.posterUrl,
                 episodeProgressMap = episodeProgressMap,
+                isLoadingEpisodes = target.isLoadingEpisodes,
                 onSelectEpisodeIndex = { newIdx ->
                     activePanel = TvPlayerActivePanel.NONE
                     showControls = false
@@ -1327,25 +1489,24 @@ private fun TvShortsVideoCanvas(
             .background(NeliBlackBlueDeep)
             .testTag("tv_shorts_9_16_container")
     ) {
-        // Subtle ambient blurred background pillar
+        // Lightweight dark cinema backdrop pillar (avoids GPU-heavy full-screen blur on Android TV)
         if (posterUrl.isNotBlank()) {
             AsyncImage(
                 model = ImageRequest.Builder(context)
                     .data(posterUrl)
-                    .crossfade(true)
+                    .size(320, 180)
+                    .crossfade(false)
                     .diskCachePolicy(CachePolicy.ENABLED)
                     .build(),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .blur(36.dp)
+                modifier = Modifier.fillMaxSize()
             )
         }
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(NeliBlackBlueDeep.copy(alpha = 0.80f))
+                .background(NeliBlackBlueDeep.copy(alpha = 0.88f))
         )
 
         // Centered 9:16 Vertical Video Card fitted to TV height

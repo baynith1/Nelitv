@@ -318,7 +318,60 @@ fun MediaDetailScreen(
                 .ifEmpty { media.playbackSources }
                 .filter { it.isAuthorized }
         }
-        com.example.model.rankPlaybackSourcesPreferEnglish(rawSources)
+        val ranked = com.example.model.rankPlaybackSourcesPreferEnglish(rawSources)
+        val isHongniuMedia = media.id.startsWith("hn_", ignoreCase = true) ||
+            media.providerName.contains("hongniu", ignoreCase = true) ||
+            ranked.any { com.example.data.HongniuApiService.isHongniuStreamOrParserUrl(it.streamUrl) }
+        val primaryDirectHongniuUrl = ranked.firstOrNull {
+            it.isDirectPlayable && it.streamUrl.isNotBlank() &&
+                com.example.data.HongniuApiService.isHongniuStreamOrParserUrl(it.streamUrl)
+        }?.streamUrl ?: media.streamUrl.takeIf {
+            it.isNotBlank() && com.example.data.HongniuApiService.isHongniuStreamOrParserUrl(it)
+        }
+        if (isHongniuMedia && !primaryDirectHongniuUrl.isNullOrBlank()) {
+            val baseLang = ranked.firstOrNull()?.audioLanguage?.takeIf { it.isNotBlank() } ?: "Original"
+            val p2pPrimaryUrl = com.example.data.HongniuApiService.buildAcceleratedParserUrl(primaryDirectHongniuUrl, useBackup = false)
+            val p2pBackupUrl = com.example.data.HongniuApiService.buildAcceleratedParserUrl(primaryDirectHongniuUrl, useBackup = true)
+            val extras = buildList {
+                if (p2pPrimaryUrl.isNotBlank() && ranked.none { it.streamUrl.equals(p2pPrimaryUrl, ignoreCase = true) }) {
+                    add(
+                        PlaybackSourceOption(
+                            sourceName = "hnjiexi",
+                            label = "Server 2 (P2P Accelerated)",
+                            streamUrl = p2pPrimaryUrl,
+                            format = "embed",
+                            isDirectPlayable = false,
+                            parserUrl = p2pPrimaryUrl,
+                            backupParserUrl = p2pBackupUrl,
+                            isAuthorized = true,
+                            providerName = "Hongniu",
+                            audioLanguage = baseLang,
+                            versionLabel = "P2P Accelerated (hnjiexi)"
+                        )
+                    )
+                }
+                if (p2pBackupUrl.isNotBlank() && ranked.none { it.streamUrl.equals(p2pBackupUrl, ignoreCase = true) }) {
+                    add(
+                        PlaybackSourceOption(
+                            sourceName = "hongniujiexi",
+                            label = "Server 3 (P2P Backup)",
+                            streamUrl = p2pBackupUrl,
+                            format = "embed",
+                            isDirectPlayable = false,
+                            parserUrl = p2pBackupUrl,
+                            backupParserUrl = p2pPrimaryUrl,
+                            isAuthorized = true,
+                            providerName = "Hongniu",
+                            audioLanguage = baseLang,
+                            versionLabel = "P2P Backup (hongniujiexi)"
+                        )
+                    )
+                }
+            }
+            ranked + extras
+        } else {
+            ranked
+        }
     }
     var selectedPlaybackSource by remember(media.id, currentVodEpisode?.id, activePlaybackSources) {
         mutableStateOf<PlaybackSourceOption?>(
@@ -501,6 +554,10 @@ fun MediaDetailScreen(
         }
     }
 
+    var liveRehydrateAttempted by remember(media.id, currentVodEpisode?.id) {
+        mutableStateOf(false)
+    }
+
     LaunchedEffect(inlinePlayerUiState, activePlaybackSources, selectedPlaybackSource?.streamUrl) {
         if (inlinePlayerUiState is PlayerUiState.Error) {
             val prevPos = inlinePlayerController?.playbackInfo?.value?.currentPosition ?: 0L
@@ -513,29 +570,79 @@ fun MediaDetailScreen(
             if (updatedFailed != failedSourceUrls) {
                 failedSourceUrls = updatedFailed
             }
-            val nextWorking = activePlaybackSources.firstOrNull { candidate ->
-                candidate.streamUrl.isNotBlank() &&
+            val nextDirectWorking = activePlaybackSources.firstOrNull { candidate ->
+                candidate.isDirectPlayable &&
+                    candidate.streamUrl.isNotBlank() &&
                     candidate.streamUrl !in updatedFailed &&
                     !candidate.availabilityStatus.equals("unavailable", ignoreCase = true)
             }
-            if (nextWorking != null && nextWorking.streamUrl != selectedPlaybackSource?.streamUrl) {
-                selectedPlaybackSource = nextWorking
-                versionFallbackNotice = "Switched to ${nextWorking.resolvedVersionDisplayLabel}"
+            if (nextDirectWorking != null && nextDirectWorking.streamUrl != selectedPlaybackSource?.streamUrl) {
+                selectedPlaybackSource = nextDirectWorking
+                versionFallbackNotice = "Switched to ${nextDirectWorking.resolvedVersionDisplayLabel}"
+            } else if (!liveRehydrateAttempted &&
+                (media.id.startsWith("hn_", ignoreCase = true) ||
+                    com.example.data.HongniuApiService.isHongniuStreamOrParserUrl(failingUrl))
+            ) {
+                liveRehydrateAttempted = true
+                versionFallbackNotice = "Refreshing stream from backup servers..."
+                val (freshMedia, freshEps) = runCatching {
+                    MediaContentRepository.hydrateHongniuDetailIfNeeded(media, forceRefresh = true)
+                }.getOrDefault(media to emptyList())
+                if (freshMedia != media) {
+                    tmdbEnrichedMedia = freshMedia
+                }
+                if (freshEps.isNotEmpty() && freshEps != episodes) {
+                    tmdbEnrichedEpisodes = freshEps
+                }
+                val freshDirect = freshMedia.playbackSources.firstOrNull {
+                    it.isDirectPlayable && it.streamUrl.isNotBlank() && it.streamUrl !in updatedFailed
+                }
+                if (freshDirect != null) {
+                    selectedPlaybackSource = freshDirect
+                    versionFallbackNotice = "Connected to fresh backup server"
+                } else {
+                    val nextEmbed = activePlaybackSources.firstOrNull { candidate ->
+                        candidate.streamUrl.isNotBlank() &&
+                            candidate.streamUrl !in updatedFailed &&
+                            !candidate.availabilityStatus.equals("unavailable", ignoreCase = true)
+                    }
+                    if (nextEmbed != null && nextEmbed.streamUrl != selectedPlaybackSource?.streamUrl) {
+                        selectedPlaybackSource = nextEmbed
+                        versionFallbackNotice = "Switched to ${nextEmbed.resolvedVersionDisplayLabel} • Tap Play"
+                    }
+                }
+            } else {
+                val nextAnyWorking = activePlaybackSources.firstOrNull { candidate ->
+                    candidate.streamUrl.isNotBlank() &&
+                        candidate.streamUrl !in updatedFailed &&
+                        !candidate.availabilityStatus.equals("unavailable", ignoreCase = true)
+                }
+                if (nextAnyWorking != null && nextAnyWorking.streamUrl != selectedPlaybackSource?.streamUrl) {
+                    selectedPlaybackSource = nextAnyWorking
+                    versionFallbackNotice = if (nextAnyWorking.isDirectPlayable) {
+                        "Switched to ${nextAnyWorking.resolvedVersionDisplayLabel}"
+                    } else {
+                        "Switched to ${nextAnyWorking.resolvedVersionDisplayLabel} • Tap Play"
+                    }
+                }
             }
         }
     }
 
-    // Automatic stall failover: if a server stays stuck Loading/Buffering at 00:00 for 6.5s
-    // (common on slow/congested mirrors), automatically switch to the next working server
+    // Automatic stall failover: if a direct server stays stuck Loading/Buffering at 00:00 for 12s,
+    // automatically switch ONLY to another direct playable server (never yanking away the inline player)
     LaunchedEffect(inlinePlayerController, inlinePlayerUiState, activePlayableChannel.streamUrl, activePlaybackSources) {
         val ctrl = inlinePlayerController ?: return@LaunchedEffect
         val currentUrl = activePlayableChannel.streamUrl
-        if (currentUrl.isBlank() || activePlaybackSources.size <= 1) return@LaunchedEffect
+        val directAlternatives = activePlaybackSources.filter {
+            it.isDirectPlayable && it.streamUrl.isNotBlank() && it.streamUrl != currentUrl
+        }
+        if (currentUrl.isBlank() || directAlternatives.isEmpty()) return@LaunchedEffect
         val isStuckState = inlinePlayerUiState is PlayerUiState.Loading ||
             inlinePlayerUiState is PlayerUiState.Buffering
         if (!isStuckState) return@LaunchedEffect
 
-        delay(6_500L)
+        delay(12_000L)
         val infoAfterWait = ctrl.playbackInfo.value
         val stateAfterWait = ctrl.uiState.value
         val stillNotPlaying = !infoAfterWait.isPlaying &&
@@ -544,10 +651,8 @@ fun MediaDetailScreen(
         if (stillNotPlaying && ctrl.currentChannel.value.streamUrl == currentUrl) {
             val updatedFailed = failedSourceUrls + currentUrl
             failedSourceUrls = updatedFailed
-            val nextWorking = activePlaybackSources.firstOrNull { candidate ->
-                candidate.streamUrl.isNotBlank() &&
-                    candidate.streamUrl != currentUrl &&
-                    candidate.streamUrl !in updatedFailed &&
+            val nextWorking = directAlternatives.firstOrNull { candidate ->
+                candidate.streamUrl !in updatedFailed &&
                     !candidate.availabilityStatus.equals("unavailable", ignoreCase = true)
             }
             if (nextWorking != null) {

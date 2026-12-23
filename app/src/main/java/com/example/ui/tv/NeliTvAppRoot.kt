@@ -98,7 +98,8 @@ data class TvPlayableTarget(
     val currentChannelIndex: Int = 0,
     val languageSources: List<TvLanguageSourceOption> = emptyList(),
     val activeSourceIndex: Int = 0,
-    val qualityUrls: Map<String, String> = emptyMap()
+    val qualityUrls: Map<String, String> = emptyMap(),
+    val isLoadingEpisodes: Boolean = false
 ) {
     val hasNextEpisode: Boolean get() = seriesEpisodes.size > 1 && currentEpisodeIndex + 1 < seriesEpisodes.size
     val hasPreviousEpisode: Boolean get() = seriesEpisodes.size > 1 && currentEpisodeIndex > 0
@@ -177,11 +178,19 @@ fun NeliTvAppRoot(
 
         return sorted.mapIndexed { idx, ep ->
             val ranked = rankPlaybackSourcesPreferEnglish(ep.playbackSources)
-                .filter { it.isAuthorized && it.streamUrl.isNotBlank() && !it.format.equals("embed", ignoreCase = true) }
+                .filter {
+                    it.isAuthorized &&
+                        it.streamUrl.isNotBlank() &&
+                        !it.format.equals("embed", ignoreCase = true) &&
+                        !it.format.equals("web", ignoreCase = true) &&
+                        !it.sourceName.equals("hnyun", ignoreCase = true) &&
+                        it.isDirectPlayable
+                }
             val primary = ranked.firstOrNull { it.isDirectPlayable }?.streamUrl
                 ?: ranked.firstOrNull()?.streamUrl
                 ?: ep.streamUrl
-            val fallbacks = ranked.map { it.streamUrl.trim() }
+            val httpDowngrade = com.example.data.HongniuApiService.buildHttpDowngradeUrl(primary)
+            val fallbacks = (ranked.map { it.streamUrl.trim() } + listOfNotNull(httpDowngrade))
                 .filter { it.isNotBlank() && !it.equals(primary.trim(), ignoreCase = true) }
                 .distinct()
             TvEpisodeEntry(
@@ -230,7 +239,14 @@ fun NeliTvAppRoot(
 
         val rankedSources = MediaContentRepository.findAllLanguageVersionsInCatalog(media, catalogSnapshot)
             .ifEmpty { rankPlaybackSourcesPreferEnglish(media.playbackSources) }
-            .filter { it.isAuthorized && it.streamUrl.isNotBlank() && !it.format.equals("embed", ignoreCase = true) }
+            .filter {
+                it.isAuthorized &&
+                    it.streamUrl.isNotBlank() &&
+                    !it.format.equals("embed", ignoreCase = true) &&
+                    !it.format.equals("web", ignoreCase = true) &&
+                    !it.sourceName.equals("hnyun", ignoreCase = true) &&
+                    it.isDirectPlayable
+            }
 
         val chosenSource = rankedSources.firstOrNull { it.isDirectPlayable }
             ?: rankedSources.firstOrNull()
@@ -238,8 +254,8 @@ fun NeliTvAppRoot(
             ?: media.streamUrl.ifBlank { media.playbackUrl }
         if (primaryUrl.isBlank()) return null
 
-        val fallbacks = rankedSources
-            .map { it.streamUrl.trim() }
+        val httpDowngrade = com.example.data.HongniuApiService.buildHttpDowngradeUrl(primaryUrl)
+        val fallbacks = (rankedSources.map { it.streamUrl.trim() } + listOfNotNull(httpDowngrade))
             .filter { it.isNotBlank() && !it.equals(primaryUrl.trim(), ignoreCase = true) }
             .distinct()
 
@@ -288,7 +304,43 @@ fun NeliTvAppRoot(
         )
     }
 
-    fun openMediaInTvPlayer(media: MediaContent, explicitEpisodeIndex: Int? = null) {
+    fun hydrateSeriesEpisodesInBackground(media: MediaContent, targetId: String, asShortTv: Boolean = false) {
+        scope.launch {
+            val (hydratedMedia, hydratedEps) = withContext(Dispatchers.IO) {
+                withTimeoutOrNull(10_000L) {
+                    runCatching { MediaContentRepository.hydrateHongniuDetailIfNeeded(media) }.getOrNull()
+                } ?: (media to emptyList())
+            }
+            val current = activeTarget
+            if (current == null || current.id != targetId) return@launch
+            val mappedEpisodes = buildEpisodesForMedia(hydratedMedia)
+            if (mappedEpisodes.isNotEmpty()) {
+                val matchedIdx = mappedEpisodes.indexOfFirst {
+                    it.streamUrl.equals(current.streamUrl, ignoreCase = true) ||
+                        (current.episodeNumber > 0 && it.episodeNumber == current.episodeNumber && it.seasonNumber == current.seasonNumber)
+                }.takeIf { it >= 0 } ?: current.currentEpisodeIndex.coerceIn(0, mappedEpisodes.lastIndex)
+                val chosen = mappedEpisodes[matchedIdx]
+                activeTarget = current.copy(
+                    isSeries = true,
+                    isShortTv = asShortTv || current.isShortTv,
+                    seasonNumber = chosen.seasonNumber,
+                    episodeNumber = chosen.episodeNumber,
+                    subtitle = "Season ${chosen.seasonNumber} • Episode ${chosen.episodeNumber} of ${mappedEpisodes.size}",
+                    seriesEpisodes = mappedEpisodes,
+                    currentEpisodeIndex = matchedIdx,
+                    isLoadingEpisodes = false
+                )
+            } else {
+                activeTarget = current.copy(isLoadingEpisodes = false)
+            }
+        }
+    }
+
+    fun openMediaInTvPlayer(
+        media: MediaContent,
+        explicitEpisodeIndex: Int? = null,
+        forceAsShortTv: Boolean = media.isVerticalShortDrama || media.isShortDrama
+    ) {
         val resolvedEpIdx = explicitEpisodeIndex ?: run {
             if (media.isSeries && !media.isAdultContent) {
                 val episodes = buildEpisodesForMedia(media)
@@ -304,25 +356,59 @@ fun NeliTvAppRoot(
             } else 0
         }
 
-        val immediateTarget = buildTargetFromMedia(media, mediaCatalog, episodeIndex = resolvedEpIdx)
+        val immediateTarget = buildTargetFromMedia(
+            media = media,
+            catalogSnapshot = mediaCatalog,
+            episodeIndex = resolvedEpIdx,
+            asShortTv = forceAsShortTv
+        )
         if (immediateTarget != null) {
+            val needsEpisodeHydration = (media.isSeries || immediateTarget.isSeries || immediateTarget.isShortTv) &&
+                immediateTarget.seriesEpisodes.size <= 1
             previousPage = activePage
-            activeTarget = immediateTarget
+            activeTarget = immediateTarget.copy(isLoadingEpisodes = needsEpisodeHydration)
             activePage = TvPrimaryPage.PLAYER
+            if (needsEpisodeHydration) {
+                hydrateSeriesEpisodesInBackground(
+                    media = media,
+                    targetId = immediateTarget.id,
+                    asShortTv = immediateTarget.isShortTv
+                )
+            }
         } else {
             scope.launch {
                 resolvingTitle = media.cleanDisplayTitle
-                val resolvedMedia = withContext(Dispatchers.IO) {
-                    withTimeoutOrNull(5_500L) {
-                        runCatching { MediaContentRepository.resolveStreamForUnlinkedMedia(media)?.first }.getOrNull()
+                val hydratedPair = withContext(Dispatchers.IO) {
+                    withTimeoutOrNull(18_000L) {
+                        runCatching { MediaContentRepository.hydrateHongniuDetailIfNeeded(media) }.getOrNull()
                     }
                 }
                 resolvingTitle = null
-                val resolvedTarget = resolvedMedia?.let { buildTargetFromMedia(it, mediaCatalog, episodeIndex = resolvedEpIdx) }
+                val resolvedMedia = hydratedPair?.first
+                if (resolvedMedia != null) {
+                    MediaContentRepository.ensureMediaInCatalog(resolvedMedia)
+                }
+                val resolvedTarget = resolvedMedia?.let {
+                    buildTargetFromMedia(
+                        media = it,
+                        catalogSnapshot = mediaCatalog,
+                        episodeIndex = resolvedEpIdx,
+                        asShortTv = forceAsShortTv || it.isVerticalShortDrama || it.isShortDrama
+                    )
+                }
                 if (resolvedTarget != null) {
+                    val needsMoreEps = (resolvedMedia.isSeries || resolvedTarget.isSeries) &&
+                        resolvedTarget.seriesEpisodes.size <= 1
                     previousPage = activePage
-                    activeTarget = resolvedTarget
+                    activeTarget = resolvedTarget.copy(isLoadingEpisodes = needsMoreEps)
                     activePage = TvPrimaryPage.PLAYER
+                    if (needsMoreEps) {
+                        hydrateSeriesEpisodesInBackground(
+                            media = resolvedMedia,
+                            targetId = resolvedTarget.id,
+                            asShortTv = resolvedTarget.isShortTv
+                        )
+                    }
                 } else {
                     tvNoticeBanner = "Stream is not available yet for \"${media.cleanDisplayTitle}\""
                 }
@@ -342,7 +428,7 @@ fun NeliTvAppRoot(
             activeTarget = target
             activePage = TvPrimaryPage.PLAYER
         } else {
-            openMediaInTvPlayer(chosen)
+            openMediaInTvPlayer(chosen, forceAsShortTv = true)
         }
     }
 
@@ -467,6 +553,7 @@ fun NeliTvAppRoot(
                         channels = orderedChannels,
                         mediaCatalog = mediaCatalog,
                         initialQuery = searchInitialQuery,
+                        onQueryChange = { searchInitialQuery = it },
                         onSelectDestination = handleSelectGlobalDestination,
                         onBack = {
                             lastBackHandledMs = System.currentTimeMillis()

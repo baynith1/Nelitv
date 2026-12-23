@@ -134,15 +134,14 @@ class MainActivity : FragmentActivity() {
             if (isFinishing || isDestroyed) return
             val decor = window.decorView
             if (!decor.isAttachedToWindow) return
+            val shouldHideBars = !forceShowSystemBars && (isFullScreenPlayerActive || isTvEnvironment)
             WindowCompat.getInsetsController(window, decor).apply {
-                if (forceShowSystemBars) {
-                    systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
-                    show(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars())
-                } else {
-                    // Full-experience sticky immersive mode: hide status bar & phone navigation bar cleanly;
-                    // swipe from edge reveals transient bars that auto-hide again.
+                if (shouldHideBars) {
                     systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                     hide(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars())
+                } else {
+                    systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
+                    show(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars())
                 }
                 val isLight = NeliThemeManager.isLightMode
                 if (isAppearanceLightStatusBars != isLight) {
@@ -158,7 +157,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) {
+        if (hasFocus && (isFullScreenPlayerActive || isTvEnvironment)) {
             window.decorView.post {
                 if (!isFinishing && !isDestroyed && window.decorView.isAttachedToWindow) {
                     configureBrowseWindowSystemBars(forceShowSystemBars = false)
@@ -286,8 +285,8 @@ class MainActivity : FragmentActivity() {
         }
         if (!isTvEnvironment) {
             lifecycleScope.launch(Dispatchers.IO) {
-                // Initialize Unity Ads shortly after first Home frame settles (0 ads on TV)
-                kotlinx.coroutines.delay(1_800L)
+                // Defer Unity Ads WebView cold-init until Home is fully rendered & responsive (0 ads on TV)
+                kotlinx.coroutines.delay(4_500L)
                 NeliAdManager.initialize(this@MainActivity)
             }
         }
@@ -1335,9 +1334,15 @@ fun NeliApp(
                                 if (decor.isAttachedToWindow) {
                                     decor.scrollTo(0, 0)
                                     decor.translationY = 0f
+                                    val isTvNow = com.example.ui.tv.NeliTvDetector.isTelevision(context)
                                     WindowCompat.getInsetsController(act.window, decor).apply {
-                                        systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                                        hide(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars())
+                                        if (isTvNow) {
+                                            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                                            hide(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars())
+                                        } else {
+                                            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
+                                            show(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars())
+                                        }
                                         val isLight = NeliThemeManager.isLightMode
                                         isAppearanceLightStatusBars = isLight
                                         isAppearanceLightNavigationBars = isLight
@@ -1555,7 +1560,7 @@ fun NeliApp(
         LaunchedEffect(currentUser?.email) {
             NeliAdManager.setCurrentUserEmail(currentUser?.email)
         }
-        val mediaCatalog by neliViewModel.mediaCatalog.collectAsState()
+        val isPhase1CatalogReady by com.example.data.NeliStartupSyncManager.isPhase1CatalogHydrated.collectAsState()
         val hasResolvedInitialAuth by neliViewModel.hasResolvedInitialAuth.collectAsState()
         val isAuthLoading by neliViewModel.isAuthLoading.collectAsState()
         val authError by neliViewModel.authError.collectAsState()
@@ -1610,7 +1615,7 @@ fun NeliApp(
             needsMandatorySignIn,
             showFirstTimeWelcome,
             showFullPlayer,
-            mediaCatalog.size,
+            isPhase1CatalogReady,
             currentUser?.uid
         ) {
             if (!isTvMode &&
@@ -1618,26 +1623,33 @@ fun NeliApp(
                 !needsMandatorySignIn &&
                 !showFirstTimeWelcome &&
                 !showFullPlayer &&
-                mediaCatalog.isNotEmpty()
+                isPhase1CatalogReady
             ) {
+                // Brief yield so initial Home frames render smoothly before checking scheduled overlay slot
+                kotlinx.coroutines.delay(2_000L)
                 while (true) {
-                    val dueSlotHourEat = com.example.ui.components.NeliRecommendedEntryManager.getActivePopupSlotIfDue(context)
-                    if (dueSlotHourEat != null && activeRecommendedOverlayMovie == null) {
-                        val userKey = currentUser?.uid?.takeIf { it.isNotBlank() }
-                            ?: com.example.ui.components.NeliRecommendedEntryManager.getOrCreateDeviceSalt(context).toString()
-                        val picked = com.example.ui.components.NeliRecommendedEntryManager.pickRecommendedMovieForUser(
-                            context = context,
-                            catalog = mediaCatalog,
-                            userIdentifier = userKey,
-                            slotHourEat = dueSlotHourEat
-                        )
-                        if (picked != null) {
-                            activeRecommendedOverlayMovie = picked
-                            com.example.ui.components.NeliRecommendedEntryManager.markSlotHandled(
-                                context = context,
-                                slotHourEat = dueSlotHourEat,
-                                movieId = picked.id
-                            )
+                    val snapshotCatalog = MediaContentRepository.mediaCatalog.value
+                    if (snapshotCatalog.isNotEmpty() && activeRecommendedOverlayMovie == null) {
+                        val dueSlotHourEat = com.example.ui.components.NeliRecommendedEntryManager.getActivePopupSlotIfDue(context)
+                        if (dueSlotHourEat != null) {
+                            val userKey = currentUser?.uid?.takeIf { it.isNotBlank() }
+                                ?: com.example.ui.components.NeliRecommendedEntryManager.getOrCreateDeviceSalt(context).toString()
+                            val picked = kotlinx.coroutines.withContext(Dispatchers.Default) {
+                                com.example.ui.components.NeliRecommendedEntryManager.pickRecommendedMovieForUser(
+                                    context = context,
+                                    catalog = snapshotCatalog,
+                                    userIdentifier = userKey,
+                                    slotHourEat = dueSlotHourEat
+                                )
+                            }
+                            if (picked != null) {
+                                activeRecommendedOverlayMovie = picked
+                                com.example.ui.components.NeliRecommendedEntryManager.markSlotHandled(
+                                    context = context,
+                                    slotHourEat = dueSlotHourEat,
+                                    movieId = picked.id
+                                )
+                            }
                         }
                     }
                     kotlinx.coroutines.delay(60_000L)

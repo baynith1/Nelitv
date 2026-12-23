@@ -35,14 +35,19 @@ const HONGNIU_ENDPOINTS = [
     url: process.env.HONGNIU_HNM3U8_JSON_URL || "https://www.hongniuzy2.com/api.php/provide/vod/from/hnm3u8/at/josn/",
   },
   {
+    key: "locomotive_zy1_josn",
+    label: "cj.hongniuzy1.com (Locomotive backup)",
+    url: process.env.HONGNIU_LOCOMOTIVE_JSON_URL || "http://cj.hongniuzy1.com/api.php/provide/vod/at/josn/",
+  },
+  {
+    key: "primary_zy2_http_josn",
+    label: "hongniuzy2.com (HTTP downgrade)",
+    url: process.env.HONGNIU_PRIMARY_HTTP_URL || "http://www.hongniuzy2.com/api.php/provide/vod/at/josn/",
+  },
+  {
     key: "backup_zy3_josn",
     label: "hongniuzy3.com (at/josn)",
     url: process.env.HONGNIU_BACKUP_JOSN_URL || "https://www.hongniuzy3.com/api.php/provide/vod/at/josn/",
-  },
-  {
-    key: "backup_zy3_json",
-    label: "hongniuzy3.com (at/json)",
-    url: process.env.HONGNIU_BACKUP_JSON_URL || "https://www.hongniuzy3.com/api.php/provide/vod/at/json/",
   },
 ];
 

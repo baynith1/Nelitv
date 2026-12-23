@@ -151,25 +151,30 @@ fun NeliAnimatedSplashScreen(
             )
         }
 
-        // Auto-pull Cloudflare CDN + Live TV + GeoIP during Splash on cold start (zero blank gaps on Phone/Tablet),
-        // while returning users with disk cache enter Home in ~0.6s with zero reloading.
-        com.example.data.NeliStartupSyncManager.awaitStartupSyncForSplash(
-            context = context.applicationContext,
-            minDisplayMs = 600L,
-            cachedMaxWaitMs = 750L,
-            coldStartMaxWaitMs = 2_800L
-        )
-        loadingProgress.animateTo(1f, animationSpec = tween(durationMillis = 160))
+        // Ironclad Splash exit ceiling: hydrate local/cached catalog immediately and wait at most
+        // 1.8s on cold install (0.65s cached), wrapped in a hard 2.1s wall-clock guard so Splash can NEVER freeze.
+        try {
+            kotlinx.coroutines.withTimeoutOrNull(2_100L) {
+                com.example.data.NeliStartupSyncManager.awaitStartupSyncForSplash(
+                    context = context.applicationContext,
+                    minDisplayMs = 450L,
+                    cachedMaxWaitMs = 650L,
+                    coldStartMaxWaitMs = 1_800L
+                )
+            }
+        } catch (_: Throwable) {
+        }
+        loadingProgress.animateTo(1f, animationSpec = tween(durationMillis = 120))
 
         launch {
             exitScale.animateTo(
                 targetValue = 1.03f,
-                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
+                animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing)
             )
         }
         exitAlpha.animateTo(
             targetValue = 0f,
-            animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
+            animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing)
         )
         onSplashFinished()
     }

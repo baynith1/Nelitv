@@ -19,8 +19,9 @@
 const HONGNIU_ENDPOINTS = [
   "https://www.hongniuzy2.com/api.php/provide/vod/at/josn/",
   "https://www.hongniuzy2.com/api.php/provide/vod/from/hnm3u8/at/josn/",
+  "http://cj.hongniuzy1.com/api.php/provide/vod/at/josn/",
+  "http://www.hongniuzy2.com/api.php/provide/vod/at/josn/",
   "https://www.hongniuzy3.com/api.php/provide/vod/at/josn/",
-  "https://www.hongniuzy3.com/api.php/provide/vod/at/json/",
 ];
 
 const BROWSER_UA =

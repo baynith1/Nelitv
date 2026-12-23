@@ -158,10 +158,10 @@ fun Modifier.growingInteractiveEffect(
         else -> 1.0f
     }
 
-    // Smooth non-overshooting tween prevents TV D-Pad bounce/jitter ("kuchezacheza")
+    // Snappy 90ms non-overshooting tween keeps TV D-Pad navigation ultra-responsive
     val animatedScale by animateFloatAsState(
         targetValue = targetScale,
-        animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 90, easing = FastOutSlowInEasing),
         label = "neli_growing_scale"
     )
 
@@ -181,18 +181,11 @@ fun Modifier.growingInteractiveEffect(
         .focusable(interactionSource = interactionSource)
         .then(
             if (isFocused && showHaloGlow) {
-                Modifier
-                    .shadow(
-                        elevation = 8.dp,
-                        shape = shape,
-                        spotColor = Color(0xFFFF6D1A),
-                        ambientColor = Color(0xFFFF2A85)
-                    )
-                    .border(
-                        width = borderWidth,
-                        brush = staticHaloBrush,
-                        shape = shape
-                    )
+                Modifier.border(
+                    width = borderWidth,
+                    brush = staticHaloBrush,
+                    shape = shape
+                )
             } else if (isPressed) {
                 Modifier.border(
                     width = 1.5.dp,

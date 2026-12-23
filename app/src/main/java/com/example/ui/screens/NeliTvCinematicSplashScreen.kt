@@ -126,25 +126,30 @@ fun NeliTvCinematicSplashScreen(
             )
         }
 
-        // Auto-pull Cloudflare CDN + Live TV + GeoIP during TV Splash so Android TV NEVER lands with empty gaps,
-        // while returning TV sessions with disk cache open immediately (~0.8s) without reloading.
-        com.example.data.NeliStartupSyncManager.awaitStartupSyncForSplash(
-            context = context.applicationContext,
-            minDisplayMs = 750L,
-            cachedMaxWaitMs = 950L,
-            coldStartMaxWaitMs = 3_200L
-        )
-        progressBeam.animateTo(1f, animationSpec = tween(durationMillis = 180))
+        // Ironclad TV Splash exit ceiling: hydrate local/cached catalog immediately and wait at most
+        // 2.0s on cold start (0.8s cached), wrapped in a hard 2.3s wall-clock guard so TV Splash can NEVER freeze.
+        try {
+            kotlinx.coroutines.withTimeoutOrNull(2_300L) {
+                com.example.data.NeliStartupSyncManager.awaitStartupSyncForSplash(
+                    context = context.applicationContext,
+                    minDisplayMs = 550L,
+                    cachedMaxWaitMs = 800L,
+                    coldStartMaxWaitMs = 2_000L
+                )
+            }
+        } catch (_: Throwable) {
+        }
+        progressBeam.animateTo(1f, animationSpec = tween(durationMillis = 140))
 
         launch {
             exitScale.animateTo(
-                targetValue = 1.04f,
-                animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing)
+                targetValue = 1.03f,
+                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
             )
         }
         exitAlpha.animateTo(
             targetValue = 0f,
-            animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing)
+            animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
         )
         onSplashFinished()
     }

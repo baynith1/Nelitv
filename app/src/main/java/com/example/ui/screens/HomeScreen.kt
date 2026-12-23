@@ -785,7 +785,7 @@ fun HomeScreen(
                                 openMediaSafely(media)
                             },
                             onPlayMedia = { media ->
-                                if (!media.hasPlayableStream) {
+                                if (!media.hasPlayableStream || media.isSeries) {
                                     openMediaSafely(media)
                                 } else {
                                     val playable = OfflineDownloadManager.resolveOfflineAwareChannel(
