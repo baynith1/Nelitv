@@ -632,18 +632,21 @@ object NeliAppUpdateManager {
         isMandatory: Boolean = false
     ) {
         val cleanLatest = latestVersion.trim()
+        val cleanApkUrl = apkUrl.trim()
+        val hasRealApkUrl = cleanApkUrl.startsWith("http", ignoreCase = true) && (
+            cleanApkUrl.endsWith(".apk", ignoreCase = true) ||
+                cleanApkUrl.contains(".apk?", ignoreCase = true)
+            )
         val currentTag = getEffectiveInstalledVersionTag(cachedAppContext)
         val alreadySatisfied = cleanLatest.isBlank() ||
-            isReleaseAlreadySatisfiedLocally(cachedAppContext, cleanLatest, apkUrl = apkUrl)
+            !hasRealApkUrl ||
+            isReleaseAlreadySatisfiedLocally(cachedAppContext, cleanLatest, apkUrl = cleanApkUrl)
         val isNewer = !alreadySatisfied && isRemoteVersionNewer(currentTag, cleanLatest)
         if (isNewer) {
-            val resolvedApk = apkUrl.ifBlank {
-                "https://github.com/baynith1/Nelitv/releases/download/$cleanLatest/Nelitv.apk"
-            }
             _releaseInfo.value = _releaseInfo.value.copy(
                 versionTag = cleanLatest,
                 releaseTitle = "NeliPlay $cleanLatest Update",
-                apkDownloadUrl = resolvedApk,
+                apkDownloadUrl = cleanApkUrl,
                 whatsNewNotes = whatsNewNotes.ifBlank { DEFAULT_WHATS_NEW_NOTES },
                 isNewUpdateAvailable = true,
                 statusMessage = "New NeliPlay update ($cleanLatest) is ready to install in-app."
@@ -921,8 +924,47 @@ object NeliAppUpdateManager {
         return 0L
     }
 
+    private fun findBestAndroidApkAsset(releaseObj: JSONObject): Triple<String, String, String>? {
+        val assetsArr = releaseObj.optJSONArray("assets") ?: return null
+        var bestUrl = ""
+        var bestUpdatedAt = ""
+        var bestSha256 = ""
+        var bestPriority = -1
+
+        for (i in 0 until assetsArr.length()) {
+            val asset = assetsArr.optJSONObject(i) ?: continue
+            val downloadUrl = asset.optString("browser_download_url", "").trim()
+            val assetName = asset.optString("name", "").trim()
+            val isApk = downloadUrl.endsWith(".apk", ignoreCase = true) ||
+                assetName.endsWith(".apk", ignoreCase = true)
+            if (!isApk || downloadUrl.isBlank()) continue
+
+            val lowerName = assetName.lowercase(java.util.Locale.US)
+            // Skip debug / test APKs if a real release APK exists
+            val priority = when {
+                lowerName.contains("release") && !lowerName.contains("unsigned") -> 100
+                !lowerName.contains("debug") && !lowerName.contains("unsigned") -> 80
+                !lowerName.contains("debug") -> 40
+                else -> 10
+            }
+            if (priority > bestPriority) {
+                bestPriority = priority
+                bestUrl = downloadUrl
+                bestUpdatedAt = asset.optString("updated_at", "").trim()
+                    .ifBlank { asset.optString("created_at", "").trim() }
+                bestSha256 = asset.optString("digest", "").trim()
+                    .removePrefix("sha256:")
+                    .removePrefix("SHA256:")
+                    .trim()
+            }
+        }
+        return if (bestUrl.isNotBlank()) Triple(bestUrl, bestUpdatedAt, bestSha256) else null
+    }
+
     /**
      * Parses a GitHub Release JSON object or JSON array of releases and updates [_releaseInfo].
+     * Strictly filters out drafts, prereleases, and non-Android releases (such as Windows-only desktop
+     * releases) that do NOT contain a genuine downloadable `.apk` asset — never fabricates APK URLs.
      */
     fun parseGitHubReleaseJson(
         rawJson: String,
@@ -937,63 +979,59 @@ object NeliAppUpdateManager {
         if (trimmed.isEmpty()) return null
 
         return try {
-            val releaseObj: JSONObject = when {
+            var releaseObj: JSONObject? = null
+            var bestApkTriple: Triple<String, String, String>? = null
+
+            when {
                 trimmed.startsWith("[") -> {
                     val arr = JSONArray(trimmed)
                     if (arr.length() == 0) return null
-                    arr.getJSONObject(0)
+                    // Scan releases in chronological order and pick the newest published release
+                    // that ACTUALLY contains a valid Android .apk asset.
+                    for (idx in 0 until arr.length()) {
+                        val candidate = arr.optJSONObject(idx) ?: continue
+                        if (candidate.optBoolean("draft", false) || candidate.optBoolean("prerelease", false)) {
+                            continue
+                        }
+                        val apkAsset = findBestAndroidApkAsset(candidate)
+                        if (apkAsset != null) {
+                            releaseObj = candidate
+                            bestApkTriple = apkAsset
+                            break
+                        }
+                    }
                 }
-                trimmed.startsWith("{") -> JSONObject(trimmed)
+                trimmed.startsWith("{") -> {
+                    val candidate = JSONObject(trimmed)
+                    if (!candidate.optBoolean("draft", false) && !candidate.optBoolean("prerelease", false)) {
+                        val apkAsset = findBestAndroidApkAsset(candidate)
+                        if (apkAsset != null) {
+                            releaseObj = candidate
+                            bestApkTriple = apkAsset
+                        }
+                    }
+                }
                 else -> return null
             }
 
-            val tagName = releaseObj.optString("tag_name", "").trim()
-                .ifBlank { CURRENT_APP_VERSION_TAG }
-            val releaseName = releaseObj.optString("name", "").trim()
-                .ifBlank { "Neli TV $tagName Official Release" }
-            val htmlUrl = releaseObj.optString("html_url", "").trim()
+            // If no release had a genuine Android .apk asset, return null so caller can try the next endpoint
+            // or honestly keep the user on their current installed version.
+            val validRelease = releaseObj ?: return null
+            val (resolvedApkUrl, assetUpdatedAtRaw, assetSha256Digest) = bestApkTriple ?: return null
+
+            val tagName = validRelease.optString("tag_name", "").trim()
+                .ifBlank { currentVersionTag }
+            val releaseName = validRelease.optString("name", "").trim()
+                .ifBlank { "NeliPlay $tagName Official Release" }
+            val htmlUrl = validRelease.optString("html_url", "").trim()
                 .ifBlank { DEFAULT_GITHUB_RELEASE_TAG_URL }
-            val bodyNotes = releaseObj.optString("body", "").trim()
+            val bodyNotes = validRelease.optString("body", "").trim()
                 .ifBlank { DEFAULT_WHATS_NEW_NOTES }
-            val publishedRaw = releaseObj.optString("published_at", "").trim()
+            val publishedRaw = validRelease.optString("published_at", "").trim()
             val publishedDate = if (publishedRaw.contains("T")) {
                 publishedRaw.substringBefore("T")
             } else {
                 publishedRaw.ifBlank { "Official GitHub Release" }
-            }
-
-            // Look for an .apk asset in the release assets array (including GitHub's SHA-256 digest!)
-            var resolvedApkUrl = ""
-            var assetUpdatedAtRaw = ""
-            var assetSha256Digest = ""
-            val assetsArr = releaseObj.optJSONArray("assets")
-            if (assetsArr != null) {
-                for (i in 0 until assetsArr.length()) {
-                    val asset = assetsArr.optJSONObject(i) ?: continue
-                    val downloadUrl = asset.optString("browser_download_url", "").trim()
-                    val assetName = asset.optString("name", "").trim()
-                    if (downloadUrl.endsWith(".apk", ignoreCase = true) ||
-                        assetName.endsWith(".apk", ignoreCase = true)
-                    ) {
-                        resolvedApkUrl = downloadUrl
-                        assetUpdatedAtRaw = asset.optString("updated_at", "").trim()
-                            .ifBlank { asset.optString("created_at", "").trim() }
-                        assetSha256Digest = asset.optString("digest", "").trim()
-                            .removePrefix("sha256:")
-                            .removePrefix("SHA256:")
-                            .trim()
-                        break
-                    }
-                }
-            }
-
-            val hasRealApkAsset = resolvedApkUrl.isNotBlank()
-            if (resolvedApkUrl.isBlank()) {
-                resolvedApkUrl = if (tagName.equals(CURRENT_APP_VERSION_TAG, ignoreCase = true)) {
-                    DEFAULT_APK_DOWNLOAD_URL
-                } else {
-                    "https://github.com/baynith1/Nelitv/releases/download/$tagName/Nelitv.apk"
-                }
             }
 
             val releaseTimestampRaw = assetUpdatedAtRaw.ifBlank { publishedRaw }
@@ -1019,7 +1057,7 @@ object NeliAppUpdateManager {
             val matchesCurrentTagExact = tagName.equals(currentVersionTag, ignoreCase = true)
             val alreadySatisfied = matchesInstalledSha || isBuiltAtOrAfterRemoteRelease || matchesInstalledFp || matchesCurrentTagExact
 
-            // 1. Primary check: semantic version from tag_name OR release title (e.g. "v5.7.0", "NeliPlay v5.8")
+            // 1. Primary check: semantic version from tag_name OR release title (e.g. "v5.8.0", "NeliPlay v5.8")
             val remoteSemantic = extractSemanticVersion(tagName) ?: extractSemanticVersion(releaseName)
             val isNewerBySemantic = if (!alreadySatisfied && remoteSemantic != null) {
                 isRemoteVersionNewer(currentVersionTag, remoteSemantic)
@@ -1030,7 +1068,6 @@ object NeliAppUpdateManager {
             // 2. Fallback for non-numeric release tags (e.g. "Neliplay_Alpha"):
             val isNewerByAssetTimestamp = !alreadySatisfied &&
                 remoteSemantic == null &&
-                hasRealApkAsset &&
                 remoteReleaseEpochMs > 0L &&
                 installedPackageUpdateTimeMs > 0L &&
                 remoteReleaseEpochMs > (installedPackageUpdateTimeMs + 10 * 60 * 1000L)
@@ -1045,8 +1082,8 @@ object NeliAppUpdateManager {
             }
 
             val parsed = AppUpdateReleaseInfo(
-                versionTag = tagName,
-                releaseTitle = releaseName,
+                versionTag = if (isNewer) tagName else currentVersionTag,
+                releaseTitle = if (isNewer) releaseName else "NeliPlay $currentVersionTag Official Release",
                 apkDownloadUrl = resolvedApkUrl,
                 releasePageUrl = htmlUrl,
                 whatsNewNotes = bodyNotes,
@@ -1071,7 +1108,7 @@ object NeliAppUpdateManager {
     }
 
     /**
-     * Checks GitHub Releases (`baynith1/Nelitv`) for the latest version & "What's New" notes.
+     * Checks GitHub Releases (`baynith1/Nelitv`) for the latest genuine Android `.apk` release & "What's New" notes.
      */
     suspend fun checkForUpdates(
         context: Context,
@@ -1081,34 +1118,32 @@ object NeliAppUpdateManager {
         reconcileInstalledPackageState(context)
         _isCheckingUpdate.value = true
         if (triggeredByUser) {
-            _apkDownloadStatusMessage.value = "Checking GitHub Releases (baynith1/Nelitv) for updates..."
+            _apkDownloadStatusMessage.value = "Checking GitHub Releases (baynith1/Nelitv) for Android updates..."
         }
 
+        // Always compare strictly against the GENUINE installed APK version from PackageManager —
+        // never let a stale SharedPreferences tag hide an uninstalled update or claim an uninstalled version.
         val currentInstalledTag = getEffectiveInstalledVersionTag(context)
         val pkgUpdateTimeMs = getPackageLastUpdateTimeMs(context)
         val installedSha256 = getInstalledApkSha256(context)
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val savedInstalledFp = prefs.getString(KEY_INSTALLED_RELEASE_FINGERPRINT, "").orEmpty()
-        val savedInstalledTag = prefs.getString(KEY_INSTALLED_VERSION_TAG, "").orEmpty().trim()
         val savedInstalledAssetSha = prefs.getString(KEY_INSTALLED_ASSET_SHA256, "").orEmpty().trim()
         val buildTimestampMs = try {
             com.example.BuildConfig.APP_BUILD_TIMESTAMP_MS
         } catch (_: Throwable) {
             0L
         }
-        val effectiveComparisonTag = if (savedInstalledTag.isNotBlank() && isRemoteVersionNewer(currentInstalledTag, savedInstalledTag)) {
-            savedInstalledTag
-        } else {
-            currentInstalledTag
-        }
 
+        // Query /releases?per_page=20 FIRST so Windows-only or APK-less releases are cleanly skipped
+        // in favor of the latest genuine Android APK release.
         val endpoints = listOf(
-            GITHUB_LATEST_RELEASE_API_URL,
-            GITHUB_ALL_RELEASES_API_URL,
-            "https://api.github.com/repos/baynith1/Nelitv/releases/tags/$CURRENT_APP_VERSION_TAG"
+            "$GITHUB_ALL_RELEASES_API_URL?per_page=20",
+            GITHUB_LATEST_RELEASE_API_URL
         )
 
         var updatedInfo: AppUpdateReleaseInfo? = null
+        var githubReachedSuccessfully = false
         for (url in endpoints) {
             try {
                 val req = Request.Builder()
@@ -1119,10 +1154,11 @@ object NeliAppUpdateManager {
                     .build()
                 httpClient.newCall(req).execute().use { resp ->
                     if (resp.isSuccessful) {
+                        githubReachedSuccessfully = true
                         val body = resp.body?.string().orEmpty()
                         val parsed = parseGitHubReleaseJson(
                             rawJson = body,
-                            currentVersionTag = effectiveComparisonTag,
+                            currentVersionTag = currentInstalledTag,
                             installedPackageUpdateTimeMs = pkgUpdateTimeMs,
                             alreadyInstalledFingerprint = savedInstalledFp,
                             installedApkSha256 = installedSha256,
@@ -1142,7 +1178,9 @@ object NeliAppUpdateManager {
         _isCheckingUpdate.value = false
 
         val existingInfo = _releaseInfo.value
-        val existingStillNeedsInstall = existingInfo.isNewUpdateAvailable &&
+        val existingStillNeedsInstall = !githubReachedSuccessfully &&
+            existingInfo.isNewUpdateAvailable &&
+            existingInfo.apkDownloadUrl.endsWith(".apk", ignoreCase = true) &&
             isRemoteVersionNewer(currentInstalledTag, existingInfo.versionTag)
 
         val finalInfo = updatedInfo ?: if (existingStillNeedsInstall) {
@@ -1152,39 +1190,57 @@ object NeliAppUpdateManager {
                 versionTag = currentInstalledTag,
                 isNewUpdateAvailable = false,
                 lastCheckedTimestamp = System.currentTimeMillis(),
-                statusMessage = "Could not reach GitHub right now • Installed: $currentInstalledTag"
+                statusMessage = if (githubReachedSuccessfully) {
+                    "You are on the latest Android release ($currentInstalledTag) • Auto-Update Active"
+                } else {
+                    "Could not reach GitHub right now • Installed: $currentInstalledTag"
+                }
             )
         }
 
-        // Check if APK for this newer version is already downloaded on disk but NOT yet installed
-        val cachedApk = File(context.cacheDir, "Nelitv-update.apk").takeIf {
+        // Validate any cached APK on disk: ONLY treat it as "Downloaded — Ready to Install" if
+        // its package name matches AND its versionCode is genuinely newer than the installed APK!
+        val rawCachedApk = File(context.cacheDir, "Nelitv-update.apk").takeIf {
             it.exists() && isValidApkZipFile(it, minBytes = 100 * 1024L)
+        }
+        val cachedApk = if (rawCachedApk != null && finalInfo.isNewUpdateAvailable) {
+            val conflict = runCatching { inspectApkPackageConflict(context, rawCachedApk, finalInfo.versionTag) }.getOrNull()
+            val validNewerArchive = conflict != null &&
+                conflict.archivePackageName.equals(context.packageName, ignoreCase = true) &&
+                !conflict.hasSignatureConflict &&
+                conflict.archiveVersionCode > conflict.installedVersionCode
+            if (validNewerArchive) {
+                rawCachedApk
+            } else {
+                runCatching { rawCachedApk.delete() }
+                downloadedApkFile = null
+                null
+            }
+        } else {
+            null
         }
         val isDownloadedAwaitingInstall = finalInfo.isNewUpdateAvailable && cachedApk != null
 
-        // Only mark installed when GitHub explicitly responded AND confirmed current APK >= remote tag
-        if (updatedInfo != null && !finalInfo.isNewUpdateAvailable) {
+        if (!finalInfo.isNewUpdateAvailable) {
             _showHomepageUpdatePopup.value = false
+            _isMandatoryUpdateRequired.value = false
             _isInAppDownloadComplete.value = false
             _inAppDownloadProgress.value = null
-            markReleaseAsInstalled(
-                context = context,
-                versionTag = finalInfo.versionTag,
-                publishedAt = finalInfo.publishedAt,
-                apkUrl = finalInfo.apkDownloadUrl,
-                remoteAssetSha256 = finalInfo.remoteAssetSha256
-            )
-        } else if (finalInfo.isNewUpdateAvailable) {
+            _releaseInfo.value = finalInfo
+        } else {
             if (isDownloadedAwaitingInstall) {
                 downloadedApkFile = cachedApk
                 _isInAppDownloadComplete.value = true
                 _inAppDownloadProgress.value = 1.0f
                 _inAppDownloadStageLabel.value = "Downloaded — Tap to Install (${finalInfo.versionTag})"
                 _inAppDownloadBytesInfo.value = formatMegabytes(cachedApk!!.length())
+            } else {
+                _isInAppDownloadComplete.value = false
+                _inAppDownloadProgress.value = null
             }
             _releaseInfo.value = finalInfo.copy(
                 statusMessage = if (isDownloadedAwaitingInstall) {
-                    "Update (${finalInfo.versionTag}) downloaded — NOT installed yet. Tap Install to finish."
+                    "Update (${finalInfo.versionTag}) downloaded — Tap Install to finish."
                 } else {
                     finalInfo.statusMessage
                 }
@@ -1198,13 +1254,13 @@ object NeliAppUpdateManager {
         if (triggeredByUser) {
             _apkDownloadStatusMessage.value = when {
                 isDownloadedAwaitingInstall ->
-                    "NeliPlay ${finalInfo.versionTag} is already downloaded — Tap Install Update!"
+                    "NeliPlay ${finalInfo.versionTag} is ready — Tap Install Update!"
                 finalInfo.isNewUpdateAvailable ->
-                    "New version ${finalInfo.versionTag} found! Tap Update Now to install."
-                updatedInfo == null ->
+                    "New Android release ${finalInfo.versionTag} found! Tap Update Now to install."
+                !githubReachedSuccessfully ->
                     "Could not reach GitHub right now. Please check internet and try again."
                 else ->
-                    "Checked GitHub (${finalInfo.versionTag}): App is up to date!"
+                    "You are already on the latest Android version ($currentInstalledTag)."
             }
         }
 
@@ -1439,18 +1495,13 @@ object NeliAppUpdateManager {
 
     private fun resolveDirectApkBinaryUrl(rawUrl: String, versionTag: String): String {
         val clean = rawUrl.trim()
-        val safeTag = versionTag.trim().ifBlank { CURRENT_APP_VERSION_TAG }
         return when {
-            clean.isBlank() -> DEFAULT_APK_DOWNLOAD_URL
-            clean.contains("/releases/tag/", ignoreCase = true) -> {
-                val tag = clean.substringAfter("/releases/tag/").substringBefore("?").trim('/')
-                    .ifBlank { safeTag }
-                "https://github.com/baynith1/Nelitv/releases/download/$tag/Nelitv.apk"
-            }
+            clean.isBlank() -> ""
             clean.endsWith(".apk", ignoreCase = true) ||
+                clean.contains(".apk?", ignoreCase = true) ||
                 clean.contains("/releases/download/", ignoreCase = true) ||
                 clean.contains("objects.githubusercontent.com", ignoreCase = true) -> clean
-            else -> clean
+            else -> ""
         }
     }
 
@@ -1477,8 +1528,9 @@ object NeliAppUpdateManager {
     }
 
     /**
-     * Downloads and verifies the latest Nelitv APK 100% INSIDE the app with live percentage & MB progress,
-     * never sending the user out to GitHub or a web browser, then launches Android's PackageInstaller directly.
+     * Downloads and verifies the genuine newer Nelitv APK 100% INSIDE the app with live percentage & MB progress,
+     * validates archive package name, versionCode (> installed), and signing certificate BEFORE invoking Android's
+     * PackageInstaller — never falling back to an old hardcoded APK URL.
      */
     fun downloadApkWithProgress(
         context: Context,
@@ -1486,11 +1538,19 @@ object NeliAppUpdateManager {
         versionTag: String = _releaseInfo.value.versionTag
     ) {
         val appContext = context.applicationContext
-        val cleanTag = versionTag.trim().ifBlank { CURRENT_APP_VERSION_TAG }
+        val cleanTag = versionTag.trim().ifBlank { getPackageVersionTag(appContext) }
         val directApkUrl = resolveDirectApkBinaryUrl(apkUrl, cleanTag)
 
         if (activeDownloadJob?.isActive == true) {
             _apkDownloadStatusMessage.value = "Download is already in progress inside the app. Please wait..."
+            return
+        }
+
+        if (directApkUrl.isBlank()) {
+            _inAppDownloadProgress.value = null
+            _isInAppDownloadComplete.value = false
+            _apkDownloadStatusMessage.value =
+                "No valid Android APK asset was found for release $cleanTag. Please wait for the Android APK upload."
             return
         }
 
@@ -1504,15 +1564,12 @@ object NeliAppUpdateManager {
             val targetApkFile = File(appContext.cacheDir, "Nelitv-update.apk")
             val partFile = File(appContext.cacheDir, "Nelitv-update.apk.part")
             try {
-                // Step 1: If the release info might have a newer asset URL, try direct URL first and fall back to latest GitHub release asset
-                var candidateUrls = buildList {
+                // Only download from the verified release's real .apk asset URL — NEVER fall back to an older hardcoded APK!
+                val candidateUrls = buildList {
                     add(directApkUrl)
-                    val latestFromRelease = _releaseInfo.value.apkDownloadUrl.trim()
+                    val latestFromRelease = resolveDirectApkBinaryUrl(_releaseInfo.value.apkDownloadUrl, cleanTag)
                     if (latestFromRelease.isNotBlank() && latestFromRelease != directApkUrl) {
-                        add(resolveDirectApkBinaryUrl(latestFromRelease, cleanTag))
-                    }
-                    if (DEFAULT_APK_DOWNLOAD_URL != directApkUrl) {
-                        add(DEFAULT_APK_DOWNLOAD_URL)
+                        add(latestFromRelease)
                     }
                 }.distinct()
 
@@ -1532,7 +1589,7 @@ object NeliAppUpdateManager {
 
                         apkDownloadClient.newCall(request).execute().use { response ->
                             if (!response.isSuccessful) {
-                                lastErrorMsg = "Server returned an error (${response.code})."
+                                lastErrorMsg = "GitHub release APK returned HTTP ${response.code}."
                                 return@use
                             }
                             val body = response.body ?: run {
@@ -1541,7 +1598,7 @@ object NeliAppUpdateManager {
                             }
                             val contentType = response.header("Content-Type").orEmpty().lowercase()
                             if (contentType.contains("text/html")) {
-                                lastErrorMsg = "Download link did not return a valid APK file."
+                                lastErrorMsg = "Download link returned a webpage instead of an APK file."
                                 return@use
                             }
 
@@ -1580,16 +1637,42 @@ object NeliAppUpdateManager {
                             _inAppDownloadProgress.value = 0.98f
 
                             if (isValidApkZipFile(partFile, minBytes = 100 * 1024L)) {
-                                if (targetApkFile.exists()) targetApkFile.delete()
-                                if (!partFile.renameTo(targetApkFile)) {
-                                    partFile.copyTo(targetApkFile, overwrite = true)
-                                    partFile.delete()
+                                // Strictly verify that the downloaded APK matches this app's package, signing key,
+                                // and actually has a newer versionCode before proceeding to installation.
+                                val conflict = runCatching { inspectApkPackageConflict(appContext, partFile, cleanTag) }.getOrNull()
+                                val installedSha = getInstalledApkSha256(appContext)
+                                val downloadedSha = computeFileSha256Hex(partFile)
+                                val sameBinary = installedSha.isNotBlank() &&
+                                    downloadedSha.isNotBlank() &&
+                                    installedSha.equals(downloadedSha, ignoreCase = true)
+                                val realInstalledTag = getPackageVersionTag(appContext)
+
+                                when {
+                                    conflict == null || !conflict.archivePackageName.equals(appContext.packageName, ignoreCase = true) -> {
+                                        partFile.delete()
+                                        lastErrorMsg = "Downloaded APK belongs to a different package and cannot be installed."
+                                    }
+                                    sameBinary || (conflict.installedVersionCode > 0L && conflict.archiveVersionCode > 0L && conflict.archiveVersionCode <= conflict.installedVersionCode) -> {
+                                        partFile.delete()
+                                        lastErrorMsg = "Release $cleanTag APK is not newer than your installed version ($realInstalledTag)."
+                                    }
+                                    conflict.hasSignatureConflict -> {
+                                        partFile.delete()
+                                        lastErrorMsg = "Update APK signing certificate does not match this installed build. Please install the official signed APK."
+                                    }
+                                    else -> {
+                                        if (targetApkFile.exists()) targetApkFile.delete()
+                                        if (!partFile.renameTo(targetApkFile)) {
+                                            partFile.copyTo(targetApkFile, overwrite = true)
+                                            partFile.delete()
+                                        }
+                                        downloadedApkFile = targetApkFile
+                                        downloadedSuccessfully = true
+                                    }
                                 }
-                                downloadedApkFile = targetApkFile
-                                downloadedSuccessfully = true
                             } else {
                                 partFile.delete()
-                                lastErrorMsg = "Downloaded file is not a valid APK. Trying next source..."
+                                lastErrorMsg = "Downloaded file is corrupted or not a valid Android APK."
                             }
                         }
                         if (downloadedSuccessfully) break
@@ -1601,12 +1684,11 @@ object NeliAppUpdateManager {
                 if (downloadedSuccessfully && targetApkFile.exists()) {
                     _inAppDownloadProgress.value = 1.0f
                     _isInAppDownloadComplete.value = true
-                    _inAppDownloadStageLabel.value = "Download complete! Ready to install"
+                    _inAppDownloadStageLabel.value = "Verified! Opening Android installer..."
                     _inAppDownloadBytesInfo.value = formatMegabytes(targetApkFile.length())
                     _apkDownloadStatusMessage.value =
-                        "NeliPlay $cleanTag downloaded! Opening Android installer..."
+                        "NeliPlay $cleanTag verified! Opening Android installer..."
 
-                    // Persist pending update tag, fingerprint & asset SHA so once installed, app immediately marks itself up-to-date
                     val pendingFp = buildReleaseFingerprint(
                         cleanTag,
                         _releaseInfo.value.publishedAt,
@@ -1614,6 +1696,7 @@ object NeliAppUpdateManager {
                     )
                     val pendingAssetSha = _releaseInfo.value.remoteAssetSha256
                         .ifBlank { computeFileSha256Hex(targetApkFile) }
+                    val currentPkgUpdateTime = getPackageLastUpdateTimeMs(appContext)
                     try {
                         appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                             .edit()
@@ -1622,6 +1705,9 @@ object NeliAppUpdateManager {
                             .apply {
                                 if (pendingAssetSha.isNotBlank()) {
                                     putString(KEY_PENDING_UPDATE_ASSET_SHA256, pendingAssetSha)
+                                }
+                                if (currentPkgUpdateTime > 0L) {
+                                    putLong(KEY_LAST_PACKAGE_UPDATE_TIME_MS, currentPkgUpdateTime)
                                 }
                             }
                             .apply()
@@ -1636,8 +1722,7 @@ object NeliAppUpdateManager {
                     _isInAppDownloadComplete.value = false
                     _inAppDownloadStageLabel.value = ""
                     _inAppDownloadBytesInfo.value = ""
-                    _apkDownloadStatusMessage.value =
-                        "$lastErrorMsg Check your internet connection and tap Update Now again."
+                    _apkDownloadStatusMessage.value = lastErrorMsg
                 }
             } catch (e: Exception) {
                 if (partFile.exists()) partFile.delete()
@@ -1718,20 +1803,25 @@ object NeliAppUpdateManager {
                     _releaseInfo.value.isNewUpdateAvailable
                 }
             if (!isAllowedToInstall) {
-                markReleaseAsInstalled(
-                    context = appCtx,
-                    versionTag = cleanTag,
-                    publishedAt = _releaseInfo.value.publishedAt,
-                    apkUrl = _releaseInfo.value.apkDownloadUrl,
-                    remoteAssetSha256 = _releaseInfo.value.remoteAssetSha256.ifBlank { downloadedSha }
-                )
+                // NEVER falsely mark an uninstalled GitHub release as installed — clear the stale APK and report real installed version.
+                runCatching { candidateApk.delete() }
+                downloadedApkFile = null
+                _isInAppDownloadComplete.value = false
+                _inAppDownloadProgress.value = null
+                _inAppDownloadStageLabel.value = ""
+                _inAppDownloadBytesInfo.value = ""
                 _apkDownloadStatusMessage.value =
-                    "You already have the latest version of NeliPlay ($realInstalledTag) installed."
+                    "Downloaded APK is not newer than your installed NeliPlay ($realInstalledTag). Wait for a newer APK build."
                 return@launch
             }
             if (conflict != null && conflict.hasSignatureConflict) {
+                runCatching { candidateApk.delete() }
+                downloadedApkFile = null
+                _isInAppDownloadComplete.value = false
+                _inAppDownloadProgress.value = null
                 _apkDownloadStatusMessage.value =
-                    "Update package signature differs from the installed build. Uninstall old test build or install the official NeliPlay APK."
+                    "Update APK signing certificate differs from this installed build. Uninstall the old test build first or install the official signed APK."
+                return@launch
             }
 
             val pendingFp = buildReleaseFingerprint(
@@ -1769,12 +1859,13 @@ object NeliAppUpdateManager {
                             Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                             Uri.parse("package:${appCtx.packageName}")
                         ).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            if (context !is android.app.Activity) {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
                         }
                         context.startActivity(permIntent)
                     } catch (_: Exception) {
                         try {
-                            // Android TV fallback when OEM ROM omits package-specific Unknown Sources activity
                             val secIntent = Intent(Settings.ACTION_SECURITY_SETTINGS).apply {
                                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             }
@@ -1795,11 +1886,42 @@ object NeliAppUpdateManager {
                     )
                     val installIntent = Intent(Intent.ACTION_VIEW).apply {
                         setDataAndType(apkUri, "application/vnd.android.package-archive")
+                        clipData = ClipData.newRawUri("NeliPlay Update APK", apkUri)
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
+                        if (context !is android.app.Activity) {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                    }
+                    @Suppress("DEPRECATION")
+                    val resolvedHandlers = runCatching {
+                        appCtx.packageManager.queryIntentActivities(installIntent, PackageManager.MATCH_DEFAULT_ONLY)
+                    }.getOrDefault(emptyList())
+                    resolvedHandlers.forEach { info ->
+                        runCatching {
+                            appCtx.grantUriPermission(
+                                info.activityInfo.packageName,
+                                apkUri,
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION
+                            )
+                        }
                     }
                     _apkDownloadStatusMessage.value = "Installing NeliPlay $cleanTag..."
-                    context.startActivity(installIntent)
+                    try {
+                        context.startActivity(installIntent)
+                    } catch (_: Exception) {
+                        @Suppress("DEPRECATION")
+                        val fallbackInstall = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+                            data = apkUri
+                            clipData = ClipData.newRawUri("NeliPlay Update APK", apkUri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
+                            if (context !is android.app.Activity) {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                        }
+                        context.startActivity(fallbackInstall)
+                    }
                 } catch (e: Exception) {
                     android.util.Log.e("NeliAppUpdateManager", "PackageInstaller launch failed: ${e.message}", e)
                     _apkDownloadStatusMessage.value =

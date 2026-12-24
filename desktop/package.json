@@ -12,7 +12,9 @@
     "prepare-assets": "node scripts/prepare-assets.js",
     "start": "npm run prepare-assets && electron .",
     "test": "node --test tests/core.test.js",
-    "build:win": "npm run prepare-assets && electron-builder --win nsis --x64",
+    "build:win": "npm run prepare-assets && electron-builder --win nsis portable --x64",
+    "build:win:installer": "npm run prepare-assets && electron-builder --win nsis --x64",
+    "build:win:portable": "npm run prepare-assets && electron-builder --win portable --x64",
     "build:win:dir": "npm run prepare-assets && electron-builder --win dir --x64"
   },
   "dependencies": {
@@ -30,7 +32,7 @@
     "appId": "com.nelitv.neliplay.desktop",
     "productName": "NeliPlay",
     "copyright": "Copyright © 2026 NeliPlay. All rights reserved.",
-    "artifactName": "NeliPlay-Setup-${version}-${arch}.${ext}",
+    "artifactName": "NeliPlay-Setup.${ext}",
     "directories": {
       "output": "dist",
       "buildResources": "build"
@@ -70,6 +72,12 @@
           "arch": [
             "x64"
           ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
         }
       ],
       "executableName": "NeliPlay",
@@ -78,6 +86,7 @@
       "signAndEditExecutable": true
     },
     "nsis": {
+      "artifactName": "NeliPlay-Setup.exe",
       "oneClick": false,
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,
@@ -91,6 +100,9 @@
       "installerHeaderIcon": "build/icon.ico",
       "include": "build/installer.nsh",
       "runAfterFinish": true
+    },
+    "portable": {
+      "artifactName": "NeliPlay-Portable.exe"
     },
     "publish": [
       {

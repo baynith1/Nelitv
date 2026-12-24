@@ -9,7 +9,7 @@ Tagline: **Your Home of Swahili Entertainment.**
 Ordinary Windows users **never** need Node.js, npm, Git, or a terminal.
 
 1. Visit **https://nelitv.online** (or **GitHub Releases**: `https://github.com/baynith1/Nelitv/releases`) and click **Download for Windows (x64 .exe)**.
-2. Double-click **`NeliPlay-Setup-5.7.0-x64.exe`** (or the latest version).
+2. Double-click **`NeliPlay-Setup.exe`** (or run **`NeliPlay-Portable.exe`** for portable use without installation).
 3. Follow the NeliPlay NSIS installation wizard:
    - Installs per-user by default (no administrator password required).
    - Creates **Desktop** and **Start Menu** shortcuts with the official NeliPlay icon.
@@ -20,7 +20,7 @@ Ordinary Windows users **never** need Node.js, npm, Git, or a terminal.
 ### Windows SmartScreen Note (Until Code-Signing Certificate Is Added)
 If Windows Defender SmartScreen displays *"Windows protected your PC"* on an unsigned build:
 1. Click **More info**.
-2. Verify the installer filename matches the official release (`NeliPlay-Setup-<version>-x64.exe`) and SHA-256 hash in `SHA256SUMS-windows.txt`.
+2. Verify the installer filename matches the official release (`NeliPlay-Setup.exe` / `NeliPlay-Portable.exe`) and SHA-256 hash in `SHA256SUMS-windows.txt`.
 3. Click **Run anyway**.
 
 *(For production public release, add a Windows EV / OV Authenticode certificate or Azure Trusted Signing secret to `.github/workflows/build-windows.yml` so SmartScreen recognizes NeliPlay automatically.)*
@@ -47,7 +47,7 @@ If Windows Defender SmartScreen displays *"Windows protected your PC"* on an uns
    - Installs dependencies (`npm install`)
    - Runs automated desktop unit tests (`npm test`)
    - Copies official NeliPlay brand assets & generates `desktop/build/icon.ico` (`npm run prepare-assets`)
-   - Builds `NeliPlay-Setup-<version>-x64.exe`, `.blockmap`, `latest.yml`, and `SHA256SUMS-windows.txt`
+   - Builds `NeliPlay-Setup.exe`, `NeliPlay-Portable.exe`, `.blockmap`, `latest.yml`, and `SHA256SUMS-windows.txt`
    - Attaches all Windows assets to the GitHub Release.
 
 ### Option B: Build Locally on a Windows 10/11 (x64) Machine
@@ -67,13 +67,14 @@ $env:NELIPLAY_GOOGLE_DESKTOP_CLIENT_ID="YOUR_DESKTOP_OAUTH_CLIENT_ID.apps.google
 # Launch desktop app locally to test
 npm start
 
-# Build branded Windows x64 NSIS Installer + latest.yml in desktop\dist\
+# Build branded Windows 11 x64 NSIS Installer + Portable exe + latest.yml in desktop\dist\
 npm run build:win
 ```
 
 Generated artifacts in `desktop\dist\`:
-- `NeliPlay-Setup-<version>-x64.exe` (public Windows installer)
-- `NeliPlay-Setup-<version>-x64.exe.blockmap` (differential update blockmap)
+- `NeliPlay-Setup.exe` (public Windows 11 NSIS installer)
+- `NeliPlay-Portable.exe` (standalone Windows 11 portable executable)
+- `NeliPlay-Setup.exe.blockmap` (differential update blockmap)
 - `latest.yml` (`electron-updater` feed metadata with SHA-512 checksum)
 - `win-unpacked\NeliPlay.exe` (unpacked executable for direct testing)
 
@@ -82,10 +83,10 @@ Generated artifacts in `desktop\dist\`:
 ## 3. Windows Release Testing Checklist (Run on Windows 10/11)
 
 Before marking a release public, verify on Windows 10/11:
-1. **Installer & Uninstall**: Run `NeliPlay-Setup-<version>-x64.exe`, confirm Desktop/Start Menu icons, confirm `NeliPlay.exe` launches cleanly, and confirm app does **not** appear in Windows Startup Apps.
-2. **Navigation & Media**: Launch into Home, verify Movies, Series, Short TV, Live TV (HLS + ClearKey DASH), Search, Library (Downloads/Watched/Watch History/Saved), and Me.
+1. **Installer & Uninstall**: Run `NeliPlay-Setup.exe`, confirm Desktop/Start Menu icons, confirm `NeliPlay.exe` launches cleanly, and confirm app does **not** appear in Windows Startup Apps.
+2. **Navigation & Media**: Launch into Home, verify Movies, Series, Short TV, Live TV (HLS + ClearKey DASH), Search (`Ctrl+K` / `/`), Picture-in-Picture (`P`), Library (Downloads/Watched/Watch History/Saved), and Me.
 3. **Midnight Rule**: Watch a Midnight title for >10 seconds → confirm it does **NOT** appear in Home Continue Watching, and **DOES** appear normally in Library → Watch History.
-4. **Google Login (Me Page)**: Confirm only **Continue with Google** is shown (no Email/Forgot Password forms), complete browser OAuth, close & reopen NeliPlay, and confirm encrypted DPAPI session persists.
+4. **Google & Email Authentication (Me Page)**: Test **Continue with Google** (system browser OAuth + PKCE), **Email Login**, **Create Account**, **Reset Password**, password visibility toggles, restart persistence (Windows DPAPI), and **Log Out**.
 5. **Location & Regional Distribution**:
    - In **Me → Settings → Location**, click **Detect via Windows Location**.
    - Test with Windows Location Services **ON** and **OFF** (confirm graceful IP fallback and manual country dropdown work, and Azam Live TV channels appear for Tanzania `TZ` and hide outside `TZ`).

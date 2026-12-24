@@ -110,8 +110,8 @@ fun NeliTvSearchPage(
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
-    // 420ms debounce matches YouTube TV so moving between remote letters (S -> P -> I) never lags
-    val coordinator = remember { NeliSearchCoordinator(scope = scope, debounceMs = 420L) }
+    // 150ms debounce keeps TV D-pad responsive while showing search results dramatically faster
+    val coordinator = remember { NeliSearchCoordinator(scope = scope, debounceMs = 150L) }
     val searchState by coordinator.state.collectAsState()
 
     var query by remember { mutableStateOf(initialQuery) }

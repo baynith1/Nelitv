@@ -9,6 +9,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -529,7 +530,7 @@ object NeliFuzzySearchMatcher {
 class NeliSearchCoordinator(
     private val scope: CoroutineScope,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val debounceMs: Long = 120L,
+    private val debounceMs: Long = 60L,
     private val pageSize: Int = 24,
     private val remoteSearchProvider: (suspend (String) -> List<MediaContent>)? = null
 ) {
@@ -720,24 +721,50 @@ class NeliSearchCoordinator(
                 }
                 if (sequenceCounter.get() != requestSeq) return@launch
 
-                // Stage 1: Fast TMDB en-US pull on pre-warmed socket (generous timeout for Smart TV Wi-Fi)
-                val fastBridge = if (instantDiskBridge != null) {
-                    instantDiskBridge
-                } else if (clean.length >= 2) {
-                    TmdbRepository.isInteractiveSearchActive.set(true)
-                    try {
-                        withContext(ioDispatcher) {
-                            kotlinx.coroutines.withTimeoutOrNull(5_000L) {
+                // Run Stage 1 (Fast TMDB/IMDb posters) and Stage 2 (Hongniu playable stream search)
+                // IN PARALLEL so search results appear immediately instead of waiting sequentially!
+                val fastTmdbDeferred = scope.async(ioDispatcher) {
+                    if (instantDiskBridge != null) {
+                        instantDiskBridge
+                    } else if (clean.length >= 2) {
+                        TmdbRepository.isInteractiveSearchActive.set(true)
+                        try {
+                            kotlinx.coroutines.withTimeoutOrNull(2_400L) {
                                 runCatching { TmdbRepository.searchTmdbFastEn(clean) }.getOrNull()
                             } ?: TmdbSearchBridgeResult()
+                        } finally {
+                            TmdbRepository.isInteractiveSearchActive.set(false)
                         }
-                    } finally {
-                        TmdbRepository.isInteractiveSearchActive.set(false)
+                    } else {
+                        TmdbSearchBridgeResult()
                     }
-                } else {
-                    TmdbSearchBridgeResult()
                 }
-                if (sequenceCounter.get() != requestSeq) return@launch
+
+                // Start Hongniu direct stream lookup immediately in parallel (no waiting for TMDB!)
+                val customProvider = remoteSearchProvider
+                val directRemoteDeferred = scope.async(ioDispatcher) {
+                    if (customProvider != null) {
+                        kotlinx.coroutines.withTimeoutOrNull(3_200L) {
+                            runCatching { customProvider(clean) }.getOrDefault(emptyList())
+                        }.orEmpty()
+                    } else {
+                        kotlinx.coroutines.withTimeoutOrNull(4_500L) {
+                            runCatching {
+                                MediaContentRepository.searchHongniuRemote(
+                                    keyword = clean,
+                                    prefetchedTmdbBridge = instantDiskBridge ?: TmdbSearchBridgeResult()
+                                ).items
+                            }.getOrDefault(emptyList())
+                        }.orEmpty()
+                    }
+                }
+
+                // Stage 1 emit: as soon as fast TMDB/IMDb resolves (~200-900ms), show posters right away
+                val fastBridge = fastTmdbDeferred.await()
+                if (sequenceCounter.get() != requestSeq) {
+                    directRemoteDeferred.cancel()
+                    return@launch
+                }
 
                 latestBridge = fastBridge
                 val stage1Merged = mergeAndScore(
@@ -772,16 +799,16 @@ class NeliSearchCoordinator(
                     )
                 }
 
-                // Stage 2 (Silent Background): Bilingual TMDB aliases + Hongniu playable stream linking
-                val (remoteItems, activeBridge) = withContext(ioDispatcher) {
-                    val customProvider = remoteSearchProvider
-                    if (customProvider != null) {
-                        val items = kotlinx.coroutines.withTimeoutOrNull(4_200L) {
-                            runCatching { customProvider(clean) }.getOrDefault(emptyList())
-                        }.orEmpty()
-                        items to fastBridge
-                    } else {
-                        val fullBridge = kotlinx.coroutines.withTimeoutOrNull(3_200L) {
+                // Stage 2: await the already-in-flight Hongniu search; only run a second Chinese-alias pass
+                // if direct search returned 0 playable items and we need bilingual alias linking.
+                val initialRemote = directRemoteDeferred.await()
+                if (sequenceCounter.get() != requestSeq) return@launch
+
+                val (remoteItems, activeBridge) = if (customProvider != null || initialRemote.isNotEmpty()) {
+                    initialRemote to fastBridge
+                } else {
+                    withContext(ioDispatcher) {
+                        val fullBridge = kotlinx.coroutines.withTimeoutOrNull(2_200L) {
                             runCatching { TmdbRepository.searchTmdbAliasesAndIds(clean) }.getOrNull()
                         }
                         val mergedBridge = if (
@@ -792,14 +819,18 @@ class NeliSearchCoordinator(
                         } else {
                             fastBridge
                         }
-                        val hongniuItems = kotlinx.coroutines.withTimeoutOrNull(7_500L) {
-                            runCatching {
-                                MediaContentRepository.searchHongniuRemote(
-                                    keyword = clean,
-                                    prefetchedTmdbBridge = mergedBridge
-                                ).items
-                            }.getOrDefault(emptyList())
-                        }.orEmpty()
+                        val hongniuItems = if (mergedBridge.chineseTitles.isNotEmpty()) {
+                            kotlinx.coroutines.withTimeoutOrNull(3_800L) {
+                                runCatching {
+                                    MediaContentRepository.searchHongniuRemote(
+                                        keyword = clean,
+                                        prefetchedTmdbBridge = mergedBridge
+                                    ).items
+                                }.getOrDefault(emptyList())
+                            }.orEmpty()
+                        } else {
+                            emptyList()
+                        }
                         hongniuItems to mergedBridge
                     }
                 }
@@ -954,12 +985,12 @@ class NeliSearchCoordinator(
         }
 
         // Prefer playable remote Hongniu records first, then local catalog, then TMDB discovery cards
-        for (item in remote) register(item)
+        for (item in remote) register(NeliPosterExemptions.applyPosterExemption(item))
         for (item in local) {
-            if (!merged.containsKey(item.id)) register(item)
+            if (!merged.containsKey(item.id)) register(NeliPosterExemptions.applyPosterExemption(item))
         }
         for (disc in discoveryItems) {
-            register(disc, isDiscoveryStub = true)
+            register(NeliPosterExemptions.applyPosterExemption(disc), isDiscoveryStub = true)
         }
         return scoreAndFilterMedia(query, merged.values.toList(), allowMature, tmdbBridge)
     }

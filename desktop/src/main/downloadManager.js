@@ -268,24 +268,35 @@ function createDownloadManager({
     }
   }
 
-  async function downloadDirectHttpFile(id, signal) {
+  async function downloadDirectHttpFile(id, signal, forceRestart = false) {
     const item = downloads.find((d) => d.id === id);
     if (!item) return;
 
-    const existingBytes = fs.existsSync(item.filePath) ? fs.statSync(item.filePath).size : 0;
+    const existingBytes =
+      !forceRestart && fs.existsSync(item.filePath) ? fs.statSync(item.filePath).size : 0;
     const headers = { "User-Agent": "NeliPlay-Desktop/5.7.0" };
     if (existingBytes > 0) {
       headers.Range = `bytes=${existingBytes}-`;
     }
 
     const res = await fetchImpl(item.streamUrl, { headers, signal });
+    // Handle HTTP 416 Range Not Satisfiable (stale partial file) cleanly by restarting once from byte 0
+    if (res.status === 416 && existingBytes > 0 && !forceRestart) {
+      try {
+        if (fs.existsSync(item.filePath)) fs.unlinkSync(item.filePath);
+      } catch {
+        // ignore
+      }
+      return downloadDirectHttpFile(id, signal, true);
+    }
+
     if (!res.ok && res.status !== 206) {
       throw new Error(`Server returned HTTP ${res.status}`);
     }
 
     const isResumed = res.status === 206 && existingBytes > 0;
     const startOffset = isResumed ? existingBytes : 0;
-    const contentLength = Number(res.headers.get("content-length") || 0);
+    const contentLength = Number(res.headers?.get?.("content-length") || 0);
     const totalBytes = contentLength > 0 ? startOffset + contentLength : 0;
 
     let bytesWritten = startOffset;
@@ -297,7 +308,24 @@ function createDownloadManager({
       flags: isResumed ? "a" : "w",
     });
 
-    const bodyStream = Readable.fromWeb(res.body);
+    if (!res.body) {
+      const buf = Buffer.from(await res.arrayBuffer());
+      await new Promise((resolve, reject) => {
+        writeStream.end(buf, (err) => (err ? reject(err) : resolve()));
+      });
+      bytesWritten += buf.length;
+      updateItem(id, {
+        bytesDownloaded: bytesWritten,
+        totalBytes: Math.max(bytesWritten, totalBytes),
+        percent: 99,
+        speedBps: 0,
+        statusNote: "Finalizing download...",
+      });
+      return;
+    }
+
+    const bodyStream =
+      typeof res.body.getReader === "function" ? Readable.fromWeb(res.body) : Readable.from(res.body);
     bodyStream.on("data", (chunk) => {
       bytesWritten += chunk.length;
       windowBytes += chunk.length;
@@ -437,6 +465,15 @@ function createDownloadManager({
   }
 
   function retryDownload(id) {
+    const item = downloads.find((d) => d.id === id);
+    if (!item) return { ok: false, error: "Download not found." };
+    if (!item.filePath || !fs.existsSync(item.filePath)) {
+      updateItem(id, {
+        bytesDownloaded: 0,
+        percent: 0,
+        hlsNextSegmentIndex: 0,
+      });
+    }
     return resumeDownload(id);
   }
 

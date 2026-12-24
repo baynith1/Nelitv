@@ -1,4 +1,4 @@
-import { el, formatBytes, safeImageUrl } from "../utils/dom.js";
+import { el, formatBytes, safeImageUrl, svgIcon } from "../utils/dom.js";
 import { createPosterCard } from "./homeAndCatalog.js";
 
 const LIBRARY_TABS = [
@@ -70,12 +70,15 @@ export function renderLibraryPage({
   if (tab === "downloads") {
     wrapper.appendChild(
       el("div", { className: "folder-banner" }, [
-        el("div", {}, [
-          el("div", {
-            style: "font-size:12px;font-weight:700;color:var(--text-muted);margin-bottom:4px;",
-            text: "ACTIVE DOWNLOAD FOLDER",
-          }),
-          el("div", { className: "folder-path", text: downloadFolder || "Default Downloads/NeliPlay" }),
+        el("div", { style: "display:flex;align-items:center;gap:12px;min-width:0;" }, [
+          svgIcon("folder", 20),
+          el("div", { style: "min-width:0;" }, [
+            el("div", {
+              style: "font-size:11px;font-weight:800;letter-spacing:0.06em;color:var(--text-muted);margin-bottom:3px;",
+              text: "ACTIVE DOWNLOAD FOLDER",
+            }),
+            el("div", { className: "folder-path", text: downloadFolder || "Default Downloads/NeliPlay" }),
+          ]),
         ]),
         el("button", {
           type: "button",
@@ -89,9 +92,9 @@ export function renderLibraryPage({
     if (!downloads || downloads.length === 0) {
       wrapper.appendChild(
         el("div", { className: "state-card" }, [
-          el("h3", { text: "No downloads yet" }),
+          el("h3", { text: "No offline downloads yet" }),
           el("p", {
-            text: "Open any downloadable movie or episode and click Download to save it for offline viewing on your PC.",
+            text: "Open any downloadable movie or series episode and click Download to save it for offline playback on your Windows PC.",
           }),
         ])
       );
@@ -109,16 +112,25 @@ export function renderLibraryPage({
             d.totalBytes > 0
               ? `${formatBytes(d.bytesDownloaded)} / ${formatBytes(d.totalBytes)}`
               : formatBytes(d.bytesDownloaded);
+          const statusClass =
+            d.status === "completed"
+              ? "badge cyan"
+              : d.status === "failed" || d.status === "missing"
+              ? "badge live"
+              : "badge pink";
 
           return el("div", { className: "download-card" }, [
             posterSrc
               ? el("img", { src: posterSrc, alt: d.title, className: "download-poster" })
               : el("div", { className: "download-poster" }),
             el("div", { className: "download-info" }, [
-              el("div", { style: "font-weight:800;font-size:15px;", text: d.title }),
+              el("div", { style: "display:flex;align-items:center;gap:10px;flex-wrap:wrap;" }, [
+                el("div", { style: "font-weight:800;font-size:15.5px;", text: d.title }),
+                el("span", { className: statusClass, text: String(d.status || "queued").toUpperCase() }),
+              ]),
               el("div", {
-                style: "font-size:12px;color:var(--text-muted);margin-top:2px;",
-                text: `${d.subtitle || "Video"} • ${String(d.status || "").toUpperCase()} • ${sizeText}${speedText}`,
+                style: "font-size:12px;color:var(--text-muted);margin-top:4px;",
+                text: `${d.subtitle || "Video"} • ${sizeText}${speedText}`,
               }),
               el("div", { className: "download-progress-bar" }, [
                 el("div", {
@@ -157,12 +169,15 @@ export function renderLibraryPage({
                   })
                 : null,
               d.status === "completed"
-                ? el("button", {
-                    type: "button",
-                    className: "btn btn-primary btn-sm",
-                    text: "Play Offline",
-                    onClick: () => onPlayLocalDownload(d),
-                  })
+                ? el(
+                    "button",
+                    {
+                      type: "button",
+                      className: "btn btn-primary btn-sm",
+                      onClick: () => onPlayLocalDownload(d),
+                    },
+                    [svgIcon("play", 14), "Play Offline"]
+                  )
                 : null,
               d.status === "completed"
                 ? el("button", {
@@ -207,7 +222,7 @@ export function renderLibraryPage({
       wrapper.appendChild(
         el("div", { className: "state-card" }, [
           el("h3", { text: "No completed titles yet" }),
-          el("p", { text: "Movies and episodes you finish watching will appear here." }),
+          el("p", { text: "Movies and episodes you finish watching will appear here automatically." }),
         ])
       );
       return wrapper;
@@ -225,7 +240,7 @@ export function renderLibraryPage({
   if (tab === "history") {
     const items = library?.watchHistory || [];
     wrapper.appendChild(
-      el("div", { style: "display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;" }, [
+      el("div", { style: "display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;gap:12px;flex-wrap:wrap;" }, [
         el("span", {
           style: "font-size:13px;color:var(--text-muted);",
           text: "Your watched titles on this PC. Midnight titles are excluded from Continue Watching only.",
@@ -245,7 +260,7 @@ export function renderLibraryPage({
       wrapper.appendChild(
         el("div", { className: "state-card" }, [
           el("h3", { text: "Your watch history is empty" }),
-          el("p", { text: "Start watching Movies, Series, Short TV, or Midnight titles to see them here." }),
+          el("p", { text: "Start watching Movies, Series, Short TV, or Midnight titles to track them here." }),
         ])
       );
       return wrapper;

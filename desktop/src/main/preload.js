@@ -43,12 +43,16 @@ contextBridge.exposeInMainWorld("neliDesktop", {
     ipcRenderer.invoke("downloads:remove", { id, deleteFile }),
   openDownloadedFile: (id) => ipcRenderer.invoke("downloads:open-file", id),
   showDownloadInFolder: (id) => ipcRenderer.invoke("downloads:show-in-folder", id),
+  getDownloadPlayableUrl: (id) => ipcRenderer.invoke("downloads:playable-url", id),
   chooseDownloadFolder: () => ipcRenderer.invoke("settings:choose-download-folder"),
   onDownloadsUpdated: (cb) => subscribe("downloads:updated", cb),
 
-  // Google-Only Authentication for Windows PC (shared Firebase project 'neliplay')
+  // Full Authentication for Windows PC: Google OAuth (PKCE) + Email Login + Email Registration + Password Reset
   getAuthSession: () => ipcRenderer.invoke("auth:get-session"),
   getAuthConfigStatus: () => ipcRenderer.invoke("auth:config-status"),
+  registerWithEmail: (payload) => ipcRenderer.invoke("auth:register-email", payload),
+  loginWithEmail: (payload) => ipcRenderer.invoke("auth:login-email", payload),
+  sendPasswordReset: (payload) => ipcRenderer.invoke("auth:password-reset", payload),
   signInWithGoogle: () => ipcRenderer.invoke("auth:google-signin"),
   cancelGoogleSignIn: () => ipcRenderer.invoke("auth:google-cancel"),
   logout: () => ipcRenderer.invoke("auth:logout"),

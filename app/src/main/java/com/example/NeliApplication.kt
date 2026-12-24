@@ -39,6 +39,7 @@ class NeliApplication : Application(), ImageLoaderFactory {
         installAutoCrashCatcher()
         super.onCreate()
         NeliThemeManager.initialize(this)
+        com.example.data.NeliPosterRecoveryBus.initialize(this)
         registerUnityFullscreenAdTouchFix()
         val appCtx = applicationContext
         // Immediately kick off unified splash sync & auto-cache hydration at t=0ms

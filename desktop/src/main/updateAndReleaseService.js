@@ -89,16 +89,30 @@ function findLatestWindowsRelease(releasesArray, targetArch = "x64") {
       return (
         (name.endsWith(".exe") || url.endsWith(".exe")) &&
         !name.endsWith(".apk") &&
+        !name.includes("portable") &&
         url.startsWith("https://")
       );
     });
     if (exeAssets.length === 0) continue;
 
-    // Prefer architecture-matched installer (x64) and reject incompatible arm64-only builds on x64
+    // Prefer NSIS Setup installer (NeliPlay-Setup.exe / arch-matched x64) and reject arm64-only builds on x64
     const archLower = String(targetArch || "x64").toLowerCase();
+    const compatibleExeAssets = exeAssets.filter((a) => {
+      const n = String(a.name || "").toLowerCase();
+      if (archLower === "x64" && n.includes("arm64")) return false;
+      if (archLower === "arm64" && (n.includes("x64") || n.includes("ia32"))) return false;
+      return true;
+    });
     const matchedExe =
-      exeAssets.find((a) => String(a.name || "").toLowerCase().includes(archLower)) ||
-      exeAssets.find((a) => !String(a.name || "").toLowerCase().includes("arm64")) ||
+      compatibleExeAssets.find((a) => String(a.name || "").toLowerCase() === "neliplay-setup.exe") ||
+      compatibleExeAssets.find(
+        (a) =>
+          String(a.name || "").toLowerCase().includes("setup") &&
+          String(a.name || "").toLowerCase().includes(archLower)
+      ) ||
+      compatibleExeAssets.find((a) => String(a.name || "").toLowerCase().includes("setup")) ||
+      compatibleExeAssets.find((a) => String(a.name || "").toLowerCase().includes(archLower)) ||
+      compatibleExeAssets[0] ||
       null;
 
     if (!matchedExe) continue;

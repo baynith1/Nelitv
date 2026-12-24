@@ -52,8 +52,9 @@ const state = {
   },
   downloads: [],
 
-  // Google-Only Auth & Settings
+  // Full Auth (Google + Email Login + Registration + Password Reset) & Settings
   user: null,
+  authMode: "login",
   authConfigStatus: null,
   authBusy: false,
   authError: "",
@@ -118,6 +119,7 @@ const sidebar = createSidebar(sidebarMount, {
 
 const header = createHeader(headerMount, {
   onLogoClick: () => navigateTo("home"),
+  onQuickSearch: () => navigateTo("search"),
   onOpenQrPopup: openAndroidInstallQrPopup,
   onOpenWindowsUpdate: () => openWindowsUpdateModal(),
   onOpenNotifications: () => {
@@ -130,6 +132,8 @@ const header = createHeader(headerMount, {
 });
 
 const player = createDesktopPlayer(playerRoot, {
+  getLiveChannels: () => state.channels || [],
+  getEpisodeProgressMap: () => state.library?.episodeProgress || {},
   onRecordProgress: async (payload) => {
     const updatedLib = await api.recordWatchProgress(payload);
     state.library = updatedLib;
@@ -282,11 +286,24 @@ function renderModal() {
 
   if (modal.type === "details") {
     const isFavorite = (state.library.favorites || []).some((f) => f.id === modal.item.id);
+    const targetGenre = String(modal.item.genre || "").toLowerCase();
+    const relatedItems = (state.catalog || [])
+      .filter((c) => {
+        if (!c || c.id === modal.item.id) return false;
+        if (!modal.item.isAdult && c.isAdult) return false;
+        return (
+          (targetGenre && String(c.genre || "").toLowerCase() === targetGenre) ||
+          c.type === modal.item.type
+        );
+      })
+      .slice(0, 6);
+
     modalRoot.appendChild(
       renderContentDetailsModal({
         item: modal.item,
         isFavorite,
         episodeProgress: state.library.episodeProgress || {},
+        relatedItems,
         onPlay: (item) => playVodItem(item),
         onPlayEpisode: (item, ep) => playVodItem(item, ep),
         onDownload: handleStartDownload,
@@ -298,6 +315,7 @@ function renderModal() {
             "success"
           );
         },
+        onOpenRelated: (relItem) => openDetailsModal(relItem),
         onClose: () => {
           state.activeModal = null;
           renderModal();
@@ -629,6 +647,7 @@ function renderCurrentPage() {
           renderCurrentPage();
         },
         onPlayLive: playLiveChannel,
+        onRefresh: () => loadCatalog(true),
       })
     );
     return;
@@ -646,6 +665,7 @@ function renderCurrentPage() {
           renderCurrentPage();
         },
         onOpenDetails: openDetailsModal,
+        onRefresh: () => loadCatalog(true),
       })
     );
     return;
@@ -655,7 +675,7 @@ function renderCurrentPage() {
     pageMount.appendChild(
       renderCategoryPage({
         title: "Series",
-        subtitle: "Full multi-season shows and narrated dramas with episode progress.",
+        subtitle: "Full multi-season shows and narrated dramas with TV-style episode switching.",
         items: state.catalog.filter((i) => i.type === "series" && !i.isAdult),
         selectedGenre: state.selectedGenreByRoute.series || "All",
         onSelectGenre: (g) => {
@@ -663,6 +683,7 @@ function renderCurrentPage() {
           renderCurrentPage();
         },
         onOpenDetails: openDetailsModal,
+        onRefresh: () => loadCatalog(true),
       })
     );
     return;
@@ -680,6 +701,8 @@ function renderCurrentPage() {
           renderCurrentPage();
         },
         onOpenDetails: openDetailsModal,
+        onRefresh: () => loadCatalog(true),
+        isShortTv: true,
       })
     );
     return;
@@ -697,6 +720,7 @@ function renderCurrentPage() {
           renderCurrentPage();
         },
         onOpenDetails: openDetailsModal,
+        onRefresh: () => loadCatalog(true),
         isMidnight: true,
       })
     );
@@ -760,8 +784,12 @@ function renderCurrentPage() {
           const res = await api.showDownloadInFolder(id);
           if (!res.ok) showToast(res.error || "File not found on disk.", "error");
         },
-        onPlayLocalDownload: (d) => {
-          const localUrl = `file:///${String(d.filePath).replace(/\\/g, "/")}`;
+        onPlayLocalDownload: async (d) => {
+          const urlRes = await api.getDownloadPlayableUrl(d.id);
+          if (!urlRes || !urlRes.ok || !urlRes.fileUrl) {
+            showToast(urlRes?.error || "Downloaded file could not be opened for playback.", "error");
+            return;
+          }
           player
             .open({
               item: {
@@ -769,7 +797,7 @@ function renderCurrentPage() {
                 title: d.title,
                 genre: d.subtitle || "Downloaded",
                 posterUrl: d.posterUrl,
-                streamUrl: localUrl,
+                streamUrl: urlRes.fileUrl,
                 type: d.type || "movie",
                 isAdult: false,
               },
@@ -795,6 +823,7 @@ function renderCurrentPage() {
       renderMeAndSettingsPage({
         appInfo: state.appInfo,
         user: state.user,
+        authMode: state.authMode,
         authBusy: state.authBusy,
         authError: state.authError,
         authSuccess: state.authSuccess,
@@ -814,8 +843,64 @@ function renderCurrentPage() {
         windowsUpdate: state.windowsUpdate,
         updaterState: state.updaterState,
         checkingUpdate: state.checkingWindowsUpdate,
+        onSetAuthMode: (mode) => {
+          state.authMode = mode;
+          state.authError = "";
+          state.authSuccess = "";
+          renderCurrentPage();
+        },
+        onEmailLogin: async (payload) => {
+          state.authBusy = "email_login";
+          state.authError = "";
+          state.authSuccess = "";
+          renderCurrentPage();
+          const res = await api.loginWithEmail(payload);
+          state.authBusy = false;
+          if (res.ok && res.user) {
+            state.user = res.user;
+            state.subscription = await api.getSubscription();
+            syncHeader();
+            showToast(`Welcome back, ${res.user.displayName}!`, "success");
+          } else {
+            state.authError = res.error || "Email sign-in failed.";
+          }
+          renderCurrentPage();
+        },
+        onEmailRegister: async (payload) => {
+          state.authBusy = "email_register";
+          state.authError = "";
+          state.authSuccess = "";
+          renderCurrentPage();
+          const res = await api.registerWithEmail(payload);
+          state.authBusy = false;
+          if (res.ok && res.user) {
+            state.user = res.user;
+            state.authSuccess = res.message || "Account created successfully!";
+            state.subscription = await api.getSubscription();
+            syncHeader();
+            showToast(`Welcome to NeliPlay, ${res.user.displayName}!`, "success");
+          } else {
+            state.authError = res.error || "Account registration failed.";
+          }
+          renderCurrentPage();
+        },
+        onPasswordReset: async (payload) => {
+          state.authBusy = "password_reset";
+          state.authError = "";
+          state.authSuccess = "";
+          renderCurrentPage();
+          const res = await api.sendPasswordReset(payload);
+          state.authBusy = false;
+          if (res.ok) {
+            state.authSuccess = res.message || "Password reset email sent.";
+            showToast("Password reset link sent to your email.", "success");
+          } else {
+            state.authError = res.error || "Could not send password reset email.";
+          }
+          renderCurrentPage();
+        },
         onGoogleSignIn: async () => {
-          state.authBusy = true;
+          state.authBusy = "google";
           state.authError = "";
           state.authSuccess = "";
           renderCurrentPage();
@@ -1133,6 +1218,31 @@ async function bootstrap() {
       renderCurrentPage();
     }
   }, 9000);
+
+  // Global Windows desktop keyboard navigation shortcuts
+  window.addEventListener("keydown", (e) => {
+    if (player.isOpen()) return;
+    const tag = String(e.target?.tagName || "").toUpperCase();
+    const isTyping = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.target?.isContentEditable;
+
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      state.activeModal = null;
+      renderModal();
+      navigateTo("search");
+      return;
+    }
+    if (!isTyping && e.key === "/") {
+      e.preventDefault();
+      navigateTo("search");
+      return;
+    }
+    if (e.key === "Escape" && state.activeModal && state.activeModal.type !== "close") {
+      e.preventDefault();
+      state.activeModal = null;
+      renderModal();
+    }
+  });
 
   // Silent independent Windows update check (only shows header badge; NEVER pops up a force-update dialog)
   api

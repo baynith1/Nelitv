@@ -39,15 +39,17 @@ jobs:
       - name: Prepare official NeliPlay brand assets & Windows icon.ico
         run: npm run prepare-assets
 
-      - name: Build NeliPlay.exe and Windows x64 NSIS Installer
+      - name: Build NeliPlay-Setup.exe (NSIS x64) and NeliPlay-Portable.exe (Portable x64)
         env:
           NELIPLAY_GOOGLE_DESKTOP_CLIENT_ID: ${{ secrets.NELIPLAY_GOOGLE_DESKTOP_CLIENT_ID }}
           NELIPLAY_PAYMENT_BACKEND_URL: ${{ secrets.NELIPLAY_PAYMENT_BACKEND_URL }}
         run: npm run build:win
 
-      - name: Generate SHA-256 checksums for Windows release assets
+      - name: Verify expected Windows x64 artifacts and generate SHA-256 checksums
         shell: pwsh
         run: |
+          if (-not (Test-Path "dist\NeliPlay-Setup.exe")) { throw "Missing dist\NeliPlay-Setup.exe" }
+          if (-not (Test-Path "dist\NeliPlay-Portable.exe")) { throw "Missing dist\NeliPlay-Portable.exe" }
           $files = Get-ChildItem -Path dist -Include *.exe,latest.yml -Recurse
           $lines = foreach ($f in $files) {
             $hash = (Get-FileHash -Algorithm SHA256 -Path $f.FullName).Hash.ToLower()

@@ -19,34 +19,75 @@ export const SIDEBAR_DESTINATIONS = Object.freeze([
 export function createSidebar(mountEl, { onNavigate }) {
   let activeRoute = "home";
   let downloadActiveCount = 0;
+  // Expanded by default on spacious desktop viewports; user can toggle collapse at any time
+  let isCollapsed = window.innerWidth < 1180;
 
-  // Hover-expand & collapse behavior; main content adjusts cleanly via flex layout
-  mountEl.addEventListener("mouseenter", () => {
-    mountEl.classList.add("expanded");
-  });
-  mountEl.addEventListener("mouseleave", () => {
-    mountEl.classList.remove("expanded");
-  });
+  function syncSidebarWidth() {
+    mountEl.classList.toggle("collapsed", isCollapsed);
+    mountEl.classList.toggle("expanded", !isCollapsed);
+  }
+
+  syncSidebarWidth();
 
   function render() {
     clearChildren(mountEl);
 
-    const brandMark = el("div", { className: "sidebar-brand-mark" }, [
-      el("div", { className: "sidebar-brand-dot", text: "N" }),
-      el("div", { className: "sidebar-brand-text", text: "NeliPlay" }),
+    const brandHeader = el("div", { className: "sidebar-top" }, [
+      el(
+        "button",
+        {
+          type: "button",
+          className: "sidebar-brand-mark",
+          title: "NeliPlay Home",
+          onClick: () => onNavigate("home"),
+        },
+        [
+          el("div", { className: "sidebar-brand-dot", text: "N" }),
+          el("div", { className: "sidebar-brand-copy" }, [
+            el("div", { className: "sidebar-brand-text", text: "NeliPlay" }),
+            el("div", { className: "sidebar-brand-sub", text: "Windows Edition" }),
+          ]),
+        ]
+      ),
+      el(
+        "button",
+        {
+          type: "button",
+          className: "sidebar-collapse-btn",
+          title: isCollapsed ? "Expand sidebar" : "Collapse sidebar",
+          "aria-label": isCollapsed ? "Expand sidebar" : "Collapse sidebar",
+          onClick: () => {
+            isCollapsed = !isCollapsed;
+            syncSidebarWidth();
+            render();
+          },
+        },
+        [svgIcon("sidebar_toggle", 17)]
+      ),
     ]);
 
-    const nav = el(
-      "nav",
-      { className: "sidebar-nav", "aria-label": "NeliPlay Sections" },
-      SIDEBAR_DESTINATIONS.map((dest) => {
-        const isActive = activeRoute === dest.id;
-        const badgeText =
-          dest.id === "library" && downloadActiveCount > 0
-            ? `${downloadActiveCount}`
-            : dest.badge || "";
+    const mainSectionLabel = el("div", { className: "sidebar-section-label", text: "DISCOVER" });
+    const personalSectionLabel = el("div", { className: "sidebar-section-label", text: "YOUR SPACE" });
 
-        return el(
+    const navNodes = [];
+    SIDEBAR_DESTINATIONS.forEach((dest, idx) => {
+      if (idx === 0) navNodes.push(mainSectionLabel);
+      if (idx === 6) navNodes.push(personalSectionLabel);
+
+      const isActive = activeRoute === dest.id;
+      const badgeText =
+        dest.id === "library" && downloadActiveCount > 0
+          ? `${downloadActiveCount}`
+          : dest.badge || "";
+      const badgeClass =
+        dest.id === "live_tv"
+          ? "nav-badge live"
+          : dest.id === "midnight"
+          ? "nav-badge mature"
+          : "nav-badge";
+
+      navNodes.push(
+        el(
           "button",
           {
             type: "button",
@@ -56,16 +97,30 @@ export function createSidebar(mountEl, { onNavigate }) {
             onClick: () => onNavigate(dest.id),
           },
           [
-            el("span", { className: "nav-icon" }, [svgIcon(dest.icon, 20)]),
+            el("span", { className: "nav-icon" }, [svgIcon(dest.icon, 19)]),
             el("span", { className: "nav-label", text: dest.label }),
-            badgeText ? el("span", { className: "nav-badge", text: badgeText }) : null,
+            badgeText ? el("span", { className: badgeClass, text: badgeText }) : null,
           ]
-        );
-      })
+        )
+      );
+    });
+
+    const nav = el(
+      "nav",
+      { className: "sidebar-nav", "aria-label": "NeliPlay Sections" },
+      navNodes
     );
 
-    mountEl.appendChild(brandMark);
+    const footerPill = el("div", { className: "sidebar-footer" }, [
+      el("div", { className: "sidebar-footer-badge" }, [
+        el("span", { className: "sidebar-live-dot" }),
+        el("span", { className: "sidebar-footer-text", text: "Ad-Free Desktop" }),
+      ]),
+    ]);
+
+    mountEl.appendChild(brandHeader);
     mountEl.appendChild(nav);
+    mountEl.appendChild(footerPill);
   }
 
   return {

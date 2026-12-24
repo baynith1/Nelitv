@@ -33,17 +33,16 @@ export function renderSearchPage({
         el("h1", { className: "page-title", text: "Search" }),
         el("p", {
           className: "page-subtitle",
-          text: "Type with your keyboard to find Swahili movies, series, Short TV, and live channels.",
+          text: "Instant desktop search across Swahili movies, series, Short TV dramas, and live channels.",
         }),
       ]),
     ])
   );
 
-  // Desktop physical keyboard search bar (no TV on-screen keyboard)
   const input = el("input", {
     type: "text",
     className: "search-input",
-    placeholder: "Search movies, series, genres, or Live TV channels...",
+    placeholder: "Search movies, series, Short TV, or Live TV channels (e.g. Spider-Man, Squid Game, Azam)...",
     value: query || "",
     autocomplete: "off",
     spellcheck: "false",
@@ -60,39 +59,28 @@ export function renderSearchPage({
     },
   });
 
-  const searchForm = el("div", { className: "search-bar-wrap" }, [
-    svgIcon("search", 19),
-    input,
-    query
-      ? el("button", {
-          type: "button",
-          className: "btn btn-secondary btn-sm",
-          text: "Clear",
-          onClick: onClearSearch,
-        })
-      : null,
-    el("button", {
-      type: "button",
-      className: "btn btn-primary btn-sm",
-      text: "Search",
-      onClick: () => onSubmitSearch(input.value),
-    }),
-  ]);
-  wrapper.appendChild(searchForm);
-
-  // Focus input when entering Search page cleanly
-  queueMicrotask(() => {
-    if (document.activeElement !== input) {
-      input.focus();
-      input.setSelectionRange(input.value.length, input.value.length);
-    }
-  });
-
-  // Content type filters
-  wrapper.appendChild(
+  const searchHero = el("div", { className: "search-hero-shell" }, [
+    el("div", { className: "search-bar-wrap" }, [
+      svgIcon("search", 20),
+      input,
+      query
+        ? el("button", {
+            type: "button",
+            className: "btn btn-secondary btn-sm",
+            text: "Clear",
+            onClick: onClearSearch,
+          })
+        : null,
+      el("button", {
+        type: "button",
+        className: "btn btn-primary btn-sm",
+        text: "Search",
+        onClick: () => onSubmitSearch(input.value),
+      }),
+    ]),
     el(
       "div",
-      { className: "chip-bar" },
+      { className: "chip-bar", style: "margin-bottom:8px;" },
       SEARCH_FILTERS.map((f) =>
         el("button", {
           type: "button",
@@ -101,30 +89,30 @@ export function renderSearchPage({
           onClick: () => onSelectFilter(f.id),
         })
       )
-    )
-  );
+    ),
+    query && suggestions && suggestions.length > 0
+      ? el("div", { className: "suggestions-row" }, [
+          el("span", { className: "suggestions-label", text: "Suggestions:" }),
+          ...suggestions.map((s) =>
+            el("button", {
+              type: "button",
+              className: "chip",
+              text: s,
+              onClick: () => onSelectHistory(s),
+            })
+          ),
+        ])
+      : null,
+  ]);
+  wrapper.appendChild(searchHero);
 
-  // Live suggestions while typing
-  if (query && suggestions && suggestions.length > 0) {
-    wrapper.appendChild(
-      el("div", { className: "suggestions-row" }, [
-        el("span", {
-          style: "font-size:12px;color:var(--text-muted);font-weight:700;",
-          text: "Suggestions:",
-        }),
-        ...suggestions.map((s) =>
-          el("button", {
-            type: "button",
-            className: "chip",
-            text: s,
-            onClick: () => onSelectHistory(s),
-          })
-        ),
-      ])
-    );
-  }
+  queueMicrotask(() => {
+    if (!document.querySelector(".modal-backdrop") && document.activeElement !== input) {
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+    }
+  });
 
-  // Empty query -> show persistent Search History
   if (!String(query || "").trim()) {
     if (history && history.length > 0) {
       wrapper.appendChild(
@@ -155,9 +143,9 @@ export function renderSearchPage({
     } else {
       wrapper.appendChild(
         el("div", { className: "state-card" }, [
-          el("h3", { text: "Search NeliPlay" }),
+          el("h3", { text: "Discover NeliPlay on Windows" }),
           el("p", {
-            text: "Start typing any title, partial word, or channel name (e.g. Spider, Squid, Azam Sports).",
+            text: "Type any title, partial word, actor, genre, or channel name — press Enter or click a suggestion chip to jump straight to results.",
           }),
         ])
       );
@@ -169,7 +157,8 @@ export function renderSearchPage({
     wrapper.appendChild(
       el("div", { className: "state-card" }, [
         el("div", { className: "spinner" }),
-        el("div", { text: `Searching NeliPlay for "${query}"...` }),
+        el("h3", { text: `Searching for "${query}"` }),
+        el("p", { text: "Checking Swahili catalog, NeliPlay cloud index, and Live TV..." }),
       ])
     );
     return wrapper;
@@ -180,7 +169,7 @@ export function renderSearchPage({
       el("div", { className: "state-card" }, [
         el("h3", { text: `No matches found for "${query}"` }),
         el("p", {
-          text: "Try a shorter partial word, check spelling, or switch to the All filter.",
+          text: "Try clicking one of the suggestions above, using a shorter keyword, or switching to the All filter.",
         }),
       ])
     );
@@ -188,12 +177,13 @@ export function renderSearchPage({
   }
 
   wrapper.appendChild(
-    el("div", {
-      style: "font-size:13px;color:var(--text-muted);margin-bottom:14px;",
-      text: `${results.length} result${results.length === 1 ? "" : "s"} for "${query}"${
-        isSearching ? " (updating live catalog...)" : ""
-      }`,
-    })
+    el("div", { className: "search-status-row" }, [
+      el("span", {
+        text: `${results.length} result${results.length === 1 ? "" : "s"} for "${query}"${
+          isSearching ? " • refreshing live sources..." : ""
+        }`,
+      }),
+    ])
   );
 
   const liveResults = results.filter((r) => r.isLive || r.type === "live_tv");
@@ -202,7 +192,7 @@ export function renderSearchPage({
   if (liveResults.length > 0) {
     wrapper.appendChild(
       el("section", { className: "shelf-section" }, [
-        el("h2", { className: "shelf-title", style: "margin-bottom:12px;", text: "Live Channels" }),
+        el("h2", { className: "shelf-title", style: "margin-bottom:14px;", text: "Live Channels" }),
         el(
           "div",
           { className: "live-grid" },

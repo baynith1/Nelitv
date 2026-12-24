@@ -150,15 +150,25 @@ test("3. Secure DPAPI session round-trip & logout cleanup", async () => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test("4. PC Me Page is Google-Login ONLY (no Forgot Password / Email Login UI) & authService healthy", async () => {
+test("4. Full Desktop Auth (Google OAuth PKCE + Email Login/Register/Reset + Password Toggle + DPAPI persistence)", async () => {
   const meSource = fs.readFileSync(
     path.join(__dirname, "..", "src", "renderer", "pages", "meAndSettingsPage.js"),
     "utf8"
   );
   assert.match(meSource, /Continue with Google/);
-  assert.doesNotMatch(meSource, /Forgot Password/i, "PC Me page must not show Forgot Password");
-  assert.doesNotMatch(meSource, /Email Login/i, "PC Me page must be Google Login only");
-  assert.doesNotMatch(meSource, /Send Password Reset/i, "PC Me page must not render password reset form");
+  assert.match(meSource, /Email Login/);
+  assert.match(meSource, /Create Account/);
+  assert.match(meSource, /Reset Password/);
+  assert.match(meSource, /password-toggle-btn/, "Password visibility toggle button must exist");
+  assert.match(meSource, /Show password/);
+  assert.match(meSource, /Hide password/);
+
+  // Ensure no hardcoded fallback password literal remains in authService.js
+  const authSource = fs.readFileSync(
+    path.join(__dirname, "..", "src", "main", "authService.js"),
+    "utf8"
+  );
+  assert.doesNotMatch(authSource, /Free123/, "Hardcoded fallback password must not exist");
 
   assert.equal(isValidEmail("user@nelitv.online"), true);
   assert.equal(isValidEmail("bad-email"), false);
@@ -166,13 +176,199 @@ test("4. PC Me Page is Google-Login ONLY (no Forgot Password / Email Login UI) &
   assert.match(mapFirebaseErrorMessage("INVALID_LOGIN_CREDENTIALS"), /incorrect email or password/i);
 
   const dir = makeTempDir("neliplay-auth-");
-  const store = createSecureStore({ userDataDir: dir });
-  const auth = createAuthService({ store, openExternalUrl: async () => {} });
+  const mockSafeStorage = {
+    isEncryptionAvailable: () => true,
+    encryptString: (str) => Buffer.from(`DPAPI:${str}`, "utf8"),
+    decryptString: (buf) => buf.toString("utf8").replace(/^DPAPI:/, ""),
+  };
+  const store = createSecureStore({ userDataDir: dir, safeStorage: mockSafeStorage });
+
+  let openedBrowserUrl = "";
+  const auth = createAuthService({
+    store,
+    openExternalUrl: async (url) => {
+      openedBrowserUrl = url;
+    },
+    fetchImpl: async (url, opts) => {
+      const u = String(url);
+      if (u.includes("accounts:signUp")) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({
+              localId: "uid_reg_1",
+              idToken: "id_tok_reg_1",
+              refreshToken: "ref_tok_reg_1",
+            }),
+        };
+      }
+      if (u.includes("accounts:signInWithPassword")) {
+        const body = JSON.parse(opts?.body || "{}");
+        if (body.password === "wrongpass") {
+          return {
+            ok: false,
+            status: 400,
+            text: async () => JSON.stringify({ error: { message: "INVALID_LOGIN_CREDENTIALS" } }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({
+              localId: "uid_email_1",
+              displayName: "Neema Mwangi",
+              emailVerified: true,
+              idToken: "id_tok_email_1",
+              refreshToken: "ref_tok_email_1",
+            }),
+        };
+      }
+      if (u.includes("accounts:sendOobCode")) {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ email: "neema@example.com" }) };
+      }
+      if (u.includes("oauth2.googleapis.com/token")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ id_token: "fake_google_id_token" }),
+        };
+      }
+      if (u.includes("accounts:signInWithIdp")) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({
+              localId: "uid_google_1",
+              email: "googleuser@example.com",
+              displayName: "Google Viewer",
+              emailVerified: true,
+              idToken: "id_tok_google_1",
+              refreshToken: "ref_tok_google_1",
+            }),
+        };
+      }
+      if (u.includes("securetoken.googleapis.com/v1/token")) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({
+              id_token: "refreshed_id_tok",
+              refresh_token: "refreshed_ref_tok",
+            }),
+        };
+      }
+      return { ok: true, status: 200, text: async () => "{}", json: async () => ({}) };
+    },
+  });
+
   const status = auth.getAuthConfigurationStatus();
   assert.equal(status.firebaseProjectId, "neliplay");
   assert.equal(status.firebaseConfigured, true);
 
-  fs.rmSync(dir, { recursive: true, force: true });
+  // 1. Validation & Email Registration
+  const badReg = await auth.registerWithEmail({
+    fullName: "A",
+    email: "bad",
+    password: "123",
+    confirmPassword: "456",
+  });
+  assert.equal(badReg.ok, false);
+
+  const regRes = await auth.registerWithEmail({
+    fullName: "Amina Juma",
+    email: "amina@example.com",
+    password: "Password123!",
+    confirmPassword: "Password123!",
+  });
+  assert.equal(regRes.ok, true);
+  assert.equal(regRes.user.uid, "uid_reg_1");
+  assert.equal(regRes.user.idToken, undefined, "Session tokens must never leak to renderer user object");
+
+  // 2. Email Login (wrong password + valid password)
+  const wrongLogin = await auth.loginWithEmail({ email: "neema@example.com", password: "wrongpass" });
+  assert.equal(wrongLogin.ok, false);
+  assert.match(wrongLogin.error, /incorrect email or password/i);
+
+  const goodLogin = await auth.loginWithEmail({ email: "neema@example.com", password: "CorrectPassword1" });
+  assert.equal(goodLogin.ok, true);
+  assert.equal(goodLogin.user.displayName, "Neema Mwangi");
+
+  // 3. Password Reset
+  const resetRes = await auth.sendPasswordReset({ email: "neema@example.com" });
+  assert.equal(resetRes.ok, true);
+  assert.match(resetRes.message, /Password reset email sent/i);
+
+  // 4. Google OAuth PKCE end-to-end loopback callback + state verification + persistence + logout
+  const prevClientId = process.env.NELIPLAY_GOOGLE_DESKTOP_CLIENT_ID;
+  process.env.NELIPLAY_GOOGLE_DESKTOP_CLIENT_ID = "test-desktop-client.apps.googleusercontent.com";
+  try {
+    const authGoogle = createAuthService({
+      store,
+      openExternalUrl: async (url) => {
+        openedBrowserUrl = url;
+        const parsed = new URL(url);
+        assert.equal(parsed.searchParams.get("code_challenge_method"), "S256");
+        assert.ok(parsed.searchParams.get("code_challenge"));
+        const redirectUri = parsed.searchParams.get("redirect_uri");
+        const state = parsed.searchParams.get("state");
+        // Simulate real browser redirect to loopback callback
+        const cbUrl = `${redirectUri}?code=auth_code_123&state=${encodeURIComponent(state)}`;
+        const http = require("node:http");
+        http.get(cbUrl, () => {}).on("error", () => {});
+      },
+      fetchImpl: async (url) => {
+        const u = String(url);
+        if (u.includes("oauth2.googleapis.com/token")) {
+          return { ok: true, status: 200, json: async () => ({ id_token: "mock_google_jwt" }) };
+        }
+        if (u.includes("accounts:signInWithIdp")) {
+          return {
+            ok: true,
+            status: 200,
+            text: async () =>
+              JSON.stringify({
+                localId: "uid_google_1",
+                email: "googleuser@example.com",
+                displayName: "Google Viewer",
+                idToken: "id_tok_google_1",
+                refreshToken: "ref_tok_google_1",
+              }),
+          };
+        }
+        if (u.includes("securetoken.googleapis.com/v1/token")) {
+          return {
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify({ id_token: "tok_2", refresh_token: "ref_2" }),
+          };
+        }
+        return { ok: true, status: 200, text: async () => "{}", json: async () => ({}) };
+      },
+    });
+
+    const gRes = await authGoogle.signInWithGoogle();
+    assert.equal(gRes.ok, true);
+    assert.equal(gRes.user.uid, "uid_google_1");
+    assert.equal(gRes.user.provider, "google.com");
+    assert.ok(openedBrowserUrl.startsWith("https://accounts.google.com/o/oauth2/v2/auth"));
+
+    // Restore session across restart
+    const restored = await authGoogle.getRestoredSession();
+    assert.equal(restored.uid, "uid_google_1");
+    assert.equal(restored.idToken, undefined);
+
+    // Logout cleans up session
+    await authGoogle.logout();
+    assert.equal(await authGoogle.getRestoredSession(), null);
+  } finally {
+    if (prevClientId === undefined) delete process.env.NELIPLAY_GOOGLE_DESKTOP_CLIENT_ID;
+    else process.env.NELIPLAY_GOOGLE_DESKTOP_CLIENT_ID = prevClientId;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("5. Bundled real catalog (movie.json, series.json, channels.json), deduplication & partial-word search", async () => {
@@ -233,7 +429,8 @@ test("5. Bundled real catalog (movie.json, series.json, channels.json), deduplic
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test("6. Download Manager: permissions, duplicate prevention, path traversal confinement & recovery", async () => {
+test("6. Download Manager: permissions, duplicate prevention, HTTP 416 recovery, path traversal confinement & restart recovery", async () => {
+  const { pathToFileURL } = require("node:url");
   const dir = makeTempDir("neliplay-dl-");
   const dlFolder = path.join(dir, "downloads");
   fs.mkdirSync(dlFolder, { recursive: true });
@@ -244,7 +441,29 @@ test("6. Download Manager: permissions, duplicate prevention, path traversal con
   const safePath = resolveSafeChildPath(dlFolder, "../../evil.mp4");
   assert.equal(path.dirname(safePath), path.resolve(dlFolder));
 
-  const dm = createDownloadManager({ store, fetchImpl: async () => { throw new Error("offline"); } });
+  // Verify special characters (#, spaces, brackets) encode safely into file:// URL
+  const encodedUrl = pathToFileURL(path.join(dlFolder, "Movie #1 [id_1].mp4")).href;
+  assert.ok(encodedUrl.includes("%231"), "Hash characters must be percent-encoded for Electron playback");
+
+  let callCount = 0;
+  const dm = createDownloadManager({
+    store,
+    fetchImpl: async (_url, opts) => {
+      callCount += 1;
+      // Simulate HTTP 416 when stale partial file exists, then succeed cleanly on automatic restart
+      if (opts?.headers?.Range && callCount === 1) {
+        return { ok: false, status: 416, headers: new Map() };
+      }
+      const payload = Buffer.from("NELIPLAY_TEST_MP4_DATA");
+      return {
+        ok: true,
+        status: 200,
+        headers: new Map([["content-length", String(payload.length)]]),
+        body: null,
+        arrayBuffer: async () => payload,
+      };
+    },
+  });
 
   assert.equal(dm.isDownloadAllowed({ isLive: true, streamUrl: "https://a.test/live.m3u8" }).allowed, false);
   assert.equal(dm.isDownloadAllowed({ streamUrl: "https://a.test/ch.mpd", clearKeys: { a: "b" } }).allowed, false);
@@ -264,6 +483,31 @@ test("6. Download Manager: permissions, duplicate prevention, path traversal con
   const recovered = dm.loadPersisted();
   assert.equal(recovered[0].status, "paused");
 
+  // Start real download, verify completion and duplicate prevention
+  const startRes = await dm.startDownload({
+    id: "movie_416_test",
+    title: "Spider-Man #1",
+    streamUrl: "https://cdn.example.test/spider.mp4",
+    downloadEnabled: true,
+  });
+  assert.equal(startRes.ok, true);
+  // Wait briefly for microtask queue completion
+  await new Promise((r) => setTimeout(r, 80));
+  const finished = dm.listDownloads().find((d) => d.id === "movie_416_test");
+  assert.equal(finished.status, "completed");
+  assert.equal(finished.percent, 100);
+  assert.ok(fs.existsSync(finished.filePath));
+
+  // Duplicate attempt must be blocked
+  const dupRes = await dm.startDownload({
+    id: "movie_416_test",
+    title: "Spider-Man #1",
+    streamUrl: "https://cdn.example.test/spider.mp4",
+    downloadEnabled: true,
+  });
+  assert.equal(dupRes.ok, false);
+  assert.equal(dupRes.duplicate, true);
+
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -277,8 +521,13 @@ test("7. Strict GitHub Releases separation: Android APK QR vs Windows PC .exe & 
       published_at: "2026-12-23T10:00:00Z",
       assets: [
         {
-          name: "NeliPlay-Setup-5.8.0-x64.exe",
-          browser_download_url: "https://github.com/baynith1/Nelitv/releases/download/v5.8.0/NeliPlay-Setup-5.8.0-x64.exe",
+          name: "NeliPlay-Portable.exe",
+          browser_download_url: "https://github.com/baynith1/Nelitv/releases/download/v5.8.0/NeliPlay-Portable.exe",
+          size: 82000000,
+        },
+        {
+          name: "NeliPlay-Setup.exe",
+          browser_download_url: "https://github.com/baynith1/Nelitv/releases/download/v5.8.0/NeliPlay-Setup.exe",
           size: 85000000,
           digest: "sha256:abcdef123456",
         },
@@ -300,9 +549,9 @@ test("7. Strict GitHub Releases separation: Android APK QR vs Windows PC .exe & 
   assert.ok(androidRel && androidRel.apkDownloadUrl.endsWith(".apk"));
   assert.equal(androidRel.apkDownloadUrl.endsWith(".exe"), false);
 
-  // Windows updater strictly picks x64 .exe and NEVER .apk
+  // Windows updater strictly picks NeliPlay-Setup.exe (skipping Portable & APK)
   const winRel = findLatestWindowsRelease(mixedReleases, "x64");
-  assert.ok(winRel && winRel.installerUrl.endsWith(".exe"));
+  assert.ok(winRel && winRel.installerUrl.endsWith("NeliPlay-Setup.exe"));
   assert.equal(winRel.hasLatestYml, true);
   assert.equal(isVersionNewer("5.7.0", "5.8.0"), true);
   assert.equal(isVersionNewer("5.7.0", "5.7.0"), false);
@@ -618,18 +867,21 @@ test("11. Native Windows Notification Engine: 8 categories, per-category toggle,
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test("12. Packaging, NSIS Installer, GitHub Actions Workflow & Public Distribution Config Validation", () => {
+test("12. Packaging, NeliPlay-Setup.exe NSIS Installer, NeliPlay-Portable.exe & GitHub Actions Workflow Validation", () => {
   const pkgPath = path.join(__dirname, "..", "package.json");
   const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
 
   assert.equal(pkg.build.appId, "com.nelitv.neliplay.desktop");
   assert.equal(pkg.build.win.executableName, "NeliPlay");
+  assert.equal(pkg.build.nsis.artifactName, "NeliPlay-Setup.exe");
+  assert.equal(pkg.build.portable.artifactName, "NeliPlay-Portable.exe");
   assert.equal(pkg.build.nsis.oneClick, false);
   assert.equal(pkg.build.nsis.createDesktopShortcut, true);
   assert.equal(pkg.build.nsis.createStartMenuShortcut, true);
   assert.ok(pkg.dependencies["electron-updater"], "electron-updater dependency configured");
   assert.ok(pkg.scripts["prepare-assets"], "prepare-assets script exists");
   assert.ok(pkg.scripts["build:win"], "build:win script exists");
+  assert.ok(pkg.scripts["build:win:portable"], "build:win:portable script exists");
   assert.ok(pkg.scripts.test, "test script exists");
 
   assert.ok(fs.existsSync(path.join(__dirname, "..", "build", "installer.nsh")));
@@ -641,5 +893,156 @@ test("12. Packaging, NSIS Installer, GitHub Actions Workflow & Public Distributi
   const wf = fs.readFileSync(workflowPath, "utf8");
   assert.match(wf, /runs-on:\s*windows-latest/);
   assert.match(wf, /npm run build:win/);
+  assert.match(wf, /NeliPlay-Setup\.exe/);
+  assert.match(wf, /NeliPlay-Portable\.exe/);
   assert.match(wf, /latest\.yml/);
 });
+
+test("13. Electron IPC Completeness & Security Hardening Audit (preload <-> main + zero innerHTML)", () => {
+  const preloadSrc = fs.readFileSync(path.join(__dirname, "..", "src", "main", "preload.js"), "utf8");
+  const mainSrc = fs.readFileSync(path.join(__dirname, "..", "src", "main", "main.js"), "utf8");
+
+  const invokedChannels = [...preloadSrc.matchAll(/ipcRenderer\.invoke\(\s*"([^"]+)"/g)].map((m) => m[1]);
+  const handledChannels = new Set(
+    [...mainSrc.matchAll(/ipcMain\.handle\(\s*"([^"]+)"/g)].map((m) => m[1])
+  );
+
+  assert.ok(invokedChannels.length >= 30, "Preload exposes all desktop IPC channels");
+  for (const ch of invokedChannels) {
+    assert.ok(handledChannels.has(ch), `Missing ipcMain.handle("${ch}") in main.js`);
+  }
+
+  // Electron BrowserWindow security requirements
+  assert.match(mainSrc, /contextIsolation:\s*true/);
+  assert.match(mainSrc, /nodeIntegration:\s*false/);
+  assert.match(mainSrc, /sandbox:\s*true/);
+  assert.match(mainSrc, /webSecurity:\s*true/);
+  assert.match(mainSrc, /pathToFileURL/, "will-navigate must use pathToFileURL for Windows safety");
+
+  // Zero innerHTML usage in renderer files
+  const rendererDir = path.join(__dirname, "..", "src", "renderer");
+  const stack = [rendererDir];
+  while (stack.length > 0) {
+    const cur = stack.pop();
+    for (const entry of fs.readdirSync(cur, { withFileTypes: true })) {
+      const full = path.join(cur, entry.name);
+      if (entry.isDirectory()) stack.push(full);
+      else if (entry.name.endsWith(".js")) {
+        const code = fs.readFileSync(full, "utf8");
+        assert.doesNotMatch(code, /\.innerHTML\s*=/, `Disallowed innerHTML assignment in ${entry.name}`);
+      }
+    }
+  }
+});
+
+test("14. Player PiP Support, Android TV Strictly Login-Free & Android Mobile Preservation Audit", () => {
+  const playerSrc = fs.readFileSync(
+    path.join(__dirname, "..", "src", "renderer", "components", "player.js"),
+    "utf8"
+  );
+  assert.match(playerSrc, /requestPictureInPicture/);
+  assert.match(playerSrc, /exitPictureInPicture/);
+  assert.match(playerSrc, /pictureInPictureEnabled/);
+
+  // Verify Android package/application ID preserved
+  const gradlePath = path.join(__dirname, "..", "..", "app", "build.gradle.kts");
+  const gradleSrc = fs.readFileSync(gradlePath, "utf8");
+  assert.match(gradleSrc, /applicationId\s*=\s*"com\.nelitv\.app"/);
+
+  // Verify Android TV files contain ZERO Login / Signup / Google / Email auth screens
+  const tvDir = path.join(__dirname, "..", "..", "app", "src", "main", "java", "com", "example", "ui", "tv");
+  const tvFiles = fs.readdirSync(tvDir).filter((f) => f.endsWith(".kt"));
+  assert.ok(tvFiles.length >= 5, "Android TV UI package present");
+  for (const f of tvFiles) {
+    const src = fs.readFileSync(path.join(tvDir, f), "utf8");
+    assert.doesNotMatch(
+      src,
+      /MandatoryGoogleSignInDialog|NeliplayMovieAccountScreen|signInWithGoogle|signInUser|signUpUser/,
+      `Android TV file ${f} must remain strictly login-free`
+    );
+  }
+
+  // Verify MainActivity explicitly guards mandatory sign-in with !isTvMode
+  const mainActSrc = fs.readFileSync(
+    path.join(__dirname, "..", "..", "app", "src", "main", "java", "com", "example", "MainActivity.kt"),
+    "utf8"
+  );
+  assert.match(mainActSrc, /val needsMandatorySignIn\s*=\s*!isTvMode/);
+});
+
+test("15. Desktop Redesign: All Android Live TV Channels, Spider-Man Brand New Day Poster Exemption, Multi-Variant Search & Icon-Only Player Buttons", async () => {
+  const {
+    resolveChannelLogo,
+    resolveExemptPoster,
+    SPIDERMAN_BRAND_NEW_DAY_POSTER,
+    buildSearchQueryVariants,
+    classifyContentItem,
+  } = require("../src/main/catalogService");
+
+  // Official ChannelRepository.kt logos resolved for Azam / Sinema Zetu / Wasafi / Crown / ZBC
+  assert.ok(resolveChannelLogo("Azam Sports 1 HD", "").startsWith("https://"));
+  assert.ok(resolveChannelLogo("Sinema Zetu", "").startsWith("https://"));
+  assert.ok(resolveChannelLogo("Wasafi", "").startsWith("https://"));
+  assert.ok(resolveChannelLogo("Crown Tv", "").startsWith("https://"));
+
+  // All Android app Live TV channels loaded in Desktop (ChannelRepository + StreamZoneEmbeddedCatalog)
+  const dir = makeTempDir("neliplay-livetv-all-");
+  const store = createSecureStore({ userDataDir: dir });
+  const catalogSvc = createCatalogService({
+    fetchImpl: async () => {
+      throw new Error("offline_test");
+    },
+    store,
+  });
+  const { channels } = await catalogSvc.syncAll({ force: true });
+  assert.ok(channels.length >= 60, `Expected >= 60 Android Live TV channels in Desktop, got ${channels.length}`);
+  const chNames = channels.map((c) => c.name.toLowerCase());
+  for (const expected of ["azam sports 1 hd", "bbc news", "real madrid tv", "al jazeera", "tom and jerry", "mbc 2", "wwe", "ntv kenya"]) {
+    assert.ok(chNames.includes(expected), `Missing Android channel '${expected}' in Desktop Live TV`);
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
+
+  // Permanent Spider-Man: Brand New Day integrated poster exemption + asset file exists
+  assert.equal(resolveExemptPoster("Spider-Man: Brand New Day"), SPIDERMAN_BRAND_NEW_DAY_POSTER);
+  assert.equal(resolveExemptPoster("spiderman brand new day"), SPIDERMAN_BRAND_NEW_DAY_POSTER);
+  assert.equal(resolveExemptPoster("Unknown Title", "", 969681), SPIDERMAN_BRAND_NEW_DAY_POSTER);
+  assert.ok(
+    fs.existsSync(path.join(__dirname, "..", "assets", "img_spiderman_brand_new_day.jpg")),
+    "Desktop bundled Spider-Man: Brand New Day poster asset must exist"
+  );
+  assert.ok(
+    fs.existsSync(
+      path.join(__dirname, "..", "..", "app", "src", "main", "res", "drawable", "img_spiderman_brand_new_day.jpg")
+    ),
+    "Android bundled Spider-Man: Brand New Day poster drawable must exist"
+  );
+
+  // Compound search normalization turns "spiderman" into "Spider-Man" variant automatically
+  const variants = buildSearchQueryVariants("spiderman", ["Spider-Man: No Way Home"]);
+  assert.ok(variants.includes("Spider-Man"), "Must generate hyphenated Spider-Man variant");
+
+  // Short TV (Hongniu type_id 30/51) & Midnight classification
+  assert.equal(classifyContentItem({ type_id: 30, title: "CEO Secret" }).normalizedType, "short_tv");
+  assert.equal(classifyContentItem({ type_id: 51, title: "AI Short" }).normalizedType, "short_tv");
+  assert.equal(classifyContentItem({ type_name: "伦理片", title: "Late Night" }).normalizedType, "adult");
+
+  // TV-Style Desktop Player uses sleek icon-only buttons (no word labels) while keeping full Series & Live TV features
+  const playerSrc = fs.readFileSync(
+    path.join(__dirname, "..", "src", "renderer", "components", "player.js"),
+    "utf8"
+  );
+  assert.match(playerSrc, /svgIcon\("skip_prev"/);
+  assert.match(playerSrc, /svgIcon\("skip_next"/);
+  assert.match(playerSrc, /svgIcon\("rewind_10"/);
+  assert.match(playerSrc, /svgIcon\("forward_10"/);
+  assert.match(playerSrc, /tv-icon-badge/);
+  assert.match(playerSrc, /Auto-Play Next Episode/);
+  assert.match(playerSrc, /tv-next-ep-card/);
+  assert.match(playerSrc, /tv-drawer-panel/);
+  assert.doesNotMatch(
+    playerSrc,
+    /\[svgIcon\([^)]+\),\s*(?:"(?:Prev Ep|Next Ep|Pause|Play|CC|PiP|Settings|Exit PiP)"|`(?:Episodes|Channels)\s*\()/
+  );
+});
+
+

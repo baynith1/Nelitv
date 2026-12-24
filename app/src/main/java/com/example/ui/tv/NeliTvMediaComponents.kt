@@ -709,14 +709,27 @@ fun TvLiveChannelCard(
             contentAlignment = Alignment.Center
         ) {
             if (channel.thumbnailUrl.isNotBlank()) {
+                val logoRetryEpoch by com.example.data.NeliPosterRecoveryBus.posterRetryEpoch.collectAsState()
+                var logoLoaded by remember(channel.id, channel.thumbnailUrl) { mutableStateOf(false) }
+                var logoRetryNonce by remember(channel.id, channel.thumbnailUrl) { mutableIntStateOf(0) }
+                LaunchedEffect(logoRetryEpoch) {
+                    if (logoRetryEpoch > 0L && !logoLoaded) {
+                        logoRetryNonce += 1
+                    }
+                }
                 AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(channel.thumbnailUrl)
-                        .size(240, 135)
-                        .crossfade(false)
-                        .diskCachePolicy(CachePolicy.ENABLED)
-                        .memoryCachePolicy(CachePolicy.ENABLED)
-                        .build(),
+                    model = remember(channel.id, channel.thumbnailUrl, logoRetryNonce) {
+                        ImageRequest.Builder(context)
+                            .data(channel.thumbnailUrl)
+                            .size(240, 135)
+                            .crossfade(false)
+                            .diskCachePolicy(CachePolicy.ENABLED)
+                            .memoryCachePolicy(if (logoRetryNonce > 0) CachePolicy.WRITE_ONLY else CachePolicy.ENABLED)
+                            .setParameter("neli_logo_retry", logoRetryNonce, memoryCacheKey = null)
+                            .build()
+                    },
+                    onSuccess = { logoLoaded = true },
+                    onError = { logoLoaded = false },
                     contentDescription = channel.name,
                     contentScale = ContentScale.Fit,
                     modifier = Modifier

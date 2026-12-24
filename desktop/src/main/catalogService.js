@@ -5,8 +5,84 @@ const {
   readJsonFileSafe,
 } = require("./platformConfig");
 const { isMidnightContentItem } = require("./secureStore");
+const { ANDROID_EMBEDDED_LIVE_CHANNELS } = require("./androidLiveChannels");
 
-const FETCH_TIMEOUT_MS = 12_000;
+const STREAMZONE_CHANNELS_API_URL = "https://streamzone.fun/api/channels";
+const SPIDERMAN_BRAND_NEW_DAY_POSTER = "../../assets/img_spiderman_brand_new_day.jpg";
+
+const FETCH_TIMEOUT_MS = 10_000;
+const HONGNIU_TIMEOUT_MS = 7_500;
+
+/**
+ * Official NeliPlay Live TV channel logo mapping — mirrors Android ChannelRepository.kt
+ * so Live TV cards display genuine broadcast logos rather than empty text boxes.
+ */
+const OFFICIAL_CHANNEL_LOGOS = Object.freeze({
+  azamsport1: "https://i.ibb.co/B29Xvb5P/azam-sport-1-01.png",
+  azamsports1: "https://i.ibb.co/B29Xvb5P/azam-sport-1-01.png",
+  azamsports1hd: "https://i.ibb.co/B29Xvb5P/azam-sport-1-01.png",
+  azamsport2: "https://i.ibb.co/Y7Cj3Wtj/azam-sport-2-01.png",
+  azamsports2: "https://i.ibb.co/Y7Cj3Wtj/azam-sport-2-01.png",
+  azamsports2hd: "https://i.ibb.co/Y7Cj3Wtj/azam-sport-2-01.png",
+  azamsport3: "https://i.ibb.co/2YfLQ545/1000221070.png",
+  azamsports3: "https://i.ibb.co/2YfLQ545/1000221070.png",
+  azamsports3hd: "https://i.ibb.co/2YfLQ545/1000221070.png",
+  azamsport4: "https://i.ibb.co/SwtFQNsh/1000221063.jpg",
+  azamsports4: "https://i.ibb.co/SwtFQNsh/1000221063.jpg",
+  azamsports4hd: "https://i.ibb.co/SwtFQNsh/1000221063.jpg",
+  azamsport5: "https://i.ibb.co/B29Xvb5P/azam-sport-1-01.png",
+  azamsports5: "https://i.ibb.co/B29Xvb5P/azam-sport-1-01.png",
+  azamsports5hd: "https://i.ibb.co/B29Xvb5P/azam-sport-1-01.png",
+  azamone: "https://i.ibb.co/8gtr1n42/1000221072.jpg",
+  azamxtra: "https://i.ibb.co/8gtr1n42/1000221072.jpg",
+  azamtwo: "https://i.ibb.co/Z6sdp2tg/1000221074.jpg",
+  sinemazetu: "https://i.ibb.co/twBGTs4s/1000221073.jpg",
+  azammovies: "https://i.ibb.co/twBGTs4s/1000221073.jpg",
+  utv: "https://i.ibb.co/N2nCDLwD/1000221071.png",
+  utvtanzania: "https://i.ibb.co/N2nCDLwD/1000221071.png",
+  zbc: "https://i.ibb.co/xtynWQsN/1000221078.png",
+  zbc2: "https://i.ibb.co/xtynWQsN/1000221078.png",
+  wasafitv: "https://i.ibb.co/W4PYYhRV/157731247083407-Y3-Jvc-Cwx-MTQ0-LDg5-NCww-LDU4-OA.png",
+  wasafi: "https://i.ibb.co/W4PYYhRV/157731247083407-Y3-Jvc-Cwx-MTQ0-LDg5-NCww-LDU4-OA.png",
+  crowntv: "https://i.ibb.co/GfWDtdQT/1000221075.png",
+  crown: "https://i.ibb.co/GfWDtdQT/1000221075.png",
+  kix: "https://i.ibb.co/ch6qGQT3/KIX-logo-svg.png",
+  kixmovies: "https://i.ibb.co/ch6qGQT3/KIX-logo-svg.png",
+});
+
+// Mirrors HongniuApiService.kt category IDs
+const HONGNIU_SHORT_DRAMA_TYPE_IDS = new Set([30, 43, 44, 45, 46, 47, 48, 49, 51]);
+const HONGNIU_SERIES_TYPE_IDS = new Set([2, 12, 13, 14, 15, 16, 17, 18, 4, 36, 37, 38]);
+const HONGNIU_TYPE_GENRE_MAP = Object.freeze({
+  1: "Movies",
+  5: "Action",
+  6: "Comedy",
+  7: "Romance",
+  8: "Sci-Fi",
+  9: "Horror",
+  10: "Drama",
+  11: "War",
+  19: "Documentary",
+  20: "Anime",
+  2: "TV Series",
+  12: "Chinese Drama",
+  13: "HK & Macau Drama",
+  14: "Japanese Drama",
+  15: "Western Series",
+  16: "Taiwanese Drama",
+  17: "Thai Drama",
+  18: "Korean Drama",
+  4: "Anime",
+  30: "Short Drama",
+  43: "Short Drama",
+  44: "Short Drama",
+  45: "Short Drama",
+  46: "Short Drama",
+  47: "Short Drama",
+  48: "Short Drama",
+  49: "Short Drama",
+  51: "AI Drama",
+});
 
 async function fetchJsonWithTimeout(fetchImpl, url, headers = {}, timeoutMs = FETCH_TIMEOUT_MS) {
   const controller = new AbortController();
@@ -14,19 +90,49 @@ async function fetchJsonWithTimeout(fetchImpl, url, headers = {}, timeoutMs = FE
   try {
     const res = await fetchImpl(url, {
       headers: {
-        Accept: "application/json",
+        Accept: "application/json, text/plain, */*",
         "User-Agent": "NeliPlay-Desktop/5.7.0",
         ...headers,
       },
       signal: controller.signal,
     });
-    if (!res.ok) return null;
-    return await res.json();
+    if (!res || !res.ok) return null;
+    if (typeof res.json === "function") {
+      return await res.json();
+    }
+    if (typeof res.text === "function") {
+      return JSON.parse(await res.text());
+    }
+    return null;
   } catch {
     return null;
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function fetchHongniuJson(fetchImpl, queryParams, timeoutMs = HONGNIU_TIMEOUT_MS) {
+  const endpoints = APP_IDENTITY.hongniuEndpoints || [
+    "https://www.hongniuzy2.com/api.php/provide/vod/at/josn/",
+    "https://www.hongniuzy3.com/api.php/provide/vod/at/josn/",
+  ];
+  const qs = new URLSearchParams(queryParams).toString();
+  for (const base of endpoints) {
+    const url = `${base}${base.includes("?") ? "&" : "?"}${qs}`;
+    const data = await fetchJsonWithTimeout(fetchImpl, url, {}, timeoutMs);
+    if (data && (Array.isArray(data.list) || Array.isArray(data.class))) {
+      return data;
+    }
+    // Provider-documented fallback: try http:// if https:// timed out or failed TLS
+    if (url.startsWith("https://")) {
+      const httpUrl = `http://${url.slice("https://".length)}`;
+      const fallbackData = await fetchJsonWithTimeout(fetchImpl, httpUrl, {}, Math.min(timeoutMs, 5000));
+      if (fallbackData && (Array.isArray(fallbackData.list) || Array.isArray(fallbackData.class))) {
+        return fallbackData;
+      }
+    }
+  }
+  return null;
 }
 
 function normalizeText(value) {
@@ -39,6 +145,48 @@ function normalizeText(value) {
 
 function compactText(value) {
   return normalizeText(value).replace(/\s+/g, "");
+}
+
+function isSpiderManBrandNewDay(title, originalTitle = "", tmdbId = null) {
+  if (Number(tmdbId) === 969681) return true;
+  const combined = `${title || ""} ${originalTitle || ""}`.toLowerCase();
+  const compact = compactText(combined);
+  if (compact.includes("spidermanbrandnewday") || compact.includes("spiderbrandnewday")) return true;
+  if (compact.includes("spiderman4") && (compact.includes("newday") || compact.includes("2026"))) return true;
+  if (combined.includes("spider") && combined.includes("brand new day")) return true;
+  if (combined.includes("spider") && combined.includes("new day") && !combined.includes("no way home")) return true;
+  if (combined.includes("蜘蛛侠") && (combined.includes("崭新之日") || combined.includes("全新之日"))) return true;
+  return false;
+}
+
+function resolveExemptPoster(title, originalTitle = "", tmdbId = null) {
+  if (isSpiderManBrandNewDay(title, originalTitle, tmdbId)) {
+    return SPIDERMAN_BRAND_NEW_DAY_POSTER;
+  }
+  return "";
+}
+
+function cleanPosterUrl(rawUrl) {
+  const clean = String(rawUrl || "").trim();
+  if (!clean) return "";
+  if (/^\.\.\/\.\.\/assets\/[a-zA-Z0-9._-]+\.(?:png|jpe?g|webp)$/i.test(clean)) return clean;
+  if (clean.startsWith("//")) return `https:${clean}`;
+  if (clean.toLowerCase().startsWith("http://image.tmdb.org")) {
+    return `https://${clean.slice("http://".length)}`;
+  }
+  if (/^https?:\/\//i.test(clean)) return clean;
+  return "";
+}
+
+function resolveChannelLogo(name, rawLogoUrl) {
+  const explicit = cleanPosterUrl(rawLogoUrl);
+  if (explicit) return explicit;
+  const key = compactText(name);
+  if (OFFICIAL_CHANNEL_LOGOS[key]) return OFFICIAL_CHANNEL_LOGOS[key];
+  for (const [k, url] of Object.entries(OFFICIAL_CHANNEL_LOGOS)) {
+    if (key.includes(k) || k.includes(key)) return url;
+  }
+  return "";
 }
 
 function parseEpisodeString(rawStr, index, seasonNumber = 1) {
@@ -87,15 +235,19 @@ function parseHongniuPlayUrl(playUrlRaw) {
   for (let i = 0; i < parts.length; i += 1) {
     const part = parts[i].trim();
     const dollarIdx = part.indexOf("$");
-    const label = dollarIdx > 0 ? part.slice(0, dollarIdx).trim() : `Episode ${i + 1}`;
+    const rawLabel = dollarIdx > 0 ? part.slice(0, dollarIdx).trim() : `Episode ${i + 1}`;
     const url = dollarIdx > 0 ? part.slice(dollarIdx + 1).trim() : part;
     if (/^https?:\/\//i.test(url)) {
+      const epNumMatch = rawLabel.match(/(\d+)/);
+      const epNum = epNumMatch ? Number(epNumMatch[1]) : i + 1;
+      const cleanTitle =
+        rawLabel && !/^https?:\/\//i.test(rawLabel) ? rawLabel : `Episode ${epNum}`;
       results.push({
-        id: `s1_e${i + 1}_${i}`,
+        id: `s1_e${epNum}_${i}`,
         seasonNumber: 1,
-        episodeNumber: i + 1,
-        title: label || `Episode ${i + 1}`,
-        label: label || `Episode ${i + 1}`,
+        episodeNumber: epNum,
+        title: cleanTitle,
+        label: cleanTitle,
         streamUrl: url,
         language: "Original",
       });
@@ -105,27 +257,40 @@ function parseHongniuPlayUrl(playUrlRaw) {
 }
 
 function classifyContentItem(raw) {
-  const isAdult = isMidnightContentItem(raw);
+  const typeId = Number(raw.type_id || raw.typeId || 0);
+  const typeNameLower = String(raw.type_name || "").toLowerCase();
+  const isMatureHongniu =
+    typeNameLower.includes("伦理") ||
+    typeNameLower.includes("福利") ||
+    typeNameLower.includes("成人") ||
+    typeNameLower.includes("mature");
+
+  const isAdult = isMatureHongniu || isMidnightContentItem(raw);
   const typeLower = String(raw.type || "").toLowerCase();
   const tagLower = String(raw.contentTypeTag || "").toLowerCase();
-  const genreLower = String(raw.genre || "").toLowerCase();
+  const genreLower = String(raw.genre || raw.type_name || "").toLowerCase();
 
   const isShortTv =
     !isAdult &&
     (raw.isShortTv === true ||
+      HONGNIU_SHORT_DRAMA_TYPE_IDS.has(typeId) ||
       typeLower === "short" ||
       typeLower === "short_tv" ||
       typeLower === "shorttv" ||
+      typeLower === "short_drama" ||
       tagLower === "short_tv" ||
       tagLower === "short_drama" ||
       genreLower.includes("short drama") ||
       genreLower.includes("short tv") ||
       genreLower.includes("mini drama") ||
-      genreLower.includes("短剧"));
+      genreLower.includes("ai drama") ||
+      genreLower.includes("短剧") ||
+      genreLower.includes("漫剧"));
 
   const isSeries =
     !isShortTv &&
     (raw.isSeries === true ||
+      HONGNIU_SERIES_TYPE_IDS.has(typeId) ||
       typeLower === "series" ||
       typeLower === "tv" ||
       typeLower === "drama" ||
@@ -150,12 +315,13 @@ function normalizeSwahiliMovie(raw, index) {
   if (!title) return null;
   const id = `sw_movie_${raw.tmdbId || raw.number || index}`;
   const isSwahili = String(raw.lang || "sw").toLowerCase() === "sw";
-  const base = {
+  const exemptPoster = resolveExemptPoster(title, title, raw.tmdbId);
+  return {
     id,
     title,
     originalTitle: title,
-    posterUrl: String(raw.posterUrl || ""),
-    backdropUrl: String(raw.backdropUrl || raw.posterUrl || ""),
+    posterUrl: exemptPoster || cleanPosterUrl(raw.posterUrl),
+    backdropUrl: exemptPoster || cleanPosterUrl(raw.backdropUrl || raw.posterUrl),
     genre: String(raw.genre || "Action"),
     country: String(raw.country || "International"),
     releaseYear: String(raw.year || "2025"),
@@ -186,7 +352,6 @@ function normalizeSwahiliMovie(raw, index) {
     source: "swahili_catalog",
     tmdbId: raw.tmdbId || null,
   };
-  return base;
 }
 
 function normalizeSwahiliSeriesList(rawSeriesArray) {
@@ -205,8 +370,8 @@ function normalizeSwahiliSeriesList(rawSeriesArray) {
         id: `sw_series_${key}`,
         title: name,
         originalTitle: name,
-        posterUrl: String(entry.posterUrl || ""),
-        backdropUrl: String(entry.backdropUrl || entry.posterUrl || ""),
+        posterUrl: cleanPosterUrl(entry.posterUrl),
+        backdropUrl: cleanPosterUrl(entry.backdropUrl || entry.posterUrl),
         genre: String(entry.genre || "Drama"),
         country: String(entry.country || "International"),
         releaseYear: String(entry.year || "2024"),
@@ -232,8 +397,10 @@ function normalizeSwahiliSeriesList(rawSeriesArray) {
     }
 
     const item = grouped.get(key);
-    if (!item.posterUrl && entry.posterUrl) item.posterUrl = String(entry.posterUrl);
-    if (!item.backdropUrl && entry.backdropUrl) item.backdropUrl = String(entry.backdropUrl);
+    if (!item.posterUrl && entry.posterUrl) item.posterUrl = cleanPosterUrl(entry.posterUrl);
+    if (!item.backdropUrl && entry.backdropUrl) {
+      item.backdropUrl = cleanPosterUrl(entry.backdropUrl);
+    }
     if (parsedEpisodes.length > 0) {
       item.seasons.push({
         seasonNumber: seasonNum,
@@ -255,7 +422,10 @@ function normalizeRemoteCatalogItem(raw, index, fallbackType = "movie") {
   const title = String(raw.title || raw.name || raw.vod_name || "").trim();
   if (!title) return null;
 
-  const rawId = String(raw.id || raw.vod_id || `cdn_${fallbackType}_${index}`);
+  const isHongniu = Boolean(raw.vod_id || raw.vod_play_url || raw.vod_pic);
+  const rawId = String(
+    raw.id || (raw.vod_id ? `hn_${raw.vod_id}` : `cdn_${fallbackType}_${index}`)
+  );
   const parsedEpisodes = Array.isArray(raw.episodes)
     ? raw.episodes
         .map((ep, i) => {
@@ -302,7 +472,7 @@ function normalizeRemoteCatalogItem(raw, index, fallbackType = "movie") {
   const lang =
     raw.narrated || String(raw.lang || raw.language || "").toLowerCase().includes("sw")
       ? "Swahili"
-      : String(raw.language || "Original");
+      : String(raw.language || raw.vod_lang || "Original");
 
   const sources = [];
   if (directStream) {
@@ -326,17 +496,32 @@ function normalizeRemoteCatalogItem(raw, index, fallbackType = "movie") {
     }
   }
 
+  const mappedGenre =
+    HONGNIU_TYPE_GENRE_MAP[Number(raw.type_id || 0)] ||
+    raw.genre ||
+    (classification.isAdult
+      ? "Midnight 18+"
+      : classification.isShortTv
+      ? "Short Drama"
+      : raw.type_name || "Entertainment");
+
+  const originalTitle = String(
+    raw.originalTitle || raw.original_title || raw.vod_en || raw.vod_sub || title
+  );
+  const exemptPoster = resolveExemptPoster(title, originalTitle, raw.tmdbId || raw.tmdb_id);
+  const posterUrl = exemptPoster || cleanPosterUrl(raw.posterUrl || raw.poster || raw.vod_pic);
+  const backdropUrl =
+    exemptPoster ||
+    cleanPosterUrl(raw.backdropUrl || raw.backdrop || raw.posterUrl || raw.poster || raw.vod_pic);
+
   return {
     id: rawId,
+    vodId: raw.vod_id ? String(raw.vod_id) : "",
     title,
-    originalTitle: String(raw.originalTitle || raw.original_title || title),
-    posterUrl: String(raw.posterUrl || raw.poster || raw.vod_pic || ""),
-    backdropUrl: String(
-      raw.backdropUrl || raw.backdrop || raw.posterUrl || raw.poster || raw.vod_pic || ""
-    ),
-    genre: String(
-      raw.genre || raw.type_name || (classification.isAdult ? "Midnight 18+" : "Entertainment")
-    ),
+    originalTitle,
+    posterUrl,
+    backdropUrl,
+    genre: String(mappedGenre),
     country: String(raw.country || raw.vod_area || "International"),
     releaseYear: String(raw.releaseYear || raw.year || raw.vod_year || "2025"),
     rating: String(raw.rating || raw.vod_score || (classification.isAdult ? "18+" : "7.8")),
@@ -346,8 +531,10 @@ function normalizeRemoteCatalogItem(raw, index, fallbackType = "movie") {
         (classification.isShortTv ? "Short TV" : classification.isSeries ? "Series" : "HD")
     ),
     synopsis: String(
-      raw.synopsis || raw.overview || raw.description || raw.vod_content || ""
-    ).replace(/<[^>]+>/g, "").trim(),
+      raw.synopsis || raw.overview || raw.description || raw.vod_content || raw.vod_blurb || ""
+    )
+      .replace(/<[^>]+>/g, "")
+      .trim(),
     streamUrl: directStream,
     playbackSources: sources,
     episodes: parsedEpisodes,
@@ -363,7 +550,7 @@ function normalizeRemoteCatalogItem(raw, index, fallbackType = "movie") {
       raw.downloadEnabled !== undefined
         ? Boolean(raw.downloadEnabled)
         : !classification.isAdult && Boolean(directStream || parsedEpisodes.length > 0),
-    source: String(raw.source || "cloudflare_cdn"),
+    source: String(raw.source || (isHongniu ? "hongniu_api" : "cloudflare_cdn")),
   };
 }
 
@@ -383,7 +570,6 @@ function mergeDuplicateItems(items) {
       continue;
     }
     const existing = byKey.get(key);
-    // Merge alternate language / mirror sources cleanly instead of creating duplicates
     for (const src of item.playbackSources || []) {
       if (src.streamUrl && !existing.playbackSources.some((s) => s.streamUrl === src.streamUrl)) {
         existing.playbackSources.push(src);
@@ -401,57 +587,231 @@ function mergeDuplicateItems(items) {
       existing.episodes = [...item.episodes];
       existing.seasons = Array.isArray(item.seasons) ? [...item.seasons] : [];
     }
+    const exempt = resolveExemptPoster(existing.title, existing.originalTitle, existing.tmdbId);
+    if (exempt) {
+      existing.posterUrl = exempt;
+      existing.backdropUrl = exempt;
+    }
   }
-  return Array.from(byKey.values());
+  return Array.from(byKey.values()).map((entry) => {
+    const exempt = resolveExemptPoster(entry.title, entry.originalTitle, entry.tmdbId);
+    if (exempt) {
+      return { ...entry, posterUrl: exempt, backdropUrl: exempt };
+    }
+    return entry;
+  });
+}
+
+function resolveLiveChannelCategory(raw, name) {
+  const explicitCat = String(raw.category || "").trim();
+  if (explicitCat) {
+    const c = explicitCat.toLowerCase();
+    if (c.includes("sport")) return "Sports";
+    if (c.includes("movie") || c.includes("cinema")) return "Movies";
+    if (c.includes("kid") || c.includes("cartoon") || c.includes("anim")) return "Kids";
+    if (c.includes("music") || c.includes("culture")) return "Music & Culture";
+    if (c.includes("doc")) return "Documentary";
+    if (c === "news") return "News";
+    return explicitCat;
+  }
+  const cats = Array.isArray(raw.categories)
+    ? raw.categories.map((x) => String(x || "").toLowerCase()).join(" ")
+    : "";
+  const lowerName = `${name} ${cats}`.toLowerCase();
+  if (
+    lowerName.includes("sport") ||
+    lowerName.includes("espn") ||
+    lowerName.includes("mutv") ||
+    lowerName.includes("fifa") ||
+    lowerName.includes("real madrid") ||
+    lowerName.includes("inter tv") ||
+    lowerName.includes("wwe") ||
+    lowerName.includes("lfc tv") ||
+    lowerName.includes("red bull")
+  ) {
+    return "Sports";
+  }
+  if (
+    lowerName.includes("sinema") ||
+    lowerName.includes("kix") ||
+    lowerName.includes("movie") ||
+    lowerName.includes("cinema") ||
+    lowerName.includes("mbc 2") ||
+    lowerName.includes("mbc 4") ||
+    lowerName.includes("mbc action")
+  ) {
+    return "Movies";
+  }
+  if (
+    lowerName.includes("kid") ||
+    lowerName.includes("cartoon") ||
+    lowerName.includes("tom and jerry") ||
+    lowerName.includes("nick jr") ||
+    lowerName.includes("lego") ||
+    lowerName.includes("moonbug") ||
+    lowerName.includes("baby tv") ||
+    lowerName.includes("cbeebies") ||
+    lowerName.includes("tiny pop") ||
+    lowerName.includes("pop animation") ||
+    lowerName.includes("mbc 3") ||
+    lowerName.includes("fix & foxi") ||
+    lowerName.includes("anime")
+  ) {
+    return "Kids";
+  }
+  if (
+    lowerName.includes("wasafi") ||
+    lowerName.includes("crown") ||
+    lowerName.includes("music") ||
+    lowerName.includes("trace")
+  ) {
+    return "Music & Culture";
+  }
+  if (lowerName.includes("doc") || lowerName.includes("safari") || lowerName.includes("wild") || lowerName.includes("foodies")) {
+    return "Documentary";
+  }
+  if (
+    lowerName.includes("news") ||
+    lowerName.includes("cnn") ||
+    lowerName.includes("al jazeera") ||
+    lowerName.includes("cgtn") ||
+    lowerName.includes("finance") ||
+    lowerName.includes("tbc 1") ||
+    lowerName.includes("ntv") ||
+    lowerName.includes("tv47")
+  ) {
+    return "News";
+  }
+  return "News & Entertainment";
 }
 
 function normalizeLiveChannel(raw, index, cdnToken = "") {
   const name = String(raw.name || raw.title || "").trim();
-  let streamUrl = String(raw.streamUrl || raw.url || "").trim();
+  let streamUrl = String(raw.streamUrl || raw.stream_url || raw.url || "").trim();
   if (!name || !streamUrl) return null;
+
+  const rawFormat = String(raw.streamFormat || raw.stream_format || "").toLowerCase();
+  if (rawFormat === "embedded") return null;
 
   if (cdnToken && streamUrl.includes("cdntoken=")) {
     streamUrl = streamUrl.replace(/cdntoken=[^&]+/i, `cdntoken=${encodeURIComponent(cdnToken)}`);
   }
 
-  const format =
-    String(raw.streamFormat || "").toLowerCase() ||
-    (streamUrl.toLowerCase().includes(".mpd") ? "dash" : "hls");
+  let backupStreamUrl = String(raw.backupStreamUrl || raw.backup_stream_url || "").trim();
+  if (cdnToken && backupStreamUrl.includes("cdntoken=")) {
+    backupStreamUrl = backupStreamUrl.replace(/cdntoken=[^&]+/i, `cdntoken=${encodeURIComponent(cdnToken)}`);
+  }
 
-  const lowerName = name.toLowerCase();
-  const category = lowerName.includes("sport")
-    ? "Sports"
-    : lowerName.includes("sinema") || lowerName.includes("kix")
-    ? "Movies"
-    : lowerName.includes("wasafi") || lowerName.includes("crown")
-    ? "Music & Culture"
-    : "News & Entertainment";
+  const format = rawFormat || (streamUrl.toLowerCase().includes(".mpd") ? "dash" : "hls");
+  const category = resolveLiveChannelCategory(raw, name);
 
   return {
     id: String(raw.id || `live_${index}`),
     name,
     title: name,
+    description: String(raw.description || "").trim(),
     category,
     streamFormat: format,
     streamUrl,
-    clearKeys: raw.clearKeys && typeof raw.clearKeys === "object" ? raw.clearKeys : null,
-    logoUrl: String(raw.logoUrl || raw.logo || ""),
+    backupStreamUrl,
+    clearKeys:
+      raw.clearKeys && typeof raw.clearKeys === "object" && Object.keys(raw.clearKeys).length > 0
+        ? raw.clearKeys
+        : null,
+    logoUrl: resolveChannelLogo(name, raw.logoUrl || raw.thumbnailUrl || raw.logo),
+    country: String(raw.country || "").trim(),
+    isAzam: Boolean(raw.isAzam),
     isLive: true,
     type: "live_tv",
     downloadEnabled: false,
   };
 }
 
+function mergeLiveChannels(primaryList = [], extraList = [], cdnToken = "") {
+  const byKey = new Map();
+  const ingest = (list, isPrimary) => {
+    for (let i = 0; i < (list || []).length; i += 1) {
+      const normalized = list[i]?.isLive
+        ? list[i]
+        : normalizeLiveChannel(list[i], i, cdnToken);
+      if (!normalized || !normalized.name || !normalized.streamUrl) continue;
+      const key = compactText(normalized.name);
+      if (!key) continue;
+      if (!byKey.has(key)) {
+        byKey.set(key, { ...normalized });
+      } else {
+        const existing = byKey.get(key);
+        // Preserve higher-priority tokenized streamUrl & clearKeys, enrich missing metadata
+        if (isPrimary && normalized.streamUrl) {
+          existing.streamUrl = normalized.streamUrl;
+          existing.streamFormat = normalized.streamFormat;
+          if (normalized.clearKeys) existing.clearKeys = normalized.clearKeys;
+        }
+        if (!existing.clearKeys && normalized.clearKeys) existing.clearKeys = normalized.clearKeys;
+        if (!existing.logoUrl && normalized.logoUrl) existing.logoUrl = normalized.logoUrl;
+        if (!existing.backupStreamUrl && normalized.backupStreamUrl) {
+          existing.backupStreamUrl = normalized.backupStreamUrl;
+        }
+        if (!existing.description && normalized.description) {
+          existing.description = normalized.description;
+        }
+        if (!existing.country && normalized.country) existing.country = normalized.country;
+        if (normalized.isAzam) existing.isAzam = true;
+      }
+    }
+  };
+  ingest(primaryList, true);
+  ingest(extraList, false);
+  return Array.from(byKey.values());
+}
+
+function buildSearchQueryVariants(cleanQuery, imdbSuggestions = []) {
+  const variants = new Set([cleanQuery]);
+  const lower = cleanQuery.toLowerCase().trim();
+
+  // Split common compound superhero/franchise words (e.g. "spiderman" -> "spider-man", "spider man")
+  const compoundSplits = [
+    [/^spider\s*man/i, ["Spider-Man", "Spider Man"]],
+    [/^iron\s*man/i, ["Iron Man"]],
+    [/^bat\s*man/i, ["Batman", "Bat-Man"]],
+    [/^super\s*man/i, ["Superman"]],
+    [/^ant\s*man/i, ["Ant-Man"]],
+    [/^dead\s*pool/i, ["Deadpool"]],
+    [/^john\s*wick/i, ["John Wick"]],
+    [/^fast\s*and\s*furious/i, ["Fast & Furious"]],
+    [/^money\s*heist/i, ["Money Heist"]],
+    [/^squid\s*game/i, ["Squid Game"]],
+  ];
+  for (const [regex, alts] of compoundSplits) {
+    if (regex.test(lower)) {
+      for (const a of alts) variants.add(a);
+    }
+  }
+
+  // Also include the top IMDb canonical title if it closely matches the user's compact query
+  const compactQ = compactText(cleanQuery);
+  for (const s of imdbSuggestions || []) {
+    const compactS = compactText(s);
+    if (compactS && (compactS === compactQ || compactS.startsWith(compactQ))) {
+      variants.add(s);
+      if (variants.size >= 4) break;
+    }
+  }
+
+  return Array.from(variants).slice(0, 4);
+}
+
 function scoreSearchMatch(item, queryNorm, queryCompact) {
   const titleNorm = normalizeText(item.title || item.name);
   const titleCompact = compactText(item.title || item.name);
   const origNorm = normalizeText(item.originalTitle || "");
+  const origCompact = compactText(item.originalTitle || "");
   const genreNorm = normalizeText(item.genre || item.category || "");
 
   if (titleCompact === queryCompact || titleNorm === queryNorm) return 100;
   if (titleNorm.startsWith(queryNorm) || titleCompact.startsWith(queryCompact)) return 85;
   if (titleNorm.includes(queryNorm) || titleCompact.includes(queryCompact)) return 70;
-  if (origNorm && (origNorm.includes(queryNorm) || compactText(origNorm).includes(queryCompact))) {
+  if (origNorm && (origNorm.includes(queryNorm) || origCompact.includes(queryCompact))) {
     return 65;
   }
 
@@ -483,9 +843,14 @@ function createCatalogService({ fetchImpl = global.fetch, store, locationService
       .filter(Boolean);
     const localSeries = normalizeSwahiliSeriesList(seriesJson?.series || []);
     const token = String(cdnTokenJson?.token || cdnTokenJson?.cdnToken || "").trim();
-    const localChannels = (channelsJson?.channels || [])
+    const bundledJsonChannels = (channelsJson?.channels || [])
       .map((c, i) => normalizeLiveChannel(c, i, token))
       .filter(Boolean);
+    const localChannels = mergeLiveChannels(
+      bundledJsonChannels,
+      ANDROID_EMBEDDED_LIVE_CHANNELS,
+      token
+    );
 
     return { localMovies, localSeries, localChannels, token };
   }
@@ -510,6 +875,81 @@ function createCatalogService({ fetchImpl = global.fetch, store, locationService
     }
   }
 
+  /**
+   * Hydrates Short TV (short_drama) and Midnight (mature_romance) directly from NeliPlay's
+   * Hongniu MacCMS JSON endpoints (mirroring Android's HongniuApiService.kt) when Cloudflare
+   * catalog.json doesn't populate them.
+   */
+  async function fetchHongniuCategoryFeeds() {
+    const results = [];
+    try {
+      // Discover dynamic category IDs (especially Mature/Midnight & Short Drama)
+      const [shortDramaRes, aiDramaRes, listMetaRes] = await Promise.all([
+        fetchHongniuJson(fetchImpl, { ac: "detail", t: "30", pg: "1" }, HONGNIU_TIMEOUT_MS).catch(() => null),
+        fetchHongniuJson(fetchImpl, { ac: "detail", t: "51", pg: "1" }, HONGNIU_TIMEOUT_MS).catch(() => null),
+        fetchHongniuJson(fetchImpl, { ac: "list", pg: "1" }, 5500).catch(() => null),
+      ]);
+
+      const addHongniuList = (payload, fallbackType) => {
+        if (!Array.isArray(payload?.list)) return;
+        for (let i = 0; i < payload.list.length; i += 1) {
+          const item = normalizeRemoteCatalogItem(payload.list[i], i, fallbackType);
+          if (item && (item.streamUrl || item.episodes.length > 0)) {
+            results.push(item);
+          }
+        }
+      };
+
+      addHongniuList(shortDramaRes, "short_tv");
+      addHongniuList(aiDramaRes, "short_tv");
+
+      // Discover dynamic Mature / Short Drama type IDs from provider's `class` list
+      const classes = Array.isArray(listMetaRes?.class) ? listMetaRes.class : [];
+      const matureClass = classes.find((c) => {
+        const n = String(c?.type_name || "");
+        return n.includes("伦理") || n.includes("福利") || n.includes("成人") || /mature|adult/i.test(n);
+      });
+      const extraShortClass =
+        results.filter((r) => r.type === "short_tv").length < 8
+          ? classes.find((c) => {
+              const id = Number(c?.type_id || 0);
+              const n = String(c?.type_name || "");
+              return (
+                id !== 30 &&
+                id !== 51 &&
+                (HONGNIU_SHORT_DRAMA_TYPE_IDS.has(id) || n.includes("短剧") || n.includes("漫剧"))
+              );
+            })
+          : null;
+
+      const extraCalls = [];
+      if (matureClass?.type_id) {
+        extraCalls.push(
+          fetchHongniuJson(fetchImpl, { ac: "detail", t: String(matureClass.type_id), pg: "1" }, HONGNIU_TIMEOUT_MS)
+            .then((data) => addHongniuList(data, "adult"))
+            .catch(() => {})
+        );
+      }
+      if (extraShortClass?.type_id) {
+        extraCalls.push(
+          fetchHongniuJson(
+            fetchImpl,
+            { ac: "detail", t: String(extraShortClass.type_id), pg: "1" },
+            HONGNIU_TIMEOUT_MS
+          )
+            .then((data) => addHongniuList(data, "short_tv"))
+            .catch(() => {})
+        );
+      }
+      if (extraCalls.length > 0) {
+        await Promise.all(extraCalls);
+      }
+    } catch {
+      // Offline / network blocked — handled cleanly
+    }
+    return results;
+  }
+
   async function syncAll({ force = false } = {}) {
     if (!force && cachedCatalog && Date.now() - lastSyncMs < 5 * 60 * 1000) {
       return applyRegionViews(cachedCatalog, cachedChannels, true, true);
@@ -517,11 +957,14 @@ function createCatalogService({ fetchImpl = global.fetch, store, locationService
 
     const { localMovies, localSeries, localChannels, token: localToken } = loadBundledLocalData();
 
-    const [remoteCdn, remoteChannelsRaw, remoteTokenRaw] = await Promise.all([
-      fetchJsonWithTimeout(fetchImpl, APP_IDENTITY.cdnCatalogUrl).catch(() => null),
-      fetchJsonWithTimeout(fetchImpl, APP_IDENTITY.githubChannelsRawUrl).catch(() => null),
-      fetchJsonWithTimeout(fetchImpl, APP_IDENTITY.githubCdnTokenRawUrl).catch(() => null),
-    ]);
+    const [remoteCdn, remoteChannelsRaw, remoteTokenRaw, streamZoneRaw, hongniuCategoryItems] =
+      await Promise.all([
+        fetchJsonWithTimeout(fetchImpl, APP_IDENTITY.cdnCatalogUrl).catch(() => null),
+        fetchJsonWithTimeout(fetchImpl, APP_IDENTITY.githubChannelsRawUrl).catch(() => null),
+        fetchJsonWithTimeout(fetchImpl, APP_IDENTITY.githubCdnTokenRawUrl).catch(() => null),
+        fetchJsonWithTimeout(fetchImpl, STREAMZONE_CHANNELS_API_URL, {}, 6500).catch(() => null),
+        fetchHongniuCategoryFeeds().catch(() => []),
+      ]);
 
     checkBackendContentAnnouncements().catch(() => {});
 
@@ -540,25 +983,49 @@ function createCatalogService({ fetchImpl = global.fetch, store, locationService
       addBatch(remoteCdn.movies, "movie");
       addBatch(remoteCdn.series, "series");
       addBatch(remoteCdn.dramas, "series");
-      addBatch(remoteCdn.shortTv || remoteCdn.short_tv || remoteCdn.shorts, "short_tv");
-      addBatch(remoteCdn.midnight || remoteCdn.adult, "adult");
+      addBatch(remoteCdn.shortTv || remoteCdn.short_tv || remoteCdn.shorts || remoteCdn.shortDramas, "short_tv");
+      addBatch(remoteCdn.midnight || remoteCdn.adult || remoteCdn.mature, "adult");
       addBatch(remoteCdn.items || remoteCdn.catalog, "movie");
     }
 
-    const merged = mergeDuplicateItems([...localMovies, ...localSeries, ...remoteItems]);
+    const merged = mergeDuplicateItems([
+      ...localMovies,
+      ...localSeries,
+      ...remoteItems,
+      ...(Array.isArray(hongniuCategoryItems) ? hongniuCategoryItems : []),
+    ]);
 
-    const liveSourceList = Array.isArray(remoteChannelsRaw?.channels)
+    const remoteGithubChannels = Array.isArray(remoteChannelsRaw?.channels)
       ? remoteChannelsRaw.channels
-      : null;
-    const channels = liveSourceList
-      ? liveSourceList.map((c, i) => normalizeLiveChannel(c, i, activeToken)).filter(Boolean)
-      : localChannels;
+          .map((c, i) => normalizeLiveChannel(c, i, activeToken))
+          .filter(Boolean)
+      : [];
+    const streamZoneList = Array.isArray(streamZoneRaw)
+      ? streamZoneRaw
+      : Array.isArray(streamZoneRaw?.channels)
+      ? streamZoneRaw.channels
+      : [];
+    const streamZoneChannels = streamZoneList
+      .map((c, i) => normalizeLiveChannel(c, i, activeToken))
+      .filter(Boolean);
+
+    // Merge remote GitHub Azam channels + live StreamZone channels + ALL Android embedded channels
+    const mergedChannels = mergeLiveChannels(
+      remoteGithubChannels.length > 0 ? remoteGithubChannels : localChannels,
+      [...streamZoneChannels, ...ANDROID_EMBEDDED_LIVE_CHANNELS, ...localChannels],
+      activeToken
+    );
 
     cachedCatalog = merged;
-    cachedChannels = channels.length > 0 ? channels : localChannels;
+    cachedChannels = mergedChannels.length > 0 ? mergedChannels : localChannels;
     lastSyncMs = Date.now();
 
-    return applyRegionViews(cachedCatalog, cachedChannels, false, Boolean(remoteCdn));
+    return applyRegionViews(
+      cachedCatalog,
+      cachedChannels,
+      false,
+      Boolean(remoteCdn || (hongniuCategoryItems && hongniuCategoryItems.length > 0))
+    );
   }
 
   function applyRegionViews(catalogList, channelsList, fromCache, syncedRemote) {
@@ -627,7 +1094,7 @@ function createCatalogService({ fetchImpl = global.fetch, store, locationService
       series: series.slice(0, 24),
       shortTv: shortTv.slice(0, 24),
       midnight: midnight.slice(0, 24),
-      liveTvPreview: (channels || []).slice(0, 12),
+      liveTvPreview: (channels || []).slice(0, 16),
     };
   }
 
@@ -649,13 +1116,12 @@ function createCatalogService({ fetchImpl = global.fetch, store, locationService
       };
     }
 
-    // 1. Instant local partial-word / token / compact matching
     const localPool = [...(cachedCatalog || [])];
     const localChannelPool = [...(cachedChannels || [])];
 
-    // 2. Remote live search against Cloudflare Edge API (/api/search) + IMDb autocomplete suggestions
     let remoteSearchItems = [];
     let suggestions = [];
+
     if (includeRemote && clean.length >= 2) {
       const cdnBase = getCdnBaseUrl();
       const firstChar = clean[0].toLowerCase().replace(/[^a-z0-9]/g, "") || "a";
@@ -663,38 +1129,76 @@ function createCatalogService({ fetchImpl = global.fetch, store, locationService
         clean.toLowerCase()
       )}.json`;
 
-      const [edgeRes, imdbRes] = await Promise.all([
-        fetchJsonWithTimeout(
-          fetchImpl,
-          `${cdnBase}/api/search?q=${encodeURIComponent(clean)}`,
-          {},
-          7000
-        ).catch(() => null),
-        fetchJsonWithTimeout(fetchImpl, imdbUrl, {}, 4000).catch(() => null),
-      ]);
-
-      const rawEdgeList = Array.isArray(edgeRes)
-        ? edgeRes
-        : Array.isArray(edgeRes?.results)
-        ? edgeRes.results
-        : Array.isArray(edgeRes?.items)
-        ? edgeRes.items
-        : [];
-      remoteSearchItems = rawEdgeList
-        .map((r, i) => normalizeRemoteCatalogItem(r, i, r.type || "movie"))
-        .filter(Boolean);
-
+      const imdbRes = await fetchJsonWithTimeout(fetchImpl, imdbUrl, {}, 3500).catch(() => null);
       if (Array.isArray(imdbRes?.d)) {
         suggestions = imdbRes.d
           .map((d) => String(d.l || "").trim())
           .filter((t) => t.length >= 2)
           .slice(0, 6);
       }
+
+      // Query normalized variants (e.g. "spiderman" + "Spider-Man") against BOTH Cloudflare Edge and Hongniu
+      const variants = buildSearchQueryVariants(clean, suggestions);
+
+      const edgePromises = variants.slice(0, 2).map((variant) =>
+        fetchJsonWithTimeout(
+          fetchImpl,
+          `${cdnBase}/api/search?q=${encodeURIComponent(variant)}`,
+          {},
+          6500
+        ).catch(() => null)
+      );
+
+      const hongniuPromises = variants.slice(0, 2).map((variant) =>
+        fetchHongniuJson(fetchImpl, { ac: "detail", wd: variant }, 6500).catch(() => null)
+      );
+
+      const [edgeResponses, hongniuResponses] = await Promise.all([
+        Promise.all(edgePromises),
+        Promise.all(hongniuPromises),
+      ]);
+
+      for (const edgeRes of edgeResponses) {
+        const rawEdgeList = Array.isArray(edgeRes)
+          ? edgeRes
+          : Array.isArray(edgeRes?.results)
+          ? edgeRes.results
+          : Array.isArray(edgeRes?.items)
+          ? edgeRes.items
+          : [];
+        for (let i = 0; i < rawEdgeList.length; i += 1) {
+          const item = normalizeRemoteCatalogItem(rawEdgeList[i], i, rawEdgeList[i]?.type || "movie");
+          if (item) remoteSearchItems.push(item);
+        }
+      }
+
+      for (const hnRes of hongniuResponses) {
+        if (!Array.isArray(hnRes?.list)) continue;
+        for (let i = 0; i < hnRes.list.length; i += 1) {
+          const item = normalizeRemoteCatalogItem(hnRes.list[i], i, "movie");
+          if (item && (item.streamUrl || item.episodes.length > 0)) {
+            remoteSearchItems.push(item);
+          }
+        }
+      }
     }
 
     const combinedItems = mergeDuplicateItems([...localPool, ...remoteSearchItems]);
+    // Score against both the user's raw query and hyphen/space normalized variants
+    const variantNorms = buildSearchQueryVariants(clean, suggestions).map((v) => ({
+      norm: normalizeText(v),
+      compact: compactText(v),
+    }));
+
     const scoredItems = combinedItems
-      .map((item) => ({ item, score: scoreSearchMatch(item, queryNorm, queryCompact) }))
+      .map((item) => {
+        let best = scoreSearchMatch(item, queryNorm, queryCompact);
+        for (const vn of variantNorms) {
+          const sc = scoreSearchMatch(item, vn.norm, vn.compact);
+          if (sc > best) best = sc;
+        }
+        return { item, score: best };
+      })
       .filter((entry) => entry.score > 0)
       .sort((a, b) => b.score - a.score)
       .map((entry) => entry.item);
@@ -705,8 +1209,10 @@ function createCatalogService({ fetchImpl = global.fetch, store, locationService
       .sort((a, b) => b.score - a.score)
       .map((entry) => entry.ch);
 
-    // Local title suggestions merged with IMDb suggestions
-    const localSuggestions = scoredItems.map((i) => i.title).slice(0, 6);
+    const localSuggestions = scoredItems
+      .filter((i) => (filter === "midnight" ? i.isAdult : !i.isAdult))
+      .map((i) => i.title)
+      .slice(0, 6);
     const mergedSuggestions = Array.from(new Set([...localSuggestions, ...suggestions])).slice(0, 8);
 
     const filteredResults =
@@ -735,6 +1241,20 @@ function createCatalogService({ fetchImpl = global.fetch, store, locationService
     if (item.streamUrl && (!item.isSeries || (item.episodes && item.episodes.length > 0))) {
       return item;
     }
+
+    // Hydrate Hongniu item directly by vod_id if applicable
+    if (item.vodId || String(item.id).startsWith("hn_")) {
+      const vodId = item.vodId || String(item.id).replace(/^hn_/, "");
+      const hnDetail = await fetchHongniuJson(fetchImpl, { ac: "detail", ids: vodId }, 7000).catch(
+        () => null
+      );
+      const first = Array.isArray(hnDetail?.list) ? hnDetail.list[0] : null;
+      if (first) {
+        const normalized = normalizeRemoteCatalogItem(first, 0, item.type);
+        if (normalized) return { ...item, ...normalized, id: item.id };
+      }
+    }
+
     // Hydrate full episodes / playable sources from Cloudflare Edge /api/detail
     const cdnBase = getCdnBaseUrl();
     const detailRes = await fetchJsonWithTimeout(
@@ -763,12 +1283,19 @@ function createCatalogService({ fetchImpl = global.fetch, store, locationService
 }
 
 module.exports = {
+  OFFICIAL_CHANNEL_LOGOS,
+  SPIDERMAN_BRAND_NEW_DAY_POSTER,
+  isSpiderManBrandNewDay,
+  resolveExemptPoster,
   normalizeText,
   compactText,
+  resolveChannelLogo,
+  buildSearchQueryVariants,
   parseEpisodeString,
   parseHongniuPlayUrl,
   classifyContentItem,
   mergeDuplicateItems,
+  mergeLiveChannels,
   scoreSearchMatch,
   createCatalogService,
 };

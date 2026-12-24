@@ -122,6 +122,19 @@ object TmdbRepository {
     private val personAvatarCache = ConcurrentHashMap<String, String>()
     private val searchBridgeCache = ConcurrentHashMap<String, Pair<Long, TmdbSearchBridgeResult>>()
 
+    /**
+     * Evicts failed/empty TMDB lookup entries when network connectivity recovers from slow/offline state,
+     * so titles that failed to fetch a poster earlier immediately get re-enriched on retry.
+     */
+    fun clearFailedLookupCaches() {
+        enrichmentCache.entries.removeIf { (_, value) ->
+            value.posterUrl.isBlank() || value.matchStatus != TmdbMatchStatus.MATCHED
+        }
+        searchBridgeCache.entries.removeIf { (_, pair) ->
+            pair.second.discoveryItems.isEmpty() && pair.second.tmdbIds.isEmpty()
+        }
+    }
+
     private val httpClient: OkHttpClient by lazy {
         val dispatcher = Dispatcher().apply {
             maxRequests = 64
@@ -1956,11 +1969,13 @@ object TmdbRepository {
             } else {
                 media.synopsis
             }
-            return media.copy(
-                title = fallbackEnglishTitle,
-                originalTitle = originalSourceTitle,
-                synopsis = fallbackSynopsis,
-                tmdbMatchStatus = res?.matchStatus ?: media.tmdbMatchStatus
+            return NeliPosterExemptions.applyPosterExemption(
+                media.copy(
+                    title = fallbackEnglishTitle,
+                    originalTitle = originalSourceTitle,
+                    synopsis = fallbackSynopsis,
+                    tmdbMatchStatus = res?.matchStatus ?: media.tmdbMatchStatus
+                )
             )
         }
 
@@ -2040,8 +2055,8 @@ object TmdbRepository {
             tmdbId = res.tmdbId.toLong(),
             tmdbUrl = approvedTmdbUrl,
             tmdbMatchStatus = TmdbMatchStatus.MATCHED,
-            posterUrl = res.posterUrl.ifBlank { media.posterUrl },
-            backdropUrl = res.backdropUrl.ifBlank { media.backdropUrl },
+            posterUrl = NeliPosterExemptions.integratedPosterUriOrNull(media) ?: res.posterUrl.ifBlank { media.posterUrl },
+            backdropUrl = res.backdropUrl.ifBlank { NeliPosterExemptions.integratedPosterUriOrNull(media) ?: media.backdropUrl },
             cast = if (res.cast.isNotEmpty()) res.cast else media.cast,
             synopsis = resolvedSynopsis,
             rating = res.rating.ifBlank { media.rating },

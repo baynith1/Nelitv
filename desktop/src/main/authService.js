@@ -10,7 +10,7 @@ const FREE_FOREVER_EMAILS = new Set([
   "user4@login.com",
   "user5@login.com",
 ]);
-const FREE_FOREVER_PASSWORD = process.env.NELIPLAY_FREE_VIP_PASS || "Free123";
+const FREE_FOREVER_PASSWORD = process.env.NELIPLAY_FREE_VIP_PASS || "";
 const SPECIAL_AD_FREE_EMAILS = new Set(["alexbaineth@gmail.com"]);
 
 function normalizeUsernameKey(username) {
@@ -42,6 +42,15 @@ function base64UrlEncode(buffer) {
     .replace(/\+/g, "-")
     .replace(/\//g, "_")
     .replace(/=+$/, "");
+}
+
+function escapeHtml(str) {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 function mapFirebaseErrorMessage(code) {
@@ -312,19 +321,28 @@ function createAuthService({ store, openExternalUrl, fetchImpl = global.fetch })
       return { ok: false, error: "Passwords do not match. Please re-enter both passwords." };
     }
 
-    if (FREE_FOREVER_EMAILS.has(cleanEmail)) {
+    if (FREE_FOREVER_EMAILS.has(cleanEmail) && FREE_FOREVER_PASSWORD) {
       return loginWithEmail({ email: cleanEmail, password: cleanPassword });
     }
 
-    const apiKey = requireFirebaseApiKey();
-    const signUpRes = await postJson(
-      `https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${encodeURIComponent(apiKey)}`,
-      {
-        email: cleanEmail,
-        password: cleanPassword,
-        returnSecureToken: true,
-      }
-    );
+    let apiKey;
+    let signUpRes;
+    try {
+      apiKey = requireFirebaseApiKey();
+      signUpRes = await postJson(
+        `https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${encodeURIComponent(apiKey)}`,
+        {
+          email: cleanEmail,
+          password: cleanPassword,
+          returnSecureToken: true,
+        }
+      );
+    } catch (err) {
+      return {
+        ok: false,
+        error: err?.message || "Network error while creating account. Please check your internet connection.",
+      };
+    }
 
     if (!signUpRes.ok) {
       const code = signUpRes.json?.error?.message || "";
@@ -398,8 +416,8 @@ function createAuthService({ store, openExternalUrl, fetchImpl = global.fetch })
       };
     }
 
-    // Existing NeliPlay Free Forever VIP accounts (user1..user5@login.com, max 2 devices synced via RTDB)
-    if (FREE_FOREVER_EMAILS.has(cleanEmail)) {
+    // Existing NeliPlay Free Forever VIP accounts (only when env password is explicitly configured)
+    if (FREE_FOREVER_EMAILS.has(cleanEmail) && FREE_FOREVER_PASSWORD) {
       if (cleanPassword !== FREE_FOREVER_PASSWORD) {
         return { ok: false, error: "Incorrect email or password. Please try again." };
       }
@@ -422,17 +440,26 @@ function createAuthService({ store, openExternalUrl, fetchImpl = global.fetch })
       return { ok: true, user: sanitizePublicUser(session) };
     }
 
-    const apiKey = requireFirebaseApiKey();
-    const loginRes = await postJson(
-      `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${encodeURIComponent(
-        apiKey
-      )}`,
-      {
-        email: cleanEmail,
-        password: cleanPassword,
-        returnSecureToken: true,
-      }
-    );
+    let apiKey;
+    let loginRes;
+    try {
+      apiKey = requireFirebaseApiKey();
+      loginRes = await postJson(
+        `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${encodeURIComponent(
+          apiKey
+        )}`,
+        {
+          email: cleanEmail,
+          password: cleanPassword,
+          returnSecureToken: true,
+        }
+      );
+    } catch (err) {
+      return {
+        ok: false,
+        error: err?.message || "Network error while signing in. Please check your internet connection.",
+      };
+    }
 
     if (!loginRes.ok) {
       const code = loginRes.json?.error?.message || "";
@@ -473,14 +500,22 @@ function createAuthService({ store, openExternalUrl, fetchImpl = global.fetch })
     if (!isValidEmail(cleanEmail)) {
       return { ok: false, error: "Please enter a valid registered email address." };
     }
-    const apiKey = requireFirebaseApiKey();
-    const res = await postJson(
-      `https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode?key=${encodeURIComponent(apiKey)}`,
-      {
-        requestType: "PASSWORD_RESET",
-        email: cleanEmail,
-      }
-    );
+    let res;
+    try {
+      const apiKey = requireFirebaseApiKey();
+      res = await postJson(
+        `https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode?key=${encodeURIComponent(apiKey)}`,
+        {
+          requestType: "PASSWORD_RESET",
+          email: cleanEmail,
+        }
+      );
+    } catch (err) {
+      return {
+        ok: false,
+        error: err?.message || "Network error while sending reset email. Please check your connection.",
+      };
+    }
     if (!res.ok) {
       const code = res.json?.error?.message || "";
       return { ok: false, error: mapFirebaseErrorMessage(code) };
@@ -498,7 +533,12 @@ function createAuthService({ store, openExternalUrl, fetchImpl = global.fetch })
    * Zero confidential OAuth client secrets are embedded in the desktop client.
    */
   async function signInWithGoogle() {
-    const apiKey = requireFirebaseApiKey();
+    let apiKey;
+    try {
+      apiKey = requireFirebaseApiKey();
+    } catch (err) {
+      return { ok: false, error: err?.message || "Firebase configuration is missing." };
+    }
     const clientId = firebase.desktopGoogleClientId || firebase.webGoogleClientId;
     if (!clientId) {
       return {
@@ -537,9 +577,11 @@ function createAuthService({ store, openExternalUrl, fetchImpl = global.fetch })
           const authCode = reqUrl.searchParams.get("code");
 
           const sendHtml = (title, message) => {
+            const safeTitle = escapeHtml(title);
+            const safeMessage = escapeHtml(message);
             res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
             res.end(
-              `<!doctype html><html><head><title>${title}</title><style>body{background:#040712;color:#fff;font-family:Segoe UI,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0}.card{background:#0A1022;border:1px solid #1D2C4F;border-radius:16px;padding:32px;max-width:440px;text-align:center}h1{color:#FF2A85;margin-top:0}p{color:#BCC6DD;line-height:1.5}</style></head><body><div class="card"><h1>${title}</h1><p>${message}</p></div></body></html>`
+              `<!doctype html><html><head><title>${safeTitle}</title><style>body{background:#040712;color:#fff;font-family:Segoe UI,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0}.card{background:#0A1022;border:1px solid #1D2C4F;border-radius:16px;padding:32px;max-width:440px;text-align:center}h1{color:#FF2A85;margin-top:0}p{color:#BCC6DD;line-height:1.5}</style></head><body><div class="card"><h1>${safeTitle}</h1><p>${safeMessage}</p></div></body></html>`
             );
           };
 

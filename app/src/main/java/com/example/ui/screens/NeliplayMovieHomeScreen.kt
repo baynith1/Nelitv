@@ -3807,6 +3807,33 @@ internal fun NeliCinemaArtworkImage(
     useAppLogoFallback: Boolean = false
 ) {
     val context = LocalContext.current
+    val isTvNow = com.example.ui.tv.LocalTvConfiguration.current.isTvDevice
+    val targetW = widthPx ?: if (isBackdrop) 480 else 300
+    val targetH = heightPx ?: if (isBackdrop) 270 else 450
+
+    // Permanent integrated poster exemption (e.g., Spider-Man: Brand New Day) — loads instantly in 0ms even offline
+    val exemptedDrawableRes = remember(contentDescription, primaryUrl, secondaryUrl) {
+        com.example.data.NeliPosterExemptions.bundledPosterDrawableResOrNull(title = contentDescription)
+    }
+    if (exemptedDrawableRes != null) {
+        AsyncImage(
+            model = remember(exemptedDrawableRes, targetW, targetH, isTvNow) {
+                ImageRequest.Builder(context)
+                    .data(exemptedDrawableRes)
+                    .size(targetW, targetH)
+                    .allowHardware(true)
+                    .crossfade(if (isTvNow) 0 else 120)
+                    .memoryCachePolicy(CachePolicy.ENABLED)
+                    .build()
+            },
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Crop,
+            alignment = alignment,
+            modifier = modifier
+        )
+        return
+    }
+
     val safePrimary = remember(primaryUrl) {
         val clean = primaryUrl.trim()
         if (clean.isBlank() || (useAppLogoFallback && MediaContentRepository.isGenericFallbackCinemaArtUrl(clean))) "" else clean
@@ -3815,8 +3842,37 @@ internal fun NeliCinemaArtworkImage(
         val clean = secondaryUrl.trim()
         if (clean.isBlank() || (useAppLogoFallback && MediaContentRepository.isGenericFallbackCinemaArtUrl(clean))) "" else clean
     }
+    val networkRetryEpoch by com.example.data.NeliPosterRecoveryBus.posterRetryEpoch.collectAsState()
+    val isNetworkValidated by com.example.data.NeliPosterRecoveryBus.isNetworkValidated.collectAsState()
+
     var stage by remember(mediaId, safePrimary, safeSecondary) { mutableIntStateOf(0) }
-    var isPosterLoaded by remember(mediaId, safePrimary, safeSecondary, stage) { mutableStateOf(false) }
+    var isPosterLoaded by remember(mediaId, safePrimary, safeSecondary) { mutableStateOf(false) }
+    var retryNonce by remember(mediaId, safePrimary, safeSecondary) { mutableIntStateOf(0) }
+    var autoRetryAttempts by remember(mediaId, safePrimary, safeSecondary) { mutableIntStateOf(0) }
+
+    // Automatically reload failed/unloaded posters the instant internet recovers from slow/offline state!
+    LaunchedEffect(networkRetryEpoch) {
+        if (networkRetryEpoch > 0L && !isPosterLoaded && (safePrimary.isNotBlank() || safeSecondary.isNotBlank())) {
+            stage = 0
+            retryNonce += 1
+            autoRetryAttempts = 0
+        }
+    }
+
+    // Gentle delayed self-heal if a transient slow-internet timeout pushed stage to fallback while online
+    LaunchedEffect(stage, isNetworkValidated, isPosterLoaded, safePrimary, safeSecondary) {
+        if (!isPosterLoaded && stage >= 2 && isNetworkValidated && autoRetryAttempts < 2 &&
+            (safePrimary.isNotBlank() || safeSecondary.isNotBlank())
+        ) {
+            delay(if (autoRetryAttempts == 0) 4_500L else 10_000L)
+            if (!isPosterLoaded) {
+                autoRetryAttempts += 1
+                stage = 0
+                retryNonce += 1
+            }
+        }
+    }
+
     val candidateUrl = when (stage) {
         0 -> safePrimary.ifBlank { safeSecondary }
         1 -> safeSecondary.takeIf { it.isNotBlank() && it != safePrimary }.orEmpty()
@@ -3834,10 +3890,6 @@ internal fun NeliCinemaArtworkImage(
         return
     }
 
-    val isTvNow = com.example.ui.tv.LocalTvConfiguration.current.isTvDevice
-    val targetW = widthPx ?: if (isBackdrop) 480 else 300
-    val targetH = heightPx ?: if (isBackdrop) 270 else 450
-
     Box(modifier = modifier) {
         if (!isPosterLoaded) {
             NeliAppLogoArtPlaceholder(
@@ -3847,14 +3899,15 @@ internal fun NeliCinemaArtworkImage(
             )
         }
         AsyncImage(
-            model = remember(mediaId, candidateUrl, targetW, targetH, isTvNow) {
+            model = remember(mediaId, candidateUrl, targetW, targetH, isTvNow, retryNonce) {
                 ImageRequest.Builder(context)
                     .data(candidateUrl)
                     .size(targetW, targetH)
                     .allowHardware(true)
                     .crossfade(if (isTvNow) 0 else 120)
                     .diskCachePolicy(CachePolicy.ENABLED)
-                    .memoryCachePolicy(CachePolicy.ENABLED)
+                    .memoryCachePolicy(if (retryNonce > 0) CachePolicy.WRITE_ONLY else CachePolicy.ENABLED)
+                    .setParameter("neli_retry", retryNonce, memoryCacheKey = null)
                     .build()
             },
             onSuccess = {

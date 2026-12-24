@@ -3,13 +3,15 @@ import { el, clearChildren, safeImageUrl, svgIcon, formatBytes } from "../utils/
 /**
  * Renders the NeliPlay PC Header:
  * Left: Official NeliPlay wordmark logo + tagline.
- * Right: "Install Mobile App" QR button (strictly for Android APK download),
- *        Windows Update badge (independent), Notifications bell, and User profile button.
+ * Center: Quick-search desktop trigger (Ctrl+K).
+ * Right: Windows Update badge (independent), "Install Mobile App" QR button (strictly Android APK),
+ *        Notifications bell, and User profile chip.
  */
 export function createHeader(
   mountEl,
   {
     onLogoClick,
+    onQuickSearch,
     onOpenQrPopup,
     onOpenWindowsUpdate,
     onOpenNotifications,
@@ -44,10 +46,7 @@ export function createHeader(
                 alt: "NeliPlay",
                 className: "header-wordmark",
               })
-            : el("span", {
-                style: "font-size:21px;font-weight:900;letter-spacing:-0.4px;",
-                text: "NeliPlay",
-              }),
+            : el("span", { className: "header-wordmark-fallback", text: "NeliPlay" }),
         ]
       ),
       el("span", {
@@ -55,6 +54,24 @@ export function createHeader(
         text: state.appInfo?.tagline || "Your Home of Swahili Entertainment.",
       }),
     ]);
+
+    const centerSearch = el(
+      "button",
+      {
+        type: "button",
+        className: "header-search-trigger",
+        title: "Search movies, series, Short TV & Live TV (Ctrl+K)",
+        onClick: () => (onQuickSearch ? onQuickSearch() : null),
+      },
+      [
+        svgIcon("search", 15),
+        el("span", {
+          className: "header-search-placeholder",
+          text: "Search movies, series, Live TV...",
+        }),
+        el("kbd", { className: "kbd-hint", text: "Ctrl K" }),
+      ]
+    );
 
     const initials = (state.user?.displayName || "G")
       .split(/\s+/)
@@ -66,7 +83,6 @@ export function createHeader(
     const userAvatarSrc = safeImageUrl(state.user?.photoUrl);
 
     const rightGroup = el("div", { className: "header-right" }, [
-      // Independent Windows PC Update indicator (only shown when a Windows .exe release is newer)
       state.windowsUpdate?.updateAvailable
         ? el(
             "button",
@@ -77,13 +93,13 @@ export function createHeader(
               onClick: onOpenWindowsUpdate,
             },
             [
-              svgIcon("update", 16),
+              svgIcon("update", 15),
               el("span", { text: `Update v${state.windowsUpdate.latestVersion}` }),
             ]
           )
         : null,
 
-      // Required Header Button: Install Mobile App (opens QR popup strictly for Android APK download)
+      // Required Header Button: Install Mobile App (strictly for Android APK download)
       el(
         "button",
         {
@@ -93,12 +109,11 @@ export function createHeader(
           onClick: onOpenQrPopup,
         },
         [
-          svgIcon("qr", 17),
+          svgIcon("qr", 16),
           el("span", { text: "Install Mobile App" }),
         ]
       ),
 
-      // Notifications bell
       el(
         "button",
         {
@@ -109,12 +124,16 @@ export function createHeader(
           onClick: onOpenNotifications,
         },
         [
-          svgIcon("bell", 18),
-          state.unreadNotifications > 0 ? el("span", { className: "notif-dot" }) : null,
+          svgIcon("bell", 17),
+          state.unreadNotifications > 0
+            ? el("span", {
+                className: "notif-count",
+                text: state.unreadNotifications > 9 ? "9+" : String(state.unreadNotifications),
+              })
+            : null,
         ]
       ),
 
-      // User profile shortcut -> navigates to Me
       el(
         "button",
         {
@@ -130,6 +149,7 @@ export function createHeader(
               : initials,
           ]),
           el("span", {
+            className: "avatar-name",
             text: state.user ? state.user.displayName.split(" ")[0] : "Sign In",
           }),
         ]
@@ -137,6 +157,7 @@ export function createHeader(
     ]);
 
     mountEl.appendChild(leftGroup);
+    mountEl.appendChild(centerSearch);
     mountEl.appendChild(rightGroup);
   }
 
@@ -156,7 +177,13 @@ export function createHeader(
 export function renderAndroidInstallQrModal({ qrInfo, isLoading, onRetry, onOpenLink, onClose }) {
   const cardChildren = [
     el("div", { className: "modal-header" }, [
-      el("h2", { className: "modal-title", text: "Install NeliPlay Mobile App" }),
+      el("div", {}, [
+        el("h2", { className: "modal-title", text: "Install NeliPlay Mobile App" }),
+        el("div", {
+          className: "modal-subtitle",
+          text: "Android APK Download via Official GitHub Releases",
+        }),
+      ]),
       el(
         "button",
         {
@@ -172,7 +199,7 @@ export function renderAndroidInstallQrModal({ qrInfo, isLoading, onRetry, onOpen
 
   if (isLoading) {
     cardChildren.push(
-      el("div", { className: "state-card" }, [
+      el("div", { className: "state-card compact" }, [
         el("div", { className: "spinner" }),
         el("div", { text: "Verifying latest official NeliPlay Android APK from GitHub Releases..." }),
       ])
@@ -181,8 +208,8 @@ export function renderAndroidInstallQrModal({ qrInfo, isLoading, onRetry, onOpen
     const qrSrc = safeImageUrl(qrInfo.qrDataUrl);
     cardChildren.push(
       el("p", {
-        style: "margin:0 0 8px;color:var(--text-secondary);font-size:13.5px;line-height:1.5;",
-        text: "Download NeliPlay on your Android phone to watch Swahili entertainment on the go.",
+        className: "modal-desc",
+        text: "Download NeliPlay on your Android phone to watch Swahili entertainment anywhere.",
       }),
       el("div", { className: "qr-box" }, [
         qrSrc
@@ -200,7 +227,7 @@ export function renderAndroidInstallQrModal({ qrInfo, isLoading, onRetry, onOpen
           text: qrInfo.qrLabel || "Scan to Download NeliPlay Mobile App",
         }),
         el("div", {
-          style: "margin-top:6px;font-size:12px;color:var(--text-muted);",
+          className: "qr-meta",
           text: `${qrInfo.versionTag || "Latest"} • ${qrInfo.apkFileName || "NeliPlay.apk"}${
             qrInfo.apkSizeBytes ? ` (${formatBytes(qrInfo.apkSizeBytes)})` : ""
           }`,
@@ -208,18 +235,14 @@ export function renderAndroidInstallQrModal({ qrInfo, isLoading, onRetry, onOpen
       ]),
       el(
         "ol",
-        {
-          style:
-            "margin:0 0 16px;padding-left:20px;color:var(--text-secondary);font-size:13px;line-height:1.6;",
-        },
+        { className: "modal-steps" },
         (qrInfo.instructions || []).map((step) => el("li", { text: step }))
       ),
       el("div", {
-        style:
-          "font-size:12px;color:var(--text-muted);margin-bottom:16px;padding:10px 12px;background:#060b19;border-radius:10px;border:1px solid var(--border-subtle);",
+        className: "compat-pill",
         text: `Compatibility: ${qrInfo.compatibility || "Android 7.0+ (Phones & Tablets)"}`,
       }),
-      el("div", { style: "display:flex;gap:10px;flex-wrap:wrap;" }, [
+      el("div", { className: "modal-actions" }, [
         el(
           "button",
           {
@@ -244,7 +267,6 @@ export function renderAndroidInstallQrModal({ qrInfo, isLoading, onRetry, onOpen
       ])
     );
   } else {
-    // Verified URL missing / offline — show honest configuration/verification notice (never a fake QR!)
     cardChildren.push(
       el("div", {
         className: "alert-box error",
@@ -253,19 +275,13 @@ export function renderAndroidInstallQrModal({ qrInfo, isLoading, onRetry, onOpen
           "Could not verify the latest Android APK URL from GitHub Releases. A QR code will only be shown once a real APK release asset is verified.",
       }),
       el("div", {
-        style: "font-size:12.5px;color:var(--text-muted);margin-bottom:16px;",
+        className: "compat-pill",
         text: `Compatibility: ${qrInfo?.compatibility || "Android 7.0+ (Phones & Tablets)"}`,
       }),
-      el("div", { style: "display:flex;gap:10px;flex-wrap:wrap;" }, [
-        el(
-          "button",
-          {
-            type: "button",
-            className: "btn btn-primary",
-            onClick: onRetry,
-          },
-          ["Retry Verification"]
-        ),
+      el("div", { className: "modal-actions" }, [
+        el("button", { type: "button", className: "btn btn-primary", onClick: onRetry }, [
+          "Retry Verification",
+        ]),
         qrInfo?.releasePageUrl
           ? el(
               "button",

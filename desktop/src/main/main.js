@@ -1,5 +1,6 @@
 const fs = require("fs");
 const path = require("path");
+const { pathToFileURL } = require("url");
 const { spawn } = require("child_process");
 const {
   app,
@@ -249,8 +250,13 @@ function createMainWindow() {
   });
 
   mainWindow.webContents.on("will-navigate", (event, targetUrl) => {
-    const allowedPrefix = `file://${path.resolve(__dirname, "..", "renderer")}`;
-    if (!targetUrl.startsWith(allowedPrefix) && !targetUrl.startsWith("file:///")) {
+    const rendererRootHref = pathToFileURL(path.resolve(__dirname, "..", "renderer")).href;
+    const allowedPrefix = rendererRootHref.endsWith("/") ? rendererRootHref : `${rendererRootHref}/`;
+    const isAllowed =
+      process.platform === "win32"
+        ? String(targetUrl || "").toLowerCase().startsWith(allowedPrefix.toLowerCase())
+        : String(targetUrl || "").startsWith(allowedPrefix);
+    if (!isAllowed) {
       event.preventDefault();
       if (isSafeHttpsUrl(targetUrl)) {
         shell.openExternal(targetUrl).catch(() => {});
@@ -386,6 +392,21 @@ function registerIpcHandlers() {
     }
     return { ok: false, error: "The file no longer exists on disk." };
   });
+  ipcMain.handle("downloads:playable-url", (_e, id) => {
+    const item = downloadManager.listDownloads().find((d) => d.id === id);
+    if (!item || !item.filePath || !item.folderPath) {
+      return { ok: false, error: "Downloaded file not found." };
+    }
+    try {
+      const safePath = resolveSafeChildPath(item.folderPath, path.basename(item.filePath));
+      if (!fs.existsSync(safePath)) {
+        return { ok: false, error: "The downloaded file no longer exists on disk." };
+      }
+      return { ok: true, fileUrl: pathToFileURL(safePath).href };
+    } catch (err) {
+      return { ok: false, error: err?.message || "Invalid downloaded file path." };
+    }
+  });
 
   ipcMain.handle("settings:choose-download-folder", async () => {
     const current = store.getSettings().downloadFolder;
@@ -403,9 +424,40 @@ function registerIpcHandlers() {
     return { cancelled: false, downloadFolder: next.downloadFolder, settings: next };
   });
 
-  // Google-Only Authentication for Windows PC
+  // Full Authentication for Windows PC (Google OAuth PKCE + Email Login + Email Registration + Password Reset)
   ipcMain.handle("auth:get-session", () => authService.getRestoredSession());
   ipcMain.handle("auth:config-status", () => authService.getAuthConfigurationStatus());
+  ipcMain.handle("auth:register-email", async (_e, payload) => {
+    const res = await authService.registerWithEmail(payload || {});
+    if (res.ok && res.user) {
+      notificationService.notify({
+        kind: "account",
+        dedupeKey: `account_register_${res.user.uid}`,
+        title: "Welcome to NeliPlay",
+        body: `Account created for ${res.user.displayName}. Your NeliPlay profile is ready.`,
+        targetRoute: "me",
+      });
+      paymentService.syncSubscriptionFromBackend({ user: res.user }).catch(() => {});
+    }
+    return res;
+  });
+  ipcMain.handle("auth:login-email", async (_e, payload) => {
+    const res = await authService.loginWithEmail(payload || {});
+    if (res.ok && res.user) {
+      notificationService.notify({
+        kind: "account",
+        dedupeKey: `account_login_${res.user.uid}`,
+        title: "Signed In to NeliPlay",
+        body: `Welcome back, ${res.user.displayName}. Your account is synced on this PC.`,
+        targetRoute: "me",
+      });
+      paymentService.syncSubscriptionFromBackend({ user: res.user }).catch(() => {});
+    }
+    return res;
+  });
+  ipcMain.handle("auth:password-reset", (_e, payload) =>
+    authService.sendPasswordReset(payload || {})
+  );
   ipcMain.handle("auth:google-signin", async () => {
     const res = await authService.signInWithGoogle();
     if (res.ok && res.user) {
@@ -431,7 +483,7 @@ function registerIpcHandlers() {
       kind: "account",
       dedupeKey: `account_signout_${Date.now()}`,
       title: "Signed Out",
-      body: "You have signed out of your NeliPlay Google account on this PC.",
+      body: "You have signed out of your NeliPlay account on this PC.",
       targetRoute: "me",
     });
     return res;

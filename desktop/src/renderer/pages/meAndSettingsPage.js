@@ -1,4 +1,39 @@
-import { el, safeImageUrl } from "../utils/dom.js";
+import { el, safeImageUrl, svgIcon } from "../utils/dom.js";
+
+function createPasswordField({ id, placeholder, autocomplete = "current-password", disabled = false }) {
+  const input = el("input", {
+    id,
+    type: "password",
+    className: "form-input",
+    placeholder,
+    autocomplete,
+    disabled,
+  });
+
+  let visible = false;
+  const toggleBtn = el(
+    "button",
+    {
+      type: "button",
+      className: "password-toggle-btn",
+      "aria-label": "Show password",
+      "aria-pressed": "false",
+      title: "Show password",
+      onClick: () => {
+        visible = !visible;
+        input.type = visible ? "text" : "password";
+        toggleBtn.setAttribute("aria-label", visible ? "Hide password" : "Show password");
+        toggleBtn.setAttribute("aria-pressed", String(visible));
+        toggleBtn.setAttribute("title", visible ? "Hide password" : "Show password");
+        toggleBtn.replaceChildren(svgIcon(visible ? "eye_off" : "eye", 16));
+      },
+    },
+    [svgIcon("eye", 16)]
+  );
+
+  const wrap = el("div", { className: "password-field-wrap" }, [input, toggleBtn]);
+  return { wrap, input };
+}
 
 function toggleSwitch(isOn, label, onToggle) {
   return el("button", {
@@ -40,6 +75,7 @@ function formatExpiryDate(ms) {
 export function renderMeAndSettingsPage({
   appInfo,
   user,
+  authMode,
   authBusy,
   authError,
   authSuccess,
@@ -59,6 +95,10 @@ export function renderMeAndSettingsPage({
   windowsUpdate,
   updaterState,
   checkingUpdate,
+  onSetAuthMode,
+  onEmailLogin,
+  onEmailRegister,
+  onPasswordReset,
   onGoogleSignIn,
   onCancelGoogleSignIn,
   onLogout,
@@ -86,16 +126,16 @@ export function renderMeAndSettingsPage({
         el("h1", { className: "page-title", text: "Me & Settings" }),
         el("p", {
           className: "page-subtitle",
-          text: "Google account sync, regional content & payment status, native Windows notifications, and desktop preferences. Ad-free on Windows PC.",
+          text: "Google and Email account sync, regional content & payment status, native Windows notifications, and desktop preferences.",
         }),
       ]),
     ])
   );
 
-  // LEFT COLUMN: Google-Only Account Card + Subscription & Payments Card
+  // LEFT COLUMN: Full Account Card (Google + Email Login + Registration + Password Reset) + Subscription & Payments Card
   const leftColumn = el("div", { style: "display:flex;flex-direction:column;gap:20px;" });
 
-  // 1. Account Card (Google Sign-In ONLY on Windows PC)
+  // 1. Account Card (Google OAuth PKCE + Email Login + Email Registration + Forgot Password)
   const accountCard = el("section", { className: "panel-card" });
   if (user) {
     const photoSrc = safeImageUrl(user.photoUrl);
@@ -105,6 +145,12 @@ export function renderMeAndSettingsPage({
       .join("")
       .slice(0, 2)
       .toUpperCase();
+    const providerLabel =
+      user.provider === "google.com"
+        ? "Google Account"
+        : user.provider === "free_forever_vip"
+        ? "VIP Account"
+        : "Email Account";
 
     accountCard.appendChild(
       el("div", { style: "display:flex;align-items:center;gap:16px;margin-bottom:18px;" }, [
@@ -123,7 +169,7 @@ export function renderMeAndSettingsPage({
             text: user.email,
           }),
           el("div", { style: "display:flex;gap:6px;margin-top:6px;flex-wrap:wrap;" }, [
-            el("span", { className: "badge muted", text: "Google Account" }),
+            el("span", { className: "badge muted", text: providerLabel }),
             el("span", { className: "badge pink", text: "AD-FREE PC" }),
             subscription?.isVerified && Number(subscription.expiresAtMs || 0) > Date.now()
               ? el("span", { className: "badge live", text: "VIP ACTIVE" })
@@ -133,12 +179,16 @@ export function renderMeAndSettingsPage({
       ])
     );
 
-    accountCard.appendChild(
-      el("div", {
-        className: "alert-box success",
-        text: `Signed in with Google (${authConfigStatus?.firebaseProjectId || "neliplay"}). Session tokens are encrypted with Windows DPAPI and shared with NeliPlay Android Mobile & TV.`,
-      })
-    );
+    if (authSuccess) {
+      accountCard.appendChild(el("div", { className: "alert-box success", text: authSuccess }));
+    } else {
+      accountCard.appendChild(
+        el("div", {
+          className: "alert-box success",
+          text: `Signed in via ${providerLabel} (${authConfigStatus?.firebaseProjectId || "neliplay"}). Session tokens are encrypted with Windows DPAPI and synced with NeliPlay Mobile.`,
+        })
+      );
+    }
 
     accountCard.appendChild(
       el("button", {
@@ -150,13 +200,14 @@ export function renderMeAndSettingsPage({
       })
     );
   } else {
+    const mode = authMode || "login";
     accountCard.appendChild(
-      el("h2", { style: "margin:0 0 6px;font-size:20px;font-weight:800;", text: "Sign In with Google" })
+      el("h2", { style: "margin:0 0 6px;font-size:20px;font-weight:800;", text: "NeliPlay Account" })
     );
     accountCard.appendChild(
       el("p", {
-        style: "margin:0 0 16px;font-size:13px;color:var(--text-muted);line-height:1.5;",
-        text: "Use your Google account to sync your NeliPlay profile and VIP status across Android Mobile, Android TV, and Windows PC.",
+        style: "margin:0 0 14px;font-size:13px;color:var(--text-muted);line-height:1.5;",
+        text: "Sign in with Google or your NeliPlay email account to sync your profile and VIP status across Windows PC and Android Mobile.",
       })
     );
 
@@ -167,35 +218,238 @@ export function renderMeAndSettingsPage({
       accountCard.appendChild(el("div", { className: "alert-box success", text: authSuccess }));
     }
 
+    // Google Sign-In button (real browser OAuth 2.0 + PKCE)
     accountCard.appendChild(
       el("button", {
         type: "button",
         className: "btn btn-primary",
-        style: "width:100%;margin-bottom:10px;",
+        style: "width:100%;",
         disabled: authBusy,
-        text: authBusy ? "Waiting for Google Sign-In in Browser..." : "Continue with Google",
+        text: authBusy === "google" ? "Waiting for Google Sign-In in Browser..." : "Continue with Google",
         onClick: onGoogleSignIn,
       })
     );
 
-    if (authBusy) {
+    if (authBusy === "google") {
       accountCard.appendChild(
         el("button", {
           type: "button",
           className: "btn btn-danger btn-sm",
-          style: "width:100%;margin-bottom:10px;",
+          style: "width:100%;margin-top:8px;",
           text: "Cancel Browser Sign-In",
           onClick: onCancelGoogleSignIn,
         })
       );
     }
 
+    accountCard.appendChild(el("div", { className: "auth-divider", text: "or continue with email" }));
+
+    // Auth Mode Tabs: Email Login | Create Account | Reset Password
+    accountCard.appendChild(
+      el("div", { className: "auth-tab-bar", role: "tablist", "aria-label": "Email authentication options" }, [
+        el("button", {
+          type: "button",
+          role: "tab",
+          "aria-selected": String(mode === "login"),
+          className: `auth-tab${mode === "login" ? " active" : ""}`,
+          text: "Email Login",
+          onClick: () => onSetAuthMode("login"),
+        }),
+        el("button", {
+          type: "button",
+          role: "tab",
+          "aria-selected": String(mode === "register"),
+          className: `auth-tab${mode === "register" ? " active" : ""}`,
+          text: "Create Account",
+          onClick: () => onSetAuthMode("register"),
+        }),
+        el("button", {
+          type: "button",
+          role: "tab",
+          "aria-selected": String(mode === "forgot"),
+          className: `auth-tab${mode === "forgot" ? " active" : ""}`,
+          text: "Reset Password",
+          onClick: () => onSetAuthMode("forgot"),
+        }),
+      ])
+    );
+
+    if (mode === "login") {
+      const emailInput = el("input", {
+        id: "auth-login-email",
+        type: "text",
+        className: "form-input",
+        placeholder: "Email address or username",
+        autocomplete: "username",
+        disabled: Boolean(authBusy),
+      });
+      const passField = createPasswordField({
+        id: "auth-login-password",
+        placeholder: "Enter your password",
+        autocomplete: "current-password",
+        disabled: Boolean(authBusy),
+      });
+
+      const loginForm = el(
+        "form",
+        {
+          onSubmit: (e) => {
+            e.preventDefault();
+            onEmailLogin({
+              email: emailInput.value,
+              password: passField.input.value,
+            });
+          },
+        },
+        [
+          el("div", { className: "form-group" }, [
+            el("label", { className: "form-label", for: "auth-login-email", text: "Email or Username" }),
+            emailInput,
+          ]),
+          el("div", { className: "form-group" }, [
+            el("div", { style: "display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;" }, [
+              el("label", {
+                className: "form-label",
+                for: "auth-login-password",
+                style: "margin-bottom:0;",
+                text: "Password",
+              }),
+              el("button", {
+                type: "button",
+                className: "link-btn",
+                text: "Forgot password?",
+                onClick: () => onSetAuthMode("forgot"),
+              }),
+            ]),
+            passField.wrap,
+          ]),
+          el("button", {
+            type: "submit",
+            className: "btn btn-secondary",
+            style: "width:100%;",
+            disabled: Boolean(authBusy),
+            text: authBusy === "email_login" ? "Signing In..." : "Sign In with Email",
+          }),
+        ]
+      );
+      accountCard.appendChild(loginForm);
+    } else if (mode === "register") {
+      const nameInput = el("input", {
+        id: "auth-reg-name",
+        type: "text",
+        className: "form-input",
+        placeholder: "Full Name",
+        autocomplete: "name",
+        disabled: Boolean(authBusy),
+      });
+      const emailInput = el("input", {
+        id: "auth-reg-email",
+        type: "email",
+        className: "form-input",
+        placeholder: "you@example.com",
+        autocomplete: "email",
+        disabled: Boolean(authBusy),
+      });
+      const passField = createPasswordField({
+        id: "auth-reg-password",
+        placeholder: "At least 6 characters",
+        autocomplete: "new-password",
+        disabled: Boolean(authBusy),
+      });
+      const confirmField = createPasswordField({
+        id: "auth-reg-confirm",
+        placeholder: "Re-enter your password",
+        autocomplete: "new-password",
+        disabled: Boolean(authBusy),
+      });
+
+      const registerForm = el(
+        "form",
+        {
+          onSubmit: (e) => {
+            e.preventDefault();
+            onEmailRegister({
+              fullName: nameInput.value,
+              email: emailInput.value,
+              password: passField.input.value,
+              confirmPassword: confirmField.input.value,
+            });
+          },
+        },
+        [
+          el("div", { className: "form-group" }, [
+            el("label", { className: "form-label", for: "auth-reg-name", text: "Full Name" }),
+            nameInput,
+          ]),
+          el("div", { className: "form-group" }, [
+            el("label", { className: "form-label", for: "auth-reg-email", text: "Email Address" }),
+            emailInput,
+          ]),
+          el("div", { className: "form-group" }, [
+            el("label", { className: "form-label", for: "auth-reg-password", text: "Password" }),
+            passField.wrap,
+          ]),
+          el("div", { className: "form-group" }, [
+            el("label", { className: "form-label", for: "auth-reg-confirm", text: "Confirm Password" }),
+            confirmField.wrap,
+          ]),
+          el("button", {
+            type: "submit",
+            className: "btn btn-secondary",
+            style: "width:100%;",
+            disabled: Boolean(authBusy),
+            text: authBusy === "email_register" ? "Creating Account..." : "Create NeliPlay Account",
+          }),
+        ]
+      );
+      accountCard.appendChild(registerForm);
+    } else {
+      const resetEmailInput = el("input", {
+        id: "auth-reset-email",
+        type: "email",
+        className: "form-input",
+        placeholder: "Enter your registered email address",
+        autocomplete: "email",
+        disabled: Boolean(authBusy),
+      });
+
+      const resetForm = el(
+        "form",
+        {
+          onSubmit: (e) => {
+            e.preventDefault();
+            onPasswordReset({ email: resetEmailInput.value });
+          },
+        },
+        [
+          el("div", { className: "form-group" }, [
+            el("label", { className: "form-label", for: "auth-reset-email", text: "Registered Email" }),
+            resetEmailInput,
+          ]),
+          el("button", {
+            type: "submit",
+            className: "btn btn-secondary",
+            style: "width:100%;margin-bottom:8px;",
+            disabled: Boolean(authBusy),
+            text: authBusy === "password_reset" ? "Sending Reset Link..." : "Send Password Reset Email",
+          }),
+          el("button", {
+            type: "button",
+            className: "link-btn",
+            text: "← Back to Email Login",
+            onClick: () => onSetAuthMode("login"),
+          }),
+        ]
+      );
+      accountCard.appendChild(resetForm);
+    }
+
     if (authConfigStatus && !authConfigStatus.googleDesktopClientConfigured) {
       accountCard.appendChild(
         el("div", {
           className: "alert-box info",
-          style: "margin-top:8px;margin-bottom:0;font-size:12px;",
-          text: "Setup note: Set NELIPLAY_GOOGLE_DESKTOP_CLIENT_ID (Desktop OAuth Client ID from Firebase project 'neliplay') before publishing so Google Browser OAuth completes seamlessly.",
+          style: "margin-top:12px;margin-bottom:0;font-size:12px;",
+          text: "Google OAuth note: Set NELIPLAY_GOOGLE_DESKTOP_CLIENT_ID (Desktop OAuth Client ID from Firebase project 'neliplay') before publishing so Google Browser OAuth completes seamlessly.",
         })
       );
     }
@@ -493,31 +747,21 @@ export function renderMeAndSettingsPage({
       notifCats.length > 0
         ? el(
             "div",
-            {
-              style:
-                "display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:8px;padding-top:6px;",
-            },
+            { className: "notif-cat-grid" },
             notifCats.map((cat) => {
               const catEnabled = notificationsMasterOn && savedNotifPrefs[cat.id] !== false;
-              return el(
-                "div",
-                {
-                  style:
-                    "display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:10px;background:#070d1d;border:1px solid var(--border-subtle);",
-                },
-                [
-                  el("span", { style: "font-size:12.5px;color:var(--text-secondary);", text: cat.label }),
-                  toggleSwitch(catEnabled, cat.label, (val) =>
-                    onUpdateSettings({
-                      notificationsEnabled: val ? true : settings?.notificationsEnabled,
-                      notificationCategories: {
-                        ...savedNotifPrefs,
-                        [cat.id]: val,
-                      },
-                    })
-                  ),
-                ]
-              );
+              return el("div", { className: "notif-cat-tile" }, [
+                el("span", { text: cat.label }),
+                toggleSwitch(catEnabled, cat.label, (val) =>
+                  onUpdateSettings({
+                    notificationsEnabled: val ? true : settings?.notificationsEnabled,
+                    notificationCategories: {
+                      ...savedNotifPrefs,
+                      [cat.id]: val,
+                    },
+                  })
+                ),
+              ]);
             })
           )
         : null,

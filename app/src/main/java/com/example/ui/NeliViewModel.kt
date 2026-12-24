@@ -530,6 +530,7 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
         val wasOffline = _isOfflineMode.value
         _isOfflineMode.value = false
         _networkRestoredTick.value = _networkRestoredTick.value + 1L
+        com.example.data.NeliPosterRecoveryBus.notifyNetworkRecovered(force = true)
         val isTv = com.example.ui.tv.NeliTvDetector.isTelevision(appContext)
         if (!isTv && autoRedirectedToDownloadsForOffline && _selectedTab.value == BottomNavTab.LIBRARY) {
             _selectedTab.value = BottomNavTab.HOME
