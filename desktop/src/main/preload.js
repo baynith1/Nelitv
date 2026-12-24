@@ -1,0 +1,88 @@
+const { contextBridge, ipcRenderer } = require("electron");
+
+function subscribe(channel, callback) {
+  if (typeof callback !== "function") return () => {};
+  const listener = (_event, payload) => callback(payload);
+  ipcRenderer.on(channel, listener);
+  return () => ipcRenderer.removeListener(channel, listener);
+}
+
+contextBridge.exposeInMainWorld("neliDesktop", {
+  // Identity & platform (adsEnabled: false, forceUpdateEnabled: false)
+  getAppInfo: () => ipcRenderer.invoke("app:get-info"),
+  openExternalUrl: (url) => ipcRenderer.invoke("app:open-external", url),
+
+  // Native window & close dialog choices
+  windowAction: (action) => ipcRenderer.invoke("window:action", action),
+  resolveCloseAction: (choice) => ipcRenderer.invoke("window:close-choice", choice),
+  onCloseRequested: (cb) => subscribe("window:close-requested", cb),
+
+  // Catalog, Home, Content & Search (region-aware)
+  syncCatalog: (force = false) => ipcRenderer.invoke("catalog:sync", { force }),
+  getHomeShelves: () => ipcRenderer.invoke("catalog:home-shelves"),
+  searchCatalog: (params) => ipcRenderer.invoke("catalog:search", params),
+  getMediaDetails: (item) => ipcRenderer.invoke("catalog:details", item),
+
+  // Library, Watch Progress (Midnight excluded from Continue Watching only), Favorites, Search History
+  getLibrary: () => ipcRenderer.invoke("library:get"),
+  recordWatchProgress: (payload) => ipcRenderer.invoke("library:record-progress", payload),
+  removeContinueWatching: (id) => ipcRenderer.invoke("library:remove-continue", id),
+  clearWatchHistory: () => ipcRenderer.invoke("library:clear-history"),
+  toggleFavorite: (media) => ipcRenderer.invoke("library:toggle-favorite", media),
+  addSearchHistory: (query) => ipcRenderer.invoke("library:add-search-history", query),
+  clearSearchHistory: () => ipcRenderer.invoke("library:clear-search-history"),
+
+  // Download Manager & Windows Folder Picker
+  listDownloads: () => ipcRenderer.invoke("downloads:list"),
+  startDownload: (media) => ipcRenderer.invoke("downloads:start", media),
+  pauseDownload: (id) => ipcRenderer.invoke("downloads:pause", id),
+  resumeDownload: (id) => ipcRenderer.invoke("downloads:resume", id),
+  retryDownload: (id) => ipcRenderer.invoke("downloads:retry", id),
+  cancelDownload: (id) => ipcRenderer.invoke("downloads:cancel", id),
+  removeDownload: (id, deleteFile = true) =>
+    ipcRenderer.invoke("downloads:remove", { id, deleteFile }),
+  openDownloadedFile: (id) => ipcRenderer.invoke("downloads:open-file", id),
+  showDownloadInFolder: (id) => ipcRenderer.invoke("downloads:show-in-folder", id),
+  chooseDownloadFolder: () => ipcRenderer.invoke("settings:choose-download-folder"),
+  onDownloadsUpdated: (cb) => subscribe("downloads:updated", cb),
+
+  // Google-Only Authentication for Windows PC (shared Firebase project 'neliplay')
+  getAuthSession: () => ipcRenderer.invoke("auth:get-session"),
+  getAuthConfigStatus: () => ipcRenderer.invoke("auth:config-status"),
+  signInWithGoogle: () => ipcRenderer.invoke("auth:google-signin"),
+  cancelGoogleSignIn: () => ipcRenderer.invoke("auth:google-cancel"),
+  logout: () => ipcRenderer.invoke("auth:logout"),
+
+  // Location & Regional Content Distribution (Windows Location Services + GeoIP + Manual)
+  getRegion: () => ipcRenderer.invoke("location:get-region"),
+  detectWindowsLocation: () => ipcRenderer.invoke("location:detect-windows"),
+  setManualCountry: (countryCode) => ipcRenderer.invoke("location:set-manual", countryCode),
+  getSupportedCountries: () => ipcRenderer.invoke("location:supported-countries"),
+
+  // Payments & Subscriptions (reuses existing NeliPlay backend — strictly server-verified)
+  getPaymentOptions: () => ipcRenderer.invoke("payment:options"),
+  getSubscription: () => ipcRenderer.invoke("payment:get-subscription"),
+  initiateTzPayment: (payload) => ipcRenderer.invoke("payment:initiate-tz", payload),
+  verifyPaymentOrder: (orderId) => ipcRenderer.invoke("payment:verify-order", { orderId }),
+  cancelPendingPayment: () => ipcRenderer.invoke("payment:cancel-pending"),
+  syncSubscription: (phoneNumber = "") => ipcRenderer.invoke("payment:sync-subscription", { phoneNumber }),
+
+  // Settings & Native Windows Notifications (all 8 categories + click routing)
+  getSettings: () => ipcRenderer.invoke("settings:get"),
+  updateSettings: (patch) => ipcRenderer.invoke("settings:update", patch),
+  getNotificationCategories: () => ipcRenderer.invoke("notifications:categories"),
+  getNotificationHistory: () => ipcRenderer.invoke("notifications:history"),
+  sendTestNotification: () => ipcRenderer.invoke("notifications:test"),
+  onNotificationAdded: (cb) => subscribe("notifications:added", cb),
+  onNotificationNavigate: (cb) => subscribe("notifications:navigate", cb),
+
+  // Header QR Code (Android Mobile App Install ONLY) & Independent Windows PC Auto-Updates
+  getAndroidMobileQrInfo: (force = false) => ipcRenderer.invoke("release:android-qr", { force }),
+  getUpdaterState: () => ipcRenderer.invoke("update:get-state"),
+  checkWindowsUpdate: () => ipcRenderer.invoke("update:check-windows"),
+  downloadWindowsUpdate: () => ipcRenderer.invoke("update:download-windows"),
+  cancelWindowsUpdate: () => ipcRenderer.invoke("update:cancel-windows"),
+  quitAndInstallWindowsUpdate: () => ipcRenderer.invoke("update:quit-and-install"),
+  onWindowsUpdateProgress: (cb) => subscribe("update:windows-progress", cb),
+  onUpdaterStateChanged: (cb) => subscribe("update:state-changed", cb),
+});

@@ -1,0 +1,125 @@
+<!--
+  NeliPlay Official Website — Download for Windows PC Section
+  Embed this block on https://nelitv.online or https://nelitv.web.app.
+  - Fetches the latest verified Windows x64 .exe installer directly from baynith1/Nelitv GitHub Releases.
+  - Strictly separates Windows (.exe) downloads from Android (.apk) downloads.
+  - Ordinary Windows users only double-click NeliPlay-Setup-x64.exe — no Node.js, npm, Git, or terminal required.
+-->
+<section id="neliplay-windows-download" style="background:#040712;color:#f5f7ff;padding:48px 20px;font-family:system-ui,-apple-system,'Segoe UI',sans-serif;">
+  <div style="max-width:960px;margin:0 auto;border:1px solid rgba(255,255,255,0.12);border-radius:20px;background:linear-gradient(145deg,#0b132b 0%,#060b19 100%);padding:36px;">
+    <div style="display:flex;flex-wrap:wrap;gap:28px;align-items:center;justify-content:space-between;">
+      <div style="flex:1;min-width:280px;">
+        <span style="display:inline-block;padding:5px 12px;border-radius:999px;background:rgba(233,30,99,0.18);color:#ff5c93;font-size:12px;font-weight:700;letter-spacing:0.06em;">
+          WINDOWS 10 / 11 • 64-BIT • AD-FREE
+        </span>
+        <h2 style="margin:14px 0 8px;font-size:32px;line-height:1.15;font-weight:800;">
+          NeliPlay for Windows PC
+        </h2>
+        <p style="margin:0 0 18px;color:#b8c4e0;font-size:15px;line-height:1.6;">
+          Your Home of Swahili Entertainment — now native on Windows desktop. Watch Movies, Series, Short TV, Live TV, and offline Downloads on the big screen with Google account sync and automatic desktop updates.
+        </p>
+
+        <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;">
+          <a
+            id="neliplay-win-dl-btn"
+            href="https://github.com/baynith1/Nelitv/releases/latest"
+            target="_blank"
+            rel="noopener noreferrer"
+            style="display:inline-flex;align-items:center;gap:10px;padding:14px 24px;border-radius:12px;background:#e91e63;color:#ffffff;font-weight:700;font-size:15px;text-decoration:none;"
+          >
+            Download for Windows (x64 .exe)
+          </a>
+
+          <a
+            id="neliplay-android-dl-btn"
+            href="https://github.com/baynith1/Nelitv/releases/latest"
+            target="_blank"
+            rel="noopener noreferrer"
+            style="display:inline-flex;align-items:center;gap:8px;padding:14px 20px;border-radius:12px;background:rgba(255,255,255,0.08);color:#f5f7ff;font-weight:600;font-size:14px;text-decoration:none;border:1px solid rgba(255,255,255,0.14);"
+          >
+            Looking for Android? Download Mobile APK
+          </a>
+        </div>
+
+        <p id="neliplay-win-dl-meta" style="margin:14px 0 0;font-size:12.5px;color:#8c9bc0;">
+          Checking latest verified Windows installer from GitHub Releases (baynith1/Nelitv)...
+        </p>
+      </div>
+
+      <div style="width:270px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);border-radius:14px;padding:18px;font-size:13px;color:#c8d3ec;line-height:1.55;">
+        <div style="font-weight:700;color:#ffffff;margin-bottom:8px;">Simple 3-Step Install</div>
+        <ol style="margin:0;padding-left:18px;">
+          <li style="margin-bottom:6px;">Click <strong>Download for Windows (.exe)</strong>.</li>
+          <li style="margin-bottom:6px;">Double-click <strong>NeliPlay-Setup-x64.exe</strong>.</li>
+          <li>Follow the NeliPlay installer wizard and launch <strong>NeliPlay</strong> from your Desktop or Start Menu.</li>
+        </ol>
+        <div style="margin-top:10px;font-size:11.5px;color:#8c9bc0;">
+          System requirements: Windows 10 or Windows 11 (64-bit). No technical tools required.
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<script>
+  (function () {
+    var RELEASES_API = "https://api.github.com/repos/baynith1/Nelitv/releases";
+    var winBtn = document.getElementById("neliplay-win-dl-btn");
+    var androidBtn = document.getElementById("neliplay-android-dl-btn");
+    var metaEl = document.getElementById("neliplay-win-dl-meta");
+
+    function formatSize(bytes) {
+      if (!bytes || bytes <= 0) return "";
+      return (bytes / (1024 * 1024)).toFixed(1) + " MB";
+    }
+
+    fetch(RELEASES_API, { headers: { Accept: "application/vnd.github+json" } })
+      .then(function (r) { return r.ok ? r.json() : []; })
+      .then(function (releases) {
+        if (!Array.isArray(releases)) return;
+        var winAsset = null;
+        var winRel = null;
+        var apkAsset = null;
+
+        for (var i = 0; i < releases.length; i++) {
+          var rel = releases[i];
+          if (!rel || rel.draft || !Array.isArray(rel.assets)) continue;
+          if (!winAsset) {
+            var exe = rel.assets.find(function (a) {
+              var n = String(a.name || "").toLowerCase();
+              return n.endsWith(".exe") && !n.includes("arm64") && !n.endsWith(".apk");
+            });
+            if (exe) { winAsset = exe; winRel = rel; }
+          }
+          if (!apkAsset) {
+            var apk = rel.assets.find(function (a) {
+              return String(a.name || "").toLowerCase().endsWith(".apk");
+            });
+            if (apk) { apkAsset = apk; }
+          }
+          if (winAsset && apkAsset) break;
+        }
+
+        if (winAsset && winBtn) {
+          winBtn.href = winAsset.browser_download_url;
+          var sizeStr = formatSize(winAsset.size);
+          metaEl.textContent =
+            "Latest Windows release: " + (winRel.tag_name || "") +
+            " • " + winAsset.name + (sizeStr ? " (" + sizeStr + ")" : "") +
+            " • Verified HTTPS download from GitHub Releases";
+        } else if (metaEl) {
+          metaEl.textContent =
+            "Windows installer release is being prepared on GitHub Releases (baynith1/Nelitv).";
+        }
+
+        if (apkAsset && androidBtn) {
+          androidBtn.href = apkAsset.browser_download_url;
+        }
+      })
+      .catch(function () {
+        if (metaEl) {
+          metaEl.textContent = "Open GitHub Releases (baynith1/Nelitv) to download the latest NeliPlay Windows .exe installer.";
+        }
+      });
+  })();
+</script>

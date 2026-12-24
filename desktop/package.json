@@ -1,0 +1,104 @@
+{
+  "name": "neliplay-desktop",
+  "productName": "NeliPlay",
+  "version": "5.7.0",
+  "description": "NeliPlay for Windows — Your Home of Swahili Entertainment.",
+  "author": "NeliPlay",
+  "license": "UNLICENSED",
+  "private": true,
+  "main": "src/main/main.js",
+  "scripts": {
+    "prepare:assets": "node scripts/prepare-assets.js",
+    "prepare-assets": "node scripts/prepare-assets.js",
+    "start": "npm run prepare-assets && electron .",
+    "test": "node --test tests/core.test.js",
+    "build:win": "npm run prepare-assets && electron-builder --win nsis --x64",
+    "build:win:dir": "npm run prepare-assets && electron-builder --win dir --x64"
+  },
+  "dependencies": {
+    "electron-updater": "^6.3.9",
+    "hls.js": "^1.5.17",
+    "qrcode": "^1.5.4",
+    "shaka-player": "^4.12.6"
+  },
+  "devDependencies": {
+    "electron": "^34.2.0",
+    "electron-builder": "^25.1.8",
+    "png-to-ico": "^2.1.8"
+  },
+  "build": {
+    "appId": "com.nelitv.neliplay.desktop",
+    "productName": "NeliPlay",
+    "copyright": "Copyright © 2026 NeliPlay. All rights reserved.",
+    "artifactName": "NeliPlay-Setup-${version}-${arch}.${ext}",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**/*",
+      "assets/**/*",
+      "package.json",
+      "node_modules/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "../movie.json",
+        "to": "catalog/movie.json"
+      },
+      {
+        "from": "../series.json",
+        "to": "catalog/series.json"
+      },
+      {
+        "from": "../channels.json",
+        "to": "catalog/channels.json"
+      },
+      {
+        "from": "../cdn-token.json",
+        "to": "catalog/cdn-token.json"
+      },
+      {
+        "from": "../app/google-services.json",
+        "to": "config/google-services.json"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "executableName": "NeliPlay",
+      "icon": "build/icon.ico",
+      "requestedExecutionLevel": "asInvoker",
+      "signAndEditExecutable": true
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "NeliPlay",
+      "uninstallDisplayName": "NeliPlay",
+      "deleteAppDataOnUninstall": false,
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerHeaderIcon": "build/icon.ico",
+      "include": "build/installer.nsh",
+      "runAfterFinish": true
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "baynith1",
+        "repo": "Nelitv",
+        "releaseType": "release"
+      }
+    ]
+  }
+}
