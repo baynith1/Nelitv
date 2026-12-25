@@ -545,12 +545,25 @@ object NeliCelebrationEngine {
     }
 
     /**
+     * True whenever today falls inside an active real public/cultural holiday window
+     * in NeliGlobalHolidayCatalog (never triggered by preview simulation mode).
+     */
+    fun isHolidayTodayForUser(): Boolean {
+        val cur = _state.value
+        if (cur.simulation.enabled) return false
+        return cur.activeWindow != null
+    }
+
+    /**
      * Authoritative check wired into NeliAdminManager.isChannelLockedForUser & MediaDetailScreen.
-     * NEVER grants permanent VIP and automatically expires when trustedServerNowMs >= promo.endEpochMs.
+     * Grants free Live TV access on real holidays and active celebration promotions,
+     * and automatically re-locks when the holiday/promo ends.
      */
     fun hasActiveCelebrationFreeAccessForChannel(channelId: String): Boolean {
         val cur = _state.value
         if (cur.simulation.enabled) return false // Preview simulator NEVER unlocks real production gates!
+        // On official public/cultural holidays, Live TV channels (including Azam) unlock FREE automatically
+        if (cur.activeWindow != null) return true
         val promo = cur.activePromotion ?: return false
         val trustedNow = getTrustedServerNowMs() ?: return false
         if (!promo.isActiveAt(trustedNow)) {

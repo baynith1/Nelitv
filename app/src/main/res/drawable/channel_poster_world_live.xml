@@ -1,0 +1,53 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="320dp"
+    android:height="200dp"
+    android:viewportWidth="320"
+    android:viewportHeight="200">
+    <!-- Deep obsidian midnight canvas -->
+    <path
+        android:fillColor="#091024"
+        android:pathData="M0,0h320v200h-320z" />
+    <!-- Subtle diagonal luminous band -->
+    <path
+        android:fillColor="#13224A"
+        android:pathData="M0,0 L230,0 L120,200 L0,200 Z" />
+    <path
+        android:fillColor="#1A1238"
+        android:pathData="M210,0 L320,0 L320,200 L145,200 Z" />
+    <!-- Outer globe ring -->
+    <path
+        android:strokeColor="#38BDF8"
+        android:strokeWidth="3.5"
+        android:fillColor="#00000000"
+        android:pathData="M160,44 A50,50 0 1,0 160,144 A50,50 0 1,0 160,44 Z" />
+    <!-- Meridian ellipse -->
+    <path
+        android:strokeColor="#E83E8C"
+        android:strokeWidth="2.5"
+        android:fillColor="#00000000"
+        android:pathData="M160,44 C182,44 192,68 192,94 C192,120 182,144 160,144 C138,144 128,120 128,94 C128,68 138,44 160,44 Z" />
+    <!-- Latitude rings -->
+    <path
+        android:strokeColor="#38BDF8"
+        android:strokeWidth="2"
+        android:pathData="M112,94 L208,94" />
+    <path
+        android:strokeColor="#60A5FA"
+        android:strokeWidth="1.8"
+        android:pathData="M122,70 L198,70" />
+    <path
+        android:strokeColor="#60A5FA"
+        android:strokeWidth="1.8"
+        android:pathData="M122,118 L198,118" />
+    <!-- Live pulse pill accent -->
+    <path
+        android:fillColor="#E11D48"
+        android:pathData="M124,158 L196,158 C202,158 206,162 206,168 C206,174 202,178 196,178 L124,178 C118,178 114,174 114,168 C114,162 118,158 124,158 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M134,165 A3,3 0 1,0 134,171 A3,3 0 1,0 134,165 Z" />
+    <!-- Play triangle icon inside globe -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M153,82 L173,94 L153,106 Z" />
+</vector>

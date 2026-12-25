@@ -106,9 +106,15 @@ object ChannelHealthGuardian {
         // 2. Primary stream URL
         addIfValid(normalizedPrimary)
 
-        // 3. Distinct Backup stream URL (fixes bug where backupStreamUrl was skipped/overwritten!)
+        // 3. All Distinct Backup stream URLs (Primary backup + up to 3 additional backup URLs)
         if (normalizedBackup.isNotBlank() && normalizedBackup != normalizedPrimary) {
             addIfValid(normalizedBackup)
+        }
+        channel.allBackupStreamUrls.forEach { extraBackup ->
+            val normalizedExtra = ChannelRepository.normalizeDashStreamUrl(extraBackup)
+            if (normalizedExtra.isNotBlank() && normalizedExtra != normalizedPrimary) {
+                addIfValid(normalizedExtra)
+            }
         }
 
         // 4. Built-in NeliInAppLocalServer proxy for primary URL (100% independent of external nelitv.online)

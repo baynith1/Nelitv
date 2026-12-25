@@ -134,7 +134,14 @@ class MainActivity : FragmentActivity() {
             if (isFinishing || isDestroyed) return
             val decor = window.decorView
             if (!decor.isAttachedToWindow) return
-            val shouldHideBars = !forceShowSystemBars && (isFullScreenPlayerActive || isTvEnvironment)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val attrs = window.attributes
+                if (attrs.layoutInDisplayCutoutMode != WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES) {
+                    attrs.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    window.attributes = attrs
+                }
+            }
+            val shouldHideBars = !forceShowSystemBars
             WindowCompat.getInsetsController(window, decor).apply {
                 if (shouldHideBars) {
                     systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -157,7 +164,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus && (isFullScreenPlayerActive || isTvEnvironment)) {
+        if (hasFocus) {
             window.decorView.post {
                 if (!isFinishing && !isDestroyed && window.decorView.isAttachedToWindow) {
                     configureBrowseWindowSystemBars(forceShowSystemBars = false)
@@ -232,6 +239,14 @@ class MainActivity : FragmentActivity() {
             SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         }
         enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+        window.decorView.post {
+            configureBrowseWindowSystemBars(forceShowSystemBars = false)
+        }
 
         // Check for android.hardware.type.television and Tablet form factor to dynamically adjust layout & orientation
         val pm = packageManager
@@ -1336,15 +1351,9 @@ fun NeliApp(
                                 if (decor.isAttachedToWindow) {
                                     decor.scrollTo(0, 0)
                                     decor.translationY = 0f
-                                    val isTvNow = com.example.ui.tv.NeliTvDetector.isTelevision(context)
                                     WindowCompat.getInsetsController(act.window, decor).apply {
-                                        if (isTvNow) {
-                                            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                                            hide(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars())
-                                        } else {
-                                            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
-                                            show(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars())
-                                        }
+                                        systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                                        hide(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars())
                                         val isLight = NeliThemeManager.isLightMode
                                         isAppearanceLightStatusBars = isLight
                                         isAppearanceLightNavigationBars = isLight

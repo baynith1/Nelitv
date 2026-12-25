@@ -191,11 +191,17 @@ object ChannelRepository {
     }
 
     /**
-     * Enforces geo-availability: Azam TV bouquet channels are visible ONLY in Tanzania (TZ)
-     * and hidden in all other countries across Phone, Tablet, and Android TV.
+     * When true, Azam channels temporarily stream working free TZ/Sports HLS streams
+     * (easy to swap back once new permanent Azam streams are configured).
+     */
+    const val USE_TEMPORARY_FREE_TZ_SPORTS_STREAMS_FOR_AZAM = true
+
+    /**
+     * All Tanzania & World channels are now visible globally to every user.
+     * (Paid VIP gating for Azam channels applies strictly to Tanzania users on non-holidays via NeliAdminManager.)
      */
     fun isChannelAllowedInCurrentRegion(channel: LiveChannel): Boolean {
-        return !channel.isAzamTzOnlyChannel || UserLocationManager.isTanzaniaUserNow()
+        return true
     }
 
     /**
@@ -272,61 +278,76 @@ object ChannelRepository {
     )
 
     val channels: List<LiveChannel> = listOf(
-        // 1. AZAM ONE (Free Channel • Burudani na Filamu za Afrika Mashariki)
+        // 1. AZAM ONE (Temporary Free TZ Stream • Paid for TZ Users except Holidays)
         LiveChannel(
             id = "c405ae74-c4c5-4842-9f26-130ce380b307",
             slug = "AzamOne",
             name = "Azam One",
-            description = "Burudani na Filamu za Afrika Mashariki • Free Channel",
-            streamUrl = "https://afrostream-cdn-relay.mosesstanslaus.workers.dev/cdn-proxy/vZQueD_o9ZsnVezo_7YOZw==,1796507708/live/eds/AzamOne/DASH/AzamOne.mpd?cdntoken=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzUxMiJ9.eyJwYXRoIjoiL2xpdmUvZWRzL0F6YW1PbmUvREFTSC9BemFtT25lLm1wZCIsImRldmljZV9pZCI6ImY3MTlkYjMzLTVjZDAtNDUxNy04OTAyLTNlMGIwNGY3OTllOCIsIm1heF9zZXNzaW9ucyI6MSwic2lwIjoiNzQuMjIwLjQ4LjE4NiIsImV4cCI6MTc5NjQ5NzIwOCwiY2xpZW50X2lkIjoiNDg0MDgzMiJ9.-fYt9BhQJoPWjhhhqSpcYXDspGDwVEo6SEl3_vZ52AGAKtXeVP_ggR1S_ye3uXuWyM0vOo9vjAnm7cMC3wu4YA",
-            backupStreamUrl = "$DEFAULT_AZAM_CDN_HOST/live/eds/AzamOne/DASH/AzamOne.mpd",
-            streamFormat = "dash",
+            description = "Burudani na Filamu za Afrika Mashariki • Tanzania Live",
+            streamUrl = "https://mahaasintv.livebox.co.in/mahaasintvhls/mahaasintv.m3u8",
+            backupStreamUrl = "https://goliveafrica.media:9998/live/625965017ed69/index.m3u8",
+            backupStreamUrls = listOf(
+                "https://goliveafrica.media:9998/live/625965017ed69/index.m3u8",
+                "https://fta.ektv.in/live/410/master.m3u8",
+                "https://bein-xtra-bein.amagi.tv/playlist.m3u8"
+            ),
+            streamFormat = "hls",
             thumbnailUrl = "https://i.ibb.co/8gtr1n42/1000221072.jpg",
             categories = listOf("entertainment", "movies", "tanzania"),
             language = "sw",
-            encryptionType = "clearkey",
-            clearKeys = mapOf("b5cbe1bb5acf3c7f9995be428245cfcd" to "89f1188a11e5e000d4443eb27ca378e1"),
+            encryptionType = "none",
             country = "Tanzania",
+            countryCode = "TZ",
             featured = true,
-            isLockedDefault = false,
+            isLockedDefault = true,
             isAzam = true
         ),
-        // 2. AZAM TWO (Live Verified Cloudflare Relay DASH + ClearKey)
+        // 2. AZAM TWO (Temporary Free TZ Stream • Paid for TZ Users except Holidays)
         LiveChannel(
             id = "008ffe6e-a30f-4ed1-9ddb-4033dde18576",
             slug = "AzamTwo",
             name = "Azam Two",
-            description = "Tamthilia za Kiswahili na Burudani Live",
-            streamUrl = "https://afrostream-cdn-relay.mosesstanslaus.workers.dev/cdn-proxy/FYZ23Zj8a1y_uHCzRuUYiQ==,1796505447/live/eds/AzamTwo/DASH/AzamTwo.mpd?cdntoken=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzUxMiJ9.eyJwYXRoIjoiL2xpdmUvZWRzL0F6YW1Ud28vREFTSC9BemFtVHdvLm1wZCIsImRldmljZV9pZCI6ImY3MTlkYjMzLTVjZDAtNDUxNy04OTAyLTNlMGIwNGY3OTllOCIsIm1heF9zZXNzaW9ucyI6MSwic2lwIjoiNzQuMjIwLjQ4LjE4NiIsImV4cCI6MTc5NjQ5NDk0NywiY2xpZW50X2lkIjoiNDg0MDgzMiJ9.L6TK4EXWnVXDQHDNRVhk7574LHZh3tf1thrRn6JOkBWFtScvOsMj3zKvCTADQzMlCuLYmYPsD-9rWwBtfsq7oA",
-            backupStreamUrl = "$DEFAULT_AZAM_CDN_HOST/live/eds/AzamTwo/DASH/AzamTwo.mpd",
-            streamFormat = "dash",
+            description = "Tamthilia za Kiswahili na Burudani Live • Tanzania",
+            streamUrl = "https://goliveafrica.media:9998/live/625965017ed69/index.m3u8",
+            backupStreamUrl = "https://mahaasintv.livebox.co.in/mahaasintvhls/mahaasintv.m3u8",
+            backupStreamUrls = listOf(
+                "https://mahaasintv.livebox.co.in/mahaasintvhls/mahaasintv.m3u8",
+                "https://fta.ektv.in/live/410/master.m3u8",
+                "https://bein-xtra-bein.amagi.tv/playlist.m3u8"
+            ),
+            streamFormat = "hls",
             thumbnailUrl = "https://i.ibb.co/Z6sdp2tg/1000221074.jpg",
             categories = listOf("entertainment", "tanzania"),
             language = "sw",
-            encryptionType = "clearkey",
-            clearKeys = mapOf("18f515fd536b3e728e9844e77d9f0fa8" to "c96dfd9b65560f87a1a95b8aeda0432d"),
+            encryptionType = "none",
             country = "Tanzania",
+            countryCode = "TZ",
             featured = true,
-            isLockedDefault = false,
+            isLockedDefault = true,
             isAzam = true
         ),
-        // 3. SINEMA ZETU (Free Channel • Bongo Movies 24/7)
+        // 3. SINEMA ZETU (Temporary Free TZ Stream • Paid for TZ Users except Holidays)
         LiveChannel(
             id = "f56ca8c1-3d3f-4dd2-8d9d-b0b54b559f6e",
             slug = "SinemaZetu",
             name = "Sinema Zetu",
-            description = "Filamu za Kiswahili & Bongo Movies 24/7 • Free Channel",
-            streamUrl = "https://afrostream-cdn-relay.mosesstanslaus.workers.dev/cdn-proxy/1IJa8CT6ANzr41loMJbeFw==,1796507846/live/eds/SinemaZetu/DASH/SinemaZetu.mpd?cdntoken=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzUxMiJ9.eyJwYXRoIjoiL2xpdmUvZWRzL1NpbmVtYVpldHUvREFTSC9TaW5lbWFaZXR1Lm1wZCIsImRldmljZV9pZCI6ImY3MTlkYjMzLTVjZDAtNDUxNy04OTAyLTNlMGIwNGY3OTllOCIsIm1heF9zZXNzaW9ucyI6MSwic2lwIjoiNzQuMjIwLjQ4LjE4NiIsImV4cCI6MTc5NjQ5NzM0NiwiY2xpZW50X2lkIjoiNDg0MDgzMiJ9.1qjRTa-P2VPDQ2VvF13vlb17i5AiSJQrcNNGTbSde3--F9jLdciDR-EAbgKJB2rpJ8DPjZwLexcTaYLxiNML7A",
-            backupStreamUrl = "$DEFAULT_AZAM_CDN_HOST/live/eds/SinemaZetu/DASH/SinemaZetu.mpd",
-            streamFormat = "dash",
+            description = "Filamu za Kiswahili & Bongo Movies 24/7 • Tanzania",
+            streamUrl = "https://fta.ektv.in/live/410/master.m3u8",
+            backupStreamUrl = "https://mahaasintv.livebox.co.in/mahaasintvhls/mahaasintv.m3u8",
+            backupStreamUrls = listOf(
+                "https://mahaasintv.livebox.co.in/mahaasintvhls/mahaasintv.m3u8",
+                "https://goliveafrica.media:9998/live/625965017ed69/index.m3u8",
+                "https://moviesphereuk-samsunguk.amagi.tv/playlist.m3u8"
+            ),
+            streamFormat = "hls",
             thumbnailUrl = "https://i.ibb.co/twBGTs4s/1000221073.jpg",
             categories = listOf("entertainment", "movies", "tanzania"),
             language = "sw",
-            encryptionType = "clearkey",
-            clearKeys = mapOf("d628ae37a8f0336b970f250d9699461e" to "1194c3d60bb494aabe9114ca46c2738e"),
+            encryptionType = "none",
             country = "Tanzania",
+            countryCode = "TZ",
             featured = true,
-            isLockedDefault = false,
+            isLockedDefault = true,
             isAzam = true
         ),
         // SUPER SPORT (Formerly Baynith Sport 1 - Embedded Code Player)
@@ -374,78 +395,98 @@ object ChannelRepository {
             featured = true,
             isLockedDefault = false
         ),
-        // 5. AZAM SPORTS 1 HD (Locked until user pays)
+        // 5. AZAM SPORTS 1 HD (Temporary Free TZ/Sports HLS • Paid for TZ users except Holidays)
         LiveChannel(
             id = "R17JUvbCEzu2eTbjnE74",
             slug = "AzamSport1",
             name = "Azam Sports 1 HD",
             description = "Mpira Live • Ligi Kuu Tanzania Bara",
-            streamUrl = "https://afrostream-cdn-relay.mosesstanslaus.workers.dev/cdn-proxy/ApUz2eBUi3sDCHRoAEb9fw==,1796506367/live/eds/AzamSport1/DASH/AzamSport1.mpd?cdntoken=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzUxMiJ9.eyJwYXRoIjoiL2xpdmUvZWRzL0F6YW1TcG9ydDEvREFTSC9BemFtU3BvcnQxLm1wZCIsImRldmljZV9pZCI6ImY3MTlkYjMzLTVjZDAtNDUxNy04OTAyLTNlMGIwNGY3OTllOCIsIm1heF9zZXNzaW9ucyI6MSwic2lwIjoiNzQuMjIwLjQ4LjE4NiIsImV4cCI6MTc5NjQ5NTg2NywiY2xpZW50X2lkIjoiNDg0MDgzMiJ9.T3ZgVoMM9ah2GjamE8QUdOw_WuzRhEqnmQgM0wguo-LPkvUYcbstQPaPCxLRbcxyDHGhgGwVlnpeZlku0MP7lQ",
-            backupStreamUrl = "$DEFAULT_AZAM_CDN_HOST/live/eds/AzamSport1/DASH/AzamSport1.mpd",
-            streamFormat = "dash",
+            streamUrl = "https://bein-xtra-bein.amagi.tv/playlist.m3u8",
+            backupStreamUrl = "https://goliveafrica.media:9998/live/625965017ed69/index.m3u8",
+            backupStreamUrls = listOf(
+                "https://goliveafrica.media:9998/live/625965017ed69/index.m3u8",
+                "https://d2w9q46ikgrcwx.cloudfront.net/v1/master/3722c60a815c199d9c0ef36c5b73da68a62b09d1/cc-of5cbk3sav3w5/v1/sysdata_s_p_a_fifa_7/samsungheadend_us/latest/main/hls/playlist.m3u8",
+                "https://rbmn-live.akamaized.net/hls/live/590964/BoRB-AT/master.m3u8"
+            ),
+            streamFormat = "hls",
             thumbnailUrl = "https://i.ibb.co/B29Xvb5P/azam-sport-1-01.png",
-            categories = listOf("sport", "entertainment", "tanzania"),
+            categories = listOf("sports", "sport", "entertainment", "tanzania"),
             language = "sw",
-            encryptionType = "clearkey",
-            clearKeys = mapOf("c31df1600afc33799ecac543331803f2" to "dd2101530e222f545997d4c553787f85"),
+            encryptionType = "none",
             country = "Tanzania",
+            countryCode = "TZ",
             featured = true,
             isLockedDefault = true,
             isAzam = true
         ),
-        // 6. AZAM SPORTS 2 HD (Locked until user pays)
+        // 6. AZAM SPORTS 2 HD (Temporary Free TZ/Sports HLS • Paid for TZ users except Holidays)
         LiveChannel(
             id = "f74ba826-f031-4e64-9ec1-f7ffa4e6ec0f",
             slug = "AzamSport2",
             name = "Azam Sports 2 HD",
             description = "Mpira Live • Ligi Kuu & Mashindano",
-            streamUrl = "https://afrostream-cdn-relay.mosesstanslaus.workers.dev/cdn-proxy/oIReNfaoUm_YRfFLrzFXAw==,1796506800/live/eds/AzamSport2/DASH/AzamSport2.mpd?cdntoken=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzUxMiJ9.eyJwYXRoIjoiL2xpdmUvZWRzL0F6YW1TcG9ydDIvREFTSC9BemFtU3BvcnQyLm1wZCIsImRldmljZV9pZCI6ImY3MTlkYjMzLTVjZDAtNDUxNy04OTAyLTNlMGIwNGY3OTllOCIsIm1heF9zZXNzaW9ucyI6MSwic2lwIjoiNzQuMjIwLjQ4LjE4NiIsImV4cCI6MTc5NjQ5NjMwMCwiY2xpZW50X2lkIjoiNDg0MDgzMiJ9.TxtBnkC8_UjQgIUnVTLlv_VO36r-lg5mpVQeuQl4h1LVLInrswZAP2_7bOHsMlkRBw1x2P03P74P6ssDg9siRQ",
-            backupStreamUrl = "$DEFAULT_AZAM_CDN_HOST/live/eds/AzamSport2/DASH/AzamSport2.mpd",
-            streamFormat = "dash",
+            streamUrl = "https://d2w9q46ikgrcwx.cloudfront.net/v1/master/3722c60a815c199d9c0ef36c5b73da68a62b09d1/cc-of5cbk3sav3w5/v1/sysdata_s_p_a_fifa_7/samsungheadend_us/latest/main/hls/playlist.m3u8",
+            backupStreamUrl = "https://bein-xtra-bein.amagi.tv/playlist.m3u8",
+            backupStreamUrls = listOf(
+                "https://bein-xtra-bein.amagi.tv/playlist.m3u8",
+                "https://goliveafrica.media:9998/live/625965017ed69/index.m3u8",
+                "https://rmtv.akamaized.net/hls/live/2043154/rmtv-en-web/bitrate_3.m3u8"
+            ),
+            streamFormat = "hls",
             thumbnailUrl = "https://i.ibb.co/Y7Cj3Wtj/azam-sport-2-01.png",
-            categories = listOf("sport", "entertainment", "tanzania"),
+            categories = listOf("sports", "sport", "entertainment", "tanzania"),
             language = "sw",
-            encryptionType = "clearkey",
-            clearKeys = mapOf("739e7499125b31cc9948da8057b84cf9" to "1b7d44d798c351acc02f33ddfbb7682a"),
+            encryptionType = "none",
             country = "Tanzania",
+            countryCode = "TZ",
             featured = true,
             isLockedDefault = true,
             isAzam = true
         ),
-        // 7. AZAM SPORTS 3 HD (Locked until user pays)
+        // 7. AZAM SPORTS 3 HD (Temporary Free TZ/Sports HLS • Paid for TZ users except Holidays)
         LiveChannel(
             id = "1c976127-e8a4-4bd6-8e73-5da0edce369b",
             slug = "AzamSport3",
             name = "Azam Sports 3 HD",
             description = "Mpira Live & Michezo Mbalimbali",
-            streamUrl = "https://afrostream-cdn-relay.mosesstanslaus.workers.dev/cdn-proxy/HoH38ldwDN9_z0ppKfF1gQ==,1796506967/live/eds/AzamSport3/DASH/AzamSport3.mpd?cdntoken=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzUxMiJ9.eyJwYXRoIjoiL2xpdmUvZWRzL0F6YW1TcG9ydDMvREFTSC9BemFtU3BvcnQzLm1wZCIsImRldmljZV9pZCI6ImY3MTlkYjMzLTVjZDAtNDUxNy04OTAyLTNlMGIwNGY3OTllOCIsIm1heF9zZXNzaW9ucyI6MSwic2lwIjoiNzQuMjIwLjQ4LjE4NiIsImV4cCI6MTc5NjQ5NjQ2NywiY2xpZW50X2lkIjoiNDg0MDgzMiJ9.qKS6Y_ZJC5Lr7tX_7Jsh02jddpvhtr7eT9AFVoKvNnbQ9VQ86wBWIg_uatje8LDP5KuUCmJNXxU4ebNIYQwrJg",
-            backupStreamUrl = "$DEFAULT_AZAM_CDN_HOST/live/eds/AzamSport3/DASH/AzamSport3.mpd",
-            streamFormat = "dash",
+            streamUrl = "https://rbmn-live.akamaized.net/hls/live/590964/BoRB-AT/master.m3u8",
+            backupStreamUrl = "https://bein-xtra-bein.amagi.tv/playlist.m3u8",
+            backupStreamUrls = listOf(
+                "https://bein-xtra-bein.amagi.tv/playlist.m3u8",
+                "https://mahaasintv.livebox.co.in/mahaasintvhls/mahaasintv.m3u8",
+                "https://d3k8wzt41aflvx.cloudfront.net/INTERTV/Live_aac128.m3u8"
+            ),
+            streamFormat = "hls",
             thumbnailUrl = "https://i.ibb.co/2YfLQ545/1000221070.png",
-            categories = listOf("sport", "entertainment", "tanzania"),
+            categories = listOf("sports", "sport", "entertainment", "tanzania"),
             language = "sw",
-            encryptionType = "clearkey",
-            clearKeys = mapOf("2f12d7b889de381a9fb5326ca3aa166d" to "51c2d733a54306fdf89acd4c9d4f6005"),
+            encryptionType = "none",
             country = "Tanzania",
+            countryCode = "TZ",
             featured = true,
             isLockedDefault = true,
             isAzam = true
         ),
-        // 8. AZAM SPORTS 4 HD (Locked until user pays)
+        // 8. AZAM SPORTS 4 HD (Temporary Free TZ/Sports HLS • Paid for TZ users except Holidays)
         LiveChannel(
             id = "244bcd50-b3bf-4d5e-8419-08cc7bad1a7c",
             slug = "AzamSport4",
             name = "Azam Sports 4 HD",
             description = "Mpira Live • Ligi & Michezo HD",
-            streamUrl = "https://afrostream-cdn-relay.mosesstanslaus.workers.dev/cdn-proxy/uAVyZr_O9Phf5NP2683t3A==,1796507423/live/eds/AzamSport4/DASH/AzamSport4.mpd?cdntoken=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzUxMiJ9.eyJwYXRoIjoiL2xpdmUvZWRzL0F6YW1TcG9ydDQvREFTSC9BemFtU3BvcnQ0Lm1wZCIsImRldmljZV9pZCI6ImY3MTlkYjMzLTVjZDAtNDUxNy04OTAyLTNlMGIwNGY3OTllOCIsIm1heF9zZXNzaW9ucyI6MSwic2lwIjoiNzQuMjIwLjQ4LjE4NiIsImV4cCI6MTc5NjQ5NjkyMywiY2xpZW50X2lkIjoiNDg0MDgzMiJ9.QXvXiqtIs-VN046AOfCa1n_7qgDic53u6uXMCzJm4vOjCOnj3mXkz_TF-Pu3XJjE8MxGFDTAEPyAZrCqdCmV-Q",
-            backupStreamUrl = "$DEFAULT_AZAM_CDN_HOST/live/eds/AzamSport4/DASH/AzamSport4.mpd",
-            streamFormat = "dash",
+            streamUrl = "https://rmtv.akamaized.net/hls/live/2043154/rmtv-en-web/bitrate_3.m3u8",
+            backupStreamUrl = "https://bein-xtra-bein.amagi.tv/playlist.m3u8",
+            backupStreamUrls = listOf(
+                "https://bein-xtra-bein.amagi.tv/playlist.m3u8",
+                "https://goliveafrica.media:9998/live/625965017ed69/index.m3u8",
+                "https://rbmn-live.akamaized.net/hls/live/590964/BoRB-AT/master.m3u8"
+            ),
+            streamFormat = "hls",
             thumbnailUrl = "https://i.ibb.co/SwtFQNsh/1000221063.jpg",
-            categories = listOf("sport", "entertainment", "tanzania"),
+            categories = listOf("sports", "sport", "entertainment", "tanzania"),
             language = "sw",
-            encryptionType = "clearkey",
-            clearKeys = mapOf("fbcac74e355b3b5d9b6cbc56c7597dbf" to "5f980e872b378d88b46f656a806205c3"),
+            encryptionType = "none",
             country = "Tanzania",
+            countryCode = "TZ",
             featured = true,
             isLockedDefault = true,
             isAzam = true
@@ -3084,6 +3125,9 @@ object ChannelRepository {
 
             if (matchedBackup != null) {
                 matchedBackupIds.add(matchedBackup.id)
+                if (USE_TEMPORARY_FREE_TZ_SPORTS_STREAMS_FOR_AZAM && primary.isAzam) {
+                    return@map primary
+                }
                 val isServerDrivenTbc = isServerDrivenTbcChannel(primary.id, primary.name)
                 // nelitv.online server streamUrl, streamFormat, and ClearKeys update channels dynamically,
                 // while guarding against verified dead, SSL-broken, video-only, or degraded upstream links.

@@ -1602,76 +1602,141 @@ private fun LiveTvHomeTab(
         }
     }
 
-    val hasTanzaniaChannels = remember(allPrioritizedChannels) {
-        allPrioritizedChannels.any { it.isTanzaniaChannel }
+    var selectedCountryCode by rememberSaveable { mutableStateOf("ALL") }
+    var showAllCountriesSheet by remember { mutableStateOf(false) }
+    var showLiveTvSearchModal by remember { mutableStateOf(false) }
+    var activeCountryChannels by remember { mutableStateOf<List<LiveChannel>>(emptyList()) }
+    var isLoadingCountryChannels by remember { mutableStateOf(false) }
+
+    val selectedCountryEntry = remember(selectedCountryCode) {
+        com.example.model.WorldCountriesDirectory.findByCodeOrName(selectedCountryCode)
+            ?: com.example.model.WorldCountriesDirectory.ALL_NATIONS
     }
-    val liveCategories = remember(hasTanzaniaChannels) {
-        if (hasTanzaniaChannels) {
-            listOf("All Channels", "Tanzania", "Movies", "Kids", "Music", "News", "Other")
+
+    LaunchedEffect(selectedCountryCode, allPrioritizedChannels) {
+        if (selectedCountryCode.equals("ALL", ignoreCase = true)) {
+            activeCountryChannels = emptyList()
+            isLoadingCountryChannels = false
         } else {
-            listOf("All Channels", "Movies", "Kids", "Music", "News", "Other")
+            // Instant 0ms cached/curated display while fetching full live country playlist in background
+            activeCountryChannels = com.example.data.WorldIptvCountryDirectoryClient.getCachedCountryChannels(
+                countryCode = selectedCountryCode,
+                baseChannels = allPrioritizedChannels
+            )
+            isLoadingCountryChannels = true
+            val fetched = com.example.data.WorldIptvCountryDirectoryClient.fetchCountryChannels(
+                context = context,
+                countryCode = selectedCountryCode,
+                baseChannels = allPrioritizedChannels
+            )
+            activeCountryChannels = fetched
+            isLoadingCountryChannels = false
         }
     }
 
-    val isAllSelected = selectedCategory.equals("All", true) || selectedCategory.equals("All Channels", true)
+    val universalAllNationsChannels = remember(allPrioritizedChannels) {
+        com.example.data.WorldIptvCountryDirectoryClient.getUniversalChannelsForAllNations(allPrioritizedChannels)
+    }
 
-    val filteredChannels = remember(selectedCategory, allPrioritizedChannels) {
-        when {
-            selectedCategory.equals("All", true) || selectedCategory.equals("All Channels", true) -> {
-                allPrioritizedChannels
+    val activeSourceChannels = remember(selectedCountryCode, allPrioritizedChannels, activeCountryChannels) {
+        if (selectedCountryCode.equals("ALL", ignoreCase = true)) {
+            val mergedAll = LinkedHashMap<String, LiveChannel>()
+            allPrioritizedChannels.forEach { ch ->
+                mergedAll[ChannelRepository.normalizeChannelMatchKey(ch.name).ifBlank { ch.id }] = ch
             }
-            selectedCategory.equals("Tanzania", true) -> {
-                allPrioritizedChannels.filter { it.isTanzaniaChannel }
-            }
-            selectedCategory.equals("Kids", true) -> {
-                allPrioritizedChannels.filter { ch ->
-                    ch.categories.any {
-                        it.equals("kids", true) || it.equals("kid", true) ||
-                            it.contains("cartoon", true) || it.contains("animation", true)
-                    } || ch.name.contains("tom and jerry", ignoreCase = true) ||
-                        ch.name.contains("pop kids", ignoreCase = true) ||
-                        ch.name.contains("baby", ignoreCase = true)
+            com.example.data.GlobalCountryChannelCatalog.curatedWorldChannels.forEach { entry ->
+                val ch = entry.toLiveChannel()
+                if (!ChannelRepository.isExcludedChannel(ch.name, ch.id) &&
+                    ChannelRepository.isChannelAllowedInCurrentRegion(ch)
+                ) {
+                    val key = ChannelRepository.normalizeChannelMatchKey(ch.name).ifBlank { ch.id }
+                    if (!mergedAll.containsKey(key)) {
+                        mergedAll[key] = ch
+                    }
                 }
             }
-            selectedCategory.equals("Movies", true) -> {
-                allPrioritizedChannels.filter { ch ->
-                    ch.categories.any {
-                        it.equals("movies", true) || it.equals("movie", true) || it.contains("cinema", true)
-                    } || ch.name.contains("movie", ignoreCase = true) ||
-                        ch.name.contains("cinema", ignoreCase = true) ||
-                        ch.name.contains("sinema", ignoreCase = true) ||
-                        ch.name.contains("mbc 2", ignoreCase = true)
-                }
-            }
-            selectedCategory.equals("Music", true) -> {
-                allPrioritizedChannels.filter { ch ->
-                    ch.categories.any { it.equals("music", true) } ||
-                        ch.name.contains("trace", ignoreCase = true) ||
-                        ch.name.contains("wasafi", ignoreCase = true) ||
-                        ch.name.contains("crown", ignoreCase = true)
-                }
-            }
-            selectedCategory.equals("News", true) -> {
-                allPrioritizedChannels.filter { ch ->
-                    ch.categories.any { it.equals("news", true) } ||
-                        ch.name.contains("news", ignoreCase = true) ||
-                        ch.name.contains("bbc", ignoreCase = true) ||
-                        ch.name.contains("cnn", ignoreCase = true) ||
-                        ch.name.contains("jazeera", ignoreCase = true) ||
+            mergedAll.values.toList()
+        } else {
+            activeCountryChannels
+        }
+    }
+
+    val liveCategories = remember {
+        listOf("All Channels", "News", "Sports", "Movies", "Kids", "Music", "Other")
+    }
+
+    val isAllSelected = selectedCategory.equals("All", true) || selectedCategory.equals("All Channels", true)
+    val isCountryScoped = !selectedCountryCode.equals("ALL", ignoreCase = true)
+
+    val filteredChannels = remember(selectedCategory, activeSourceChannels, universalAllNationsChannels, isCountryScoped) {
+        fun matchesCategory(ch: LiveChannel, catName: String): Boolean {
+            val resolvedCat = com.example.model.WorldChannelCategory.fromRawTag(
+                raw = ch.categories.joinToString(" "),
+                title = ch.name
+            )
+            return when {
+                catName.equals("News", true) -> {
+                    resolvedCat == com.example.model.WorldChannelCategory.NEWS ||
                         ch.name.equals("utv", ignoreCase = true) ||
                         ch.name.startsWith("utv ", ignoreCase = true)
                 }
-            }
-            selectedCategory.equals("Other", true) -> {
-                allPrioritizedChannels.filter { ch ->
-                    ch.categories.any { it.equals("other", true) || it.equals("entertainment", true) } ||
-                        ch.categories.isEmpty()
+                catName.equals("Sports", true) -> {
+                    resolvedCat == com.example.model.WorldChannelCategory.SPORTS
                 }
-            }
-            else -> {
-                allPrioritizedChannels.filter { ch ->
-                    ch.categories.any { it.equals(selectedCategory, true) }
+                catName.equals("Movies", true) -> {
+                    resolvedCat == com.example.model.WorldChannelCategory.MOVIES
                 }
+                catName.equals("Kids", true) -> {
+                    resolvedCat == com.example.model.WorldChannelCategory.KIDS ||
+                        ch.name.contains("mr bean", ignoreCase = true) ||
+                        ch.name.contains("mr. bean", ignoreCase = true)
+                }
+                catName.equals("Music", true) -> {
+                    resolvedCat == com.example.model.WorldChannelCategory.MUSIC
+                }
+                catName.equals("Other", true) -> {
+                    resolvedCat == com.example.model.WorldChannelCategory.ENTERTAINMENT ||
+                        resolvedCat == com.example.model.WorldChannelCategory.DOCUMENTARY ||
+                        resolvedCat == com.example.model.WorldChannelCategory.GENERAL
+                }
+                else -> ch.categories.any { it.equals(catName, true) }
+            }
+        }
+
+        if (isAllSelected) {
+            activeSourceChannels
+        } else {
+            val primaryMatched = activeSourceChannels.filter { matchesCategory(it, selectedCategory) }
+            // Keep Universal Kids/Animations, Mr. Bean & World Sports available inside EVERY nation
+            if (isCountryScoped && (selectedCategory.equals("Kids", true) || selectedCategory.equals("Sports", true))) {
+                val merged = LinkedHashMap<String, LiveChannel>()
+                primaryMatched.forEach { ch ->
+                    merged[ChannelRepository.normalizeChannelMatchKey(ch.name).ifBlank { ch.id }] = ch
+                }
+                universalAllNationsChannels
+                    .filter { matchesCategory(it, selectedCategory) }
+                    .forEach { ch ->
+                        val k = ChannelRepository.normalizeChannelMatchKey(ch.name).ifBlank { ch.id }
+                        if (!merged.containsKey(k)) merged[k] = ch
+                    }
+                merged.values.toList()
+            } else {
+                primaryMatched
+            }
+        }
+    }
+
+    // Extra universal Kids, Mr. Bean & World Sports section shown below a country's channels when viewing "All"
+    val extraUniversalForCountry = remember(isCountryScoped, isAllSelected, filteredChannels, universalAllNationsChannels) {
+        if (!isCountryScoped || !isAllSelected) {
+            emptyList()
+        } else {
+            val existingKeys = filteredChannels.mapTo(HashSet()) {
+                ChannelRepository.normalizeChannelMatchKey(it.name).ifBlank { it.id }
+            }
+            universalAllNationsChannels.filter { ch ->
+                val k = ChannelRepository.normalizeChannelMatchKey(ch.name).ifBlank { ch.id }
+                k !in existingKeys
             }
         }
     }
@@ -1679,6 +1744,7 @@ private fun LiveTvHomeTab(
     // Lift lock evaluation ONCE for the entire channel list (zero StateFlow churn per tile during fast scroll)
     val lockedChannelIdLookup = remember(
         filteredChannels,
+        extraUniversalForCountry,
         lockAllForFree,
         lockAllAzamForFree,
         lockedChannelIds,
@@ -1689,7 +1755,7 @@ private fun LiveTvHomeTab(
         if (isTvDevice || !regionInfo.isTanzania) {
             emptySet()
         } else {
-            filteredChannels.mapNotNull { ch ->
+            (filteredChannels + extraUniversalForCountry).mapNotNull { ch ->
                 val locked = NeliAdminManager.isChannelLockedForUser(
                     channelId = ch.id,
                     channelObj = ch,
@@ -1713,6 +1779,55 @@ private fun LiveTvHomeTab(
     // Live TV tab displays channels in clean widescreen rows
     val allChannelRows = remember(filteredChannels, columnsPerRow) {
         filteredChannels.chunked(columnsPerRow)
+    }
+    val extraUniversalRows = remember(extraUniversalForCountry, columnsPerRow) {
+        extraUniversalForCountry.chunked(columnsPerRow)
+    }
+
+    // Group channels cleanly by Country when browsing "All Nations" + "All Channels"
+    val countryGroupedSections = remember(isCountryScoped, isAllSelected, filteredChannels) {
+        if (isCountryScoped || !isAllSelected) {
+            emptyList()
+        } else {
+            val tzList = mutableListOf<LiveChannel>()
+            val ukList = mutableListOf<LiveChannel>()
+            val usList = mutableListOf<LiveChannel>()
+            val europeList = mutableListOf<LiveChannel>()
+            val kidsUniversalList = mutableListOf<LiveChannel>()
+            val worldSportsList = mutableListOf<LiveChannel>()
+            val africaAsiaIntlList = mutableListOf<LiveChannel>()
+
+            filteredChannels.forEach { ch ->
+                val cat = com.example.model.WorldChannelCategory.fromRawTag(
+                    ch.categories.joinToString(" "),
+                    ch.name
+                )
+                val cCode = ch.countryCode.uppercase()
+                val cName = ch.country.trim().lowercase()
+                when {
+                    ch.isTanzaniaChannel || cCode == "TZ" || cName == "tanzania" -> tzList.add(ch)
+                    cat == com.example.model.WorldChannelCategory.KIDS ||
+                        ch.name.contains("mr bean", ignoreCase = true) ||
+                        ch.name.contains("mr. bean", ignoreCase = true) -> kidsUniversalList.add(ch)
+                    cCode == "GB" || cName == "uk" || cName == "united kingdom" -> ukList.add(ch)
+                    cCode == "US" || cName == "usa" || cName == "united states" -> usList.add(ch)
+                    cCode in setOf("FR", "DE", "ES", "IT", "AT", "CH", "NL", "PT", "DK") ||
+                        cName in setOf("france", "germany", "spain", "italy", "europe", "austria", "switzerland", "denmark") -> europeList.add(ch)
+                    cat == com.example.model.WorldChannelCategory.SPORTS -> worldSportsList.add(ch)
+                    else -> africaAsiaIntlList.add(ch)
+                }
+            }
+
+            buildList<Triple<String, String, List<LiveChannel>>> {
+                if (tzList.isNotEmpty()) add(Triple("🇹🇿 Tanzania Live TV", "TZ", tzList))
+                if (kidsUniversalList.isNotEmpty()) add(Triple("🧸 Kids, Animations & Mr. Bean (All Nations)", "KIDS_ALL", kidsUniversalList))
+                if (ukList.isNotEmpty()) add(Triple("🇬🇧 United Kingdom", "GB", ukList))
+                if (usList.isNotEmpty()) add(Triple("🇺🇸 United States", "US", usList))
+                if (europeList.isNotEmpty()) add(Triple("🇪🇺 Europe Live TV", "FR", europeList))
+                if (worldSportsList.isNotEmpty()) add(Triple("⚽ World Sports (All Nations)", "SPORTS_ALL", worldSportsList))
+                if (africaAsiaIntlList.isNotEmpty()) add(Triple("🌍 Africa, Asia & Global TV", "ALL", africaAsiaIntlList))
+            }
+        }
     }
 
     val cutoutTop = WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
@@ -1774,6 +1889,10 @@ private fun LiveTvHomeTab(
                             showFloatingTopChrome = true,
                             isTvDevice = false,
                             isScreenActive = isScreenActive,
+                            selectedCountry = selectedCountryEntry,
+                            isLoadingCountry = isLoadingCountryChannels,
+                            onOpenLiveTvSearch = { showLiveTvSearchModal = true },
+                            onOpenCountryDirectory = { showAllCountriesSheet = true },
                             onPlayChannel = onChannelSelected
                         )
                     }
@@ -1829,12 +1948,28 @@ private fun LiveTvHomeTab(
                 }
             }
 
-            // 2. Sleek Category Filter Pills right below Hero Banner for quick channel filtering
+            // 2A. World Countries Selector Bar (All Nations + Featured Countries + 195+ Countries Directory)
+            item(key = "live_tv_world_country_bar_item", contentType = "world_country_bar") {
+                com.example.ui.components.WorldCountryQuickBar(
+                    selectedCountryCode = selectedCountryCode,
+                    isLoadingCountry = isLoadingCountryChannels,
+                    isTanzaniaUser = regionInfo.isTanzania,
+                    isTvDevice = isTvDevice,
+                    onSelectCountry = { country ->
+                        selectedCountryCode = country.code
+                    },
+                    onOpenAllCountriesPicker = {
+                        showAllCountriesSheet = true
+                    }
+                )
+            }
+
+            // 2B. Sleek Category Filter Pills right below Country Selector (All, News, Sports, Movies, Kids, Music, Other)
             item(key = "live_tv_category_chips_item", contentType = "category_chips") {
                 LazyRow(
                     contentPadding = PaddingValues(
                         horizontal = if (isTvDevice) 24.dp else 18.dp,
-                        vertical = if (isTvDevice) 8.dp else 10.dp
+                        vertical = if (isTvDevice) 8.dp else 8.dp
                     ),
                     horizontalArrangement = Arrangement.spacedBy(if (isTvDevice) 12.dp else 10.dp),
                     modifier = Modifier
@@ -1895,27 +2030,54 @@ private fun LiveTvHomeTab(
                 }
             }
 
-            // 3. "All Channels" Section Header
+            // 3. Active Country / Category Section Header
             item(key = "all_channels_section_header", contentType = "section_header") {
+                val sectionTitle = when {
+                    isCountryScoped && isAllSelected -> "${selectedCountryEntry.flag} ${selectedCountryEntry.name} Live TV"
+                    isCountryScoped -> "${selectedCountryEntry.flag} ${selectedCountryEntry.name} • $selectedCategory"
+                    isAllSelected -> "All Live Channels"
+                    else -> "$selectedCategory Channels"
+                }
+                val actionLabel = when {
+                    isLoadingCountryChannels -> "Syncing..."
+                    isCountryScoped || !isAllSelected -> "Show All"
+                    else -> "${filteredChannels.size} Live"
+                }
                 NetflixSectionHeader(
-                    title = if (isAllSelected) "All Live Channels" else "$selectedCategory Channels",
-                    actionText = if (isAllSelected) "${filteredChannels.size} Live" else "Show All",
-                    showArrow = !isAllSelected,
+                    title = sectionTitle,
+                    actionText = actionLabel,
+                    showArrow = isCountryScoped || !isAllSelected,
                     onActionClick = {
-                        if (!isAllSelected) {
+                        if (isCountryScoped || !isAllSelected) {
+                            selectedCountryCode = "ALL"
                             onCategorySelected("All")
                             coroutineScope.launch {
                                 listState.scrollToItem(0)
                             }
                         }
                     },
-                    onRefreshClick = onRefresh,
-                    isRefreshing = isRefreshing,
+                    onRefreshClick = {
+                        if (isCountryScoped) {
+                            coroutineScope.launch {
+                                isLoadingCountryChannels = true
+                                activeCountryChannels = com.example.data.WorldIptvCountryDirectoryClient.fetchCountryChannels(
+                                    context = context,
+                                    countryCode = selectedCountryCode,
+                                    baseChannels = allPrioritizedChannels,
+                                    forceRefresh = true
+                                )
+                                isLoadingCountryChannels = false
+                            }
+                        } else {
+                            onRefresh()
+                        }
+                    },
+                    isRefreshing = isRefreshing || isLoadingCountryChannels,
                     isTvDevice = isTvDevice
                 )
             }
 
-            // 4. Empty state or Spacious Larger Channel Rows
+            // 4. Empty state, Country-Grouped Sections (All Nations), or Country/Category Grid Rows
             if (allChannelRows.isEmpty()) {
                 item(key = "empty_live_channels_retry_card", contentType = "empty_state") {
                     Column(
@@ -1936,7 +2098,7 @@ private fun LiveTvHomeTab(
                             modifier = Modifier.size(32.dp)
                         )
                         Text(
-                            text = if (isRefreshing) {
+                            text = if (isRefreshing || isLoadingCountryChannels) {
                                 "Loading Live TV channels..."
                             } else {
                                 "No Live TV channels available right now. Check your internet connection and tap Retry."
@@ -1957,6 +2119,66 @@ private fun LiveTvHomeTab(
                                 color = Color.White,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            } else if (countryGroupedSections.isNotEmpty()) {
+                countryGroupedSections.forEachIndexed { secIdx, (secTitle, secTargetCode, secChannels) ->
+                    val canJumpToCountry = secTargetCode.length == 2
+                    val canJumpToCategory = secTargetCode == "KIDS_ALL" || secTargetCode == "SPORTS_ALL"
+                    item(key = "country_group_header_${secIdx}_$secTargetCode", contentType = "section_header") {
+                        NetflixSectionHeader(
+                            title = secTitle,
+                            actionText = when {
+                                canJumpToCountry -> "See All (${secChannels.size})"
+                                canJumpToCategory -> "See All"
+                                else -> "${secChannels.size} Live"
+                            },
+                            showArrow = canJumpToCountry || canJumpToCategory,
+                            onActionClick = {
+                                when {
+                                    canJumpToCountry -> {
+                                        selectedCountryCode = secTargetCode
+                                        coroutineScope.launch { listState.scrollToItem(0) }
+                                    }
+                                    secTargetCode == "KIDS_ALL" -> {
+                                        onCategorySelected("Kids")
+                                        coroutineScope.launch { listState.scrollToItem(0) }
+                                    }
+                                    secTargetCode == "SPORTS_ALL" -> {
+                                        onCategorySelected("Sports")
+                                        coroutineScope.launch { listState.scrollToItem(0) }
+                                    }
+                                }
+                            },
+                            onRefreshClick = null,
+                            isRefreshing = false,
+                            isTvDevice = isTvDevice
+                        )
+                    }
+                    val sectionRows = secChannels.chunked(columnsPerRow)
+                    itemsIndexed(
+                        items = sectionRows,
+                        key = { rIdx, row -> "cg_row_${secIdx}_${rIdx}_${row.firstOrNull()?.id.orEmpty()}" },
+                        contentType = { _, _ -> "channel_row" }
+                    ) { rowIndex, rowItems ->
+                        ChannelGridRowItem(
+                            rowItems = rowItems,
+                            columnsPerRow = columnsPerRow,
+                            lockedChannelIds = lockedChannelIdLookup,
+                            channelNumberById = tvChannelNumberById,
+                            isTvMode = isTvDevice,
+                            rowStartIndex = rowIndex * columnsPerRow,
+                            onChannelSelected = onChannelSelected,
+                            modifier = Modifier.testTag("country_group_${secIdx}_row_$rowIndex")
+                        )
+                    }
+                    if (!isTvDevice && secIdx == 0) {
+                        item(key = "live_tv_mid_banner_after_tz", contentType = "ad_banner") {
+                            NeliUnityBannerAd(
+                                adTag = "live_tv_after_tz_banner",
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
                             )
                         }
                     }
@@ -1988,6 +2210,37 @@ private fun LiveTvHomeTab(
                 }
             }
 
+            // 5. Universal Kids, Animations, Mr. Bean & World Sports (Always available in EVERY country)
+            if (extraUniversalRows.isNotEmpty()) {
+                item(key = "universal_all_nations_section_header", contentType = "section_header") {
+                    NetflixSectionHeader(
+                        title = "🌍 Kids, Mr. Bean & World Sports",
+                        actionText = "${extraUniversalForCountry.size} All Nations",
+                        showArrow = false,
+                        onActionClick = {},
+                        onRefreshClick = null,
+                        isRefreshing = false,
+                        isTvDevice = isTvDevice
+                    )
+                }
+                itemsIndexed(
+                    items = extraUniversalRows,
+                    key = { rowIdx, row -> "univ_row_${rowIdx}_${row.firstOrNull()?.id.orEmpty()}" },
+                    contentType = { _, _ -> "channel_row" }
+                ) { rowIndex, rowItems ->
+                    ChannelGridRowItem(
+                        rowItems = rowItems,
+                        columnsPerRow = columnsPerRow,
+                        lockedChannelIds = lockedChannelIdLookup,
+                        channelNumberById = tvChannelNumberById,
+                        isTvMode = isTvDevice,
+                        rowStartIndex = rowIndex * columnsPerRow,
+                        onChannelSelected = onChannelSelected,
+                        modifier = Modifier.testTag("universal_channels_vertical_block_$rowIndex")
+                    )
+                }
+            }
+
             // Unity Ads Banner anchored cleanly at the end of Live TV feed (strictly 0 ads on TV)
             if (!isTvDevice) {
                 item(key = "home_unity_banner_below_live_tv", contentType = "ad_banner") {
@@ -2000,6 +2253,34 @@ private fun LiveTvHomeTab(
                 }
             }
         }
+    }
+
+    if (showAllCountriesSheet) {
+        com.example.ui.components.WorldCountriesPickerSheet(
+            selectedCountryCode = selectedCountryCode,
+            onSelectCountry = { country ->
+                selectedCountryCode = country.code
+                coroutineScope.launch {
+                    listState.scrollToItem(0)
+                }
+            },
+            onDismiss = { showAllCountriesSheet = false }
+        )
+    }
+
+    if (showLiveTvSearchModal) {
+        com.example.ui.components.LiveTvDedicatedSearchModal(
+            baseChannels = allPrioritizedChannels,
+            activeCountryChannels = activeCountryChannels,
+            onSelectChannel = { ch -> onChannelSelected(ch) },
+            onSelectCountry = { country ->
+                selectedCountryCode = country.code
+                coroutineScope.launch {
+                    listState.scrollToItem(0)
+                }
+            },
+            onDismiss = { showLiveTvSearchModal = false }
+        )
     }
 }
 
@@ -2490,6 +2771,10 @@ private fun LiveTvHeroBanner(
     showFloatingTopChrome: Boolean,
     isTvDevice: Boolean,
     isScreenActive: Boolean = true,
+    selectedCountry: com.example.model.WorldCountryEntry = com.example.model.WorldCountriesDirectory.ALL_NATIONS,
+    isLoadingCountry: Boolean = false,
+    onOpenLiveTvSearch: () -> Unit = {},
+    onOpenCountryDirectory: () -> Unit = {},
     onPlayChannel: (LiveChannel) -> Unit
 ) {
     val pagerState = rememberPagerState(pageCount = { heroSlides.size })
@@ -2779,46 +3064,59 @@ private fun LiveTvHeroBanner(
                     }
                 }
 
-                // Floating Top Brand Lockup lowered comfortably below Android status bar: [N Logo] NeliTv
+                // Floating Top Brand Lockup + Dedicated Live TV Search & World Globe Country Picker
                 if (showFloatingTopChrome) {
                     Row(
                         modifier = Modifier
                             .align(Alignment.TopStart)
-                            .padding(top = topInset, start = 18.dp, end = 16.dp)
+                            .fillMaxWidth()
+                            .padding(top = topInset, start = 18.dp, end = 14.dp)
                             .testTag("top_nav_bar"),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        val homeCelebrationState by com.example.celebration.NeliCelebrationEngine.state.collectAsState()
-                        com.example.celebration.NeliDynamicBrandLogo(
-                            size = 38.dp,
-                            themeId = homeCelebrationState.effectiveLogoId,
-                            cornerRadius = 10.dp,
-                            contentDescription = "Neliplay Logo",
-                            modifier = Modifier.testTag("header_brand_logo")
-                        )
-
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.testTag("header_brand_name")
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Text(
-                                text = "Neli",
-                                color = Color.White,
-                                fontSize = 22.sp,
-                                fontWeight = FontWeight.Black,
-                                letterSpacing = (-0.5).sp
+                            val homeCelebrationState by com.example.celebration.NeliCelebrationEngine.state.collectAsState()
+                            com.example.celebration.NeliDynamicBrandLogo(
+                                size = 38.dp,
+                                themeId = homeCelebrationState.effectiveLogoId,
+                                cornerRadius = 10.dp,
+                                contentDescription = "Neliplay Logo",
+                                modifier = Modifier.testTag("header_brand_logo")
                             )
-                            Text(
-                                text = "play",
-                                style = TextStyle(
-                                    brush = NeliLogoGradientBrush,
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.testTag("header_brand_name")
+                            ) {
+                                Text(
+                                    text = "Neli",
+                                    color = Color.White,
                                     fontSize = 22.sp,
                                     fontWeight = FontWeight.Black,
                                     letterSpacing = (-0.5).sp
                                 )
-                            )
+                                Text(
+                                    text = "play",
+                                    style = TextStyle(
+                                        brush = NeliLogoGradientBrush,
+                                        fontSize = 22.sp,
+                                        fontWeight = FontWeight.Black,
+                                        letterSpacing = (-0.5).sp
+                                    )
+                                )
+                            }
                         }
+
+                        com.example.ui.components.LiveTvHeaderControls(
+                            selectedCountry = selectedCountry,
+                            isLoadingCountry = isLoadingCountry,
+                            onOpenLiveTvSearch = onOpenLiveTvSearch,
+                            onOpenCountryDirectory = onOpenCountryDirectory
+                        )
                     }
                 }
             }

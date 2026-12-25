@@ -311,6 +311,9 @@ object AzamResolverRepository {
      * Overlays matched local channels with resolver properties while leaving non-matching local channels 100% untouched.
      */
     fun overlayManagedAzamChannels(localChannels: List<LiveChannel>): List<LiveChannel> {
+        if (ChannelRepository.USE_TEMPORARY_FREE_TZ_SPORTS_STREAMS_FOR_AZAM) {
+            return localChannels
+        }
         val resolverChannels = _resolverState.value.channels
         if (resolverChannels.isEmpty()) return localChannels
 

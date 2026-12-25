@@ -1272,7 +1272,7 @@ class LivePlayerController(
                 // Preserves originalBackupStreamUrl and walks every untried healthy candidate
                 // (Distinct Backup -> Explicit Proxy -> NeliTv Proxy(Primary) -> NeliTv Proxy(Backup) -> Fresh Server Refresh)
                 triedLiveFailoverUrls.add(channel.streamUrl.trim())
-                if (liveFailoverStep < 4) {
+                if (liveFailoverStep < 6) {
                     val nextCandidate = com.example.data.ChannelHealthGuardian.getNextFailoverCandidate(
                         channel = channel,
                         failedUrl = channel.streamUrl,
@@ -1300,8 +1300,8 @@ class LivePlayerController(
                 }
 
                 // Final silent rescue step: force-refresh /baynithalex/api/app + /baynithalex/api/azam-resolver ONCE to pull fresh server URLs & ClearKeys
-                if (liveFailoverStep < 5) {
-                    liveFailoverStep = 5
+                if (liveFailoverStep < 7) {
+                    liveFailoverStep = 7
                     _uiState.value = PlayerUiState.Buffering
                     mainHandler.post {
                         if (exoPlayer == null) return@post
@@ -2425,12 +2425,15 @@ class LivePlayerController(
                 }
                 val currentCh = channel
                 val backupMatch = com.example.data.ChannelRepository.findBackupChannelFor(currentCh)
-                val distinctBackup = currentCh.backupStreamUrl.trim()
-                    .ifBlank { backupMatch?.streamUrl.orEmpty().trim() }
-                    .ifBlank { backupMatch?.backupStreamUrl.orEmpty().trim() }
-                    .takeIf { it.isNotBlank() && it != currentCh.streamUrl }
+                val distinctBackup = currentCh.allBackupStreamUrls
+                    .firstOrNull { it != currentCh.streamUrl && it !in triedLiveFailoverUrls }
+                    ?: currentCh.backupStreamUrl.trim()
+                        .ifBlank { backupMatch?.streamUrl.orEmpty().trim() }
+                        .ifBlank { backupMatch?.backupStreamUrl.orEmpty().trim() }
+                        .takeIf { it.isNotBlank() && it != currentCh.streamUrl }
                 if (distinctBackup != null) {
                     val oldPrimary = currentCh.streamUrl
+                    triedLiveFailoverUrls.add(oldPrimary)
                     channel = currentCh.copy(
                         streamUrl = distinctBackup,
                         backupStreamUrl = oldPrimary

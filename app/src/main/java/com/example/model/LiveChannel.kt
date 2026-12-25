@@ -100,8 +100,28 @@ data class LiveChannel(
     val contentId: String = "",
     val sourceId: String = "",
     val watchUrl: String = "",
-    val shareUrl: String = ""
+    val shareUrl: String = "",
+    val backupStreamUrls: List<String> = emptyList(),
+    val countryCode: String = "",
+    val isUniversalAllNations: Boolean = false
 ) {
+    /**
+     * Ordered, deduplicated list of up to 3+ backup stream URLs distinct from the primary [streamUrl].
+     */
+    val allBackupStreamUrls: List<String>
+        get() = buildList {
+            val primaryClean = streamUrl.trim()
+            val primaryBackup = backupStreamUrl.trim()
+            if (primaryBackup.isNotBlank() && primaryBackup != primaryClean) {
+                add(primaryBackup)
+            }
+            backupStreamUrls.forEach { raw ->
+                val clean = raw.trim()
+                if (clean.isNotBlank() && clean != primaryClean && clean !in this) {
+                    add(clean)
+                }
+            }
+        }
     val isWidevine: Boolean
         get() = widevineLicenseUrl.isNotBlank() &&
             (encryptionType.equals("widevine", ignoreCase = true) || widevineAuthToken.isNotBlank())
@@ -430,6 +450,11 @@ data class LiveChannel(
 
             // All other channels returned by official NeliTv Server (/baynithalex/api/app)
             isFromNeliTvServer -> 100
+
+            // Structured global country directory channels (curated + live world IPTV directory)
+            id.startsWith("world_", ignoreCase = true) ||
+                id.startsWith("iptv_", ignoreCase = true) ||
+                countryCode.isNotBlank() -> 50
 
             // Remove unapproved legacy channels
             else -> -1

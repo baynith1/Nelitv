@@ -708,16 +708,34 @@ fun NeliplayInstagramDiscoveryScreen(
         }
     }
 
-    val searchResultsLive = remember(liveChannels, queryLower, resultFilterTab, regionInfo.isTanzania) {
+    val allSearchableLiveChannels = remember(liveChannels) {
+        val merged = LinkedHashMap<String, LiveChannel>()
+        liveChannels.forEach { ch ->
+            if (!com.example.data.ChannelRepository.isExcludedChannel(ch.name, ch.id)) {
+                val key = com.example.data.ChannelRepository.normalizeChannelMatchKey(ch.name).ifBlank { ch.id.lowercase() }
+                merged[key] = ch
+            }
+        }
+        com.example.data.GlobalCountryChannelCatalog.curatedWorldChannels.forEach { entry ->
+            val ch = entry.toLiveChannel()
+            if (!com.example.data.ChannelRepository.isExcludedChannel(ch.name, ch.id)) {
+                val key = com.example.data.ChannelRepository.normalizeChannelMatchKey(ch.name).ifBlank { ch.id.lowercase() }
+                if (!merged.containsKey(key)) merged[key] = ch
+            }
+        }
+        merged.values.toList()
+    }
+
+    val searchResultsLive = remember(allSearchableLiveChannels, queryLower, resultFilterTab, regionInfo.isTanzania) {
         if (queryLower.isBlank() || resultFilterTab == "Movie" || resultFilterTab == "Series") {
             emptyList()
         } else {
-            liveChannels.filter { ch ->
-                com.example.data.ChannelRepository.isChannelAllowedInCurrentRegion(ch) && (
-                    ch.name.contains(queryLower, ignoreCase = true) ||
-                        ch.description.contains(queryLower, ignoreCase = true) ||
-                        ch.categories.any { it.contains(queryLower, ignoreCase = true) }
-                    )
+            allSearchableLiveChannels.filter { ch ->
+                ch.name.contains(queryLower, ignoreCase = true) ||
+                    ch.country.contains(queryLower, ignoreCase = true) ||
+                    ch.countryCode.equals(queryLower, ignoreCase = true) ||
+                    ch.description.contains(queryLower, ignoreCase = true) ||
+                    ch.categories.any { it.contains(queryLower, ignoreCase = true) }
             }
         }
     }
@@ -899,7 +917,7 @@ fun NeliplayInstagramDiscoveryScreen(
                 ) {
                     if (draftQuery.isEmpty()) {
                         Text(
-                            text = "Search Movie / Series / Tag / Cast",
+                            text = "Search Movie / Series / Live TV / Country",
                             color = NeliTextSecondary,
                             fontSize = 13.5.sp,
                             maxLines = 1,
@@ -1128,15 +1146,15 @@ fun NeliplayInstagramDiscoveryScreen(
                         }
                     }
 
-                    // Movie / Series / Short TV Ranking Tabs (ONLY real categories!)
+                    // Movie / Series / Short TV / Live TV Ranking Tabs
                     item(key = "idle_ranking_tabs") {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(22.dp),
+                                horizontalArrangement = Arrangement.spacedBy(18.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                listOf("Movie", "Series", "Short TV").forEach { tab ->
+                                listOf("Movie", "Series", "Short TV", "Live TV").forEach { tab ->
                                     val selected = idleRankTab == tab
                                     Column(
                                         modifier = Modifier
@@ -1146,13 +1164,14 @@ fun NeliplayInstagramDiscoveryScreen(
                                                 onClick = { idleRankTab = tab }
                                             )
                                             .clickable { idleRankTab = tab }
-                                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                                            .testTag("search_idle_tab_${tab.lowercase().replace(" ", "_")}"),
                                         horizontalAlignment = Alignment.CenterHorizontally
                                     ) {
                                         Text(
                                             text = tab,
                                             color = if (selected) NeliTextPrimary else NeliTextSecondary,
-                                            fontSize = 15.5.sp,
+                                            fontSize = 15.sp,
                                             fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium
                                         )
                                         Spacer(modifier = Modifier.height(5.dp))
@@ -1167,7 +1186,7 @@ fun NeliplayInstagramDiscoveryScreen(
                                 }
                             }
 
-                            // Rounded Dark Ranking Container Card (MovieBox Screenshot 1)
+                            // Rounded Dark Ranking Container Card
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1177,12 +1196,75 @@ fun NeliplayInstagramDiscoveryScreen(
                                     .padding(12.dp),
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                idleRankedItems.forEachIndexed { idx, media ->
-                                    MovieBoxSearchRankedRow(
-                                        rank = idx + 1,
-                                        media = media,
-                                        onClick = { onMediaSelected(media) }
-                                    )
+                                if (idleRankTab == "Live TV") {
+                                    allSearchableLiveChannels.take(18).forEachIndexed { idx, channel ->
+                                        val flag = com.example.model.WorldCountriesDirectory.findByCodeOrName(
+                                            channel.countryCode.ifBlank { channel.country }
+                                        )?.flag ?: if (channel.isTanzaniaChannel) "🇹🇿" else "🌍"
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .minimumInteractiveComponentSize()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(Color(0xFF1A1D29))
+                                                .clickable { onChannelSelected(channel) }
+                                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                                                .testTag("search_idle_live_channel_${channel.id}"),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Text(
+                                                text = "${idx + 1}",
+                                                color = if (idx < 3) NeliWarmOrange else NeliTextSecondary,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Black,
+                                                modifier = Modifier.width(20.dp)
+                                            )
+                                            AsyncImage(
+                                                model = channel.thumbnailUrl.ifBlank {
+                                                    com.example.data.ChannelRepository.resolveGuaranteedChannelLogoUrl(channel)
+                                                },
+                                                contentDescription = channel.name,
+                                                contentScale = ContentScale.Fit,
+                                                modifier = Modifier
+                                                    .size(width = 56.dp, height = 36.dp)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(Color(0xFF0E1322))
+                                                    .padding(3.dp)
+                                            )
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = channel.name,
+                                                    color = NeliTextPrimary,
+                                                    fontSize = 13.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = "$flag ${channel.country.ifBlank { if (channel.isTanzaniaChannel) "Tanzania" else "Global" }} • ${channel.category}",
+                                                    color = NeliTextSecondary,
+                                                    fontSize = 11.5.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            Icon(
+                                                imageVector = Icons.Default.PlayArrow,
+                                                contentDescription = "Watch ${channel.name}",
+                                                tint = NeliGenreCyan,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    idleRankedItems.forEachIndexed { idx, media ->
+                                        MovieBoxSearchRankedRow(
+                                            rank = idx + 1,
+                                            media = media,
+                                            onClick = { onMediaSelected(media) }
+                                        )
+                                    }
                                 }
                             }
                         }
