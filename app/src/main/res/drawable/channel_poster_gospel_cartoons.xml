@@ -1,0 +1,35 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="320dp"
+    android:height="200dp"
+    android:viewportWidth="320"
+    android:viewportHeight="200">
+    <path android:pathData="M0,0h320v200h-320z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="320"
+                android:endY="200"
+                android:startX="0"
+                android:startY="0"
+                android:type="linear">
+                <item android:color="#FF1C1438" android:offset="0.0" />
+                <item android:color="#FF3A1E63" android:offset="0.5" />
+                <item android:color="#FF1E2D59" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Sunburst halo -->
+    <path
+        android:fillColor="#33FFD54F"
+        android:pathData="M160,100 m-64,0 a64,64 0 1,0 128,0 a64,64 0 1,0 -128,0" />
+    <path
+        android:fillColor="#FFFB8C00"
+        android:pathData="M160,100 m-46,0 a46,46 0 1,0 92,0 a46,46 0 1,0 -92,0" />
+    <!-- Bright star / play kids crest -->
+    <path
+        android:fillColor="#FFFFF59D"
+        android:pathData="M160,64 L170,88 L196,90 L176,107 L182,132 L160,119 L138,132 L144,107 L124,90 L150,88 Z" />
+    <path
+        android:fillColor="#FF29B6F6"
+        android:pathData="M78,150 h164 a8,8 0 0 1 8,8 v6 a8,8 0 0 1 -8,8 h-164 a8,8 0 0 1 -8,-8 v-6 a8,8 0 0 1 8,-8 z" />
+</vector>

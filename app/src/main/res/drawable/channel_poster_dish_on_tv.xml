@@ -1,0 +1,44 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="320dp"
+    android:height="200dp"
+    android:viewportWidth="320"
+    android:viewportHeight="200">
+    <path android:pathData="M0,0h320v200h-320z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="320"
+                android:endY="200"
+                android:startX="0"
+                android:startY="0"
+                android:type="linear">
+                <item android:color="#FF091428" android:offset="0.0" />
+                <item android:color="#FF12345E" android:offset="0.55" />
+                <item android:color="#FF091322" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Satellite broadcast waves -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M196,74 A36,36 0 0,1 232,110"
+        android:strokeColor="#FF00E5FF"
+        android:strokeWidth="5"
+        android:strokeLineCap="round" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M196,54 A56,56 0 0,1 252,110"
+        android:strokeColor="#8800E5FF"
+        android:strokeWidth="5"
+        android:strokeLineCap="round" />
+    <!-- Stylized D + Dish TV mark -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M74,64 h38 c26,0 44,16 44,38 c0,22 -18,38 -44,38 h-38 z M92,80 v44 h18 c16,0 26,-8 26,-22 c0,-14 -10,-22 -26,-22 z" />
+    <path
+        android:fillColor="#FFFF2E7E"
+        android:pathData="M174,98 m-14,0 a14,14 0 1,0 28,0 a14,14 0 1,0 -28,0" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M172,116 h54 a8,8 0 0 1 8,8 v10 a8,8 0 0 1 -8,8 h-54 a8,8 0 0 1 -8,-8 v-10 a8,8 0 0 1 8,-8 z" />
+</vector>

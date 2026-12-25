@@ -768,8 +768,7 @@ class NeliSearchCoordinator(
                 var remoteItems: List<MediaContent> = emptyList()
                 val raceDeadlineMs = System.currentTimeMillis() + 1_300L
                 var receivedSources = 0
-                var hasAnyWinner = instantDiskBridge != null &&
-                    (instantDiskBridge.discoveryItems.isNotEmpty() || instantDiskBridge.tmdbIds.isNotEmpty())
+                var hasPlayableRemoteWinner = false
 
                 fun emitSnapshot(isFinal: Boolean) {
                     if (sequenceCounter.get() != requestSeq) return
@@ -786,11 +785,11 @@ class NeliSearchCoordinator(
                     val updatedSuggestions = run {
                         val fuzzy = NeliFuzzySearchMatcher.buildSuggestions(
                             rawQuery = clean,
-                            catalog = (activeBridge.discoveryItems + remoteItems + latestLocalCatalog).distinctBy { it.id },
+                            catalog = (remoteItems + latestLocalCatalog).distinctBy { it.id },
                             allowMature = allowMature
                         )
                         val normQ = NeliFuzzySearchMatcher.normalize(clean)
-                        val directTitles = (activeBridge.discoveryItems + remoteItems)
+                        val directTitles = remoteItems
                             .map { it.title.trim() }
                             .filter { it.length >= 2 && !NeliFuzzySearchMatcher.normalize(it).equals(normQ, ignoreCase = true) }
                         (fuzzy + directTitles).distinctBy { NeliFuzzySearchMatcher.normalize(it) }.take(7)
@@ -815,7 +814,7 @@ class NeliSearchCoordinator(
                 // Collect whichever remote source finishes FIRST and paint immediately, capping total wait at 1.3s
                 while (receivedSources < 2) {
                     val remainingMs = (raceDeadlineMs - System.currentTimeMillis()).coerceAtLeast(1L)
-                    val waitMs = if (hasAnyWinner) minOf(remainingMs, 220L) else remainingMs
+                    val waitMs = if (hasPlayableRemoteWinner) minOf(remainingMs, 220L) else remainingMs
                     val event = kotlinx.coroutines.withTimeoutOrNull(waitMs) {
                         raceChannel.receive()
                     } ?: break
@@ -823,17 +822,20 @@ class NeliSearchCoordinator(
                     when (event.first) {
                         "tmdb" -> {
                             val b = event.second as? TmdbSearchBridgeResult
-                            if (b != null) {
-                                activeBridge = b
-                                if (b.discoveryItems.isNotEmpty() || b.tmdbIds.isNotEmpty()) hasAnyWinner = true
-                            }
+                            if (b != null) activeBridge = b
                         }
                         "remote" -> {
                             @Suppress("UNCHECKED_CAST")
                             val list = event.second as? List<MediaContent>
-                            if (!list.isNullOrEmpty()) {
-                                remoteItems = list
-                                hasAnyWinner = true
+                            val playableOnly = list.orEmpty().filter { item ->
+                                !item.isTmdbDiscoveryOnly && (
+                                    item.hasPlayableStream ||
+                                        (item.isSeries && MediaContentRepository.getEpisodesForSeries(item.id).any { it.streamUrl.isNotBlank() })
+                                    )
+                            }
+                            if (playableOnly.isNotEmpty()) {
+                                remoteItems = playableOnly
+                                hasPlayableRemoteWinner = true
                             }
                         }
                     }
@@ -843,7 +845,7 @@ class NeliSearchCoordinator(
                         raceChannel.close()
                         return@launch
                     }
-                    if (receivedSources == 1) {
+                    if (receivedSources == 1 && hasPlayableRemoteWinner) {
                         emitSnapshot(isFinal = false)
                     }
                 }
@@ -962,6 +964,13 @@ class NeliSearchCoordinator(
                 }
                 return
             }
+            // Never register standalone unplayable discovery stubs — only merge them into already-playable hits
+            if (isDiscoveryStub) return
+            val hasPlayable = !item.isTmdbDiscoveryOnly && (
+                item.hasPlayableStream ||
+                    (item.isSeries && MediaContentRepository.getEpisodesForSeries(item.id).any { it.streamUrl.isNotBlank() })
+                )
+            if (!hasPlayable) return
             merged[item.id] = item
             if (item.tmdbId > 0L) idByTmdbId[item.tmdbId] = item.id
             if (aKey.isNotEmpty()) idByAliasKey[aKey] = item.id
@@ -984,6 +993,10 @@ class NeliSearchCoordinator(
                 .mapNotNull { NeliFuzzySearchMatcher.prepareQuery(it) }
 
             local.filter { item ->
+                if (item.isTmdbDiscoveryOnly) return@filter false
+                val hasPlayable = item.hasPlayableStream ||
+                    (item.isSeries && MediaContentRepository.getEpisodesForSeries(item.id).any { it.streamUrl.isNotBlank() })
+                if (!hasPlayable) return@filter false
                 if (item.isSportsCategory) return@filter false
                 if (!allowMature && MediaContentRepository.isMidnightMedia(item)) return@filter false
                 if (item.tmdbId > 0L && item.tmdbId in tmdbIdSet) return@filter true
@@ -992,7 +1005,7 @@ class NeliSearchCoordinator(
             }
         }
 
-        // Prefer playable remote Hongniu records first, then matched local catalog, then TMDB discovery cards
+        // Prefer playable remote records first, then matched playable local catalog; use TMDB only to enrich matched playable hits
         for (item in remote) register(NeliPosterExemptions.applyPosterExemption(item))
         for (item in quickLocalCandidates) {
             if (!merged.containsKey(item.id)) register(NeliPosterExemptions.applyPosterExemption(item))
@@ -1047,7 +1060,11 @@ class NeliSearchCoordinator(
 
         return catalog.asSequence()
             .filter { item ->
-                !item.isSportsCategory && (allowMature || !MediaContentRepository.isMidnightMedia(item))
+                val hasPlayable = !item.isTmdbDiscoveryOnly && (
+                    item.hasPlayableStream ||
+                        (item.isSeries && MediaContentRepository.getEpisodesForSeries(item.id).any { it.streamUrl.isNotBlank() })
+                    )
+                hasPlayable && !item.isSportsCategory && (allowMature || !MediaContentRepository.isMidnightMedia(item))
             }
             .mapNotNull { item ->
                 val direct = NeliFuzzySearchMatcher.scoreMediaPrepared(item, preparedMain)

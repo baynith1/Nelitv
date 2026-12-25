@@ -85,7 +85,7 @@ fun resolveChannelGlowPalette(channel: LiveChannel): ChannelGlowPalette {
         )
         cats.contains("news") || name.contains("bbc") || name.contains("cnn") ||
             name.contains("jazeera") || name.contains("africa news") || name.contains("cgtn") ||
-            name.contains("utv") || name.contains("ntv") || name.contains("tv47") -> ChannelGlowPalette(
+            name == "utv" || name.startsWith("utv ") || name.contains("ntv") || name.contains("tv47") -> ChannelGlowPalette(
             primaryGlow = Color(0xFF3B1218),
             secondaryGlow = Color(0xFF14090B),
             badgeAccent = Color(0xFFE50914)

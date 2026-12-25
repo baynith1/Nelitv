@@ -2963,48 +2963,9 @@ fun PlayerScreen(
                 )
             }
 
-            // 5-Second Auto-Skip Tanzania Direct Sponsor Player Overlay (TV & Mobile, TZ ONLY, zero ads for VIP/Premium/Admin/Midnight)
-            val directSponsorAds by com.example.ads.NeliDirectAdsManager.ads.collectAsState()
-            val playerRegionInfo by com.example.data.UserLocationManager.regionInfo.collectAsState()
-            val isMidnightChannel = remember(activeChannel.id, activeChannel.categories, activeChannel.name) {
-                activeChannel.id.startsWith("adult_", ignoreCase = true) ||
-                    activeChannel.categories.any { it.contains("adult", true) || it.contains("18+", true) || it.contains("midnight", true) } ||
-                    activeChannel.name.contains("18+", true)
-            }
-            val playerOverlayDedupKey = remember(activeChannel.id, activeChannel.seriesId, activeChannel.streamUrl) {
-                activeChannel.seriesId.ifBlank { activeChannel.id.removePrefix("vod_").removePrefix("ep_") }
-                    .ifBlank { activeChannel.streamUrl }
-            }
-            val tzPlayerOverlayAd = remember(
-                directSponsorAds,
-                playerRegionInfo.countryCode,
-                isMidnightChannel,
-                isOfflineSavedPlayback
-            ) {
-                if (isMidnightChannel || isOfflineSavedPlayback) {
-                    null
-                } else {
-                    com.example.ads.NeliDirectAdsManager.getActiveAdsForPlacement(
-                        context = context,
-                        placement = com.example.ads.NeliDirectAdsManager.PLACEMENT_PLAYER_OVERLAY,
-                        countryCode = playerRegionInfo.countryCode,
-                        isMidnightContext = isMidnightChannel
-                    ).firstOrNull()
-                }
-            }
-            var overlayDismissedForChannel by remember(playerOverlayDedupKey) {
-                mutableStateOf(com.example.ads.NeliDirectAdsManager.hasRecentlyShownPlayerOverlay(playerOverlayDedupKey))
-            }
-            val showFullscreenDirectOverlay = tzPlayerOverlayAd != null &&
-                !overlayDismissedForChannel &&
-                !isAdCurrentlyDisplaying
-
-            LaunchedEffect(showFullscreenDirectOverlay, playerOverlayDedupKey) {
-                isFullscreenDirectOverlayActive = showFullscreenDirectOverlay
-                if (showFullscreenDirectOverlay) {
-                    com.example.ads.NeliDirectAdsManager.markPlayerOverlayShown(playerOverlayDedupKey)
-                    runCatching { playerController.pause() }
-                }
+            // In-player watching ads are disabled so playback stays completely uninterrupted
+            LaunchedEffect(Unit) {
+                isFullscreenDirectOverlayActive = false
             }
 
             // Netflix-Style Auto-Play Next Episode Countdown Overlay (Fullscreen Mobile/Tablet)
@@ -3086,19 +3047,6 @@ fun PlayerScreen(
                         }
                     }
                 }
-            }
-
-            if (tzPlayerOverlayAd != null) {
-                com.example.ads.NeliDirectPlayerOverlayAd(
-                    ad = tzPlayerOverlayAd,
-                    visible = showFullscreenDirectOverlay,
-                    onDismiss = {
-                        overlayDismissedForChannel = true
-                        com.example.ads.NeliDirectAdsManager.markPlayerOverlayShown(playerOverlayDedupKey)
-                        runCatching { playerController.play() }
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
             }
         }
 

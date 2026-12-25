@@ -650,20 +650,11 @@ object NeliAdManager {
         dailyRewardTokensAvailable = 0
     }
 
-    // 20-Minute Active Usage Rewarded Ad Gate (0 ads for Free-forever, Admin, VIP, Android TV)
+    // Mid-playback 20-minute watching ad gate disabled for clean playback UX
+    // (Shorts scroll episode unlock rewarded ads remain active via showContinueWatchingRewardedAd).
     fun recordActiveAppUsageTick(context: Context, deltaMs: Long) {
-        if (deltaMs <= 0L) return
-        if (!isAdsAllowed(context) || isRunningInRobolectricTest()) {
-            activeUsageAccumulatedMs = 0L
-            _isUsageContinueAdRequired.value = false
-            return
-        }
-        if (_isUsageContinueAdRequired.value || _isAdCurrentlyDisplaying.value) return
-        activeUsageAccumulatedMs += deltaMs
-        if (activeUsageAccumulatedMs >= USAGE_REWARDED_AD_INTERVAL_MS) {
-            if (!isRewardedReady) preloadRewardedVideoAd(context.applicationContext)
-            _isUsageContinueAdRequired.value = true
-        }
+        activeUsageAccumulatedMs = 0L
+        _isUsageContinueAdRequired.value = false
     }
 
     fun reset20MinUsageTimer() {

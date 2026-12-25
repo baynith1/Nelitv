@@ -209,7 +209,8 @@ data class LiveChannel(
                 streamUrl.contains("azamtvltd.co.tz", ignoreCase = true) ||
                 name.contains("Azam", ignoreCase = true) ||
                 name.contains("Sinema Zetu", ignoreCase = true) ||
-                name.contains("UTV", ignoreCase = true) ||
+                name.equals("UTV", ignoreCase = true) ||
+                name.startsWith("UTV ", ignoreCase = true) ||
                 name.contains("ZBC", ignoreCase = true) ||
                 name.contains("Crown", ignoreCase = true) ||
                 name.contains("Wasafi", ignoreCase = true) ||
@@ -225,8 +226,9 @@ data class LiveChannel(
         get() = isAzamPriority
 
     /**
-     * Strictly true for Azam TV Tanzania-only channels (Azam One, Azam Two, Azam Sports 1-5,
-     * Sinema Zetu, UTV, ZBC/ZBC2, Wasafi, Crown TV, and any Azam CDN `/live/eds/` or `azamtvltd.co.tz` stream).
+     * Strictly true for Tanzania-only channels (Azam One, Azam Two, Azam Sports 1-5,
+     * Sinema Zetu, UTV, ZBC/ZBC2, TBC 1, TBC 2, Tanzania Safari Channel, Wasafi, Crown TV,
+     * Arise and Shine, TV3 Sports, and any Azam CDN `/live/eds/` or `azamtvltd.co.tz` stream).
      * These channels are visible ONLY in Tanzania (TZ) and hidden in all other countries.
      */
     val isAzamTzOnlyChannel: Boolean
@@ -235,6 +237,7 @@ data class LiveChannel(
             val lowerId = id.trim().lowercase()
             if (lowerId == "tom_and_jerry_channel" || lowerId == "pop_kids_channel") return false
             if (lowerName.contains("tom and jerry") || lowerName.contains("pop kids")) return false
+            if (lowerName == "mutv" || lowerId.contains("mutv")) return false
             return isAzam ||
                 lowerId.startsWith("azam_") ||
                 lowerId == "r17juvbcezu2etbjne74" ||
@@ -244,6 +247,12 @@ data class LiveChannel(
                 lowerId == "c405ae74-c4c5-4842-9f26-130ce380b307" ||
                 lowerId == "008ffe6e-a30f-4ed1-9ddb-4033dde18576" ||
                 lowerId == "f56ca8c1-3d3f-4dd2-8d9d-b0b54b559f6e" ||
+                lowerId == "d7b415f7-d024-4c7f-a570-653367e8dc5c" ||
+                lowerId == "tbc_1_live" ||
+                lowerId == "tbc_2_live" ||
+                lowerId == "tanzania_safari_channel_live" ||
+                lowerId == "afrozstream:ariseandshine" ||
+                lowerId == "afrozstream:tv3sports" ||
                 streamUrl.contains("/live/eds/", ignoreCase = true) ||
                 streamUrl.contains("azamtvltd.co.tz", ignoreCase = true) ||
                 streamUrl.contains("afrostream-cdn-relay", ignoreCase = true) ||
@@ -256,6 +265,16 @@ data class LiveChannel(
                 lowerName == "zbc" ||
                 lowerName == "zbc2" ||
                 lowerName == "zbc 2" ||
+                lowerName.contains("tbc 1") ||
+                lowerName == "tbc1" ||
+                lowerName.contains("tbc 2") ||
+                lowerName == "tbc2" ||
+                lowerName.contains("tanzania safari") ||
+                lowerName.contains("safari channel") ||
+                lowerName.contains("arise and shine") ||
+                lowerName.contains("ariseandshine") ||
+                lowerName.contains("tv3 sport") ||
+                lowerName.contains("tv3sport") ||
                 lowerName.contains("wasafi") ||
                 lowerName.contains("crown tv") ||
                 categories.any { it.equals("azam tv", ignoreCase = true) || it.equals("azam", ignoreCase = true) }
@@ -265,14 +284,19 @@ data class LiveChannel(
      * True when the current channel / program is strictly in Kiswahili.
      */
     val isKiswahiliOnlyProgram: Boolean
-        get() = !name.contains("Azam Sport", ignoreCase = true) && (
+        get() = !name.contains("Azam Sport", ignoreCase = true) &&
+            !name.equals("MUTV", ignoreCase = true) && (
                 language.equals("sw", ignoreCase = true) ||
                 language.equals("swa", ignoreCase = true) ||
                 isSwahiliNarratedMovie ||
                 name.contains("Sinema Zetu", ignoreCase = true) ||
                 name.contains("Azam Two", ignoreCase = true) ||
-                name.contains("UTV", ignoreCase = true) ||
+                name.equals("UTV", ignoreCase = true) ||
+                name.startsWith("UTV ", ignoreCase = true) ||
                 name.contains("ZBC", ignoreCase = true) ||
+                name.contains("TBC", ignoreCase = true) ||
+                name.contains("Tanzania Safari", ignoreCase = true) ||
+                name.contains("Arise and Shine", ignoreCase = true) ||
                 name.contains("Crown", ignoreCase = true) ||
                 name.contains("Wasafi", ignoreCase = true) ||
                 description.contains("Kiswahili", ignoreCase = true) ||
@@ -281,10 +305,26 @@ data class LiveChannel(
         )
 
     val isTanzaniaChannel: Boolean
-        get() = isAzamPriority ||
+        get() {
+            val lowerName = name.trim().lowercase()
+            val lowerId = id.trim().lowercase()
+            if (lowerName == "mutv" || lowerId.contains("mutv")) return false
+            return isAzamPriority ||
+                isAzamTzOnlyChannel ||
                 country.equals("Tanzania", ignoreCase = true) ||
                 categories.any { it.equals("tanzania", ignoreCase = true) } ||
+                lowerName == "utv" ||
+                lowerName.startsWith("utv ") ||
+                lowerName.contains("tbc 1") ||
+                lowerName.contains("tbc 2") ||
+                lowerName.contains("tanzania safari") ||
+                lowerName.contains("safari channel") ||
+                lowerName.contains("arise and shine") ||
+                lowerName.contains("ariseandshine") ||
+                lowerName.contains("tv3 sport") ||
+                lowerName.contains("tv3sport") ||
                 language.equals("sw", ignoreCase = true)
+        }
 
     /**
      * Priority score used to sort Live TV channels strictly according to user brief:
@@ -303,9 +343,14 @@ data class LiveChannel(
      */
     val priorityTier: Int
         get() = when {
-            // Excluded channels (User prompt 1, 6, 9)
+            // Excluded / temporarily hidden channels (including Super Sport & EPL League Tv)
             id == "baynith_sports_hd" ||
-                (id != "baynith_sport_1" && id != "baynith_sport_2" && name.equals("baynith sports hd", ignoreCase = true)) ||
+                id == "baynith_sport_1" || id == "baynith_sport_2" ||
+                id == "super_sport_live" || id == "epl_league_tv_live" ||
+                name.contains("super sport", ignoreCase = true) || name.contains("supersport", ignoreCase = true) ||
+                name.contains("epl league tv", ignoreCase = true) || name.contains("premier league tv", ignoreCase = true) ||
+                name.equals("baynith sports hd", ignoreCase = true) ||
+                name.equals("baynith sport 1", ignoreCase = true) || name.equals("baynith sport 2", ignoreCase = true) ||
                 id.contains("azam_xtra") || id.contains("azam_movies") || id.contains("azam_clouds") || id.contains("azam_itv") ||
                 name.contains("itv tanzania", ignoreCase = true) || name.contains("azam xtra", ignoreCase = true) ||
                 name.contains("clouds tv", ignoreCase = true) || name.contains("azam movie", ignoreCase = true) ||
@@ -316,10 +361,6 @@ data class LiveChannel(
             id == "c405ae74-c4c5-4842-9f26-130ce380b307" || name.equals("Azam One", ignoreCase = true) || name.equals("Azam 1", ignoreCase = true) -> 3000
             id == "008ffe6e-a30f-4ed1-9ddb-4033dde18576" || name.equals("Azam Two", ignoreCase = true) || name.equals("Azam 2", ignoreCase = true) -> 2950
             id == "f56ca8c1-3d3f-4dd2-8d9d-b0b54b559f6e" || name.equals("Sinema Zetu", ignoreCase = true) -> 2900
-
-            // Down after Azam One, Azam Two and Sinema Zetu: Super Sport (Baynith 1) & EPL League Tv (Baynith 2)
-            id == "baynith_sport_1" || id == "super_sport_live" || name.equals("Super Sport", ignoreCase = true) || name.equals("Baynith Sport 1", ignoreCase = true) -> 2850
-            id == "baynith_sport_2" || id == "epl_league_tv_live" || name.equals("EPL League Tv", ignoreCase = true) || name.equals("Baynith Sport 2", ignoreCase = true) -> 2800
 
             // 2. Azam sports channel From Azam sport 1 to 4
             id == "R17JUvbCEzu2eTbjnE74" || name.contains("Azam Sport 1", ignoreCase = true) || name.contains("Azam Sports 1", ignoreCase = true) -> 2750

@@ -161,22 +161,25 @@ object ChannelRepository {
     fun isExcludedChannel(name: String, id: String = ""): Boolean {
         val lower = name.trim().lowercase()
         val idLower = id.trim().lowercase()
-        // Super Sport (Baynith 1) and EPL League Tv (Baynith 2) are user-requested channels
-        if (idLower == "baynith_sport_1" || idLower == "baynith_sport_2" ||
-            lower == "baynith sport 1" || lower == "baynith sport 2" ||
-            lower == "baynith sports 1" || lower == "baynith sports 2" ||
-            lower == "super sport" || lower == "epl league tv" ||
-            idLower == "super_sport_live" || idLower == "epl_league_tv_live"
-        ) {
-            return false
-        }
         return lower.contains("itv tanzania") ||
                lower.contains("azam xtra") ||
                lower.contains("clouds tv") ||
                lower.contains("azam movie") ||
+               lower.contains("super sport") ||
+               lower.contains("supersport") ||
+               lower.contains("epl league tv") ||
+               lower.contains("premier league tv") ||
+               lower == "baynith sport 1" ||
+               lower == "baynith sport 2" ||
+               lower == "baynith sports 1" ||
+               lower == "baynith sports 2" ||
                lower == "baynith sports hd" ||
                lower == "baynith sport hd" ||
                lower.contains("cartoon network") ||
+               idLower == "baynith_sport_1" ||
+               idLower == "baynith_sport_2" ||
+               idLower == "super_sport_live" ||
+               idLower == "epl_league_tv_live" ||
                idLower == "80212719-1b5c-45b3-9e52-b59e533705f1" ||
                idLower.startsWith("fb_") ||
                idLower.startsWith("firebase_") ||
@@ -771,7 +774,7 @@ object ChannelRepository {
             streamUrl = "https://d2w9q46ikgrcwx.cloudfront.net/v1/master/3722c60a815c199d9c0ef36c5b73da68a62b09d1/cc-of5cbk3sav3w5/v1/sysdata_s_p_a_fifa_7/samsungheadend_us/latest/main/hls/playlist.m3u8",
             backupStreamUrl = "https://jmp2.uk/plu-660c29b5aec9680008f5b4a4.m3u8",
             streamFormat = "hls",
-            thumbnailUrl = "",
+            thumbnailUrl = "android.resource://com.nelitv.app/drawable/channel_poster_sk6_hd",
             categories = listOf("sport", "europe"),
             language = "en",
             country = "Europe",
@@ -1084,7 +1087,7 @@ object ChannelRepository {
             streamUrl = "https://jmp2.uk/plu-6793eaa4bc03978b9bc63db1.m3u8",
             backupStreamUrl = "https://linear-899.frequency.stream/dist/cineverse/899/hls/master/playlist.m3u8",
             streamFormat = "hls",
-            thumbnailUrl = "",
+            thumbnailUrl = "android.resource://com.nelitv.app/drawable/channel_poster_anime_hidive",
             categories = listOf("kids"),
             language = "en",
             encryptionType = "none"
@@ -1108,7 +1111,7 @@ object ChannelRepository {
             description = "KIDS",
             streamUrl = "https://stmv1.srvif.com/gospelcartoon/gospelcartoon/playlist.m3u8",
             streamFormat = "hls",
-            thumbnailUrl = "",
+            thumbnailUrl = "android.resource://com.nelitv.app/drawable/channel_poster_gospel_cartoons",
             categories = listOf("kids"),
             language = "en",
             encryptionType = "none"
@@ -1195,7 +1198,7 @@ object ChannelRepository {
             description = "This video channel is a complimentary and supportive entertainment channel to Dish on TV, showcasing the best programming , highlights and so much more on DStv. To access the Dish on TV Application, press OK on your remote control.",
             streamUrl = "https://amc-absolutereality-1-us.plex.wurl.tv/playlist.m3u8",
             streamFormat = "hls",
-            thumbnailUrl = "",
+            thumbnailUrl = "android.resource://com.nelitv.app/drawable/channel_poster_dish_on_tv",
             categories = listOf("other", "entertainment"),
             language = "en",
             encryptionType = "none",
@@ -1951,6 +1954,26 @@ object ChannelRepository {
                 "https://i.ibb.co/twBGTs4s/1000221073.jpg"
             normalizedKey == "utv" || normalizedKey == "utvtanzania" ->
                 "https://i.ibb.co/N2nCDLwD/1000221071.png"
+            normalizedKey == "mutv" ->
+                "https://d2n0069hmnqmmx.cloudfront.net/epgdata/1.0/newchanlogos/512/512/skychb1834.png"
+            normalizedKey == "tbc1" ->
+                "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcSso9jJvEyNK7Co1mEWcXrrAgdA09c7aPjbgrIQY5VyEQ&s"
+            normalizedKey == "tbc2" ->
+                "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRyV0Gv7ug0KHjYX-ClvuH2_1o6_VUDm0tCpBVY_GsMS6ibELZHIKoherU&s=10"
+            normalizedKey == "tanzaniasafarichannel" || normalizedKey == "safarichannel" ->
+                "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQHsiVkshN5UFUd1Jz7ea1aJ_0JiFQOohUCXH_nDiyuMW5xJ8-GY5JlHsg&s=10"
+            normalizedKey == "ariseandshine" ->
+                "https://i.ibb.co/4nzTKPVq/ARISE.jpg"
+            normalizedKey == "tv3sports" || normalizedKey == "tv3sport" ->
+                "https://i.ibb.co/d0PDk5nK/TV3.webp"
+            normalizedKey == "sk6hd" || normalizedKey == "sk6" ->
+                "android.resource://com.nelitv.app/drawable/channel_poster_sk6_hd"
+            normalizedKey == "animexhidive" || normalizedKey == "hidive" ->
+                "android.resource://com.nelitv.app/drawable/channel_poster_anime_hidive"
+            normalizedKey == "gospercartoons" || normalizedKey == "gospelcartoons" ->
+                "android.resource://com.nelitv.app/drawable/channel_poster_gospel_cartoons"
+            normalizedKey == "dishontv" ->
+                "android.resource://com.nelitv.app/drawable/channel_poster_dish_on_tv"
             normalizedKey == "zbc" ->
                 "https://i.ibb.co/xtynWQsN/1000221078.png"
             normalizedKey == "wasafitv" || normalizedKey == "wasafi" ->

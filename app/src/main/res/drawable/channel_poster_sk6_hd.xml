@@ -1,0 +1,43 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="320dp"
+    android:height="200dp"
+    android:viewportWidth="320"
+    android:viewportHeight="200">
+    <path android:pathData="M0,0h320v200h-320z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="320"
+                android:endY="200"
+                android:startX="0"
+                android:startY="0"
+                android:type="linear">
+                <item android:color="#FF071B2E" android:offset="0.0" />
+                <item android:color="#FF0E4D64" android:offset="0.55" />
+                <item android:color="#FF06131F" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path
+        android:fillColor="#2200E5FF"
+        android:pathData="M0,145 L320,85 L320,200 L0,200 Z" />
+    <path
+        android:fillColor="#FF00E5FF"
+        android:pathData="M24,36 h272 a14,14 0 0 1 14,14 v100 a14,14 0 0 1 -14,14 h-272 a14,14 0 0 1 -14,-14 v-100 a14,14 0 0 1 14,-14 z"
+        android:fillAlpha="0.12"
+        android:strokeColor="#FF00E5FF"
+        android:strokeWidth="2.5" />
+    <!-- Stylized SK6 geometric mark -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M78,74 h42 v14 h-28 v10 h28 v34 h-42 v-14 h28 v-8 h-28 z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M132,74 h16 v24 l22,-24 h20 l-24,28 l26,30 h-20 l-24,-26 v26 h-16 z" />
+    <path
+        android:fillColor="#FF00E5FF"
+        android:pathData="M202,74 h40 v14 h-26 v10 h26 v34 h-40 z M216,110 v10 h12 v-10 z" />
+    <path
+        android:fillColor="#FFFF2E7E"
+        android:pathData="M248,66 h26 a4,4 0 0 1 4,4 v14 a4,4 0 0 1 -4,4 h-26 a4,4 0 0 1 -4,-4 v-14 a4,4 0 0 1 4,-4 z" />
+</vector>

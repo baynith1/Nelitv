@@ -642,10 +642,13 @@ object StreamZoneBackendClient {
     }
 
     private fun isAzamEntry(name: String, slug: String): Boolean {
-        val lower = "$name $slug".lowercase()
+        val cleanName = name.trim().lowercase()
+        val cleanSlug = slug.trim().lowercase()
+        if (cleanName == "mutv" || cleanSlug == "mutv") return false
+        val lower = "$cleanName $cleanSlug"
         return lower.contains("azam") ||
             lower.contains("sinema zetu") ||
-            lower.contains("utv") ||
+            cleanName == "utv" || cleanName.startsWith("utv ") || cleanSlug == "utv" ||
             lower.contains("zbc") ||
             lower.contains("wasafi") ||
             lower.contains("crown")

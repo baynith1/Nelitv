@@ -53,9 +53,9 @@ import kotlinx.coroutines.delay
 
 /**
  * Global Ad Gate Host mounted at root inside MainActivity:
- * 1. Tracks 20 minutes of active usage and prompts non-exempt users with "Watch an ad to continue watching".
- * 2. Shows the 5-content / 24h download limit dialog offering "Watch Ad & Download" for extra downloads.
- * Free-forever emails, Admin, VIP, and Android TV never see either prompt.
+ * - Shows the 5-content / 24h download limit dialog offering "Watch Ad & Download" for extra downloads.
+ * - Mid-playback "Watch an Ad to Continue Watching" interruptions are disabled so watching stays uninterrupted
+ *   (Short TV scroll episode unlock ads remain handled inside VerticalDramaPlayer).
  */
 @Composable
 fun NeliGlobalAdGatesHost(
@@ -63,7 +63,6 @@ fun NeliGlobalAdGatesHost(
 ) {
     val context = LocalContext.current
     val activity = remember(context) { NeliAdManager.findActivity(context) }
-    val isUsageGateOpen by NeliAdManager.isUsageContinueAdRequired.collectAsState()
     val pendingDownloadGate by NeliAdManager.pendingDownloadGate.collectAsState()
     val isAdCurrentlyDisplaying by NeliAdManager.isAdCurrentlyDisplaying.collectAsState()
     var isLaunchingAd by remember { mutableStateOf(false) }
@@ -74,21 +73,12 @@ fun NeliGlobalAdGatesHost(
         }
     }
 
-    // 20-minute active usage ticker (ticks every 15 seconds while in foreground)
-    LaunchedEffect(isAppForegroundActive) {
-        if (!isAppForegroundActive) return@LaunchedEffect
-        while (true) {
-            delay(15_000L)
-            NeliAdManager.recordActiveAppUsageTick(context, 15_000L)
-        }
-    }
-
     // Never keep a full-screen Compose overlay mounted while a Unity interstitial/rewarded ad is showing
     if (isAdCurrentlyDisplaying) {
         return
     }
 
-    // 1. Download Limit Gate (5 free downloads per 24 hours; watch 1 ad for each extra download)
+    // Download Limit Gate (5 free downloads per 24 hours; watch 1 ad for each extra download)
     val dlGate = pendingDownloadGate
     if (dlGate != null) {
         Box(
@@ -209,104 +199,6 @@ fun NeliGlobalAdGatesHost(
                             maxLines = 1
                         )
                     }
-                }
-            }
-        }
-        return
-    }
-
-    // 2. 20-Minute Active Usage Rewarded Break
-    if (isUsageGateOpen && NeliAdManager.isAdsAllowed(context)) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color(0xD805060C))
-                .padding(24.dp)
-                .testTag("usage_20min_ad_gate_overlay"),
-            contentAlignment = Alignment.Center
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 400.dp)
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(NeliSurface)
-                    .border(1.dp, NeliGenreCyan.copy(alpha = 0.45f), RoundedCornerShape(22.dp))
-                    .padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(54.dp)
-                        .clip(CircleShape)
-                        .background(NeliGenreCyan.copy(alpha = 0.16f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.PlayArrow,
-                        contentDescription = null,
-                        tint = NeliGenreCyan,
-                        modifier = Modifier.size(30.dp)
-                    )
-                }
-
-                Text(
-                    text = "Watch an Ad to Continue Watching",
-                    color = NeliTextPrimary,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    textAlign = TextAlign.Center
-                )
-
-                Text(
-                    text = "Support free streaming on NeliPlay by watching a quick rewarded ad to unlock another 20 minutes of uninterrupted watching.",
-                    color = NeliTextSecondary,
-                    fontSize = 13.sp,
-                    lineHeight = 19.sp,
-                    textAlign = TextAlign.Center
-                )
-
-                Button(
-                    enabled = !isLaunchingAd,
-                    onClick = {
-                        isLaunchingAd = true
-                        NeliAdManager.showContinueWatchingRewardedAd(
-                            activity = activity as? Activity,
-                            onContinueGranted = {
-                                isLaunchingAd = false
-                                NeliAdManager.reset20MinUsageTimer()
-                            },
-                            onAdSkipped = {
-                                isLaunchingAd = false
-                                Toast.makeText(
-                                    context,
-                                    "Complete the ad to continue watching.",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            }
-                        )
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = NeliMagenta),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp)
-                        .testTag("usage_20min_watch_ad_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.PlayArrow,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "Watch Ad & Continue",
-                        color = Color.White,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
                 }
             }
         }

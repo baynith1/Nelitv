@@ -315,9 +315,16 @@ fun NeliplayInstagramDiscoveryScreen(
                 remoteUpdateTick++
             }
 
+            fun hasReadyPlayableLink(item: MediaContent): Boolean {
+                if (item.isTmdbDiscoveryOnly) return false
+                if (item.hasPlayableStream) return true
+                return item.isSeries && MediaContentRepository.getEpisodesForSeries(item.id).any { it.streamUrl.isNotBlank() }
+            }
+
             fun filterSafeRemote(items: List<MediaContent>): List<MediaContent> {
                 return items.filter {
-                    !it.isSportsCategory &&
+                    hasReadyPlayableLink(it) &&
+                        !it.isSportsCategory &&
                         (!isFamilyMode || !MediaContentRepository.isMidnightMedia(it))
                 }
             }
@@ -327,9 +334,9 @@ fun NeliplayInstagramDiscoveryScreen(
                 capacity = kotlinx.coroutines.channels.Channel.UNLIMITED
             )
             try {
-                // Job A: Fast Cloudflare Edge `/api/search` (single lightweight edge request — no slow China chain!)
+                // Job A: Fast Cloudflare Edge `/api/search` (returns playable movies/series with stream links ready!)
                 val edgeFastJob = launch {
-                    val edgeItems = kotlinx.coroutines.withTimeoutOrNull(1_150L) {
+                    val edgeItems = kotlinx.coroutines.withTimeoutOrNull(1_250L) {
                         runCatching {
                             MediaContentRepository.searchCloudflareEdgeCatalog(
                                 keyword = cleanQuery,
@@ -340,7 +347,7 @@ fun NeliplayInstagramDiscoveryScreen(
                     raceChannel.trySend("edge" to filterSafeRemote(edgeItems))
                 }
 
-                // Job B: Fast TMDB / IMDb parallel race (~150-600ms on warm socket)
+                // Job B: Fast TMDB / IMDb ID & title bridge (used strictly to match/boost already-playable catalog items)
                 val fastTmdbJob = launch {
                     val fetched = if (instantCached != null) {
                         instantCached
@@ -356,12 +363,11 @@ fun NeliplayInstagramDiscoveryScreen(
 
                 val deadlineMs = System.currentTimeMillis() + 1_350L
                 var received = 0
-                var hasAnyWinner = instantCached != null &&
-                    (instantCached.discoveryItems.isNotEmpty() || instantCached.tmdbIds.isNotEmpty())
+                var hasPlayableEdgeWinner = false
                 while (received < 2) {
                     val remaining = (deadlineMs - System.currentTimeMillis()).coerceAtLeast(1L)
-                    // Once one source already delivered hits, give the sibling at most 220ms grace to merge
-                    val waitMs = if (hasAnyWinner) minOf(remaining, 220L) else remaining
+                    // Only cut short once playable Edge hits arrived; never cut Edge short for unplayable TMDB stubs
+                    val waitMs = if (hasPlayableEdgeWinner) minOf(remaining, 220L) else remaining
                     val ev = kotlinx.coroutines.withTimeoutOrNull(waitMs) {
                         raceChannel.receive()
                     } ?: break
@@ -375,7 +381,7 @@ fun NeliplayInstagramDiscoveryScreen(
                                 remoteUpdateTick++
                                 completedRemoteQuery = cleanQuery
                                 isSearchingRemote = false
-                                hasAnyWinner = true
+                                hasPlayableEdgeWinner = true
                             }
                         }
                         "tmdb" -> {
@@ -383,9 +389,6 @@ fun NeliplayInstagramDiscoveryScreen(
                             if (fetched != null && (fetched.discoveryItems.isNotEmpty() || fetched.tmdbIds.isNotEmpty())) {
                                 tmdbBridgeState = targetKey to fetched
                                 bridgeUpdateTick++
-                                completedRemoteQuery = cleanQuery
-                                isSearchingRemote = false
-                                hasAnyWinner = true
                             }
                         }
                     }
@@ -488,7 +491,14 @@ fun NeliplayInstagramDiscoveryScreen(
 
             val compactLowerQuery = preparedMain.compactQ
 
+            fun isPlayableSearchCandidate(media: MediaContent): Boolean {
+                if (media.isTmdbDiscoveryOnly) return false
+                if (media.hasPlayableStream) return true
+                return media.isSeries && MediaContentRepository.getEpisodesForSeries(media.id).any { it.streamUrl.isNotBlank() }
+            }
+
             fun scoreCandidate(media: MediaContent): Int {
+                if (!isPlayableSearchCandidate(media)) return 0
                 val isMatureItem = MediaContentRepository.isMidnightMedia(media)
                 if (isFamilyMode && isMatureItem) return 0
                 val matchesTab = when (resultFilterTab) {
@@ -540,10 +550,10 @@ fun NeliplayInstagramDiscoveryScreen(
                 val baseScore = maxOf(directScore, tmdbIdScore, discoveryDirectScore, aliasScore, remoteDirectFallbackScore)
                 if (baseScore <= 0) return 0
                 if (isMatureItem && !allowMatureSearch && directScore < 900) return 0
-                return if (media.hasPlayableStream) baseScore + 180 else baseScore
+                return baseScore + 180
             }
 
-            // Step 1: Fast filter-first pass (no Regex alias dedup on non-matching catalog entries!)
+            // Step 1: Fast filter-first pass across PLAYABLE items ONLY (100% instant playback on tap!)
             val rawHits = ArrayList<Triple<MediaContent, Int, Boolean>>(96)
             val seenRawIds = HashSet<String>(128)
             remoteSearchResults.forEach { item ->
@@ -556,12 +566,6 @@ fun NeliplayInstagramDiscoveryScreen(
                 if (seenRawIds.add(item.id)) {
                     val sc = scoreCandidate(item)
                     if (sc > 0) rawHits.add(Triple(item, sc, false))
-                }
-            }
-            discoveryItems.forEach { disc ->
-                if (seenRawIds.add(disc.id)) {
-                    val sc = scoreCandidate(disc)
-                    if (sc > 0) rawHits.add(Triple(disc, sc, true))
                 }
             }
 
@@ -777,6 +781,11 @@ fun NeliplayInstagramDiscoveryScreen(
             emptyList()
         } else {
             val scoredRelated = nonMidnightCatalog.mapNotNull { media ->
+                val hasPlayable = !media.isTmdbDiscoveryOnly && (
+                    media.hasPlayableStream ||
+                        (media.isSeries && MediaContentRepository.getEpisodesForSeries(media.id).any { it.streamUrl.isNotBlank() })
+                    )
+                if (!hasPlayable) return@mapNotNull null
                 val tabOk = when (resultFilterTab) {
                     "Movie" -> media.isMovie && !media.isSeries
                     "Series" -> media.isSeries

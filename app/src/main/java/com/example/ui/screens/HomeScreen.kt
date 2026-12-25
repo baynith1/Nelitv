@@ -1602,8 +1602,15 @@ private fun LiveTvHomeTab(
         }
     }
 
-    val liveCategories = remember {
-        listOf("All Channels", "Movies", "Kids", "Music", "News", "Other")
+    val hasTanzaniaChannels = remember(allPrioritizedChannels) {
+        allPrioritizedChannels.any { it.isTanzaniaChannel }
+    }
+    val liveCategories = remember(hasTanzaniaChannels) {
+        if (hasTanzaniaChannels) {
+            listOf("All Channels", "Tanzania", "Movies", "Kids", "Music", "News", "Other")
+        } else {
+            listOf("All Channels", "Movies", "Kids", "Music", "News", "Other")
+        }
     }
 
     val isAllSelected = selectedCategory.equals("All", true) || selectedCategory.equals("All Channels", true)
@@ -1612,6 +1619,9 @@ private fun LiveTvHomeTab(
         when {
             selectedCategory.equals("All", true) || selectedCategory.equals("All Channels", true) -> {
                 allPrioritizedChannels
+            }
+            selectedCategory.equals("Tanzania", true) -> {
+                allPrioritizedChannels.filter { it.isTanzaniaChannel }
             }
             selectedCategory.equals("Kids", true) -> {
                 allPrioritizedChannels.filter { ch ->
@@ -1648,7 +1658,8 @@ private fun LiveTvHomeTab(
                         ch.name.contains("bbc", ignoreCase = true) ||
                         ch.name.contains("cnn", ignoreCase = true) ||
                         ch.name.contains("jazeera", ignoreCase = true) ||
-                        ch.name.contains("utv", ignoreCase = true)
+                        ch.name.equals("utv", ignoreCase = true) ||
+                        ch.name.startsWith("utv ", ignoreCase = true)
                 }
             }
             selectedCategory.equals("Other", true) -> {
@@ -2160,14 +2171,15 @@ private fun splitHeroDisplayTitle(channelName: String): Pair<String, String> {
 }
 
 private fun resolveHeroSubtitle(channel: LiveChannel): String {
-    val name = channel.name.lowercase()
+    val name = channel.name.trim().lowercase()
     return when {
+        name == "mutv" -> "MUTV Official Manchester United Live Action & Previews"
         name.contains("sinema") -> "Filamu za Kiswahili & Bongo Movies"
-        name.contains("sport") || name.contains("epl") -> "Ligi Kuu Tanzania & Live Sports HD"
+        name.contains("sport") -> "Ligi Kuu & Live Sports HD"
         name.contains("azam one") -> "Habari, Tamthilia & Burudani 24/7"
         name.contains("azam two") -> "Tamthilia Kali & Vipindi Maalum"
         name.contains("wasafi") || name.contains("crown") -> "Muziki, Burudani & Vipindi vya Vijana"
-        name.contains("utv") || name.contains("zbc") -> "Habari za Kitaifa & Vipindi vya Moja kwa Moja"
+        name == "utv" || name.startsWith("utv ") || name.contains("zbc") -> "Habari za Kitaifa & Vipindi vya Moja kwa Moja"
         channel.description.isNotBlank() -> channel.description
         else -> "Watch ${channel.name} Live 24/7 in HD"
     }
@@ -2259,6 +2271,10 @@ private val MobileHeroPortraitSpecs: List<MobileHeroPosterSpec> = listOf(
         posterUrl = "https://web1.azamtvltd.co.tz/files/Foodiesa42251.png"
     ),
     MobileHeroPosterSpec(
+        matchTokens = listOf("mutv"),
+        posterUrl = "https://d2n0069hmnqmmx.cloudfront.net/epgdata/1.0/newchanlogos/512/512/skychb1834.png"
+    ),
+    MobileHeroPosterSpec(
         matchTokens = listOf("national geo", "nat geo", "wild"),
         posterUrl = "https://web1.azamtvltd.co.tz/files/NationalGeoWild.png"
     )
@@ -2283,7 +2299,12 @@ private fun findMatchingLiveChannel(
             val compactName = lowerName.replace(" ", "")
             val lowerId = ch.id.trim().lowercase()
             if (token == "utv") {
-                lowerName == "utv" || lowerName.startsWith("utv ") || lowerId.contains("utv")
+                // Strictly match UTV only — NEVER match MUTV ("mutv_official_live" contains "utv"!)
+                !lowerName.contains("mutv") &&
+                    !lowerId.contains("mutv") &&
+                    (lowerName == "utv" || lowerName.startsWith("utv ") || lowerId == "d7b415f7-d024-4c7f-a570-653367e8dc5c" || lowerId == "afrozstream:utv" || lowerId == "utv")
+            } else if (token == "mutv") {
+                lowerName == "mutv" || lowerId == "mutv_official_live" || lowerId == "afrozstream:mutv"
             } else if (token == "wild") {
                 lowerName == "wild" || lowerName.contains("nat geo") || lowerName.contains("national geo")
             } else {
@@ -2521,10 +2542,10 @@ private fun LiveTvHeroBanner(
                     val fallbackLogo = remember(channel.id, channel.name) {
                         ChannelRepository.resolveGuaranteedChannelLogoUrl(channel)
                     }
-                    var activeArtworkUrl by remember(slide.id, slide.artworkUrl) {
-                        mutableStateOf(slide.artworkUrl)
+                    var activeArtworkUrl by remember(slide.id, channel.id, slide.artworkUrl) {
+                        mutableStateOf(slide.artworkUrl.ifBlank { fallbackLogo })
                     }
-                    var isArtworkFailed by remember(slide.id, activeArtworkUrl) {
+                    var isArtworkFailed by remember(slide.id, channel.id, activeArtworkUrl) {
                         mutableStateOf(activeArtworkUrl.isBlank())
                     }
                     val (titleLineOne, titleLineTwo) = remember(slide.displayTitle) {
