@@ -551,8 +551,8 @@ class LivePlayerController(
     private val sharedBaseHttpDataSourceFactory: DefaultHttpDataSource.Factory by lazy {
         val factory = DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(8_000)
-            .setReadTimeoutMs(12_000)
+            .setConnectTimeoutMs(6_500)
+            .setReadTimeoutMs(10_500)
             .setUserAgent(TokenManager.USER_AGENT)
         TokenManager.injectHeadersIntoFactory(factory, channel.streamUrl)
     }
@@ -1380,12 +1380,13 @@ class LivePlayerController(
                 val distinctBackup = originalBackupStreamUrl.trim().takeIf { cand ->
                     cand.isNotBlank() &&
                         !cand.equals(currentTrimmed, ignoreCase = true) &&
-                        (cand.substringBefore("?").endsWith(".m3u8", ignoreCase = true) ||
-                            cand.substringBefore("?").endsWith(".mp4", ignoreCase = true) ||
-                            cand.substringBefore("?").endsWith(".mpd", ignoreCase = true))
+                        (cand.startsWith("https://", ignoreCase = true) ||
+                            cand.startsWith("http://", ignoreCase = true))
                 }
                 val nextDirectCandidate = distinctBackup ?: httpDowngrade
                 if (!nextDirectCandidate.isNullOrBlank()) {
+                    lastAutoFixReasonLabel = if (distinctBackup != null) "Switched to backup stream" else "Retrying secure fallback"
+                    updatePlaybackInfo()
                     _uiState.value = PlayerUiState.Buffering
                     mainHandler.postDelayed({
                         exoPlayer?.let { p ->
@@ -1394,7 +1395,7 @@ class LivePlayerController(
                             forcedContainerMode = ForcedContainerMode.NONE
                             loadChannelStream(p, preserveVodPosition = lastKnownVodPositionMs > 5_000L)
                         }
-                    }, 250L)
+                    }, 220L)
                     return
                 } else if (forcedContainerMode == ForcedContainerMode.NONE) {
                     // Try opposite container mode (Progressive <-> HLS)

@@ -988,12 +988,44 @@ function createCatalogService({ fetchImpl = global.fetch, store, locationService
       addBatch(remoteCdn.items || remoteCdn.catalog, "movie");
     }
 
-    const merged = mergeDuplicateItems([
+    const mergedRaw = mergeDuplicateItems([
       ...localMovies,
       ...localSeries,
       ...remoteItems,
       ...(Array.isArray(hongniuCategoryItems) ? hongniuCategoryItems : []),
     ]);
+
+    // Guarantee Short TV is NEVER empty even offline or when Hongniu is unreachable:
+    // synthesize curated playable Quick Watch / Short Drama entries from Swahili series/movies if < 8 short_tv items exist.
+    const existingShorts = mergedRaw.filter((i) => i.type === "short_tv" && !i.isAdult);
+    const synthesizedShorts = [];
+    if (existingShorts.length < 8) {
+      const needed = 12 - existingShorts.length;
+      const candidates = [...localSeries, ...localMovies].filter(
+        (i) => !i.isAdult && (i.streamUrl || (Array.isArray(i.episodes) && i.episodes.length > 0))
+      );
+      for (const src of candidates) {
+        if (synthesizedShorts.length >= needed) break;
+        const firstEp = Array.isArray(src.episodes) && src.episodes.length > 0 ? src.episodes[0] : null;
+        const playableUrl = firstEp?.streamUrl || src.streamUrl;
+        if (!playableUrl) continue;
+        synthesizedShorts.push({
+          ...src,
+          id: `short_quick_${src.id}`,
+          title: src.title,
+          genre: "Short Drama",
+          duration: firstEp ? `${src.episodes.length} Mini Eps` : "Quick Watch",
+          streamUrl: playableUrl,
+          isShortTv: true,
+          isSeries: Boolean(firstEp && src.episodes.length > 1),
+          type: "short_tv",
+          contentTypeTag: "short_tv",
+          isFallbackShortTv: true,
+          downloadEnabled: Boolean(playableUrl),
+        });
+      }
+    }
+    const merged = [...mergedRaw, ...synthesizedShorts];
 
     const remoteGithubChannels = Array.isArray(remoteChannelsRaw?.channels)
       ? remoteChannelsRaw.channels
@@ -1062,6 +1094,38 @@ function createCatalogService({ fetchImpl = global.fetch, store, locationService
       .filter((i) => i.backdropUrl || i.posterUrl)
       .slice(0, 6);
 
+    // Top 10 Trending on NeliPlay: ranked blend of top rating, recency, Swahili availability, and artwork
+    const topTenTrending = [...movies, ...series]
+      .filter((i) => !i.isAdult && (i.posterUrl || i.backdropUrl))
+      .sort((a, b) => {
+        const score = (x) =>
+          Number(x.rating || 7.5) * 10 +
+          (Number(x.releaseYear || 2020) >= 2025 ? 8 : 0) +
+          (x.narrated ? 4 : 0) +
+          (x.isSeries ? 2 : 0);
+        return score(b) - score(a);
+      })
+      .slice(0, 10);
+
+    // Curated Discovery Shelves
+    const swahiliOriginals = [...movies, ...series]
+      .filter((i) => !i.isAdult && i.narrated)
+      .slice(0, 20);
+
+    const actionAndThriller = [...movies, ...series]
+      .filter((i) => {
+        if (i.isAdult) return false;
+        const g = normalizeText(i.genre);
+        return (
+          g.includes("action") ||
+          g.includes("thriller") ||
+          g.includes("sci fi") ||
+          g.includes("adventure") ||
+          g.includes("crime")
+        );
+      })
+      .slice(0, 20);
+
     // Recommended for You: personalized by favorite/watched genres (excluding Midnight)
     const library = store ? store.getLibrary() : { watchHistory: [], favorites: [] };
     const preferredGenres = new Set(
@@ -1088,7 +1152,10 @@ function createCatalogService({ fetchImpl = global.fetch, store, locationService
     return {
       featured,
       continueWatching: safeContinue,
+      topTenTrending,
       recommended,
+      swahiliOriginals,
+      actionAndThriller,
       recentlyAdded,
       movies: movies.slice(0, 24),
       series: series.slice(0, 24),
@@ -1098,7 +1165,14 @@ function createCatalogService({ fetchImpl = global.fetch, store, locationService
     };
   }
 
-  async function searchCatalog({ query, filter = "all", includeRemote = true } = {}) {
+  async function searchCatalog({
+    query,
+    filter = "all",
+    genre = "All",
+    year = "all",
+    sortBy = "relevance",
+    includeRemote = true,
+  } = {}) {
     const clean = String(query || "").trim();
     const queryNorm = normalizeText(clean);
     const queryCompact = compactText(clean);
@@ -1113,6 +1187,7 @@ function createCatalogService({ fetchImpl = global.fetch, store, locationService
         results: [],
         suggestions: [],
         liveMatches: [],
+        availableGenres: ["All"],
       };
     }
 
@@ -1190,7 +1265,7 @@ function createCatalogService({ fetchImpl = global.fetch, store, locationService
       compact: compactText(v),
     }));
 
-    const scoredItems = combinedItems
+    const scoredEntries = combinedItems
       .map((item) => {
         let best = scoreSearchMatch(item, queryNorm, queryCompact);
         for (const vn of variantNorms) {
@@ -1200,8 +1275,9 @@ function createCatalogService({ fetchImpl = global.fetch, store, locationService
         return { item, score: best };
       })
       .filter((entry) => entry.score > 0)
-      .sort((a, b) => b.score - a.score)
-      .map((entry) => entry.item);
+      .sort((a, b) => b.score - a.score);
+
+    const scoredItems = scoredEntries.map((entry) => entry.item);
 
     const liveMatches = localChannelPool
       .map((ch) => ({ ch, score: scoreSearchMatch(ch, queryNorm, queryCompact) }))
@@ -1215,7 +1291,7 @@ function createCatalogService({ fetchImpl = global.fetch, store, locationService
       .slice(0, 6);
     const mergedSuggestions = Array.from(new Set([...localSuggestions, ...suggestions])).slice(0, 8);
 
-    const filteredResults =
+    const baseFiltered =
       filter === "movies"
         ? scoredItems.filter((i) => i.type === "movie")
         : filter === "series"
@@ -1228,11 +1304,56 @@ function createCatalogService({ fetchImpl = global.fetch, store, locationService
         ? liveMatches
         : [...scoredItems.filter((i) => !i.isAdult), ...liveMatches];
 
+    const availableGenres = [
+      "All",
+      ...Array.from(
+        new Set(
+          baseFiltered
+            .filter((i) => !i.isLive)
+            .map((i) => String(i.genre || "").trim())
+            .filter(Boolean)
+        )
+      ).slice(0, 12),
+    ];
+
+    const normalizedGenre = String(genre || "All").trim().toLowerCase();
+    const normalizedYear = String(year || "all").trim().toLowerCase();
+    const normalizedSort = String(sortBy || "relevance").trim().toLowerCase();
+
+    let refinedResults = baseFiltered.filter((item) => {
+      if (normalizedGenre && normalizedGenre !== "all") {
+        if (item.isLive) return false;
+        const g = String(item.genre || "").toLowerCase();
+        if (!g.includes(normalizedGenre)) return false;
+      }
+      if (normalizedYear && normalizedYear !== "all") {
+        if (item.isLive) return false;
+        const y = Number(String(item.releaseYear || "").slice(0, 4)) || 0;
+        if (normalizedYear === "older") {
+          if (y >= 2024 || y === 0) return false;
+        } else {
+          if (String(y) !== normalizedYear) return false;
+        }
+      }
+      return true;
+    });
+
+    if (normalizedSort === "newest") {
+      refinedResults = [...refinedResults].sort(
+        (a, b) => (Number(b.releaseYear || 0) || 0) - (Number(a.releaseYear || 0) || 0)
+      );
+    } else if (normalizedSort === "rating") {
+      refinedResults = [...refinedResults].sort(
+        (a, b) => (Number(b.rating || 0) || 0) - (Number(a.rating || 0) || 0)
+      );
+    }
+
     return {
       query: clean,
-      results: filteredResults,
+      results: refinedResults,
       suggestions: mergedSuggestions,
       liveMatches,
+      availableGenres,
     };
   }
 

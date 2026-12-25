@@ -133,11 +133,18 @@ private enum class SearchCategoryFilter(val label: String) {
     ALL("All"),
     MOVIES("Movies"),
     SERIES("Series"),
+    SHORT_TV("Short TV"),
     SWAHILI_DJ("Swahili"),
     ANIME("Anime"),
     LIVE_TV("Live TV"),
     KIDS("Kids"),
     SPORTS("Sports")
+}
+
+private enum class SearchSortOption(val label: String) {
+    RELEVANCE("Best Match"),
+    NEWEST("Newest"),
+    TOP_RATED("Top Rated")
 }
 
 @Composable
@@ -153,6 +160,7 @@ fun SearchScreen(
     val isLightMode = NeliThemeManager.isLightMode
     var query by rememberSaveable { mutableStateOf("") }
     var selectedFilter by rememberSaveable { mutableStateOf(SearchCategoryFilter.ALL) }
+    var selectedSort by rememberSaveable { mutableStateOf(SearchSortOption.RELEVANCE) }
     var recentSearches by remember { mutableStateOf(loadNeliSearchHistory(context)) }
     val trendingChips = remember {
         listOf("Spider-Man", "Swahili", "Action", "K-Drama", "Anime", "Series", "2026", "Comedy")
@@ -203,6 +211,7 @@ fun SearchScreen(
         derivedStateOf {
             if (selectedFilter == SearchCategoryFilter.MOVIES ||
                 selectedFilter == SearchCategoryFilter.SERIES ||
+                selectedFilter == SearchCategoryFilter.SHORT_TV ||
                 selectedFilter == SearchCategoryFilter.ANIME
             ) {
                 emptyList()
@@ -221,23 +230,33 @@ fun SearchScreen(
         }
     }
 
-    // Filtered Movies & Series from Coordinator (incremental pagination)
-    val filteredMedia by remember(searchUiState.visibleMedia, selectedFilter) {
+    // Filtered Movies, Series & Short TV from Coordinator (incremental pagination + user sort)
+    val filteredMedia by remember(searchUiState.visibleMedia, selectedFilter, selectedSort) {
         derivedStateOf {
             if (selectedFilter == SearchCategoryFilter.LIVE_TV || selectedFilter == SearchCategoryFilter.SPORTS) {
                 emptyList()
             } else {
-                searchUiState.visibleMedia.filter { media ->
+                val base = searchUiState.visibleMedia.filter { media ->
                     when (selectedFilter) {
                         SearchCategoryFilter.ALL -> true
-                        SearchCategoryFilter.MOVIES -> !media.isSeries
-                        SearchCategoryFilter.SERIES -> media.isSeries
+                        SearchCategoryFilter.MOVIES -> !media.isSeries && !media.isVerticalShortDrama && !media.isShortDrama
+                        SearchCategoryFilter.SERIES -> media.isSeries && !media.isVerticalShortDrama && !media.isShortDrama
+                        SearchCategoryFilter.SHORT_TV -> media.isVerticalShortDrama || media.isShortDrama
                         SearchCategoryFilter.SWAHILI_DJ -> media.hasSwahiliBadge
                         SearchCategoryFilter.ANIME -> media.isAnime
                         SearchCategoryFilter.KIDS -> media.isKids ||
                             media.genre.contains("Animation", ignoreCase = true) ||
                             media.genre.contains("Family", ignoreCase = true)
                         else -> false
+                    }
+                }
+                when (selectedSort) {
+                    SearchSortOption.RELEVANCE -> base
+                    SearchSortOption.NEWEST -> base.sortedByDescending { media ->
+                        media.releaseYear.filter { it.isDigit() }.take(4).toIntOrNull() ?: 0
+                    }
+                    SearchSortOption.TOP_RATED -> base.sortedByDescending { media ->
+                        media.rating.trim().toDoubleOrNull() ?: 0.0
                     }
                 }
             }
@@ -422,6 +441,48 @@ fun SearchScreen(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
+
+            // Sort pills row when multiple media titles match
+            if (filteredMedia.size > 1) {
+                LazyRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 4.dp)
+                        .testTag("search_sort_row"),
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(SearchSortOption.entries) { option ->
+                        val isSortSelected = selectedSort == option
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(
+                                    if (isSortSelected) NeliGenreCyan.copy(alpha = 0.2f)
+                                    else if (isLightMode) Color(0xFFF1F5F9)
+                                    else Color(0x221E293B)
+                                )
+                                .border(
+                                    1.dp,
+                                    if (isSortSelected) NeliGenreCyan else Color(0x22FFFFFF),
+                                    RoundedCornerShape(14.dp)
+                                )
+                                .clickable { selectedSort = option }
+                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                                .testTag("search_sort_${option.name.lowercase()}"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = option.label,
+                                color = if (isSortSelected) NeliGenreCyan else NeliTextSecondary,
+                                fontSize = 11.5.sp,
+                                fontWeight = if (isSortSelected) FontWeight.Bold else FontWeight.Medium
+                            )
+                        }
+                    }
+                }
             }
 
             if (searchUiState.phase == SearchUiPhase.LOADING && totalResults == 0) {

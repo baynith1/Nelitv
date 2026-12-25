@@ -1891,6 +1891,7 @@ private fun LiveTvHomeTab(
                             lockedChannelIds = lockedChannelIdLookup,
                             channelNumberById = tvChannelNumberById,
                             isTvMode = isTvDevice,
+                            rowStartIndex = rowIndex * columnsPerRow,
                             onChannelSelected = onChannelSelected,
                             modifier = Modifier.testTag("all_channels_vertical_block_$rowIndex")
                         )
@@ -1926,6 +1927,7 @@ private fun ChannelGridRowItem(
     lockedChannelIds: Set<String>,
     channelNumberById: Map<String, Int> = emptyMap(),
     isTvMode: Boolean = false,
+    rowStartIndex: Int = 0,
     onChannelSelected: (LiveChannel) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1938,13 +1940,14 @@ private fun ChannelGridRowItem(
             ),
         horizontalArrangement = Arrangement.spacedBy(if (isTvMode) 16.dp else 18.dp)
     ) {
-        for (channel in rowItems) {
+        rowItems.forEachIndexed { colIndex, channel ->
             Box(modifier = Modifier.weight(1f)) {
                 ChannelCard(
                     channel = channel,
                     isLockedOverride = lockedChannelIds.contains(channel.id),
                     channelNumber = channelNumberById[channel.id],
                     isTvMode = isTvMode,
+                    entranceIndex = rowStartIndex + colIndex,
                     onClick = { onChannelSelected(channel) }
                 )
             }
@@ -2692,14 +2695,13 @@ private fun LiveTvHeroBanner(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Image(
-                            painter = painterResource(id = R.drawable.neli_logo),
+                        val homeCelebrationState by com.example.celebration.NeliCelebrationEngine.state.collectAsState()
+                        com.example.celebration.NeliDynamicBrandLogo(
+                            size = 38.dp,
+                            themeId = homeCelebrationState.effectiveLogoId,
+                            cornerRadius = 10.dp,
                             contentDescription = "Neliplay Logo",
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .testTag("header_brand_logo")
+                            modifier = Modifier.testTag("header_brand_logo")
                         )
 
                         Row(

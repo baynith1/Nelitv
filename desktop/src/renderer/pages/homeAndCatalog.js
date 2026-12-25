@@ -59,6 +59,7 @@ export function createPosterCard(
               alt: item.title,
               className: "poster-thumb",
               loading: "lazy",
+              decoding: "async",
             })
           : el("div", { className: "poster-fallback", text: item.title }),
         el("div", { className: "poster-hover-overlay" }, [
@@ -96,8 +97,10 @@ export function createPosterCard(
   );
 }
 
-export function createLiveChannelCard(channel, { onPlayLive }) {
+export function createLiveChannelCard(channel, { onPlayLive, staggerIndex = 0 }) {
   const logoSrc = safeImageUrl(channel.logoUrl);
+  const themeClass = channelThemeClass(channel);
+  const delayMs = Math.min(Math.max(0, Number(staggerIndex) || 0), 12) * 32;
   let logoNode;
   if (logoSrc) {
     const img = el("img", {
@@ -105,6 +108,7 @@ export function createLiveChannelCard(channel, { onPlayLive }) {
       alt: channel.name,
       className: "live-logo-img",
       loading: "lazy",
+      decoding: "async",
     });
     const frame = el("div", { className: "live-logo-frame" }, [img]);
     img.addEventListener("error", () => {
@@ -119,11 +123,12 @@ export function createLiveChannelCard(channel, { onPlayLive }) {
     "button",
     {
       type: "button",
-      className: "live-card",
+      className: `live-card ${themeClass}`,
+      style: `--tile-delay:${delayMs}ms`,
       onClick: () => onPlayLive(channel),
     },
     [
-      el("div", { className: `live-card-stage ${channelThemeClass(channel)}` }, [
+      el("div", { className: `live-card-stage ${themeClass}` }, [
         el("div", { className: "live-card-top" }, [
           el("span", { className: "live-pulse-pill" }, [
             el("span", { className: "live-pulse-dot" }),
@@ -156,7 +161,7 @@ function buildHorizontalShelf(title, items, renderCard, { badgeText = "", onSeeA
   const row = el(
     "div",
     { className: "poster-row" },
-    items.map((item) => renderCard(item))
+    items.map((item, idx) => renderCard(item, idx))
   );
 
   const scrollByAmount = (dir) => {
@@ -353,7 +358,21 @@ export function renderHomePage({
     );
   }
 
+  const createRankedCard = (item, rankIndex) =>
+    el("div", { className: "top10-card-wrap" }, [
+      el("span", { className: "top10-rank-num", text: String(rankIndex + 1) }),
+      createPosterCard(item, { onOpenDetails }),
+    ]);
+
   const sections = [
+    shelves?.topTenTrending?.length > 0
+      ? buildHorizontalShelf(
+          "Top 10 Trending on NeliPlay",
+          shelves.topTenTrending,
+          (item, idx) => createRankedCard(item, idx),
+          { badgeText: "Most Popular" }
+        )
+      : null,
     buildHorizontalShelf(
       "Recommended for You",
       shelves?.recommended,
@@ -363,8 +382,20 @@ export function renderHomePage({
     buildHorizontalShelf(
       "Live TV Now",
       shelves?.liveTvPreview,
-      (ch) => createLiveChannelCard(ch, { onPlayLive }),
+      (ch, idx) => createLiveChannelCard(ch, { onPlayLive, staggerIndex: idx }),
       { badgeText: "Azam & Tanzania Live", onSeeAll: () => onNavigate("live_tv") }
+    ),
+    buildHorizontalShelf(
+      "Swahili Narrated Spotlight",
+      shelves?.swahiliOriginals,
+      (item) => createPosterCard(item, { onOpenDetails }),
+      { badgeText: "DJ Narrated", onSeeAll: () => onNavigate("movies") }
+    ),
+    buildHorizontalShelf(
+      "Action & Thriller",
+      shelves?.actionAndThriller,
+      (item) => createPosterCard(item, { onOpenDetails }),
+      { badgeText: "High Energy" }
     ),
     buildHorizontalShelf(
       "Recently Added",
@@ -580,7 +611,7 @@ export function renderLiveTvPage({ channels, selectedCategory, onSelectCategory,
       el(
         "div",
         { className: "live-grid" },
-        filtered.map((ch) => createLiveChannelCard(ch, { onPlayLive }))
+        filtered.map((ch, idx) => createLiveChannelCard(ch, { onPlayLive, staggerIndex: idx }))
       )
     );
   }
@@ -600,6 +631,7 @@ export function renderContentDetailsModal({
   onPlay,
   onPlayEpisode,
   onDownload,
+  onDownloadBatch,
   onToggleFavorite,
   onOpenRelated,
   onClose,
@@ -654,11 +686,15 @@ export function renderContentDetailsModal({
     const activeSeason = seasons[selectedSeasonIdx];
     if (!activeSeason) return;
 
+    const seasonHeaderRow = el("div", {
+      style: "display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:14px;",
+    });
+
     if (seasons.length > 1) {
-      episodesContainer.appendChild(
+      seasonHeaderRow.appendChild(
         el(
           "div",
-          { className: "chip-bar", style: "margin-bottom:14px;" },
+          { className: "chip-bar", style: "margin-bottom:0;" },
           seasons.map((s, idx) =>
             el("button", {
               type: "button",
@@ -672,7 +708,43 @@ export function renderContentDetailsModal({
           )
         )
       );
+    } else {
+      seasonHeaderRow.appendChild(
+        el("span", {
+          className: "badge muted",
+          text: `${activeSeason.title || "Season 1"} • ${(activeSeason.episodes || []).length} episodes`,
+        })
+      );
     }
+
+    const downloadableEps = (activeSeason.episodes || []).filter((ep) => Boolean(ep?.streamUrl));
+    if (item.downloadEnabled && !item.isAdult && downloadableEps.length > 1 && onDownloadBatch) {
+      seasonHeaderRow.appendChild(
+        el(
+          "button",
+          {
+            type: "button",
+            className: "btn btn-secondary btn-sm",
+            onClick: () => {
+              const batchPayloads = downloadableEps.map((ep) => ({
+                ...item,
+                downloadId: `${item.id}_${ep.id}`,
+                episodeId: ep.id,
+                episodeLabel: `S${ep.seasonNumber || 1}E${ep.episodeNumber || 1}`,
+                streamUrl: ep.streamUrl,
+              }));
+              onDownloadBatch(batchPayloads, activeSeason.title || `Season ${activeSeason.seasonNumber || 1}`);
+            },
+          },
+          [
+            svgIcon("download", 14),
+            `Download ${activeSeason.title || "Season"} (${downloadableEps.length} eps)`,
+          ]
+        )
+      );
+    }
+
+    episodesContainer.appendChild(seasonHeaderRow);
 
     episodesContainer.appendChild(
       el(

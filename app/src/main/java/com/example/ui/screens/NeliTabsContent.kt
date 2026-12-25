@@ -61,6 +61,7 @@ import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DownloadDone
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Email
@@ -2945,6 +2946,122 @@ fun DownloadTabContent(
                                 )
                             }
                         }
+
+                        if (downloads.isNotEmpty()) {
+                            val activeItems = remember(downloads, downloadingIds) {
+                                downloads.filter { it.id in downloadingIds || it.downloadStatus == "DOWNLOADING" }
+                            }
+                            val pausedItems = remember(downloads, downloadingIds) {
+                                downloads.filter { it.downloadStatus == "PAUSED_ERROR" && it.id !in downloadingIds }
+                            }
+                            val completedItemsCount = remember(downloads) {
+                                downloads.count { it.downloadStatus == "COMPLETED" }
+                            }
+                            if (activeItems.isNotEmpty() || pausedItems.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(NeliSurface)
+                                        .border(0.5.dp, Color(0xFF252D40), RoundedCornerShape(14.dp))
+                                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                                        .testTag("downloads_queue_bar"),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = "Download Queue",
+                                            color = NeliTextPrimary,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = buildString {
+                                                if (activeItems.isNotEmpty()) append("${activeItems.size} active")
+                                                if (pausedItems.isNotEmpty()) {
+                                                    if (isNotEmpty()) append(" • ")
+                                                    append("${pausedItems.size} paused")
+                                                }
+                                                if (completedItemsCount > 0) {
+                                                    if (isNotEmpty()) append(" • ")
+                                                    append("$completedItemsCount ready")
+                                                }
+                                            },
+                                            color = NeliTextSecondary,
+                                            fontSize = 11.sp
+                                        )
+                                    }
+
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (activeItems.isNotEmpty()) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .background(Color(0x26FF2E7E))
+                                                    .border(1.dp, Color(0x66FF2E7E), RoundedCornerShape(12.dp))
+                                                    .clickable {
+                                                        activeItems.forEach { onPauseDownload(it.id) }
+                                                    }
+                                                    .padding(horizontal = 10.dp, vertical = 7.dp)
+                                                    .testTag("downloads_pause_all_btn"),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Pause,
+                                                    contentDescription = "Pause all active downloads",
+                                                    tint = Color(0xFFFF6BA4),
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                                Text(
+                                                    text = "Pause All",
+                                                    color = Color.White,
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+                                        if (pausedItems.isNotEmpty()) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .background(Color(0x2600E5FF))
+                                                    .border(1.dp, Color(0x6600E5FF), RoundedCornerShape(12.dp))
+                                                    .clickable {
+                                                        pausedItems.forEach { onRetryDownload(it) }
+                                                    }
+                                                    .padding(horizontal = 10.dp, vertical = 7.dp)
+                                                    .testTag("downloads_resume_all_btn"),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.PlayArrow,
+                                                    contentDescription = "Resume all paused downloads",
+                                                    tint = NeliGenreCyan,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                                Text(
+                                                    text = "Resume All",
+                                                    color = Color.White,
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -4011,6 +4128,7 @@ fun AccountTabContent(
 
     var isAdminPanelOpen by rememberSaveable { mutableStateOf(false) }
     var isFullAdminDashboardOpen by rememberSaveable { mutableStateOf(false) }
+    var isCelebrationStudioOpen by rememberSaveable { mutableStateOf(false) }
     val accountContext = LocalContext.current
     val isCurrentUserAdmin = NeliAdminManager.isAdminUser(currentUser)
     val isFreeForeverVipUser = com.example.data.NeliFreeForeverAccountsManager.isFreeForeverUser(currentUser)
@@ -4049,6 +4167,14 @@ fun AccountTabContent(
     var expandEmailSectionSignal by remember { mutableStateOf(0) }
     var expandEmailSignUpMode by rememberSaveable { mutableStateOf(false) }
     var isCheckingUpdate by remember { mutableStateOf(false) }
+
+    if (isCelebrationStudioOpen && isCurrentUserAdmin) {
+        com.example.celebration.NeliAdminCelebrationStudioScreen(
+            onBack = { isCelebrationStudioOpen = false },
+            modifier = modifier
+        )
+        return
+    }
 
     if (isFullAdminDashboardOpen && isCurrentUserAdmin) {
         FullAdminDashboardScreen(
@@ -4666,6 +4792,29 @@ fun AccountTabContent(
                                     )
                                 }
                             }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            listOf(Color(0xFF7C3AED), Color(0xFFFF2E7E))
+                                        )
+                                    )
+                                    .clickable { isCelebrationStudioOpen = true }
+                                    .testTag("open_celebration_studio_button"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "Global Celebration Studio & Simulator",
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1
+                                )
+                            }
                         }
                     } else {
                         Row(
@@ -4938,6 +5087,11 @@ fun AccountTabContent(
                         )
                     }
                 }
+            }
+
+            // ── Global Celebration Engine User Settings ──
+            item(key = "me_celebration_settings") {
+                com.example.celebration.NeliCelebrationSettingsSection()
             }
 
             // ── Official Website Footer Pill ──

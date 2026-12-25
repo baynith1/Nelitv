@@ -1,8 +1,19 @@
 package com.example.ui.components
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +31,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -28,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -39,6 +52,7 @@ import com.example.data.NeliAdminManager
 import com.example.data.NeliSubscriptionManager
 import com.example.model.LiveChannel
 import com.example.ui.tv.tvGeminiFocusable
+import kotlinx.coroutines.delay
 
 private val CinemaTileBottomScrim = Brush.verticalGradient(
     colors = listOf(
@@ -48,11 +62,28 @@ private val CinemaTileBottomScrim = Brush.verticalGradient(
     )
 )
 
+private val LiveTileGlowBorderBrush = Brush.linearGradient(
+    colors = listOf(
+        Color(0xFF00E5FF),
+        Color(0xFFFF2E7E),
+        Color(0xFFFF8A00)
+    )
+)
+
+private val LiveTileHoverAuraBrush = Brush.verticalGradient(
+    colors = listOf(
+        Color(0x4200E5FF),
+        Color(0x18FF2E7E),
+        Color.Transparent
+    )
+)
+
 /**
  * Clean Netflix-style cinematic 16:10 Live TV channel tile:
  * - Pure dark OLED surface with subtle atmospheric category mood backdrop
- * - Crisp centered channel logo (no harsh white box or flashy neon borders)
- * - Top-right crimson LIVE badge + optional top-left LOCKED badge
+ * - Smooth GPU-only staggered entrance animation
+ * - Luminous glowing hover/focus/press border & top aura sheen
+ * - Top-right LIVE badge + optional top-left LOCKED/channel number badge
  * - Centered crisp white channel name over subtle bottom scrim
  *
  * When [isLockedOverride] is provided (e.g. lifted once in HomeScreen), avoids per-card
@@ -65,7 +96,8 @@ fun ChannelCard(
     modifier: Modifier = Modifier,
     isLockedOverride: Boolean? = null,
     channelNumber: Int? = null,
-    isTvMode: Boolean = false
+    isTvMode: Boolean = false,
+    entranceIndex: Int = 0
 ) {
     val isLockedForCurrentUser = if (isLockedOverride != null) {
         isLockedOverride
@@ -106,11 +138,52 @@ fun ChannelCard(
         "$primary • HD"
     }
 
+    // GPU-only staggered entrance animation (capped at first 10 tiles so fast scrolling stays instant)
+    val entranceProgress = remember(channel.id) { Animatable(0f) }
+    LaunchedEffect(channel.id) {
+        val staggerMs = (entranceIndex.coerceIn(0, 10)) * 28L
+        if (staggerMs > 0L) delay(staggerMs)
+        entranceProgress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing)
+        )
+    }
+
+    // Interactive glowing hover / focus / press states
+    val interactionSource = remember { MutableInteractionSource() }
+    val isHovered by interactionSource.collectIsHoveredAsState()
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val isHighlighted = isHovered || isFocused || isPressed
+
+    val interactiveScale by animateFloatAsState(
+        targetValue = when {
+            isPressed -> 0.985f
+            isHovered || isFocused -> 1.032f
+            else -> 1f
+        },
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 420f),
+        label = "channel_tile_scale"
+    )
+    val glowAlpha by animateFloatAsState(
+        targetValue = if (isHighlighted) 1f else 0f,
+        animationSpec = tween(durationMillis = 210, easing = FastOutSlowInEasing),
+        label = "channel_tile_glow"
+    )
+
     Box(
         modifier = modifier
             .testTag("channel_card_${channel.id}")
             .fillMaxWidth()
             .aspectRatio(if (isTvMode) 1.58f else 1.25f)
+            .graphicsLayer {
+                val p = entranceProgress.value
+                alpha = p
+                translationY = (1f - p) * 18f
+                val combinedScale = (0.965f + 0.035f * p) * interactiveScale
+                scaleX = combinedScale
+                scaleY = combinedScale
+            }
             .tvGeminiFocusable(
                 shape = tileShape,
                 focusScale = if (isTvMode) 1.04f else 1.05f,
@@ -124,7 +197,12 @@ fun ChannelCard(
                 color = if (isTvMode) Color(0xFF23365E) else Color(0xFF1E2D50),
                 shape = tileShape
             )
-            .clickable(onClick = onClick)
+            .hoverable(interactionSource = interactionSource)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                onClick = onClick
+            )
     ) {
         // Atmospheric dark cinema logo stage filling full tile edge-to-edge
         LuminousChannelLogoStage(
@@ -140,6 +218,21 @@ fun ChannelCard(
             decodeHeightPx = if (isTvMode) 266 else 240,
             tagPrefix = "channel_logo_stage"
         )
+
+        // Luminous hover/focus top sheen & neon rim glow (composited on GPU without relayout)
+        if (glowAlpha > 0.01f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = glowAlpha }
+                    .background(LiveTileHoverAuraBrush)
+                    .border(
+                        width = 1.75.dp,
+                        brush = LiveTileGlowBorderBrush,
+                        shape = tileShape
+                    )
+            )
+        }
 
         // Subtle dark vignette at bottom for razor-sharp channel name legibility
         Box(

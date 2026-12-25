@@ -1,4 +1,5 @@
 import { el, clearChildren, svgIcon } from "../utils/dom.js";
+import { createDynamicLogoNode } from "./celebrationUi.js";
 
 /**
  * Exact 9 Sidebar Destinations required for NeliPlay PC.
@@ -19,6 +20,8 @@ export const SIDEBAR_DESTINATIONS = Object.freeze([
 export function createSidebar(mountEl, { onNavigate }) {
   let activeRoute = "home";
   let downloadActiveCount = 0;
+  let brandLogoUrl = "";
+  let logoThemeId = "default";
   // Expanded by default on spacious desktop viewports; user can toggle collapse at any time
   let isCollapsed = window.innerWidth < 1180;
 
@@ -42,7 +45,7 @@ export function createSidebar(mountEl, { onNavigate }) {
           onClick: () => onNavigate("home"),
         },
         [
-          el("div", { className: "sidebar-brand-dot", text: "N" }),
+          createDynamicLogoNode({ logoUrl: brandLogoUrl, themeId: logoThemeId, sizePx: 38 }),
           el("div", { className: "sidebar-brand-copy" }, [
             el("div", { className: "sidebar-brand-text", text: "NeliPlay" }),
             el("div", { className: "sidebar-brand-sub", text: "Windows Edition" }),
@@ -130,6 +133,11 @@ export function createSidebar(mountEl, { onNavigate }) {
     },
     setActiveDownloadCount(count) {
       downloadActiveCount = Number(count || 0);
+      render();
+    },
+    setBrandBranding({ logoUrl = "", themeId = "default" } = {}) {
+      brandLogoUrl = logoUrl || brandLogoUrl;
+      logoThemeId = themeId || "default";
       render();
     },
     render,

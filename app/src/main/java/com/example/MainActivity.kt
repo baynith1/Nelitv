@@ -175,6 +175,7 @@ class MainActivity : FragmentActivity() {
         }
         com.example.data.NeliAppUpdateManager.resumeInstallAfterPermissionGranted(this)
         com.example.data.NeliAppUpdateManager.onAppEnteredForeground(this)
+        com.example.celebration.NeliCelebrationEngine.onAppEnteredForeground(this)
         com.example.data.AzamResolverRepository.syncResolverAsync()
         com.example.security.NeliMidnightSecurityManager.checkAndRefreshSession(this)
         // Expanding PiP back to full screen reaches onResume(); clear any pending PiP-exit timestamp
@@ -218,6 +219,7 @@ class MainActivity : FragmentActivity() {
             com.example.data.NeliInAppLocalServer.ensureStarted(this@MainActivity)
             com.example.data.NeliTvRepository.preloadOnStartup(this@MainActivity)
             com.example.data.AzamResolverRepository.init(this@MainActivity)
+            com.example.celebration.NeliCelebrationEngine.initialize(this@MainActivity)
         }
         if (!com.example.ai.NeliAiFeatureFlags.IS_AI_ENABLED) {
             com.example.ai.NeliAiSystemOverlayService.stop(this)
@@ -1557,8 +1559,10 @@ fun NeliApp(
         }
 
         val currentUser by neliViewModel.currentUser.collectAsState()
-        LaunchedEffect(currentUser?.email) {
+        val celebrationState by com.example.celebration.NeliCelebrationEngine.state.collectAsState()
+        LaunchedEffect(currentUser?.email, currentUser?.realName, currentUser?.uid) {
             NeliAdManager.setCurrentUserEmail(currentUser?.email)
+            com.example.celebration.NeliCelebrationEngine.onUserAccountChanged(context, currentUser)
         }
         val isPhase1CatalogReady by com.example.data.NeliStartupSyncManager.isPhase1CatalogHydrated.collectAsState()
         val hasResolvedInitialAuth by neliViewModel.hasResolvedInitialAuth.collectAsState()
@@ -1745,6 +1749,39 @@ fun NeliApp(
                     activeRecommendedOverlayMovie = null
                 }
             )
+        }
+
+        // Global Celebration Festive Atmosphere & Mobile Welcome / Super Thanks Popups (never interrupts playback!)
+        if (!isTvMode && !needsMandatorySignIn && !showFirstTimeWelcome && !showFullPlayer && activeChannel == null && activeLocalVideoUris.isEmpty()) {
+            com.example.celebration.NeliFestiveAtmosphereOverlay(
+                state = celebrationState
+            )
+            if (celebrationState.shouldShowWelcomePopup && activeRecommendedOverlayMovie == null) {
+                val recommendedPick = remember(celebrationState.activeWindow?.event?.id, isPhase1CatalogReady) {
+                    com.example.celebration.NeliCelebrationEngine.getOccasionRecommendations(limit = 1).firstOrNull()
+                }
+                com.example.celebration.NeliMobileCelebrationPopup(
+                    state = celebrationState,
+                    recommendedMedia = recommendedPick,
+                    onWatchNow = { chosen ->
+                        com.example.celebration.NeliCelebrationEngine.markWelcomePopupDismissed(context)
+                        neliViewModel.openMediaDetails(chosen.id)
+                    },
+                    onDismiss = {
+                        com.example.celebration.NeliCelebrationEngine.markWelcomePopupDismissed(context)
+                    }
+                )
+            } else if (celebrationState.pendingSuperThanks != null && activeRecommendedOverlayMovie == null) {
+                val thanksMilestone = celebrationState.pendingSuperThanks!!
+                com.example.celebration.NeliSuperThanksPopup(
+                    milestone = thanksMilestone,
+                    userName = celebrationState.personalizedUserName,
+                    logoThemeId = celebrationState.effectiveLogoId,
+                    onDismiss = {
+                        com.example.celebration.NeliCelebrationEngine.markSuperThanksDismissed(context, thanksMilestone)
+                    }
+                )
+            }
         }
 
         // Global Hands-Free Neli AI Assistant Host (hidden when IS_AI_ENABLED == false)

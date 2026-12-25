@@ -1045,4 +1045,261 @@ test("15. Desktop Redesign: All Android Live TV Channels, Spider-Man Brand New D
   );
 });
 
+test("16. Cross-Platform Discovery, Non-Empty Short TV, Batch Downloads Queue & Auto-Failover", async () => {
+  const { createDownloadManager } = require("../src/main/downloadManager");
+  const dir = makeTempDir("neliplay-upgrade16-");
+  const store = createSecureStore({ userDataDir: dir });
+
+  try {
+    // 1. Offline catalog sync still yields non-empty Short TV + Top 10 Trending + Genre shelves
+    const catalogSvc = createCatalogService({
+      fetchImpl: async () => {
+        throw new Error("offline_test");
+      },
+      store,
+    });
+    const { catalog, channels } = await catalogSvc.syncAll({ force: true });
+    const shortTvItems = catalog.filter((i) => i.type === "short_tv" || i.isShortTv);
+    assert.ok(shortTvItems.length >= 4, `Expected >= 4 guaranteed Short TV items offline, got ${shortTvItems.length}`);
+
+    const shelves = catalogSvc.buildHomeShelves(catalog, channels, [], "TZ");
+    assert.ok(Array.isArray(shelves.topTenTrending) && shelves.topTenTrending.length >= 5, "Top 10 Trending shelf must populate");
+    assert.ok(Array.isArray(shelves.swahiliOriginals), "Swahili Originals shelf must exist");
+    assert.ok(Array.isArray(shelves.actionAndThriller), "Action & Thriller shelf must exist");
+
+    // 2. Upgraded search with genre/year/sort + availableGenres
+    const searchAll = await catalogSvc.searchCatalog({
+      query: "a",
+      filter: "all",
+      sortBy: "rating",
+      includeRemote: false,
+    });
+    assert.ok(Array.isArray(searchAll.availableGenres) && searchAll.availableGenres.length > 0, "availableGenres must be returned");
+
+    const searchYear = await catalogSvc.searchCatalog({
+      query: "a",
+      filter: "all",
+      year: "2020s",
+      sortBy: "newest",
+      includeRemote: false,
+    });
+    assert.ok(Array.isArray(searchYear.results), "searchCatalog must return results array");
+
+    // 3. Batch season download + pauseAllActive / resumeAllPaused / retryAllFailed / clearCompleted
+    const dm = createDownloadManager({
+      store,
+      downloadsDir: path.join(dir, "dl"),
+      fetchImpl: async () => {
+        throw new Error("simulated_network_offline");
+      },
+    });
+    const batchRes = await dm.startBatchDownload([
+      {
+        id: "ep_batch_1",
+        title: "Test Series - S1E1",
+        streamUrl: "https://example.invalid/s1e1.mp4",
+        type: "series",
+        episodeTitle: "Episode 1",
+      },
+      {
+        id: "ep_batch_2",
+        title: "Test Series - S1E2",
+        streamUrl: "https://example.invalid/s1e2.mp4",
+        type: "series",
+        episodeTitle: "Episode 2",
+      },
+    ]);
+    assert.equal(batchRes.ok, true);
+    assert.equal(batchRes.startedCount, 2);
+
+    const pauseRes = dm.pauseAllActive();
+    assert.equal(pauseRes.ok, true);
+    const retryRes = dm.retryAllFailed();
+    assert.equal(retryRes.ok, true);
+    const resumeRes = dm.resumeAllPaused();
+    assert.equal(resumeRes.ok, true);
+    const clearRes = dm.clearCompleted();
+    assert.equal(clearRes.ok, true);
+
+    // 4. Desktop player contains automatic backup stream failover + startup stall watchdog
+    const playerSrc = fs.readFileSync(
+      path.join(__dirname, "..", "src", "renderer", "components", "player.js"),
+      "utf8"
+    );
+    assert.match(playerSrc, /tryAutomaticFailover/);
+    assert.match(playerSrc, /failedSourceUrls/);
+    assert.match(playerSrc, /startupStallTimer/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("17. Global Celebration Engine: Countries, Occasions, Safe Personalization, Auto-Restoration, Timed Free Access Expiry, Admin Isolation & Cross-Platform UI", async () => {
+  const {
+    createCelebrationService,
+    FALLBACK_USER_NAME,
+    resolvePersonalizedName,
+    computeGregorianEaster,
+  } = require("../src/main/celebrationService");
+
+  const dir = makeTempDir("neliplay-celebration17-");
+  const dispatchedNotifs = [];
+
+  try {
+    // 1. Official NeliPlay N logo assets embedded cleanly on BOTH Android & Desktop
+    assert.ok(
+      fs.existsSync(path.join(__dirname, "..", "assets", "neliplay-logo.jpg")),
+      "Desktop official NeliPlay logo must exist"
+    );
+    assert.ok(
+      fs.existsSync(
+        path.join(__dirname, "..", "..", "app", "src", "main", "res", "drawable", "neli_brand_logo_official.jpg")
+      ),
+      "Android official NeliPlay logo drawable must exist"
+    );
+
+    // 2. Personalization safety: NEVER uses email; falls back strictly to "Dear NeliPlay User"
+    assert.equal(resolvePersonalizedName({ displayName: "Baynith M", email: "baynith1@gmail.com" }), "Baynith");
+    assert.equal(resolvePersonalizedName({ displayName: "user@example.com", email: "user@example.com" }), FALLBACK_USER_NAME);
+    assert.equal(resolvePersonalizedName({ displayName: "", email: "no-name@example.com" }), FALLBACK_USER_NAME);
+    assert.equal(resolvePersonalizedName(null), FALLBACK_USER_NAME);
+
+    // 3. Gregorian Easter accuracy check
+    assert.deepEqual(computeGregorianEaster(2026), { year: 2026, month: 4, day: 5 });
+    assert.deepEqual(computeGregorianEaster(2027), { year: 2027, month: 3, day: 28 });
+
+    const mockNotificationService = {
+      notify(payload) {
+        dispatchedNotifs.push(payload);
+        return { sent: true, record: payload };
+      },
+    };
+    const mockCatalogService = {
+      getCachedCatalog: () => [
+        { id: "m1", title: "Swahili Family Adventure", genre: "Family, Swahili", isAdult: false, posterUrl: "https://example.com/p1.jpg" },
+        { id: "adult_99", title: "Midnight Restricted", genre: "18+", isAdult: true, posterUrl: "https://example.com/p2.jpg" },
+      ],
+    };
+
+    const svc = createCelebrationService({
+      userDataDir: dir,
+      locationService: { getCurrentRegion: () => ({ countryCode: "TZ", countryName: "Tanzania", source: "geoip" }) },
+      catalogService: mockCatalogService,
+      notificationService: mockNotificationService,
+      fetchImpl: async () => {
+        throw new Error("offline_test");
+      },
+    });
+
+    // 4. Unauthorized user MUST NOT access Admin Celebration Studio or Simulator
+    svc.setUser({ displayName: "Regular Viewer", email: "viewer@example.com", provider: "google" });
+    assert.equal(svc.isAdminUser(), false);
+    assert.throws(() => svc.getAdminStudioData(), /Unauthorized/);
+    assert.throws(() => svc.adminUpsertPromotion({ title: "Illegal Promo", durationHours: 24 }), /Unauthorized/);
+
+    // 5. Authorized Admin can run isolated Testing Simulator across countries & occasions without altering real state
+    svc.setUser({ displayName: "Baynith", email: "baynith1@gmail.com", provider: "google" });
+    assert.equal(svc.isAdminUser(), true);
+
+    const countryOccasionChecks = [
+      { cc: "TZ", y: 2026, m: 12, d: 25, expectId: "christmas", expectTheme: "christmas" },
+      { cc: "US", y: 2026, m: 1, d: 1, expectId: "new_year", expectTheme: "new_year" },
+      { cc: "SA", y: 2026, m: 3, d: 20, expectId: "eid_al_fitr", expectTheme: "eid" },
+      { cc: "TZ", y: 2026, m: 5, d: 27, expectId: "eid_al_adha", expectTheme: "eid" },
+      { cc: "GB", y: 2026, m: 4, d: 5, expectId: "easter", expectTheme: "easter" },
+      { cc: "TZ", y: 2026, m: 12, d: 9, expectId: "tz_independence", expectTheme: "tz_national" },
+      { cc: "KE", y: 2026, m: 6, d: 1, expectId: "ke_madaraka", expectTheme: "ke_national" },
+      { cc: "UG", y: 2026, m: 10, d: 9, expectId: "ug_independence", expectTheme: "ug_national" },
+      { cc: "IN", y: 2026, m: 11, d: 8, expectId: "in_diwali", expectTheme: "diwali" },
+      { cc: "CN", y: 2026, m: 2, d: 17, expectId: "lunar_new_year", expectTheme: "lunar_ny" },
+      { cc: "US", y: 2026, m: 11, d: 26, expectId: "us_thanksgiving", expectTheme: "thanksgiving" },
+      { cc: "TZ", y: 2026, m: 2, d: 14, expectId: "valentines_day", expectTheme: "valentines" },
+    ];
+
+    for (const check of countryOccasionChecks) {
+      const sim = svc.adminStartSimulation({
+        countryCode: check.cc,
+        year: check.y,
+        month: check.m,
+        day: check.d,
+        simulatedName: "Baynith",
+        includeSampleFreePromo: true,
+      });
+      assert.equal(sim.activeWindow?.event?.id, check.expectId, `Expected ${check.expectId} for ${check.cc} ${check.y}-${check.m}-${check.d}`);
+      assert.equal(sim.effectiveThemeId, check.expectTheme);
+      assert.equal(sim.effectiveLogoId, check.expectTheme);
+      assert.ok(sim.greetingTitle.includes("Baynith"), "Greeting must personalize name");
+      assert.equal(sim.recommendedItem?.id, "m1", "Recommendation must pick real non-adult catalog item");
+    }
+
+    // 6. Simulator Preview Isolation: simulated free promo NEVER leaks into real authorization!
+    assert.equal(svc.hasActiveFreeCelebrationAccess("ALL"), false, "Simulator promo must never activate real free access");
+
+    // 7. Automatic Original Theme & Logo Restoration on a normal non-holiday day
+    const normalDay = svc.adminStartSimulation({
+      countryCode: "TZ",
+      year: 2026,
+      month: 7,
+      day: 15,
+      userMode: "guest",
+    });
+    assert.equal(normalDay.activeWindow, null);
+    assert.equal(normalDay.effectiveThemeId, "default");
+    assert.equal(normalDay.effectiveLogoId, "default");
+    assert.equal(normalDay.isOriginalBrandRestored, true);
+    assert.equal(normalDay.personalizedUserName, FALLBACK_USER_NAME);
+
+    // 8. Separate Country & Timezone: TZ user traveling in America/New_York still sees TZ holidays using local timezone date
+    const tzInNy = svc.adminStartSimulation({
+      countryCode: "TZ",
+      timeZone: "America/New_York",
+      year: 2026,
+      month: 12,
+      day: 9,
+      simulatedName: "Amina",
+    });
+    assert.equal(tzInNy.profile.confirmedCountryCode, "TZ");
+    assert.equal(tzInNy.profile.timeZone, "America/New_York");
+    assert.equal(tzInNy.activeWindow?.event?.id, "tz_independence");
+    svc.adminStopSimulation();
+
+    // 9. Temporary Free Celebration Access with Trusted Server Time & Automatic Expiration
+    const baseServerMs = Date.UTC(2026, 11, 25, 10, 0, 0);
+    svc.setTrustedServerTimeForTesting(baseServerMs);
+    const published = svc.adminUpsertPromotion({
+      title: "Christmas Free Access",
+      durationHours: 2,
+      countries: ["TZ"],
+    });
+    assert.equal(published.state.hasFreeCelebrationAccess, true);
+    assert.equal(svc.hasActiveFreeCelebrationAccess("ALL", baseServerMs + 30 * 60_000), true);
+    // Advance trusted server time past 2-hour expiry -> access MUST automatically expire!
+    assert.equal(svc.hasActiveFreeCelebrationAccess("ALL", baseServerMs + 2 * 3_600_000 + 1000), false);
+
+    // 10. Duplicate notification prevention for same holiday occurrence
+    svc.evaluateNow({ nowMsOverride: baseServerMs, notifyIfDue: true });
+    svc.evaluateNow({ nowMsOverride: baseServerMs + 5000, notifyIfDue: true });
+    assert.equal(dispatchedNotifs.length, 1, "Same holiday occurrence must never notify twice");
+
+    // 11. Platform-specific popup & Android TV zero-login structural verification
+    const androidPopupsSrc = fs.readFileSync(
+      path.join(__dirname, "..", "..", "app", "src", "main", "java", "com", "example", "celebration", "NeliCelebrationPopups.kt"),
+      "utf8"
+    );
+    assert.match(androidPopupsSrc, /mobile_celebration_close_x/, "Android Mobile popup must have top-right X close button");
+    assert.match(androidPopupsSrc, /tv_celebration_close_btn/, "Android TV popup must have dedicated D-pad CLOSE button below content");
+
+    const desktopCelebrationUiSrc = fs.readFileSync(
+      path.join(__dirname, "..", "src", "renderer", "components", "celebrationUi.js"),
+      "utf8"
+    );
+    assert.match(desktopCelebrationUiSrc, /celebration-close-x-btn/, "Windows Desktop popup must have top-right X close button");
+    assert.doesNotMatch(desktopCelebrationUiSrc, /\.innerHTML\s*=/, "Desktop celebration UI must never use innerHTML");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+
+
 

@@ -1,4 +1,5 @@
 import { el, safeImageUrl, svgIcon } from "../utils/dom.js";
+import { renderCelebrationSettingsSection } from "../components/celebrationUi.js";
 
 function createPasswordField({ id, placeholder, autocomplete = "current-password", disabled = false }) {
   const input = el("input", {
@@ -117,6 +118,20 @@ export function renderMeAndSettingsPage({
   onClearSearchHistory,
   onCheckWindowsUpdate,
   onOpenWindowsUpdateModal,
+  celebrationState,
+  celebrationStudioData,
+  onUpdateCelebrationPrefs,
+  onSetCelebrationCountry,
+  onResetCelebrationCountry,
+  onPreviewCelebrationTheme,
+  onRestoreOriginalCelebration,
+  onTestCelebrationNotification,
+  onAdminToggleCelebrationEvent,
+  onAdminAddCelebrationHoliday,
+  onAdminPublishCelebrationPromo,
+  onAdminTerminateCelebrationPromo,
+  onAdminSimulateCelebration,
+  onAdminStopCelebrationSimulation,
 }) {
   const wrapper = el("div");
 
@@ -889,6 +904,27 @@ export function renderMeAndSettingsPage({
         }),
       ]),
     ]),
+
+    // Global Celebration Engine Settings & Authorized Admin Celebration Studio
+    celebrationState
+      ? renderCelebrationSettingsSection({
+          state: celebrationState,
+          countries: supportedCountries || [],
+          studioData: celebrationStudioData,
+          onUpdatePrefs: onUpdateCelebrationPrefs,
+          onSetCountry: onSetCelebrationCountry,
+          onResetCountry: onResetCelebrationCountry,
+          onPreviewTheme: onPreviewCelebrationTheme,
+          onRestoreOriginal: onRestoreOriginalCelebration,
+          onTestNotification: onTestCelebrationNotification,
+          onAdminToggleEvent: onAdminToggleCelebrationEvent,
+          onAdminAddHoliday: onAdminAddCelebrationHoliday,
+          onAdminPublishPromo: onAdminPublishCelebrationPromo,
+          onAdminTerminatePromo: onAdminTerminateCelebrationPromo,
+          onAdminSimulate: onAdminSimulateCelebration,
+          onAdminStopSimulation: onAdminStopCelebrationSimulation,
+        })
+      : null,
 
     // About NeliPlay
     el("div", { className: "settings-row" }, [

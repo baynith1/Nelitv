@@ -61,6 +61,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Schedule
@@ -1448,6 +1449,34 @@ fun MediaDetailScreen(
                                             )
                                         }
                                     }
+                                }
+                            }
+
+                            if (media.isSeries && canDownloadNow && filteredEpisodes.size > 1 && !isTvDevice) {
+                                Row(
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(Color(0x28FF2E7E))
+                                        .border(1.dp, NeliMagenta.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
+                                        .clickable { showSeriesDownloadSelectionDialog = true }
+                                        .padding(horizontal = 11.dp, vertical = 7.dp)
+                                        .testTag("detail_download_season_btn"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Download,
+                                        contentDescription = "Download full season",
+                                        tint = NeliMagenta,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = "Download S${selectedSeasonNumber.toString().padStart(2, '0')}",
+                                        color = Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
                                 }
                             }
 

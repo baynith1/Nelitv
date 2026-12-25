@@ -9,9 +9,44 @@ const SEARCH_FILTERS = [
   { id: "live_tv", label: "Live TV" },
 ];
 
+const YEAR_OPTIONS = [
+  { id: "all", label: "Any Year" },
+  { id: "2026", label: "2026" },
+  { id: "2025", label: "2025" },
+  { id: "2024", label: "2024" },
+  { id: "older", label: "2023 & Older" },
+];
+
+const SORT_OPTIONS = [
+  { id: "relevance", label: "Best Match" },
+  { id: "rating", label: "Top Rated" },
+  { id: "newest", label: "Newest" },
+];
+
+const TRENDING_QUICK_SEARCHES = [
+  "Spider-Man",
+  "Swahili",
+  "Action",
+  "Drama",
+  "Azam",
+  "2026",
+  "Comedy",
+  "Short Drama",
+];
+
+/**
+ * Keyboard-first Desktop Search Page (NO on-screen TV keyboard):
+ * - Direct typing in search input with instant debounce & Enter support
+ * - Category, Genre, Release Year, and Sort filters
+ * - Live suggestions, trending quick-search pills, & recent searches
+ */
 export function renderSearchPage({
   query,
   filter,
+  genre = "All",
+  year = "all",
+  sortBy = "relevance",
+  availableGenres = ["All"],
   results,
   suggestions,
   history,
@@ -20,6 +55,9 @@ export function renderSearchPage({
   onSubmitSearch,
   onClearSearch,
   onSelectFilter,
+  onSelectGenre,
+  onSelectYear,
+  onSelectSort,
   onSelectHistory,
   onClearHistory,
   onOpenDetails,
@@ -33,36 +71,38 @@ export function renderSearchPage({
         el("h1", { className: "page-title", text: "Search" }),
         el("p", {
           className: "page-subtitle",
-          text: "Instant desktop search across Swahili movies, series, Short TV dramas, and live channels.",
+          text: "Search Swahili movies, series, Short TV, and live channels with genre, year, and rating filters.",
         }),
       ]),
     ])
   );
 
-  const input = el("input", {
-    type: "text",
+  const inputEl = el("input", {
+    type: "search",
     className: "search-input",
-    placeholder: "Search movies, series, Short TV, or Live TV channels (e.g. Spider-Man, Squid Game, Azam)...",
+    placeholder: "Search movies, series, Short TV, or Live TV channels...",
     value: query || "",
     autocomplete: "off",
-    spellcheck: "false",
     "aria-label": "Search NeliPlay catalog",
-    onInput: (e) => onQueryChange(e.target.value),
-    onKeydown: (e) => {
-      if (e.key === "Enter") {
-        e.preventDefault();
-        onSubmitSearch(input.value);
-      } else if (e.key === "Escape" && input.value) {
-        e.preventDefault();
-        onClearSearch();
-      }
-    },
   });
 
-  const searchHero = el("div", { className: "search-hero-shell" }, [
+  inputEl.addEventListener("input", (e) => {
+    if (onQueryChange) onQueryChange(e.target.value);
+  });
+
+  inputEl.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      if (onSubmitSearch) onSubmitSearch(inputEl.value);
+    } else if (e.key === "Escape") {
+      if (onClearSearch) onClearSearch();
+    }
+  });
+
+  wrapper.appendChild(
     el("div", { className: "search-bar-wrap" }, [
-      svgIcon("search", 20),
-      input,
+      svgIcon("search", 19),
+      inputEl,
       query
         ? el("button", {
             type: "button",
@@ -75,48 +115,122 @@ export function renderSearchPage({
         type: "button",
         className: "btn btn-primary btn-sm",
         text: "Search",
-        onClick: () => onSubmitSearch(input.value),
+        onClick: () => onSubmitSearch && onSubmitSearch(inputEl.value),
       }),
-    ]),
+    ])
+  );
+
+  // Category Filters
+  wrapper.appendChild(
     el(
       "div",
-      { className: "chip-bar", style: "margin-bottom:8px;" },
+      { className: "chip-bar" },
       SEARCH_FILTERS.map((f) =>
         el("button", {
           type: "button",
           className: `chip${(filter || "all") === f.id ? " active" : ""}`,
           text: f.label,
-          onClick: () => onSelectFilter(f.id),
+          onClick: () => onSelectFilter && onSelectFilter(f.id),
         })
       )
-    ),
-    query && suggestions && suggestions.length > 0
-      ? el("div", { className: "suggestions-row" }, [
-          el("span", { className: "suggestions-label", text: "Suggestions:" }),
-          ...suggestions.map((s) =>
-            el("button", {
+    )
+  );
+
+  // Secondary Refinement Controls (Genre, Year, Sort) when searching non-live results
+  if (query && filter !== "live_tv") {
+    const genreList =
+      Array.isArray(availableGenres) && availableGenres.length > 0 ? availableGenres : ["All"];
+    const genreSelect = el(
+      "select",
+      {
+        className: "search-filter-select",
+        "aria-label": "Filter by genre",
+        onChange: (e) => onSelectGenre && onSelectGenre(e.target.value),
+      },
+      genreList.map((g) => {
+        const opt = el("option", { value: g, text: g === "All" ? "All Genres" : g });
+        if (g === genre) opt.selected = true;
+        return opt;
+      })
+    );
+
+    const yearSelect = el(
+      "select",
+      {
+        className: "search-filter-select",
+        "aria-label": "Filter by release year",
+        onChange: (e) => onSelectYear && onSelectYear(e.target.value),
+      },
+      YEAR_OPTIONS.map((yOpt) => {
+        const opt = el("option", { value: yOpt.id, text: yOpt.label });
+        if (yOpt.id === year) opt.selected = true;
+        return opt;
+      })
+    );
+
+    const sortSelect = el(
+      "select",
+      {
+        className: "search-filter-select",
+        "aria-label": "Sort search results",
+        onChange: (e) => onSelectSort && onSelectSort(e.target.value),
+      },
+      SORT_OPTIONS.map((sOpt) => {
+        const opt = el("option", { value: sOpt.id, text: `Sort: ${sOpt.label}` });
+        if (sOpt.id === sortBy) opt.selected = true;
+        return opt;
+      })
+    );
+
+    const hasActiveRefinement = genre !== "All" || year !== "all" || sortBy !== "relevance";
+
+    wrapper.appendChild(
+      el("div", { className: "search-secondary-filters" }, [
+        genreSelect,
+        yearSelect,
+        sortSelect,
+        hasActiveRefinement
+          ? el("button", {
               type: "button",
-              className: "chip",
-              text: s,
-              onClick: () => onSelectHistory(s),
+              className: "btn btn-secondary btn-sm",
+              text: "Reset Filters",
+              onClick: () => {
+                if (onSelectGenre) onSelectGenre("All");
+                if (onSelectYear) onSelectYear("all");
+                if (onSelectSort) onSelectSort("relevance");
+              },
             })
-          ),
-        ])
-      : null,
-  ]);
-  wrapper.appendChild(searchHero);
+          : null,
+      ])
+    );
+  }
 
-  queueMicrotask(() => {
-    if (!document.querySelector(".modal-backdrop") && document.activeElement !== input) {
-      input.focus();
-      input.setSelectionRange(input.value.length, input.value.length);
-    }
-  });
+  // Live Suggestions
+  if (query && Array.isArray(suggestions) && suggestions.length > 0) {
+    wrapper.appendChild(
+      el("div", { className: "chip-bar", style: "margin-top:-6px;" }, [
+        el("span", {
+          style: "font-size:12px;color:var(--text-muted);margin-right:4px;",
+          text: "Suggestions:",
+        }),
+        ...suggestions.slice(0, 6).map((s) =>
+          el("button", {
+            type: "button",
+            className: "chip",
+            style: "height:28px;font-size:12px;",
+            text: s,
+            onClick: () => onSubmitSearch && onSubmitSearch(s),
+          })
+        ),
+      ])
+    );
+  }
 
-  if (!String(query || "").trim()) {
-    if (history && history.length > 0) {
+  // Idle state: Recent Searches + Trending Quick Searches
+  if (!query) {
+    if (Array.isArray(history) && history.length > 0) {
       wrapper.appendChild(
-        el("section", { className: "shelf-section" }, [
+        el("div", { style: "margin-bottom:22px;" }, [
           el("div", { className: "shelf-header" }, [
             el("h2", { className: "shelf-title", text: "Recent Searches" }),
             el("button", {
@@ -129,36 +243,57 @@ export function renderSearchPage({
           el(
             "div",
             { className: "chip-bar" },
-            history.map((term) =>
+            history.map((q) =>
               el("button", {
                 type: "button",
                 className: "chip",
-                text: term,
-                onClick: () => onSelectHistory(term),
+                text: q,
+                onClick: () => (onSelectHistory ? onSelectHistory(q) : onSubmitSearch(q)),
               })
             )
           ),
         ])
       );
-    } else {
-      wrapper.appendChild(
-        el("div", { className: "state-card" }, [
-          el("h3", { text: "Discover NeliPlay on Windows" }),
-          el("p", {
-            text: "Type any title, partial word, actor, genre, or channel name — press Enter or click a suggestion chip to jump straight to results.",
-          }),
-        ])
-      );
     }
+
+    wrapper.appendChild(
+      el("div", { style: "margin-bottom:22px;" }, [
+        el("div", { className: "shelf-header" }, [
+          el("h2", { className: "shelf-title", text: "Trending Quick Searches" }),
+          el("span", { className: "badge muted", text: "Popular on NeliPlay" }),
+        ]),
+        el(
+          "div",
+          { className: "chip-bar" },
+          TRENDING_QUICK_SEARCHES.map((term) =>
+            el("button", {
+              type: "button",
+              className: "chip",
+              text: term,
+              onClick: () => onSubmitSearch && onSubmitSearch(term),
+            })
+          )
+        ),
+      ])
+    );
+
+    wrapper.appendChild(
+      el("div", { className: "state-card" }, [
+        el("h3", { text: "Start typing to search" }),
+        el("p", {
+          text: "Search across Swahili narrated movies, multi-season series, Short TV dramas, and Tanzania Live TV channels.",
+        }),
+      ])
+    );
     return wrapper;
   }
 
-  if (isSearching && (!results || results.length === 0)) {
+  if (isSearching) {
     wrapper.appendChild(
       el("div", { className: "state-card" }, [
         el("div", { className: "spinner" }),
-        el("h3", { text: `Searching for "${query}"` }),
-        el("p", { text: "Checking Swahili catalog, NeliPlay cloud index, and Live TV..." }),
+        el("h3", { text: `Searching for "${query}"...` }),
+        el("p", { text: "Checking local catalog, Swahili library, and remote NeliPlay index." }),
       ])
     );
     return wrapper;
@@ -169,30 +304,27 @@ export function renderSearchPage({
       el("div", { className: "state-card" }, [
         el("h3", { text: `No matches found for "${query}"` }),
         el("p", {
-          text: "Try clicking one of the suggestions above, using a shorter keyword, or switching to the All filter.",
+          text: "Try a shorter partial word, reset your genre/year filters, or switch to the All filter.",
         }),
       ])
     );
     return wrapper;
   }
 
+  const liveResults = results.filter((r) => r.isLive);
+  const mediaResults = results.filter((r) => !r.isLive);
+
   wrapper.appendChild(
-    el("div", { className: "search-status-row" }, [
-      el("span", {
-        text: `${results.length} result${results.length === 1 ? "" : "s"} for "${query}"${
-          isSearching ? " • refreshing live sources..." : ""
-        }`,
-      }),
+    el("div", { style: "margin-bottom:14px;display:flex;align-items:center;gap:10px;" }, [
+      el("span", { className: "badge pink", text: `${results.length} results` }),
+      el("span", { style: "font-size:13px;color:var(--text-muted);", text: `Showing matches for "${query}"` }),
     ])
   );
 
-  const liveResults = results.filter((r) => r.isLive || r.type === "live_tv");
-  const vodResults = results.filter((r) => !(r.isLive || r.type === "live_tv"));
-
   if (liveResults.length > 0) {
     wrapper.appendChild(
-      el("section", { className: "shelf-section" }, [
-        el("h2", { className: "shelf-title", style: "margin-bottom:14px;", text: "Live Channels" }),
+      el("div", { style: "margin-bottom:24px;" }, [
+        el("h2", { className: "shelf-title", style: "margin-bottom:12px;", text: "Live TV Channels" }),
         el(
           "div",
           { className: "live-grid" },
@@ -202,15 +334,13 @@ export function renderSearchPage({
     );
   }
 
-  if (vodResults.length > 0) {
+  if (mediaResults.length > 0) {
     wrapper.appendChild(
-      el("section", { className: "shelf-section" }, [
-        el(
-          "div",
-          { className: "poster-grid" },
-          vodResults.map((item) => createPosterCard(item, { onOpenDetails }))
-        ),
-      ])
+      el(
+        "div",
+        { className: "poster-grid" },
+        mediaResults.map((item) => createPosterCard(item, { onOpenDetails }))
+      )
     );
   }
 

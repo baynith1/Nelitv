@@ -1,9 +1,12 @@
 package com.example.ui.tv
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -646,8 +649,25 @@ fun TvShortPosterCard(
     }
 }
 
+private val TvLiveFocusBorderBrush = Brush.linearGradient(
+    colors = listOf(
+        Color(0xFF00E5FF),
+        Color(0xFFFFFFFF),
+        Color(0xFFFF2E7E)
+    )
+)
+
+private val TvLiveFocusGlowBrush = Brush.verticalGradient(
+    colors = listOf(
+        Color(0x4D00E5FF),
+        Color(0x1FFF2E7E),
+        Color.Transparent
+    )
+)
+
 /**
  * YouTube-TV inspired 16:9 Live TV channel card with channel number, red LIVE badge, logo/artwork & program info.
+ * Includes GPU-only staggered entrance animation and smooth spring luminous focus glow.
  */
 @Composable
 fun TvLiveChannelCard(
@@ -656,20 +676,45 @@ fun TvLiveChannelCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     cardWidth: Dp = 264.dp,
+    entranceIndex: Int = 0,
     onFocused: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     var isFocused by remember { mutableStateOf(false) }
-    val scale = if (isFocused) 1.055f else 1.0f
     val shape = RoundedCornerShape(14.dp)
+
+    val entranceProgress = remember(channel.id) { Animatable(0f) }
+    LaunchedEffect(channel.id) {
+        val staggerMs = (entranceIndex.coerceIn(0, 8)) * 28L
+        if (staggerMs > 0L) delay(staggerMs)
+        entranceProgress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing)
+        )
+    }
+
+    val focusScale by animateFloatAsState(
+        targetValue = if (isFocused) 1.06f else 1.0f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 400f),
+        label = "tv_live_focus_scale"
+    )
+    val focusGlow by animateFloatAsState(
+        targetValue = if (isFocused) 1f else 0f,
+        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+        label = "tv_live_focus_glow"
+    )
 
     Column(
         modifier = modifier
             .width(cardWidth)
             .zIndex(if (isFocused) 14f else 0f)
             .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
+                val p = entranceProgress.value
+                alpha = p
+                translationY = (1f - p) * 16f
+                val combinedScale = (0.965f + 0.035f * p) * focusScale
+                scaleX = combinedScale
+                scaleY = combinedScale
             }
             .onFocusChanged { state ->
                 val focusedNow = state.isFocused || state.hasFocus
@@ -702,12 +747,19 @@ fun TvLiveChannelCard(
                         listOf(Color(0xFF0E1730), Color(0xFF172342))
                     )
                 )
-                .then(
-                    if (isFocused) Modifier.border(2.5.dp, Color.White, shape)
-                    else Modifier.border(1.dp, NeliBlackBlueBorder.copy(alpha = 0.7f), shape)
-                ),
+                .border(1.dp, NeliBlackBlueBorder.copy(alpha = 0.7f), shape),
             contentAlignment = Alignment.Center
         ) {
+            // Smooth GPU-composited luminous focus aura & neon gradient rim
+            if (focusGlow > 0.01f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { alpha = focusGlow }
+                        .background(TvLiveFocusGlowBrush)
+                        .border(2.5.dp, TvLiveFocusBorderBrush, shape)
+                )
+            }
             if (channel.thumbnailUrl.isNotBlank()) {
                 val logoRetryEpoch by com.example.data.NeliPosterRecoveryBus.posterRetryEpoch.collectAsState()
                 var logoLoaded by remember(channel.id, channel.thumbnailUrl) { mutableStateOf(false) }

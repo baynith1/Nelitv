@@ -82,6 +82,52 @@ import com.example.ui.theme.NeliPink
 import com.example.ui.theme.NeliPinkOrangeBrush
 import com.example.ui.theme.NeliWarmOrange
 
+import android.content.Context
+import androidx.compose.ui.platform.LocalContext
+
+private const val TV_SEARCH_HISTORY_PREFS = "neliplay_tv_search_history_prefs"
+private const val TV_SEARCH_HISTORY_KEY = "tv_recent_searches_v1"
+
+private fun loadTvRecentSearches(context: Context): List<String> {
+    return runCatching {
+        val raw = context.getSharedPreferences(TV_SEARCH_HISTORY_PREFS, Context.MODE_PRIVATE)
+            .getString(TV_SEARCH_HISTORY_KEY, "")
+            .orEmpty()
+        raw.split("||").map { it.trim() }.filter { it.isNotBlank() }.distinct().take(6)
+    }.getOrDefault(emptyList())
+}
+
+private fun saveTvRecentSearch(context: Context, query: String): List<String> {
+    val clean = query.trim()
+    if (clean.length < 2) return loadTvRecentSearches(context)
+    val updated = (listOf(clean) + loadTvRecentSearches(context).filterNot { it.equals(clean, ignoreCase = true) }).take(6)
+    runCatching {
+        context.getSharedPreferences(TV_SEARCH_HISTORY_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(TV_SEARCH_HISTORY_KEY, updated.joinToString("||"))
+            .apply()
+    }
+    return updated
+}
+
+private fun clearTvRecentSearches(context: Context): List<String> {
+    runCatching {
+        context.getSharedPreferences(TV_SEARCH_HISTORY_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .remove(TV_SEARCH_HISTORY_KEY)
+            .apply()
+    }
+    return emptyList()
+}
+
+private enum class TvSearchCategoryFilter(val label: String) {
+    ALL("All"),
+    MOVIES("Movies"),
+    SERIES("Series"),
+    SHORTS("Shorts"),
+    LIVE_TV("Live TV")
+}
+
 private enum class TvSearchFocusZone {
     ROOT_INPUT,
     KEYBOARD,
@@ -109,6 +155,7 @@ fun NeliTvSearchPage(
     onSelectChannel: (LiveChannel) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     // 150ms debounce keeps TV D-pad responsive while showing search results dramatically faster
     val coordinator = remember { NeliSearchCoordinator(scope = scope, debounceMs = 150L) }
@@ -118,6 +165,8 @@ fun NeliTvSearchPage(
     var isNumericMode by remember { mutableStateOf(false) }
     var isKeyboardVisible by remember { mutableStateOf(initialQuery.isBlank()) }
     var showSuggestions by remember { mutableStateOf(true) }
+    var recentSearches by remember { mutableStateOf(loadTvRecentSearches(context)) }
+    var selectedCategory by remember { mutableStateOf(TvSearchCategoryFilter.ALL) }
     // Non-state holder so moving D-pad focus across keyboard keys causes ZERO parent recompositions
     val activeFocusZoneRef = remember {
         object {
@@ -144,6 +193,7 @@ fun NeliTvSearchPage(
     LaunchedEffect(query) {
         onQueryChange(query)
         if (query.isBlank()) {
+            selectedCategory = TvSearchCategoryFilter.ALL
             coordinator.clear()
         } else {
             coordinator.updateQuery(
@@ -222,9 +272,29 @@ fun NeliTvSearchPage(
 
     val hasAnyResults = matchedMoviesAndSeries.isNotEmpty() || matchedShorts.isNotEmpty() || matchedChannels.isNotEmpty()
 
+    val visibleMoviesAndSeries = remember(matchedMoviesAndSeries, selectedCategory) {
+        when (selectedCategory) {
+            TvSearchCategoryFilter.ALL -> matchedMoviesAndSeries
+            TvSearchCategoryFilter.MOVIES -> matchedMoviesAndSeries.filter { !it.isSeries }
+            TvSearchCategoryFilter.SERIES -> matchedMoviesAndSeries.filter { it.isSeries }
+            else -> emptyList()
+        }
+    }
+    val visibleShorts = remember(matchedShorts, selectedCategory) {
+        if (selectedCategory == TvSearchCategoryFilter.ALL || selectedCategory == TvSearchCategoryFilter.SHORTS) {
+            matchedShorts
+        } else emptyList()
+    }
+    val visibleChannels = remember(matchedChannels, selectedCategory) {
+        if (selectedCategory == TvSearchCategoryFilter.ALL || selectedCategory == TvSearchCategoryFilter.LIVE_TV) {
+            matchedChannels
+        } else emptyList()
+    }
+
     fun commitSearchToResults() {
         val clean = query.trim()
         if (clean.isNotEmpty()) {
+            recentSearches = saveTvRecentSearch(context, clean)
             coordinator.updateQuery(
                 rawQuery = clean,
                 localCatalog = mediaCatalog,
@@ -468,40 +538,103 @@ fun NeliTvSearchPage(
                         horizontalArrangement = Arrangement.spacedBy(32.dp),
                         verticalAlignment = Alignment.Top
                     ) {
-                        // Left Column: Vertical Live Suggestions Pills
-                        if (showSuggestions && liveSuggestions.isNotEmpty()) {
+                        // Left Column: Recent Searches (when idle) + Vertical Live Suggestions Pills
+                        val showLeftColumn = showSuggestions && (liveSuggestions.isNotEmpty() || (query.isBlank() && recentSearches.isNotEmpty()))
+                        if (showLeftColumn) {
                             Column(
                                 modifier = Modifier
                                     .weight(0.32f)
                                     .testTag("tv_search_suggestions_col"),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Text(
-                                    text = if (query.isBlank()) "POPULAR SEARCHES" else "SUGGESTIONS",
-                                    color = Color(0xFF8FA0C4),
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    letterSpacing = 1.sp,
-                                    modifier = Modifier.padding(start = 6.dp, bottom = 2.dp)
-                                )
-                                liveSuggestions.forEachIndexed { idx, suggestion ->
-                                    TvSearchSuggestionPill(
-                                        text = suggestion,
-                                        onFocused = { activeFocusZoneRef.current = TvSearchFocusZone.SUGGESTIONS },
-                                        onClick = {
-                                            query = suggestion
-                                            coordinator.updateQuery(
-                                                rawQuery = suggestion,
-                                                localCatalog = mediaCatalog,
-                                                channels = channels,
-                                                allowMature = true,
-                                                immediate = true
-                                            )
-                                            isKeyboardVisible = false
-                                            runCatching { firstResultFocusRequester.requestFocus() }
-                                        },
-                                        modifier = Modifier.testTag("tv_search_suggestion_$idx")
+                                if (query.isBlank() && recentSearches.isNotEmpty()) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 6.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "RECENT SEARCHES",
+                                            color = Color(0xFF8FA0C4),
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            letterSpacing = 1.sp
+                                        )
+                                        Text(
+                                            text = "Clear",
+                                            color = NeliWarmOrange,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier
+                                                .tvButtonGrow(
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    focusScale = 1.08f,
+                                                    onClick = { recentSearches = clearTvRecentSearches(context) }
+                                                )
+                                                .clickable { recentSearches = clearTvRecentSearches(context) }
+                                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                                .testTag("tv_search_clear_history")
+                                        )
+                                    }
+                                    recentSearches.take(4).forEachIndexed { idx, recent ->
+                                        TvSearchSuggestionPill(
+                                            text = recent,
+                                            onFocused = { activeFocusZoneRef.current = TvSearchFocusZone.SUGGESTIONS },
+                                            onClick = {
+                                                query = recent
+                                                recentSearches = saveTvRecentSearch(context, recent)
+                                                coordinator.updateQuery(
+                                                    rawQuery = recent,
+                                                    localCatalog = mediaCatalog,
+                                                    channels = channels,
+                                                    allowMature = true,
+                                                    immediate = true
+                                                )
+                                                isKeyboardVisible = false
+                                                runCatching { firstResultFocusRequester.requestFocus() }
+                                            },
+                                            modifier = Modifier.testTag("tv_search_recent_$idx")
+                                        )
+                                    }
+                                    if (liveSuggestions.isNotEmpty()) {
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                    }
+                                }
+
+                                if (liveSuggestions.isNotEmpty()) {
+                                    Text(
+                                        text = if (query.isBlank()) "POPULAR SEARCHES" else "SUGGESTIONS",
+                                        color = Color(0xFF8FA0C4),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        letterSpacing = 1.sp,
+                                        modifier = Modifier.padding(start = 6.dp, bottom = 2.dp)
                                     )
+                                    val visibleSuggestions = if (query.isBlank() && recentSearches.isNotEmpty()) {
+                                        liveSuggestions.take(3)
+                                    } else liveSuggestions
+                                    visibleSuggestions.forEachIndexed { idx, suggestion ->
+                                        TvSearchSuggestionPill(
+                                            text = suggestion,
+                                            onFocused = { activeFocusZoneRef.current = TvSearchFocusZone.SUGGESTIONS },
+                                            onClick = {
+                                                query = suggestion
+                                                recentSearches = saveTvRecentSearch(context, suggestion)
+                                                coordinator.updateQuery(
+                                                    rawQuery = suggestion,
+                                                    localCatalog = mediaCatalog,
+                                                    channels = channels,
+                                                    allowMature = true,
+                                                    immediate = true
+                                                )
+                                                isKeyboardVisible = false
+                                                runCatching { firstResultFocusRequester.requestFocus() }
+                                            },
+                                            modifier = Modifier.testTag("tv_search_suggestion_$idx")
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -534,7 +667,7 @@ fun NeliTvSearchPage(
                             onToggleNumeric = { isNumericMode = !isNumericMode },
                             onSearchSubmit = { commitSearchToResults() },
                             modifier = Modifier
-                                .weight(if (showSuggestions && liveSuggestions.isNotEmpty()) 0.68f else 1f)
+                                .weight(if (showLeftColumn) 0.68f else 1f)
                                 .testTag("tv_custom_keyboard")
                         )
                     }
@@ -599,16 +732,70 @@ fun NeliTvSearchPage(
                     }
                 }
             } else {
+                // D-pad Focusable Category Filter Chips Row
+                if (hasAnyResults) {
+                    item(key = "tv_search_category_filters") {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 40.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.testTag("tv_search_filter_row")
+                        ) {
+                            items(TvSearchCategoryFilter.entries) { filter ->
+                                val isSelected = selectedCategory == filter
+                                val chipShape = RoundedCornerShape(50)
+                                Box(
+                                    modifier = Modifier
+                                        .onFocusChanged {
+                                            if (it.isFocused || it.hasFocus) {
+                                                activeFocusZoneRef.current = TvSearchFocusZone.RESULTS
+                                            }
+                                        }
+                                        .tvButtonGrow(
+                                            shape = chipShape,
+                                            focusScale = 1.07f,
+                                            onClick = { selectedCategory = filter }
+                                        )
+                                        .clip(chipShape)
+                                        .background(
+                                            if (isSelected) NeliPinkOrangeBrush
+                                            else Brush.horizontalGradient(listOf(NeliBlackBlueElevated, NeliBlackBlueElevated))
+                                        )
+                                        .border(
+                                            1.dp,
+                                            if (isSelected) Color.White.copy(alpha = 0.7f) else NeliBlackBlueBorder,
+                                            chipShape
+                                        )
+                                        .clickable { selectedCategory = filter }
+                                        .padding(horizontal = 18.dp, vertical = 10.dp)
+                                        .testTag("tv_search_filter_${filter.name.lowercase()}"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = filter.label,
+                                        color = Color.White,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 var assignedFirstResultFocus = false
 
                 // 1. Movies & Series Matches
-                if (matchedMoviesAndSeries.isNotEmpty()) {
+                if (visibleMoviesAndSeries.isNotEmpty()) {
                     val useFirstFocus = !assignedFirstResultFocus
                     assignedFirstResultFocus = true
                     item(key = "tv_search_results_media") {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Text(
-                                text = "Movies & Series (${matchedMoviesAndSeries.size})",
+                                text = when (selectedCategory) {
+                                    TvSearchCategoryFilter.MOVIES -> "Movies (${visibleMoviesAndSeries.size})"
+                                    TvSearchCategoryFilter.SERIES -> "Series (${visibleMoviesAndSeries.size})"
+                                    else -> "Movies & Series (${visibleMoviesAndSeries.size})"
+                                },
                                 color = Color.White,
                                 fontSize = 19.sp,
                                 fontWeight = FontWeight.ExtraBold,
@@ -619,7 +806,7 @@ fun NeliTvSearchPage(
                                 horizontalArrangement = Arrangement.spacedBy(18.dp),
                                 modifier = Modifier.testTag("tv_search_results_media_row")
                             ) {
-                                itemsIndexed(matchedMoviesAndSeries.take(30), key = { _, m -> "res_${m.id}" }) { idx, media ->
+                                itemsIndexed(visibleMoviesAndSeries.take(30), key = { _, m -> "res_${m.id}" }) { idx, media ->
                                     TvLandscapeMediaCard(
                                         media = media,
                                         onFocused = { activeFocusZoneRef.current = TvSearchFocusZone.RESULTS },
@@ -635,13 +822,13 @@ fun NeliTvSearchPage(
                 }
 
                 // 2. Shorts Matches
-                if (matchedShorts.isNotEmpty()) {
+                if (visibleShorts.isNotEmpty()) {
                     val useFirstFocus = !assignedFirstResultFocus
                     assignedFirstResultFocus = true
                     item(key = "tv_search_results_shorts") {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Text(
-                                text = "Shorts (${matchedShorts.size})",
+                                text = "Shorts (${visibleShorts.size})",
                                 color = Color.White,
                                 fontSize = 19.sp,
                                 fontWeight = FontWeight.ExtraBold,
@@ -652,11 +839,11 @@ fun NeliTvSearchPage(
                                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                                 modifier = Modifier.testTag("tv_search_results_shorts_row")
                             ) {
-                                itemsIndexed(matchedShorts.take(20), key = { _, m -> "short_res_${m.id}" }) { idx, media ->
+                                itemsIndexed(visibleShorts.take(20), key = { _, m -> "short_res_${m.id}" }) { idx, media ->
                                     TvShortPosterCard(
                                         media = media,
                                         onFocused = { activeFocusZoneRef.current = TvSearchFocusZone.RESULTS },
-                                        onClick = { onSelectShortTv(media, matchedShorts) },
+                                        onClick = { onSelectShortTv(media, visibleShorts) },
                                         modifier = if (useFirstFocus && idx == 0) {
                                             Modifier.focusRequester(firstResultFocusRequester)
                                         } else Modifier
@@ -668,12 +855,12 @@ fun NeliTvSearchPage(
                 }
 
                 // 3. Live TV Channel Matches
-                if (matchedChannels.isNotEmpty()) {
+                if (visibleChannels.isNotEmpty()) {
                     val useFirstFocus = !assignedFirstResultFocus
                     item(key = "tv_search_results_live") {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Text(
-                                text = "Live TV (${matchedChannels.size})",
+                                text = "Live TV (${visibleChannels.size})",
                                 color = Color.White,
                                 fontSize = 19.sp,
                                 fontWeight = FontWeight.ExtraBold,
@@ -684,7 +871,7 @@ fun NeliTvSearchPage(
                                 horizontalArrangement = Arrangement.spacedBy(18.dp),
                                 modifier = Modifier.testTag("tv_search_results_live_row")
                             ) {
-                                itemsIndexed(matchedChannels.take(20), key = { _, ch -> "ch_res_${ch.id}" }) { idx, channel ->
+                                itemsIndexed(visibleChannels.take(20), key = { _, ch -> "ch_res_${ch.id}" }) { idx, channel ->
                                     val chNum = orderedChannels.indexOfFirst { it.id == channel.id }.let { if (it >= 0) it + 1 else idx + 1 }
                                     TvLiveChannelCard(
                                         channel = channel,
@@ -697,6 +884,28 @@ fun NeliTvSearchPage(
                                     )
                                 }
                             }
+                        }
+                    }
+                }
+
+                if (visibleMoviesAndSeries.isEmpty() && visibleShorts.isEmpty() && visibleChannels.isEmpty() && hasAnyResults) {
+                    item(key = "tv_search_filtered_empty") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 40.dp, vertical = 16.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(NeliBlackBlueElevated.copy(alpha = 0.7f))
+                                .border(1.dp, NeliBlackBlueBorder, RoundedCornerShape(16.dp))
+                                .padding(vertical = 22.dp, horizontal = 20.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "No ${selectedCategory.label} matches for \"$query\". Switch back to All to see other results.",
+                                color = Color(0xFFB8C7E5),
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium
+                            )
                         }
                     }
                 }

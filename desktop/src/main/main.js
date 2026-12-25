@@ -25,6 +25,7 @@ const { createPaymentService } = require("./paymentService");
 const { createCatalogService } = require("./catalogService");
 const { createDownloadManager, resolveSafeChildPath } = require("./downloadManager");
 const { createUpdateAndReleaseService } = require("./updateAndReleaseService");
+const { createCelebrationService } = require("./celebrationService");
 
 // Ensure single instance on Windows
 const gotLock = app.requestSingleInstanceLock();
@@ -45,6 +46,7 @@ let paymentService = null;
 let catalogService = null;
 let downloadManager = null;
 let releaseService = null;
+let celebrationService = null;
 
 function resolveBrandIconPath() {
   const candidates = [
@@ -68,6 +70,17 @@ function resolveWordmarkPath() {
     resolveResourceFile(
       path.join("app", "src", "main", "res", "drawable-nodpi", "neliplay_wordmark_logo.png"),
       path.join("assets", "neliplay_wordmark_logo.png")
+    ),
+  ].filter(Boolean);
+  return candidates.find((p) => fs.existsSync(p)) || "";
+}
+
+function resolveOfficialBrandLogoPath() {
+  const candidates = [
+    path.join(__dirname, "..", "..", "assets", "neliplay-logo.jpg"),
+    resolveResourceFile(
+      path.join("app", "src", "main", "res", "drawable", "neli_brand_logo_official.jpg"),
+      path.join("assets", "neliplay-logo.jpg")
     ),
   ].filter(Boolean);
   return candidates.find((p) => fs.existsSync(p)) || "";
@@ -278,6 +291,15 @@ function registerIpcHandlers() {
         wordmarkDataUrl = "";
       }
     }
+    const brandLogoPath = resolveOfficialBrandLogoPath();
+    let brandLogoDataUrl = "";
+    if (brandLogoPath && fs.existsSync(brandLogoPath)) {
+      try {
+        brandLogoDataUrl = `data:image/jpeg;base64,${fs.readFileSync(brandLogoPath).toString("base64")}`;
+      } catch {
+        brandLogoDataUrl = "";
+      }
+    }
     return {
       ...APP_IDENTITY,
       osPlatform: process.platform,
@@ -286,6 +308,7 @@ function registerIpcHandlers() {
       isPackaged: app.isPackaged,
       notificationsSupported: notificationService ? notificationService.isSupported() : false,
       wordmarkDataUrl,
+      brandLogoDataUrl,
     };
   });
 
@@ -361,10 +384,15 @@ function registerIpcHandlers() {
   // Downloads & Native Windows Folder Picker
   ipcMain.handle("downloads:list", () => downloadManager.listDownloads());
   ipcMain.handle("downloads:start", (_e, media) => downloadManager.startDownload(media));
+  ipcMain.handle("downloads:start-batch", (_e, mediaList) => downloadManager.startBatchDownload(mediaList));
   ipcMain.handle("downloads:pause", (_e, id) => downloadManager.pauseDownload(id));
   ipcMain.handle("downloads:resume", (_e, id) => downloadManager.resumeDownload(id));
   ipcMain.handle("downloads:retry", (_e, id) => downloadManager.retryDownload(id));
   ipcMain.handle("downloads:cancel", (_e, id) => downloadManager.cancelDownload(id));
+  ipcMain.handle("downloads:pause-all", () => downloadManager.pauseAllActive());
+  ipcMain.handle("downloads:resume-all", () => downloadManager.resumeAllPaused());
+  ipcMain.handle("downloads:retry-all", () => downloadManager.retryAllFailed());
+  ipcMain.handle("downloads:clear-completed", () => downloadManager.clearCompleted());
   ipcMain.handle("downloads:remove", (_e, { id, deleteFile } = {}) =>
     downloadManager.removeDownload(id, deleteFile !== false)
   );
@@ -580,6 +608,56 @@ function registerIpcHandlers() {
     isQuitting = true;
     return releaseService.quitAndInstallElectronUpdate();
   });
+
+  // Global Celebration Engine, Seasonal Branding, Free Celebration Access & Admin Simulator
+  ipcMain.handle("celebration:get-state", async () => {
+    const user = await authService.getRestoredSession().catch(() => null);
+    celebrationService.setUser(user);
+    return celebrationService.getState();
+  });
+  ipcMain.handle("celebration:update-prefs", (_e, patch) =>
+    celebrationService.updatePreferences(patch || {})
+  );
+  ipcMain.handle("celebration:set-country", (_e, { countryCode, regionCode } = {}) =>
+    celebrationService.setManualCountry(countryCode, regionCode)
+  );
+  ipcMain.handle("celebration:reset-country", () => celebrationService.resetManualCountry());
+  ipcMain.handle("celebration:set-preview-theme", (_e, { themeId } = {}) =>
+    celebrationService.setPreviewTheme(themeId)
+  );
+  ipcMain.handle("celebration:restore-original", () =>
+    celebrationService.restoreOriginalBrandAndTheme()
+  );
+  ipcMain.handle("celebration:dismiss-welcome", () => celebrationService.dismissWelcomePopup());
+  ipcMain.handle("celebration:dismiss-super-thanks", (_e, { milestoneId } = {}) =>
+    celebrationService.dismissSuperThanks(milestoneId)
+  );
+  ipcMain.handle("celebration:send-test-notification", () =>
+    celebrationService.sendTestCelebrationNotification()
+  );
+  ipcMain.handle("celebration:admin-get-studio", async () => {
+    const user = await authService.getRestoredSession().catch(() => null);
+    celebrationService.setUser(user);
+    return celebrationService.getAdminStudioData();
+  });
+  ipcMain.handle("celebration:admin-toggle-event", (_e, { eventId, enabled } = {}) =>
+    celebrationService.adminToggleEvent(eventId, enabled)
+  );
+  ipcMain.handle("celebration:admin-add-holiday", (_e, payload) =>
+    celebrationService.adminAddCustomHoliday(payload || {})
+  );
+  ipcMain.handle("celebration:admin-upsert-promo", (_e, payload) =>
+    celebrationService.adminUpsertPromotion(payload || {})
+  );
+  ipcMain.handle("celebration:admin-terminate-promo", (_e, { promoId } = {}) =>
+    celebrationService.adminTerminatePromotion(promoId)
+  );
+  ipcMain.handle("celebration:admin-simulate", (_e, payload) =>
+    celebrationService.adminStartSimulation(payload || {})
+  );
+  ipcMain.handle("celebration:admin-stop-simulation", () =>
+    celebrationService.adminStopSimulation()
+  );
 }
 
 app.on("second-instance", () => {
@@ -682,16 +760,46 @@ app.whenReady().then(() => {
   });
   releaseService.initNativeElectronUpdater();
 
+  celebrationService = createCelebrationService({
+    userDataDir: app.getPath("userData"),
+    locationService,
+    catalogService,
+    notificationService,
+    onStateChanged: (nextCelebrationState) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send("celebration:state-changed", nextCelebrationState);
+      }
+    },
+  });
+
   registerIpcHandlers();
   createMainWindow();
   syncSystemTray(Boolean(store.getSettings().systemTrayEnabled));
 
-  // Non-blocking startup tasks: resolve region, sync subscription & expiry reminder, and check Windows updates (NO force-update popup!)
-  locationService.resolveRegion({ forceRefresh: false }).catch(() => {});
+  // Non-blocking startup tasks: resolve region, sync celebration server time, subscription & Windows updates
+  locationService
+    .resolveRegion({ forceRefresh: false })
+    .then(() => celebrationService.evaluateNow({ notifyIfDue: false }))
+    .catch(() => {});
+
+  celebrationService
+    .syncTrustedServerTime()
+    .then(() => celebrationService.recordLaunchSession())
+    .catch(() => celebrationService.recordLaunchSession());
+
+  // Re-evaluate holiday start/end & promotion expiration every 60s for automatic live restoration
+  setInterval(() => {
+    try {
+      celebrationService.evaluateNow({ notifyIfDue: true });
+    } catch {
+      // ignore
+    }
+  }, 60_000);
 
   setTimeout(async () => {
     try {
       const user = await authService.getRestoredSession().catch(() => null);
+      celebrationService.setUser(user);
       if (user) {
         await paymentService.syncSubscriptionFromBackend({ user }).catch(() => {});
       }

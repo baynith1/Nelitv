@@ -1276,6 +1276,7 @@ private fun TvLiveTvDestinationView(
                             TvLiveChannelCard(
                                 channel = channel,
                                 channelNumber = idx + 1,
+                                entranceIndex = idx,
                                 onClick = { onSelectChannel(channel) }
                             )
                         }
@@ -1292,11 +1293,12 @@ private fun TvLiveTvDestinationView(
                         contentPadding = PaddingValues(horizontal = 36.dp),
                         horizontalArrangement = Arrangement.spacedBy(18.dp)
                     ) {
-                        items(catChannels, key = { "${catTitle}_${it.id}" }) { channel ->
+                        itemsIndexed(catChannels, key = { _, it -> "${catTitle}_${it.id}" }) { idx, channel ->
                             val chNum = channels.indexOfFirst { it.id == channel.id }.let { if (it >= 0) it + 1 else 1 }
                             TvLiveChannelCard(
                                 channel = channel,
                                 channelNumber = chNum,
+                                entranceIndex = idx,
                                 onClick = { onSelectChannel(channel) }
                             )
                         }

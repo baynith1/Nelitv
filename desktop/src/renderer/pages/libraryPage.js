@@ -20,6 +20,10 @@ export function renderLibraryPage({
   onRetryDownload,
   onCancelDownload,
   onRemoveDownload,
+  onPauseAllDownloads,
+  onResumeAllDownloads,
+  onRetryAllDownloads,
+  onClearCompletedDownloads,
   onOpenDownloadedFile,
   onShowInFolder,
   onPlayLocalDownload,
@@ -94,12 +98,69 @@ export function renderLibraryPage({
         el("div", { className: "state-card" }, [
           el("h3", { text: "No offline downloads yet" }),
           el("p", {
-            text: "Open any downloadable movie or series episode and click Download to save it for offline playback on your Windows PC.",
+            text: "Open any downloadable movie or series and click Download or Download Season to save it for offline playback on your Windows PC.",
           }),
         ])
       );
       return wrapper;
     }
+
+    const activeCount = downloads.filter((d) => d.status === "downloading" || d.status === "queued").length;
+    const pausedCount = downloads.filter((d) => d.status === "paused").length;
+    const failedCount = downloads.filter(
+      (d) => d.status === "failed" || d.status === "cancelled" || d.status === "missing"
+    ).length;
+    const completedCount = downloads.filter((d) => d.status === "completed").length;
+    const totalBytes = downloads.reduce((sum, d) => sum + Number(d.bytesDownloaded || 0), 0);
+
+    wrapper.appendChild(
+      el("div", { className: "download-queue-bar" }, [
+        el("div", { className: "download-queue-stats" }, [
+          activeCount > 0 ? el("span", { className: "badge pink", text: `${activeCount} Active` }) : null,
+          el("span", { className: "badge cyan", text: `${completedCount} Completed` }),
+          pausedCount > 0 ? el("span", { className: "badge gold", text: `${pausedCount} Paused` }) : null,
+          failedCount > 0 ? el("span", { className: "badge live", text: `${failedCount} Failed` }) : null,
+          el("span", {
+            style: "font-size:12.5px;color:var(--text-muted);margin-left:4px;",
+            text: `Offline storage: ${formatBytes(totalBytes)}`,
+          }),
+        ]),
+        el("div", { className: "download-queue-actions" }, [
+          activeCount > 0 && onPauseAllDownloads
+            ? el("button", {
+                type: "button",
+                className: "btn btn-secondary btn-sm",
+                text: "Pause All",
+                onClick: onPauseAllDownloads,
+              })
+            : null,
+          pausedCount > 0 && onResumeAllDownloads
+            ? el("button", {
+                type: "button",
+                className: "btn btn-primary btn-sm",
+                text: "Resume All",
+                onClick: onResumeAllDownloads,
+              })
+            : null,
+          failedCount > 0 && onRetryAllDownloads
+            ? el("button", {
+                type: "button",
+                className: "btn btn-secondary btn-sm",
+                text: "Retry Failed",
+                onClick: onRetryAllDownloads,
+              })
+            : null,
+          completedCount > 0 && onClearCompletedDownloads
+            ? el("button", {
+                type: "button",
+                className: "btn btn-secondary btn-sm",
+                text: "Clear Completed",
+                onClick: onClearCompletedDownloads,
+              })
+            : null,
+        ]),
+      ])
+    );
 
     wrapper.appendChild(
       el(

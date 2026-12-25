@@ -35,10 +35,15 @@ contextBridge.exposeInMainWorld("neliDesktop", {
   // Download Manager & Windows Folder Picker
   listDownloads: () => ipcRenderer.invoke("downloads:list"),
   startDownload: (media) => ipcRenderer.invoke("downloads:start", media),
+  startBatchDownload: (mediaList) => ipcRenderer.invoke("downloads:start-batch", mediaList),
   pauseDownload: (id) => ipcRenderer.invoke("downloads:pause", id),
   resumeDownload: (id) => ipcRenderer.invoke("downloads:resume", id),
   retryDownload: (id) => ipcRenderer.invoke("downloads:retry", id),
   cancelDownload: (id) => ipcRenderer.invoke("downloads:cancel", id),
+  pauseAllDownloads: () => ipcRenderer.invoke("downloads:pause-all"),
+  resumeAllDownloads: () => ipcRenderer.invoke("downloads:resume-all"),
+  retryAllDownloads: () => ipcRenderer.invoke("downloads:retry-all"),
+  clearCompletedDownloads: () => ipcRenderer.invoke("downloads:clear-completed"),
   removeDownload: (id, deleteFile = true) =>
     ipcRenderer.invoke("downloads:remove", { id, deleteFile }),
   openDownloadedFile: (id) => ipcRenderer.invoke("downloads:open-file", id),
@@ -89,4 +94,30 @@ contextBridge.exposeInMainWorld("neliDesktop", {
   quitAndInstallWindowsUpdate: () => ipcRenderer.invoke("update:quit-and-install"),
   onWindowsUpdateProgress: (cb) => subscribe("update:windows-progress", cb),
   onUpdaterStateChanged: (cb) => subscribe("update:state-changed", cb),
+
+  // Global Celebration Engine, Seasonal Branding, Super Thanks & Authorized Admin Studio
+  getCelebrationState: () => ipcRenderer.invoke("celebration:get-state"),
+  updateCelebrationPrefs: (patch) => ipcRenderer.invoke("celebration:update-prefs", patch),
+  setCelebrationCountry: (countryCode, regionCode = "") =>
+    ipcRenderer.invoke("celebration:set-country", { countryCode, regionCode }),
+  resetCelebrationCountry: () => ipcRenderer.invoke("celebration:reset-country"),
+  setCelebrationPreviewTheme: (themeId) =>
+    ipcRenderer.invoke("celebration:set-preview-theme", { themeId }),
+  restoreOriginalCelebration: () => ipcRenderer.invoke("celebration:restore-original"),
+  dismissCelebrationWelcome: () => ipcRenderer.invoke("celebration:dismiss-welcome"),
+  dismissSuperThanks: (milestoneId) =>
+    ipcRenderer.invoke("celebration:dismiss-super-thanks", { milestoneId }),
+  sendTestCelebrationNotification: () => ipcRenderer.invoke("celebration:send-test-notification"),
+  getAdminCelebrationStudio: () => ipcRenderer.invoke("celebration:admin-get-studio"),
+  adminToggleCelebrationEvent: (eventId, enabled) =>
+    ipcRenderer.invoke("celebration:admin-toggle-event", { eventId, enabled }),
+  adminAddCelebrationHoliday: (payload) =>
+    ipcRenderer.invoke("celebration:admin-add-holiday", payload),
+  adminUpsertCelebrationPromo: (payload) =>
+    ipcRenderer.invoke("celebration:admin-upsert-promo", payload),
+  adminTerminateCelebrationPromo: (promoId) =>
+    ipcRenderer.invoke("celebration:admin-terminate-promo", { promoId }),
+  adminSimulateCelebration: (payload) => ipcRenderer.invoke("celebration:admin-simulate", payload),
+  adminStopCelebrationSimulation: () => ipcRenderer.invoke("celebration:admin-stop-simulation"),
+  onCelebrationStateChanged: (cb) => subscribe("celebration:state-changed", cb),
 });

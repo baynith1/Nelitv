@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -105,15 +106,26 @@ fun NeliTvGlobalHeader(
             .testTag("tv_global_header"),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Centered official NeliPlay wordmark logo
-        Image(
-            painter = painterResource(id = R.drawable.neliplay_wordmark_logo),
-            contentDescription = "NeliPlay Logo",
-            contentScale = ContentScale.Fit,
-            modifier = Modifier
-                .height(34.dp)
-                .testTag("tv_global_logo")
-        )
+        val tvCelebrationState by com.example.celebration.NeliCelebrationEngine.state.collectAsState()
+        // Centered official NeliPlay logo + wordmark (shows seasonal emblem automatically during holidays)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.testTag("tv_global_logo")
+        ) {
+            com.example.celebration.NeliDynamicBrandLogo(
+                size = 34.dp,
+                themeId = tvCelebrationState.effectiveLogoId,
+                cornerRadius = 9.dp,
+                contentDescription = "NeliPlay Icon"
+            )
+            Image(
+                painter = painterResource(id = R.drawable.neliplay_wordmark_logo),
+                contentDescription = "NeliPlay Logo",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.height(32.dp)
+            )
+        }
 
         Spacer(modifier = Modifier.height(12.dp))
 

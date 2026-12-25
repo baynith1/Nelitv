@@ -1,4 +1,5 @@
 import { el, clearChildren, safeImageUrl, svgIcon, formatBytes } from "../utils/dom.js";
+import { createDynamicLogoNode } from "./celebrationUi.js";
 
 /**
  * Renders the NeliPlay PC Header:
@@ -24,6 +25,7 @@ export function createHeader(
     notifications: [],
     unreadNotifications: 0,
     windowsUpdate: null,
+    celebrationState: null,
   };
 
   function render() {
@@ -40,6 +42,13 @@ export function createHeader(
           onClick: onLogoClick,
         },
         [
+          state.appInfo?.brandLogoDataUrl
+            ? createDynamicLogoNode({
+                logoUrl: state.appInfo.brandLogoDataUrl,
+                themeId: state.celebrationState?.effectiveLogoId || "default",
+                sizePx: 30,
+              })
+            : null,
           logoSrc
             ? el("img", {
                 src: logoSrc,
@@ -51,7 +60,9 @@ export function createHeader(
       ),
       el("span", {
         className: "header-tagline",
-        text: state.appInfo?.tagline || "Your Home of Swahili Entertainment.",
+        text: state.celebrationState?.activeWindow
+          ? `${state.celebrationState.activeWindow.event.name} • Every Country. Every Celebration. One NeliPlay.`
+          : state.appInfo?.tagline || "Your Home of Swahili Entertainment.",
       }),
     ]);
 

@@ -513,6 +513,50 @@ object OfflineDownloadManager {
         }
     }
 
+    /**
+     * Pauses every currently active or queued background download and preserves partial disk progress.
+     */
+    fun pauseAllActiveDownloads(context: Context, dao: NeliMediaDao) {
+        val appContext = context.applicationContext
+        val idsToPause = activeDownloadIds.toList()
+        if (idsToPause.isEmpty()) return
+        idsToPause.forEach { id ->
+            pauseDownload(appContext, dao, id)
+        }
+        _downloadBannerMessage.value = "Paused ${idsToPause.size} active download${if (idsToPause.size == 1) "" else "s"}."
+    }
+
+    /**
+     * Resumes all paused or interrupted downloads, including those previously paused by the user.
+     */
+    fun resumeAllPausedDownloads(context: Context, dao: NeliMediaDao) {
+        val appContext = context.applicationContext
+        if (!isDeviceOnline(appContext)) {
+            _downloadBannerMessage.value = "Connect to the internet to resume paused downloads."
+            return
+        }
+        backgroundScope.launch {
+            try {
+                val all = dao.getAllDownloads().first()
+                var resumedCount = 0
+                for (entry in all) {
+                    if (isCurrentlyDownloading(entry.id)) continue
+                    val needsResume = entry.downloadStatus == "PAUSED_ERROR" ||
+                        (entry.downloadStatus == "DOWNLOADING" && !isDownloadFileValidOnDisk(entry))
+                    if (needsResume && entry.streamUrl.isNotBlank()) {
+                        pausedByUserIds.remove(entry.id)
+                        enqueueBackgroundDownload(appContext, dao, entry)
+                        resumedCount++
+                    }
+                }
+                if (resumedCount > 0) {
+                    _downloadBannerMessage.value = "Resuming $resumedCount download${if (resumedCount == 1) "" else "s"}..."
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     private fun syncForegroundServiceState(appContext: Context) {
         val currentMap = _downloadProgress.value
         val activeCount = currentMap.size

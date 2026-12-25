@@ -360,6 +360,9 @@ object NeliAdminManager {
             NeliFreeForeverAccountsManager.isSpecialAdFreeUser(currentUser) ||
             NeliFreeForeverAccountsManager.isFreeForeverUser(currentUser)
         if (hasActiveVip) return false
+        if (com.example.celebration.NeliCelebrationEngine.hasActiveCelebrationFreeAccessForChannel(cleanId)) {
+            return false
+        }
         return isChannelLockedByAdmin(cleanId, resolvedChannel)
     }
 

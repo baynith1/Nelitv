@@ -30,7 +30,13 @@ class DailyNotificationReceiver : BroadcastReceiver() {
                 NeliNotificationScheduler.dispatchNotificationForSlot(
                     context = context,
                     slotId = slotId,
-                    onComplete = { pendingResult?.finish() }
+                    onComplete = {
+                        runCatching {
+                            com.example.celebration.NeliCelebrationEngine.initialize(context)
+                            com.example.celebration.NeliCelebrationEngine.deliverCatchUpIfRelevant(context)
+                        }
+                        pendingResult?.finish()
+                    }
                 )
             }
         }

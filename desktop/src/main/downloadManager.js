@@ -515,12 +515,65 @@ function createDownloadManager({
     return { ok: true };
   }
 
+  async function startBatchDownload(mediaList = []) {
+    const items = Array.isArray(mediaList) ? mediaList : [];
+    let startedCount = 0;
+    let skippedCount = 0;
+    let failedCount = 0;
+    for (const media of items) {
+      if (!media || !media.streamUrl || media.isAdult || media.isLive) {
+        skippedCount += 1;
+        continue;
+      }
+      const res = await startDownload(media);
+      if (res && res.ok) startedCount += 1;
+      else if (res && res.duplicate) skippedCount += 1;
+      else failedCount += 1;
+    }
+    return { ok: true, startedCount, skippedCount, failedCount };
+  }
+
   function pauseAllActive() {
+    let pausedCount = 0;
     for (const d of downloads) {
       if (d.status === "downloading" || d.status === "queued") {
         pauseDownload(d.id);
+        pausedCount += 1;
       }
     }
+    return { ok: true, pausedCount };
+  }
+
+  function resumeAllPaused() {
+    let resumedCount = 0;
+    for (const d of downloads) {
+      if (d.status === "paused") {
+        resumeDownload(d.id);
+        resumedCount += 1;
+      }
+    }
+    return { ok: true, resumedCount };
+  }
+
+  function retryAllFailed() {
+    let retriedCount = 0;
+    for (const d of downloads) {
+      if (d.status === "failed" || d.status === "cancelled" || d.status === "missing") {
+        retryDownload(d.id);
+        retriedCount += 1;
+      }
+    }
+    return { ok: true, retriedCount };
+  }
+
+  function clearCompleted() {
+    const before = downloads.length;
+    downloads = downloads.filter((d) => d.status !== "completed" && d.status !== "cancelled");
+    const clearedCount = before - downloads.length;
+    if (clearedCount > 0) {
+      persistAndEmit();
+    }
+    return { ok: true, clearedCount };
   }
 
   return {
@@ -529,12 +582,16 @@ function createDownloadManager({
     getActiveCount,
     isDownloadAllowed,
     startDownload,
+    startBatchDownload,
     pauseDownload,
     resumeDownload,
     retryDownload,
     cancelDownload,
     removeDownload,
     pauseAllActive,
+    resumeAllPaused,
+    retryAllFailed,
+    clearCompleted,
   };
 }
 

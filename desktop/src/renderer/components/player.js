@@ -1250,6 +1250,7 @@ export function createDesktopPlayer(
     });
 
     const showPlayerError = (msg) => {
+      clearTimeout(startupStallTimer);
       clearChildren(statusOverlay);
       statusOverlay.classList.remove("hidden");
       statusOverlay.appendChild(
@@ -1265,6 +1266,15 @@ export function createDesktopPlayer(
             className: "btn btn-primary btn-sm",
             text: "Retry Playback",
             onClick: async () => {
+              if (activeSession) {
+                activeSession.failedSourceUrls = new Set();
+                activeSession.selectedSourceIndex = 0;
+                const first = activeSession.sources[0];
+                if (first) {
+                  activeSession.streamUrl = first.streamUrl;
+                  activeSession.clearKeys = first.clearKeys || activeSession.item.clearKeys || null;
+                }
+              }
               await destroyEngines();
               renderAndLoadStream();
             },
@@ -1279,24 +1289,91 @@ export function createDesktopPlayer(
       );
     };
 
+    if (!session.failedSourceUrls) {
+      session.failedSourceUrls = new Set();
+    }
+    let failoverInFlight = false;
+    let startupStallTimer = null;
+
+    const tryAutomaticFailover = async (reasonMsg) => {
+      if (failoverInFlight || !activeSession || activeSession !== session) return false;
+      clearTimeout(startupStallTimer);
+      session.failedSourceUrls.add(session.streamUrl);
+
+      const nextIndex = session.sources.findIndex(
+        (src, idx) =>
+          idx !== session.selectedSourceIndex &&
+          src?.streamUrl &&
+          !session.failedSourceUrls.has(src.streamUrl)
+      );
+
+      if (nextIndex < 0) {
+        showPlayerError(reasonMsg);
+        return false;
+      }
+
+      failoverInFlight = true;
+      const nextSrc = session.sources[nextIndex];
+      const resumePos = !session.isLive && videoEl && Number.isFinite(videoEl.currentTime)
+        ? Math.floor(videoEl.currentTime)
+        : 0;
+      if (resumePos > 3) {
+        session.resumeAtSec = resumePos;
+      }
+      session.selectedSourceIndex = nextIndex;
+      session.streamUrl = nextSrc.streamUrl;
+      session.clearKeys = nextSrc.clearKeys || session.item.clearKeys || null;
+
+      showFeedback(`Switching to backup stream (${nextSrc.label || `Source ${nextIndex + 1}`})...`);
+      await destroyEngines();
+      if (activeSession === session) {
+        renderAndLoadStream();
+      }
+      return true;
+    };
+
     const url = session.streamUrl;
     const isDash = /\.mpd(\?|$)/i.test(url) || session.item?.streamFormat === "dash";
     const isHls = /\.m3u8(\?|$)/i.test(url) || session.item?.streamFormat === "hls";
+
+    // Fast startup watchdog: if a stream fails to start within 12s and a backup source exists, auto-failover
+    const hasUntriedBackup = session.sources.some(
+      (s, i) => i !== session.selectedSourceIndex && s?.streamUrl && !session.failedSourceUrls.has(s.streamUrl)
+    );
+    if (hasUntriedBackup) {
+      startupStallTimer = setTimeout(() => {
+        if (activeSession === session && videoEl && videoEl.readyState < 2 && videoEl.paused) {
+          tryAutomaticFailover("Primary stream timed out while buffering.");
+        }
+      }, 12_000);
+      videoEl.addEventListener("playing", () => clearTimeout(startupStallTimer), { once: true });
+      videoEl.addEventListener("loadeddata", () => clearTimeout(startupStallTimer), { once: true });
+    }
 
     try {
       if (isDash && window.shaka) {
         window.shaka.polyfill.installAll();
         shakaInstance = new window.shaka.Player();
         await shakaInstance.attach(videoEl);
-        if (session.clearKeys && Object.keys(session.clearKeys).length > 0) {
-          shakaInstance.configure({
-            drm: {
-              clearKeys: session.clearKeys,
+        const shakaConfig = {
+          streaming: {
+            bufferingGoal: session.isLive ? 10 : 18,
+            rebufferingGoal: 1.5,
+            retryParameters: {
+              timeout: 10_000,
+              maxAttempts: 2,
+              baseDelay: 400,
             },
-          });
+          },
+        };
+        if (session.clearKeys && Object.keys(session.clearKeys).length > 0) {
+          shakaConfig.drm = { clearKeys: session.clearKeys };
         }
+        shakaInstance.configure(shakaConfig);
         shakaInstance.addEventListener("error", (ev) => {
-          showPlayerError(`DASH stream error: ${ev?.detail?.message || ev?.detail?.code || "Unable to play stream"}`);
+          tryAutomaticFailover(
+            `DASH stream error: ${ev?.detail?.message || ev?.detail?.code || "Unable to play stream"}`
+          );
         });
         await shakaInstance.load(url);
         const tracks = shakaInstance.getVariantTracks?.() || [];
@@ -1323,6 +1400,12 @@ export function createDesktopPlayer(
         hlsInstance = new window.Hls({
           enableWorker: true,
           lowLatencyMode: session.isLive,
+          startFragPrefetch: true,
+          maxBufferLength: session.isLive ? 12 : 20,
+          maxMaxBufferLength: 45,
+          manifestLoadingTimeOut: 8000,
+          levelLoadingTimeOut: 8000,
+          fragLoadingTimeOut: 10000,
         });
         hlsInstance.loadSource(url);
         hlsInstance.attachMedia(videoEl);
@@ -1357,7 +1440,16 @@ export function createDesktopPlayer(
         });
         hlsInstance.on(window.Hls.Events.ERROR, (_e, data) => {
           if (data?.fatal) {
-            showPlayerError(`HLS playback failed (${data.details || "network error"}).`);
+            if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR && !session.recoveredHlsMediaOnce) {
+              session.recoveredHlsMediaOnce = true;
+              try {
+                hlsInstance.recoverMediaError();
+                return;
+              } catch {
+                // fall through to automatic backup failover
+              }
+            }
+            tryAutomaticFailover(`HLS playback failed (${data.details || "network error"}).`);
           }
         });
       } else {
@@ -1373,7 +1465,7 @@ export function createDesktopPlayer(
           { once: true }
         );
         videoEl.addEventListener("error", () => {
-          showPlayerError("Could not load this video stream. Please retry or select another source.");
+          tryAutomaticFailover("Could not load this video stream. Please retry or select another source.");
         });
       }
 
@@ -1381,7 +1473,7 @@ export function createDesktopPlayer(
         progressSaveTimer = setInterval(persistCurrentProgress, 10_000);
       }
     } catch (err) {
-      showPlayerError(err?.message || "Failed to initialize playback engine.");
+      await tryAutomaticFailover(err?.message || "Failed to initialize playback engine.");
     }
   }
 

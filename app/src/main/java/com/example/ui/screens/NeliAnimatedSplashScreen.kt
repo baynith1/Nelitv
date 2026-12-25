@@ -285,6 +285,7 @@ fun NeliAnimatedSplashScreen(
                     )
                 }
 
+                val splashCelebrationState by com.example.celebration.NeliCelebrationEngine.state.collectAsState()
                 Box(
                     modifier = Modifier
                         .size(112.dp)
@@ -293,13 +294,11 @@ fun NeliAnimatedSplashScreen(
                         .border(2.dp, NeliLogoGradientBrush, RoundedCornerShape(28.dp)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.neli_logo),
-                        contentDescription = stringResource(id = R.string.splash_logo_content_description),
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clip(RoundedCornerShape(26.dp))
+                    com.example.celebration.NeliDynamicBrandLogo(
+                        size = 108.dp,
+                        themeId = splashCelebrationState.effectiveLogoId,
+                        cornerRadius = 26.dp,
+                        contentDescription = stringResource(id = R.string.splash_logo_content_description)
                     )
                 }
             }

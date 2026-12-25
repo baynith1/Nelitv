@@ -11,6 +11,11 @@ import {
 import { renderSearchPage } from "./pages/searchPage.js";
 import { renderLibraryPage } from "./pages/libraryPage.js";
 import { renderMeAndSettingsPage } from "./pages/meAndSettingsPage.js";
+import {
+  applyFestiveDesktopTheme,
+  renderDesktopCelebrationModal,
+  renderDesktopSuperThanksModal,
+} from "./components/celebrationUi.js";
 
 const api = window.neliDesktop;
 
@@ -35,6 +40,10 @@ const state = {
   // Search state
   searchQuery: "",
   searchFilter: "all",
+  searchGenre: "All",
+  searchYear: "all",
+  searchSort: "relevance",
+  searchAvailableGenres: ["All"],
   searchResults: [],
   searchSuggestions: [],
   isSearching: false,
@@ -84,8 +93,12 @@ const state = {
   checkingWindowsUpdate: false,
   windowsUpdateProgress: null,
 
+  // Global Celebration Engine & Authorized Admin Studio
+  celebrationState: null,
+  celebrationStudioData: null,
+
   // Active modal
-  activeModal: null, // null | { type: "qr" | "details" | "close" | "notifications" | "windows_update", ... }
+  activeModal: null, // null | { type: "qr" | "details" | "close" | "notifications" | "windows_update" | "celebration" | "super_thanks", ... }
 };
 
 const sidebarMount = document.getElementById("sidebar-mount");
@@ -155,7 +168,37 @@ function syncHeader() {
     notifications: state.notifications,
     unreadNotifications: state.unreadNotifications,
     windowsUpdate: state.windowsUpdate,
+    celebrationState: state.celebrationState,
   });
+  sidebar.setBrandBranding({
+    logoUrl: state.appInfo?.brandLogoDataUrl || "",
+    themeId: state.celebrationState?.effectiveLogoId || "default",
+  });
+}
+
+async function refreshCelebrationState({ allowOpenModal = false } = {}) {
+  try {
+    const next = await api.getCelebrationState();
+    state.celebrationState = next;
+    applyFestiveDesktopTheme(next);
+    syncHeader();
+    if (next?.isAdmin) {
+      state.celebrationStudioData = await api.getAdminCelebrationStudio().catch(() => null);
+    } else {
+      state.celebrationStudioData = null;
+    }
+    if (allowOpenModal && !player.isOpen() && !state.activeModal) {
+      if (next?.shouldShowWelcomePopup) {
+        state.activeModal = { type: "celebration" };
+        renderModal();
+      } else if (next?.pendingSuperThanks) {
+        state.activeModal = { type: "super_thanks", milestone: next.pendingSuperThanks };
+        renderModal();
+      }
+    }
+  } catch {
+    // ignore gracefully offline
+  }
 }
 
 async function openAndroidInstallQrPopup(force = false) {
@@ -223,14 +266,39 @@ async function handleStartDownload(media) {
   }
 }
 
+async function handleStartBatchDownload(mediaList, label = "Season") {
+  const res = await api.startBatchDownload(mediaList);
+  if (res && res.ok) {
+    const parts = [];
+    if (res.startedCount > 0) parts.push(`Queued ${res.startedCount} episode${res.startedCount === 1 ? "" : "s"}`);
+    if (res.skippedCount > 0) parts.push(`${res.skippedCount} already queued/downloaded`);
+    showToast(`${label}: ${parts.join(" • ") || "Nothing new to queue"}`, res.startedCount > 0 ? "success" : "info");
+    state.downloads = await api.listDownloads();
+    sidebar.setActiveDownloadCount(
+      state.downloads.filter((d) => d.status === "downloading" || d.status === "queued").length
+    );
+  } else {
+    showToast("Unable to start batch download.", "error");
+  }
+}
+
 let searchDebounceTimer = null;
-function scheduleSearch(query, filter, saveHistory = false) {
+function scheduleSearch(
+  query,
+  filter,
+  saveHistory = false,
+  { genre = state.searchGenre, year = state.searchYear, sortBy = state.searchSort } = {}
+) {
   clearTimeout(searchDebounceTimer);
   state.searchQuery = query;
   state.searchFilter = filter;
+  state.searchGenre = genre;
+  state.searchYear = year;
+  state.searchSort = sortBy;
   if (!query.trim()) {
     state.searchResults = [];
     state.searchSuggestions = [];
+    state.searchAvailableGenres = ["All"];
     state.isSearching = false;
     renderCurrentPage();
     return;
@@ -239,10 +307,18 @@ function scheduleSearch(query, filter, saveHistory = false) {
   renderCurrentPage();
 
   searchDebounceTimer = setTimeout(async () => {
-    const res = await api.searchCatalog({ query, filter, includeRemote: true });
+    const res = await api.searchCatalog({
+      query,
+      filter,
+      genre: state.searchGenre,
+      year: state.searchYear,
+      sortBy: state.searchSort,
+      includeRemote: true,
+    });
     if (state.searchQuery !== query) return;
     state.searchResults = res.results || [];
     state.searchSuggestions = res.suggestions || [];
+    state.searchAvailableGenres = res.availableGenres || ["All"];
     state.isSearching = false;
     if (saveHistory && query.trim().length >= 2) {
       state.library.searchHistory = await api.addSearchHistory(query.trim());
@@ -307,6 +383,7 @@ function renderModal() {
         onPlay: (item) => playVodItem(item),
         onPlayEpisode: (item, ep) => playVodItem(item, ep),
         onDownload: handleStartDownload,
+        onDownloadBatch: handleStartBatchDownload,
         onToggleFavorite: async (item) => {
           state.library = await api.toggleFavorite(item);
           renderModal();
@@ -610,6 +687,47 @@ function renderModal() {
         ]
       )
     );
+    return;
+  }
+
+  if (modal.type === "celebration" && state.celebrationState) {
+    modalRoot.appendChild(
+      renderDesktopCelebrationModal({
+        state: state.celebrationState,
+        logoUrl: state.appInfo?.brandLogoDataUrl || "",
+        onWatchNow: (chosen) => {
+          state.activeModal = null;
+          renderModal();
+          api.dismissCelebrationWelcome().catch(() => {});
+          openDetailsModal(chosen);
+        },
+        onClose: async () => {
+          state.activeModal = null;
+          renderModal();
+          state.celebrationState = await api.dismissCelebrationWelcome().catch(() => state.celebrationState);
+          applyFestiveDesktopTheme(state.celebrationState);
+          syncHeader();
+        },
+      })
+    );
+    return;
+  }
+
+  if (modal.type === "super_thanks" && modal.milestone) {
+    modalRoot.appendChild(
+      renderDesktopSuperThanksModal({
+        milestone: modal.milestone,
+        userName: state.celebrationState?.personalizedUserName || "Dear NeliPlay User",
+        logoUrl: state.appInfo?.brandLogoDataUrl || "",
+        themeId: state.celebrationState?.effectiveLogoId || "default",
+        onClose: async () => {
+          const mid = modal.milestone.id;
+          state.activeModal = null;
+          renderModal();
+          state.celebrationState = await api.dismissSuperThanks(mid).catch(() => state.celebrationState);
+        },
+      })
+    );
   }
 }
 
@@ -732,14 +850,23 @@ function renderCurrentPage() {
       renderSearchPage({
         query: state.searchQuery,
         filter: state.searchFilter,
+        genre: state.searchGenre,
+        year: state.searchYear,
+        sortBy: state.searchSort,
+        availableGenres: state.searchAvailableGenres,
         results: state.searchResults,
         suggestions: state.searchSuggestions,
         history: state.library.searchHistory || [],
         isSearching: state.isSearching,
         onQueryChange: (val) => scheduleSearch(val, state.searchFilter, false),
         onSubmitSearch: (val) => scheduleSearch(val, state.searchFilter, true),
-        onClearSearch: () => scheduleSearch("", state.searchFilter, false),
-        onSelectFilter: (f) => scheduleSearch(state.searchQuery, f, false),
+        onClearSearch: () =>
+          scheduleSearch("", state.searchFilter, false, { genre: "All", year: "all", sortBy: "relevance" }),
+        onSelectFilter: (f) =>
+          scheduleSearch(state.searchQuery, f, false, { genre: "All" }),
+        onSelectGenre: (g) => scheduleSearch(state.searchQuery, state.searchFilter, false, { genre: g }),
+        onSelectYear: (y) => scheduleSearch(state.searchQuery, state.searchFilter, false, { year: y }),
+        onSelectSort: (s) => scheduleSearch(state.searchQuery, state.searchFilter, false, { sortBy: s }),
         onSelectHistory: (term) => scheduleSearch(term, state.searchFilter, true),
         onClearHistory: async () => {
           state.library.searchHistory = await api.clearSearchHistory();
@@ -776,6 +903,22 @@ function renderCurrentPage() {
         onRetryDownload: (id) => api.retryDownload(id),
         onCancelDownload: (id) => api.cancelDownload(id),
         onRemoveDownload: (id) => api.removeDownload(id, true),
+        onPauseAllDownloads: async () => {
+          const res = await api.pauseAllDownloads();
+          showToast(`Paused ${res?.pausedCount || 0} active download(s).`, "info");
+        },
+        onResumeAllDownloads: async () => {
+          const res = await api.resumeAllDownloads();
+          showToast(`Resumed ${res?.resumedCount || 0} paused download(s).`, "success");
+        },
+        onRetryAllDownloads: async () => {
+          const res = await api.retryAllDownloads();
+          showToast(`Retrying ${res?.retriedCount || 0} failed download(s).`, "info");
+        },
+        onClearCompletedDownloads: async () => {
+          const res = await api.clearCompletedDownloads();
+          showToast(`Cleared ${res?.clearedCount || 0} completed item(s) from queue list.`, "info");
+        },
         onOpenDownloadedFile: async (id) => {
           const res = await api.openDownloadedFile(id);
           if (!res.ok) showToast(res.error || "Could not open file.", "error");
@@ -1071,6 +1214,89 @@ function renderCurrentPage() {
           }
         },
         onOpenWindowsUpdateModal: openWindowsUpdateModal,
+        celebrationState: state.celebrationState,
+        celebrationStudioData: state.celebrationStudioData,
+        onUpdateCelebrationPrefs: async (patch) => {
+          state.celebrationState = await api.updateCelebrationPrefs(patch);
+          applyFestiveDesktopTheme(state.celebrationState);
+          syncHeader();
+          renderCurrentPage();
+        },
+        onSetCelebrationCountry: async (countryCode) => {
+          state.celebrationState = await api.setCelebrationCountry(countryCode);
+          applyFestiveDesktopTheme(state.celebrationState);
+          syncHeader();
+          renderCurrentPage();
+        },
+        onResetCelebrationCountry: async () => {
+          state.celebrationState = await api.resetCelebrationCountry();
+          applyFestiveDesktopTheme(state.celebrationState);
+          syncHeader();
+          renderCurrentPage();
+        },
+        onPreviewCelebrationTheme: async (themeId) => {
+          state.celebrationState = await api.setCelebrationPreviewTheme(themeId);
+          applyFestiveDesktopTheme(state.celebrationState);
+          syncHeader();
+          renderCurrentPage();
+        },
+        onRestoreOriginalCelebration: async () => {
+          state.celebrationState = await api.restoreOriginalCelebration();
+          applyFestiveDesktopTheme(state.celebrationState);
+          syncHeader();
+          showToast("Original NeliPlay theme and logo restored.", "success");
+          renderCurrentPage();
+        },
+        onTestCelebrationNotification: async () => {
+          const res = await api.sendTestCelebrationNotification();
+          showToast(
+            res?.sent ? "Celebration notification delivered!" : "Celebration alert recorded in Notifications panel.",
+            "success"
+          );
+        },
+        onAdminToggleCelebrationEvent: async (eventId, enabled) => {
+          const res = await api.adminToggleCelebrationEvent(eventId, enabled);
+          state.celebrationState = res.state;
+          state.celebrationStudioData = res.studio;
+          applyFestiveDesktopTheme(res.state);
+          syncHeader();
+          renderCurrentPage();
+        },
+        onAdminAddCelebrationHoliday: async (payload) => {
+          const res = await api.adminAddCelebrationHoliday(payload);
+          state.celebrationState = res.state;
+          state.celebrationStudioData = res.studio;
+          showToast("Custom holiday added to Celebration Engine!", "success");
+          renderCurrentPage();
+        },
+        onAdminPublishCelebrationPromo: async (payload) => {
+          const res = await api.adminUpsertCelebrationPromo(payload);
+          state.celebrationState = res.state;
+          state.celebrationStudioData = res.studio;
+          showToast("Timed Free Celebration Access published (auto-expires on schedule).", "success");
+          renderCurrentPage();
+        },
+        onAdminTerminateCelebrationPromo: async (promoId) => {
+          const res = await api.adminTerminateCelebrationPromo(promoId);
+          state.celebrationState = res.state;
+          state.celebrationStudioData = res.studio;
+          showToast("Free Celebration Access terminated immediately.", "info");
+          renderCurrentPage();
+        },
+        onAdminSimulateCelebration: async (payload) => {
+          state.celebrationState = await api.adminSimulateCelebration(payload);
+          applyFestiveDesktopTheme(state.celebrationState);
+          syncHeader();
+          state.activeModal = { type: "celebration" };
+          renderModal();
+          renderCurrentPage();
+        },
+        onAdminStopCelebrationSimulation: async () => {
+          state.celebrationState = await api.adminStopCelebrationSimulation();
+          applyFestiveDesktopTheme(state.celebrationState);
+          syncHeader();
+          renderCurrentPage();
+        },
       })
     );
   }
@@ -1204,7 +1430,17 @@ async function bootstrap() {
     }
   });
 
+  api.onCelebrationStateChanged((nextCelebration) => {
+    state.celebrationState = nextCelebration;
+    applyFestiveDesktopTheme(nextCelebration);
+    syncHeader();
+    if (state.route === "me") {
+      renderCurrentPage();
+    }
+  });
+
   await loadCatalog(false);
+  await refreshCelebrationState({ allowOpenModal: true });
 
   // Rotate hero banner gently on Home
   setInterval(() => {

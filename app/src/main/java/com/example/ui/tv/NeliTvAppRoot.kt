@@ -16,6 +16,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -137,8 +138,11 @@ fun NeliTvAppRoot(
         ChannelRepository.getPrioritizedAllChannels(channels).distinctBy { it.id }
     }
 
+    val celebrationState by com.example.celebration.NeliCelebrationEngine.state.collectAsState()
+
     LaunchedEffect(Unit) {
         NeliWatchProgressManager.initialize(context)
+        com.example.celebration.NeliCelebrationEngine.initialize(context)
         com.example.data.NeliAppUpdateManager.onAppEnteredForeground(context)
         withContext(Dispatchers.IO) {
             runCatching {
@@ -641,6 +645,13 @@ fun NeliTvAppRoot(
             }
         }
 
+        // Non-blocking seasonal festive atmosphere on TV browsing screens (never during fullscreen video playback)
+        if (activePage != TvPrimaryPage.PLAYER) {
+            com.example.celebration.NeliFestiveAtmosphereOverlay(
+                state = celebrationState
+            )
+        }
+
         // Preserve existing Smart TV remote numbered channel surfing overlay (1–999)
         NeliTvNumberEntryOverlay(
             liveChannels = orderedChannels,
@@ -651,6 +662,29 @@ fun NeliTvAppRoot(
         // Preserve existing QR Install Popup (unchanged functionality)
         if (showQrInstallPopup) {
             NeliTvQrInstallPopup(onDismiss = { showQrInstallPopup = false })
+        }
+
+        // Dedicated Android TV Upper-Screen Celebration Popup with large D-pad CLOSE button below content
+        if (activePage == TvPrimaryPage.HOME &&
+            celebrationState.shouldShowWelcomePopup &&
+            !showQrInstallPopup &&
+            resolvingTitle == null
+        ) {
+            val tvRecommendedMedia = remember(celebrationState.activeWindow?.event?.id, mediaCatalog.size) {
+                com.example.celebration.NeliCelebrationEngine.getOccasionRecommendations(limit = 1).firstOrNull()
+                    ?: mediaCatalog.firstOrNull { !it.isAdultContent }
+            }
+            com.example.celebration.NeliTvCelebrationPopup(
+                state = celebrationState,
+                recommendedMedia = tvRecommendedMedia,
+                onWatchNow = { chosen ->
+                    com.example.celebration.NeliCelebrationEngine.markWelcomePopupDismissed(context)
+                    openMediaInTvPlayer(chosen)
+                },
+                onDismiss = {
+                    com.example.celebration.NeliCelebrationEngine.markWelcomePopupDismissed(context)
+                }
+            )
         }
 
         // Stream-resolving overlay when launching an unlinked TMDB discovery result

@@ -165,13 +165,12 @@ fun TopNavBar(
                     .padding(vertical = 4.dp)
                     .testTag("header_brand_logo")
             ) {
-                Image(
-                    painter = painterResource(id = R.drawable.neli_logo),
-                    contentDescription = "Neliplay Logo",
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(8.dp))
+                val celebrationState by com.example.celebration.NeliCelebrationEngine.state.collectAsState()
+                com.example.celebration.NeliDynamicBrandLogo(
+                    size = 34.dp,
+                    themeId = celebrationState.effectiveLogoId,
+                    cornerRadius = 8.dp,
+                    contentDescription = "Neliplay Logo"
                 )
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
