@@ -149,7 +149,8 @@ object TmdbRepository {
     }
 
     val isInteractiveSearchActive = AtomicBoolean(false)
-    private val hasPrewarmedSearchSocket = AtomicBoolean(false)
+    @Volatile
+    private var lastPrewarmAtMs: Long = 0L
 
     @Volatile
     private var searchDiskCachePrefs: android.content.SharedPreferences? = null
@@ -326,7 +327,9 @@ object TmdbRepository {
      * so the user's very first search hits already-open HTTP/2 connections (~150-300ms instead of ~1.5s).
      */
     fun prewarmSearchConnection() {
-        if (!hasPrewarmedSearchSocket.compareAndSet(false, true)) return
+        val now = System.currentTimeMillis()
+        if (now - lastPrewarmAtMs < 90_000L) return
+        lastPrewarmAtMs = now
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         if (isTmdbAvailable()) {
             scope.launch {
@@ -1381,22 +1384,22 @@ object TmdbRepository {
         var imdbFallback = TmdbSearchBridgeResult()
 
         // True parallel race: fire TMDB and IMDb CDN together and return the FIRST non-empty winner
-        // immediately (strictly <= 1.2s total, zero slow sequential fallback waterfall!).
+        // immediately (strictly <= 1.05s total, zero slow sequential fallback waterfall!).
         coroutineScope {
             if (hasDirectKeyOrCustomProxy) {
                 val raceCh = kotlinx.coroutines.channels.Channel<Pair<String, Any?>>(
                     capacity = kotlinx.coroutines.channels.Channel.UNLIMITED
                 )
                 val tmdbJob = launch {
-                    val j = fetchEndpoint("search/multi", normalizedQuery, 1_150L)
+                    val j = fetchEndpoint("search/multi", normalizedQuery, 1_000L)
                     raceCh.trySend("tmdb" to j)
                 }
                 val imdbJob = launch {
-                    val b = withTimeoutOrNull(1_150L) { fetchImdbSuggestionFallbackBridge(normalizedQuery) }
+                    val b = withTimeoutOrNull(1_000L) { fetchImdbSuggestionFallbackBridge(normalizedQuery) }
                         ?: TmdbSearchBridgeResult()
                     raceCh.trySend("imdb" to b)
                 }
-                val deadline = System.currentTimeMillis() + 1_200L
+                val deadline = System.currentTimeMillis() + 1_050L
                 var received = 0
                 while (received < 2) {
                     val rem = (deadline - System.currentTimeMillis()).coerceAtLeast(1L)
@@ -1412,9 +1415,9 @@ object TmdbRepository {
                         val b = ev.second as? TmdbSearchBridgeResult
                         if (b != null && b.discoveryItems.isNotEmpty()) {
                             imdbFallback = b
-                            // Give TMDB at most 180ms grace to arrive with richer metadata, then return immediately
+                            // Give TMDB at most 150ms grace to arrive with richer metadata, then return immediately
                             if (received < 2) {
-                                val quickTmdb = withTimeoutOrNull(180L) { raceCh.receive() }
+                                val quickTmdb = withTimeoutOrNull(150L) { raceCh.receive() }
                                 if (quickTmdb?.first == "tmdb") {
                                     val j = quickTmdb.second as? JSONObject
                                     if ((j?.optJSONArray("results")?.length() ?: 0) > 0) enJson = j
@@ -1428,7 +1431,7 @@ object TmdbRepository {
                 imdbJob.cancel()
                 raceCh.close()
             } else {
-                imdbFallback = withTimeoutOrNull(1_200L) {
+                imdbFallback = withTimeoutOrNull(1_050L) {
                     fetchImdbSuggestionFallbackBridge(normalizedQuery)
                 } ?: TmdbSearchBridgeResult()
             }

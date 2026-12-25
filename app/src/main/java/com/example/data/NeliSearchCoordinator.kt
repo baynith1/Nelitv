@@ -721,8 +721,8 @@ class NeliSearchCoordinator(
                 }
                 if (sequenceCounter.get() != requestSeq) return@launch
 
-                // Race Stage 1 (Fast TMDB/IMDb posters) and Stage 2 (Cloudflare Edge + Hongniu fastMode)
-                // IN PARALLEL with a strict <=1.65s ceiling so results ALWAYS appear in under 2 seconds!
+                // Web-speed single-shot race: fast TMDB/IMDb discovery AND Cloudflare Edge `/api/search`
+                // IN PARALLEL with a strict <=1.3s ceiling (playable Hongniu streams resolve on-demand when opened).
                 val raceChannel = kotlinx.coroutines.channels.Channel<Pair<String, Any>>(
                     capacity = kotlinx.coroutines.channels.Channel.UNLIMITED
                 )
@@ -733,7 +733,7 @@ class NeliSearchCoordinator(
                     } else if (clean.length >= 2) {
                         TmdbRepository.isInteractiveSearchActive.set(true)
                         try {
-                            kotlinx.coroutines.withTimeoutOrNull(1_300L) {
+                            kotlinx.coroutines.withTimeoutOrNull(1_150L) {
                                 runCatching { TmdbRepository.searchTmdbFastEn(clean) }.getOrNull()
                             } ?: TmdbSearchBridgeResult()
                         } finally {
@@ -748,17 +748,16 @@ class NeliSearchCoordinator(
                 val customProvider = remoteSearchProvider
                 val directRemoteJob = scope.launch(ioDispatcher) {
                     val items = if (customProvider != null) {
-                        kotlinx.coroutines.withTimeoutOrNull(1_550L) {
+                        kotlinx.coroutines.withTimeoutOrNull(1_150L) {
                             runCatching { customProvider(clean) }.getOrDefault(emptyList())
                         }.orEmpty()
                     } else {
-                        kotlinx.coroutines.withTimeoutOrNull(1_550L) {
+                        kotlinx.coroutines.withTimeoutOrNull(1_150L) {
                             runCatching {
-                                MediaContentRepository.searchHongniuRemote(
+                                MediaContentRepository.searchCloudflareEdgeCatalog(
                                     keyword = clean,
-                                    prefetchedTmdbBridge = instantDiskBridge ?: TmdbSearchBridgeResult(),
-                                    fastMode = true
-                                ).items
+                                    page = 1
+                                ).first
                             }.getOrDefault(emptyList())
                         }.orEmpty()
                     }
@@ -767,8 +766,10 @@ class NeliSearchCoordinator(
 
                 var activeBridge: TmdbSearchBridgeResult = instantDiskBridge ?: TmdbSearchBridgeResult()
                 var remoteItems: List<MediaContent> = emptyList()
-                val raceDeadlineMs = System.currentTimeMillis() + 1_650L
+                val raceDeadlineMs = System.currentTimeMillis() + 1_300L
                 var receivedSources = 0
+                var hasAnyWinner = instantDiskBridge != null &&
+                    (instantDiskBridge.discoveryItems.isNotEmpty() || instantDiskBridge.tmdbIds.isNotEmpty())
 
                 fun emitSnapshot(isFinal: Boolean) {
                     if (sequenceCounter.get() != requestSeq) return
@@ -811,22 +812,29 @@ class NeliSearchCoordinator(
                     )
                 }
 
-                // Collect whichever remote source finishes FIRST and paint immediately, capping total wait at 1.65s
+                // Collect whichever remote source finishes FIRST and paint immediately, capping total wait at 1.3s
                 while (receivedSources < 2) {
                     val remainingMs = (raceDeadlineMs - System.currentTimeMillis()).coerceAtLeast(1L)
-                    val event = kotlinx.coroutines.withTimeoutOrNull(remainingMs) {
+                    val waitMs = if (hasAnyWinner) minOf(remainingMs, 220L) else remainingMs
+                    val event = kotlinx.coroutines.withTimeoutOrNull(waitMs) {
                         raceChannel.receive()
                     } ?: break
                     receivedSources++
                     when (event.first) {
                         "tmdb" -> {
                             val b = event.second as? TmdbSearchBridgeResult
-                            if (b != null) activeBridge = b
+                            if (b != null) {
+                                activeBridge = b
+                                if (b.discoveryItems.isNotEmpty() || b.tmdbIds.isNotEmpty()) hasAnyWinner = true
+                            }
                         }
                         "remote" -> {
                             @Suppress("UNCHECKED_CAST")
                             val list = event.second as? List<MediaContent>
-                            if (!list.isNullOrEmpty()) remoteItems = list
+                            if (!list.isNullOrEmpty()) {
+                                remoteItems = list
+                                hasAnyWinner = true
+                            }
                         }
                     }
                     if (sequenceCounter.get() != requestSeq) {
@@ -850,30 +858,8 @@ class NeliSearchCoordinator(
                         cache[cacheKey] = remoteItems to activeBridge
                     }
                 }
-                // Always finalize under 2 seconds so the spinner NEVER stalls!
+                // Always finalize under 1.3s so the spinner NEVER stalls!
                 emitSnapshot(isFinal = true)
-
-                // Silent background stream-linking pass (non-blocking — UI already rendered results!)
-                if (customProvider == null && remoteItems.isEmpty() && activeBridge.chineseTitles.isNotEmpty()) {
-                    scope.launch(ioDispatcher) {
-                        val bgItems = kotlinx.coroutines.withTimeoutOrNull(2_000L) {
-                            runCatching {
-                                MediaContentRepository.searchHongniuRemote(
-                                    keyword = clean,
-                                    prefetchedTmdbBridge = activeBridge,
-                                    fastMode = true
-                                ).items
-                            }.getOrDefault(emptyList())
-                        }.orEmpty()
-                        if (bgItems.isNotEmpty() && sequenceCounter.get() == requestSeq) {
-                            remoteItems = bgItems
-                            synchronized(lruLock) {
-                                cache[cacheKey] = bgItems to activeBridge
-                            }
-                            emitSnapshot(isFinal = true)
-                        }
-                    }
-                }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {

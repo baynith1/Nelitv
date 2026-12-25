@@ -207,6 +207,13 @@ fun NeliplayInstagramDiscoveryScreen(
         }
     }
 
+    // Pre-warm search DNS + HTTP/2 sockets whenever Discovery mounts (re-warms automatically after 90s idle)
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            TmdbRepository.prewarmSearchConnection()
+        }
+    }
+
     LaunchedEffect(draftQuery) {
         if (draftQuery.isBlank()) {
             if (activeQuery.isNotBlank()) activeQuery = ""
@@ -215,7 +222,8 @@ fun NeliplayInstagramDiscoveryScreen(
                 onExternalQueryChange?.invoke("")
             }
         } else if (draftQuery != activeQuery) {
-            kotlinx.coroutines.delay(80L)
+            // Single lightweight 50ms typing settle (no second delay downstream!)
+            kotlinx.coroutines.delay(50L)
             activeQuery = draftQuery
             if (draftQuery != lastSyncedExternal) {
                 lastSyncedExternal = draftQuery
@@ -280,12 +288,12 @@ fun NeliplayInstagramDiscoveryScreen(
         else -> com.example.data.TmdbSearchBridgeResult()
     }
 
-    // Sub-Second Parallel Search Pipeline:
-    // 1. Local catalog hits filter in <5ms off-thread on every keystroke (zero spinner when catalog already matches).
-    // 2. Remote calls debounce 160ms while actively typing (0ms when Search is tapped) so typing "spiderman"
-    //    doesn't flood sockets with 8 wasted partial-word requests.
-    // 3. Fast TMDB/IMDb discovery AND fastMode Cloudflare Edge / Hongniu race IN PARALLEL at T=0ms;
-    //    whichever returns first immediately displays posters & clears the spinner.
+    // Web-Speed Single-Shot Search Pipeline (strict <= 1.35s hard ceiling):
+    // 1. Local catalog hits filter off-thread immediately (<5ms).
+    // 2. NO second debounce, NO Chinese translation waterfall, and NO Stage-2 Hongniu chain during typing
+    //    (playable streams resolve automatically on-demand when the user opens a movie in MediaDetailScreen).
+    // 3. Fire fast TMDB/IMDb discovery AND Cloudflare Edge `/api/search` IN PARALLEL at T=0ms;
+    //    whichever returns first immediately displays results & clears the spinner.
     LaunchedEffect(cleanQuery, searchTriggerTick, networkRestoredTick) {
         val targetKey = cleanQuery.lowercase()
         if (cleanQuery.length >= 2) {
@@ -307,11 +315,6 @@ fun NeliplayInstagramDiscoveryScreen(
                 remoteUpdateTick++
             }
 
-            // Calm 160ms typing settle before hitting remote network (0ms when user tapped Search/chip or cache hit)
-            if (!isQueryCommitted && instantCached == null) {
-                kotlinx.coroutines.delay(160L)
-            }
-
             fun filterSafeRemote(items: List<MediaContent>): List<MediaContent> {
                 return items.filter {
                     !it.isSportsCategory &&
@@ -320,95 +323,82 @@ fun NeliplayInstagramDiscoveryScreen(
             }
 
             TmdbRepository.isInteractiveSearchActive.set(true)
+            val raceChannel = kotlinx.coroutines.channels.Channel<Pair<String, Any?>>(
+                capacity = kotlinx.coroutines.channels.Channel.UNLIMITED
+            )
             try {
-                // Launch fastMode first-winner Cloudflare Edge + Hongniu race IMMEDIATELY at T=0ms
-                val directFastJob = launch {
-                    val quickPage = kotlinx.coroutines.withTimeoutOrNull(2_000L) {
+                // Job A: Fast Cloudflare Edge `/api/search` (single lightweight edge request — no slow China chain!)
+                val edgeFastJob = launch {
+                    val edgeItems = kotlinx.coroutines.withTimeoutOrNull(1_150L) {
                         runCatching {
-                            MediaContentRepository.searchHongniuRemote(
+                            MediaContentRepository.searchCloudflareEdgeCatalog(
                                 keyword = cleanQuery,
-                                prefetchedTmdbBridge = instantCached ?: com.example.data.TmdbSearchBridgeResult(),
-                                fastMode = true
-                            )
+                                page = 1
+                            ).first
                         }.getOrNull()
-                    }
-                    val quickMerged = filterSafeRemote(quickPage?.items.orEmpty())
-                    if (quickMerged.isNotEmpty()) {
-                        remoteResultsState = targetKey to quickMerged
-                        remoteUpdateTick++
-                        completedRemoteQuery = cleanQuery
-                        isSearchingRemote = false
-                    }
+                    }.orEmpty()
+                    raceChannel.trySend("edge" to filterSafeRemote(edgeItems))
                 }
 
-                // In parallel at T=0ms, pull fast TMDB / IMDb posters (~200-600ms)
-                val fastBridge = if (instantCached != null) {
-                    instantCached
-                } else {
-                    val fetched = kotlinx.coroutines.withTimeoutOrNull(1_700L) {
-                        runCatching {
-                            TmdbRepository.searchTmdbFastEn(cleanQuery)
-                        }.getOrNull()
-                    } ?: com.example.data.TmdbSearchBridgeResult()
-                    if (fetched.discoveryItems.isNotEmpty() || fetched.tmdbIds.isNotEmpty()) {
-                        tmdbBridgeState = targetKey to fetched
-                        bridgeUpdateTick++
-                        completedRemoteQuery = cleanQuery
-                        isSearchingRemote = false
-                    }
-                    fetched
-                }
-
-                // Stage 2: Bilingual Chinese alias bridge + Hongniu stream linking in background (never blocks initial posters!)
-                launch {
-                    try {
-                        val fullBridge = kotlinx.coroutines.withTimeoutOrNull(2_400L) {
+                // Job B: Fast TMDB / IMDb parallel race (~150-600ms on warm socket)
+                val fastTmdbJob = launch {
+                    val fetched = if (instantCached != null) {
+                        instantCached
+                    } else {
+                        kotlinx.coroutines.withTimeoutOrNull(1_150L) {
                             runCatching {
-                                TmdbRepository.searchTmdbAliasesAndIds(cleanQuery)
+                                TmdbRepository.searchTmdbFastEn(cleanQuery)
                             }.getOrNull()
-                        }
-                        val activeBridge = if (
-                            fullBridge != null && (
-                                fullBridge.chineseTitles.isNotEmpty() ||
-                                    fullBridge.discoveryItems.size > fastBridge.discoveryItems.size
-                                )
-                        ) {
-                            tmdbBridgeState = targetKey to fullBridge
-                            bridgeUpdateTick++
-                            if (fullBridge.discoveryItems.isNotEmpty()) {
+                        } ?: com.example.data.TmdbSearchBridgeResult()
+                    }
+                    raceChannel.trySend("tmdb" to fetched)
+                }
+
+                val deadlineMs = System.currentTimeMillis() + 1_350L
+                var received = 0
+                var hasAnyWinner = instantCached != null &&
+                    (instantCached.discoveryItems.isNotEmpty() || instantCached.tmdbIds.isNotEmpty())
+                while (received < 2) {
+                    val remaining = (deadlineMs - System.currentTimeMillis()).coerceAtLeast(1L)
+                    // Once one source already delivered hits, give the sibling at most 220ms grace to merge
+                    val waitMs = if (hasAnyWinner) minOf(remaining, 220L) else remaining
+                    val ev = kotlinx.coroutines.withTimeoutOrNull(waitMs) {
+                        raceChannel.receive()
+                    } ?: break
+                    received++
+                    when (ev.first) {
+                        "edge" -> {
+                            @Suppress("UNCHECKED_CAST")
+                            val items = ev.second as? List<MediaContent>
+                            if (!items.isNullOrEmpty()) {
+                                remoteResultsState = targetKey to items
+                                remoteUpdateTick++
                                 completedRemoteQuery = cleanQuery
                                 isSearchingRemote = false
-                            }
-                            fullBridge
-                        } else {
-                            fastBridge
-                        }
-                        directFastJob.join()
-                        if (activeBridge.chineseTitles.isNotEmpty() || remoteResultsState.second.isEmpty()) {
-                            val remotePage = kotlinx.coroutines.withTimeoutOrNull(3_200L) {
-                                runCatching {
-                                    MediaContentRepository.searchHongniuRemote(
-                                        keyword = cleanQuery,
-                                        prefetchedTmdbBridge = activeBridge,
-                                        fastMode = false
-                                    )
-                                }.getOrNull()
-                            }
-                            val mergedRemote = filterSafeRemote(remotePage?.items.orEmpty())
-                            if (mergedRemote.isNotEmpty()) {
-                                remoteResultsState = targetKey to mergedRemote
-                                remoteUpdateTick++
+                                hasAnyWinner = true
                             }
                         }
-                    } finally {
-                        completedRemoteQuery = cleanQuery
-                        isSearchingRemote = false
-                        TmdbRepository.isInteractiveSearchActive.set(false)
+                        "tmdb" -> {
+                            val fetched = ev.second as? com.example.data.TmdbSearchBridgeResult
+                            if (fetched != null && (fetched.discoveryItems.isNotEmpty() || fetched.tmdbIds.isNotEmpty())) {
+                                tmdbBridgeState = targetKey to fetched
+                                bridgeUpdateTick++
+                                completedRemoteQuery = cleanQuery
+                                isSearchingRemote = false
+                                hasAnyWinner = true
+                            }
+                        }
                     }
                 }
+                edgeFastJob.cancel()
+                fastTmdbJob.cancel()
             } catch (ce: kotlinx.coroutines.CancellationException) {
-                TmdbRepository.isInteractiveSearchActive.set(false)
                 throw ce
+            } finally {
+                raceChannel.close()
+                completedRemoteQuery = cleanQuery
+                isSearchingRemote = false
+                TmdbRepository.isInteractiveSearchActive.set(false)
             }
         } else {
             TmdbRepository.isInteractiveSearchActive.set(false)
@@ -640,29 +630,24 @@ fun NeliplayInstagramDiscoveryScreen(
             (searchResultsMedia.isEmpty() && (isSearchingRemote || completedRemoteQuery != cleanQuery))
         )
 
-    // Enrich top 6 visible un-enriched search results in parallel and commit in ONE single catalog emission
+    // Only quietly repair up to 3 top visible items that genuinely lack a poster, AFTER posters finish loading (1.2s delay)
     val unenrichedSearchKey = remember(searchResultsMedia) {
         searchResultsMedia
-            .take(6)
+            .take(3)
             .filter {
-                !it.isAdult && !it.isTmdbDiscoveryOnly && !it.id.startsWith("tmdb_") && (
-                    it.tmdbMatchStatus != com.example.model.TmdbMatchStatus.MATCHED ||
-                        !it.posterUrl.contains("image.tmdb.org", ignoreCase = true)
-                    )
+                !it.isAdult && !it.isTmdbDiscoveryOnly && !it.id.startsWith("tmdb_") &&
+                    it.posterUrl.isBlank()
             }
             .joinToString("|") { it.id }
     }
     LaunchedEffect(unenrichedSearchKey, isSearchingRemote) {
         if (isSearchingRemote || unenrichedSearchKey.isBlank() || !TmdbRepository.isTmdbAvailable()) return@LaunchedEffect
-        // Let the user finish typing & render initial posters before spending sockets enriching visible items
-        kotlinx.coroutines.delay(450L)
+        kotlinx.coroutines.delay(1_200L)
         val toEnrich = searchResultsMedia
-            .take(6)
+            .take(3)
             .filter {
-                !it.isAdult && !it.isTmdbDiscoveryOnly && !it.id.startsWith("tmdb_") && (
-                    it.tmdbMatchStatus != com.example.model.TmdbMatchStatus.MATCHED ||
-                        !it.posterUrl.contains("image.tmdb.org", ignoreCase = true)
-                    )
+                !it.isAdult && !it.isTmdbDiscoveryOnly && !it.id.startsWith("tmdb_") &&
+                    it.posterUrl.isBlank()
             }
         if (toEnrich.isEmpty()) return@LaunchedEffect
 

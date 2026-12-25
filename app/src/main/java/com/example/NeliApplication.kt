@@ -222,14 +222,14 @@ class NeliApplication : Application(), ImageLoaderFactory {
     override fun newImageLoader(): ImageLoader {
         val lowRam = isLowRamPhone()
         val imageDispatcher = Dispatcher().apply {
-            maxRequests = if (lowRam) 6 else 10
-            maxRequestsPerHost = if (lowRam) 3 else 4
+            maxRequests = if (lowRam) 12 else 28
+            maxRequestsPerHost = if (lowRam) 6 else 12
         }
         val imageHttpClient = OkHttpClient.Builder()
             .dispatcher(imageDispatcher)
-            .connectionPool(ConnectionPool(if (lowRam) 4 else 6, 2, TimeUnit.MINUTES))
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(12, TimeUnit.SECONDS)
+            .connectionPool(ConnectionPool(if (lowRam) 6 else 12, 3, TimeUnit.MINUTES))
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .addInterceptor { chain ->
