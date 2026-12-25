@@ -2218,23 +2218,34 @@ object TmdbRepository {
      * - Strongly boosts titles currently Trending / Now Playing / Top Rated on TMDB
      * - Rewards strong TMDB ratings (7.0+)
      */
+    private val cachedCurrentYear: Int by lazy {
+        java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
+    }
+
     fun tmdbLatestAndTrendingBoost(
         media: MediaContent,
         spotlight: TmdbTrendingSpotlight = _tmdbTrendingSpotlight.value
     ): Int {
         var score = 0
-        val year = media.releaseYear.trim().toIntOrNull() ?: 0
-        val currentYear = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
+        val year = media.releaseYear.trim().take(4).toIntOrNull() ?: 0
+        val currentYear = cachedCurrentYear
         when {
             year >= currentYear -> score += 110
             year == currentYear - 1 -> score += 75
             year == currentYear - 2 -> score += 35
         }
-        val normTitle = normalizeForCompare(media.title)
-        val normOrig = normalizeForCompare(media.originalTitle)
-        val isTrendingHit = (media.tmdbId > 0L && media.tmdbId in spotlight.trendingTmdbIds) ||
+        val isTrendingById = media.tmdbId > 0L && media.tmdbId in spotlight.trendingTmdbIds
+        val isTrendingHit = if (isTrendingById) {
+            true
+        } else if (spotlight.trendingNormalizedTitles.isEmpty()) {
+            false
+        } else {
+            val normTitle = normalizeForCompare(media.title)
             (normTitle.isNotBlank() && normTitle in spotlight.trendingNormalizedTitles) ||
-            (normOrig.isNotBlank() && normOrig in spotlight.trendingNormalizedTitles)
+                (media.originalTitle.isNotBlank() &&
+                    media.originalTitle != media.title &&
+                    normalizeForCompare(media.originalTitle).let { it.isNotBlank() && it in spotlight.trendingNormalizedTitles })
+        }
         if (isTrendingHit) score += 120
         if (media.tmdbId > 0L && media.tmdbId in spotlight.topRatedTmdbIds) score += 65
 

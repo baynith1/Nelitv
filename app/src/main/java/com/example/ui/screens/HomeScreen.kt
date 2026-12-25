@@ -100,6 +100,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -585,25 +586,35 @@ fun HomeScreen(
         )
     }
 
-    if (showPremiumPage && !isTvDevice) {
-        NeliNewPremiumScreen(
-            currentUser = currentUser,
-            onBackToHome = {
-                showPremiumPage = false
-                isSearchOpen = false
-                neliViewModel.selectTab(BottomNavTab.HOME)
-            },
-            modifier = modifier.fillMaxSize()
-        )
-        return
+    val genreToShow = activeGenrePage
+    val isFullScreenOverlayOpen = (showPremiumPage && !isTvDevice) || selectedMedia != null || genreToShow != null
+    val isHomeTabVisible = !isTvDevice && !isFullScreenOverlayOpen && !isSearchOpen && selectedTab == BottomNavTab.HOME
+    val isLiveTvTabVisible = !isTvDevice && !isFullScreenOverlayOpen && !isSearchOpen && selectedTab == BottomNavTab.LIVE_TV
+    val isDiscoveryTabVisible = !isTvDevice && !isFullScreenOverlayOpen && !isSearchOpen && selectedTab == BottomNavTab.DISCOVERY
+    val isLibraryTabVisible = !isTvDevice && !isFullScreenOverlayOpen && !isSearchOpen && selectedTab == BottomNavTab.LIBRARY
+    val isAccountTabVisible = !isTvDevice && !isFullScreenOverlayOpen && !isSearchOpen && selectedTab == BottomNavTab.ACCOUNT
+
+    // Lazy-mount each primary tab on first visit and keep it alive (unplaced when hidden) so
+    // switching between Home, Live TV, Discovery, Library, Me, Movie Details & Genre NEVER reloads!
+    var visitedTabs by remember { mutableStateOf(setOf(BottomNavTab.HOME)) }
+    val mountedTabs = remember(visitedTabs, selectedTab) { visitedTabs + selectedTab }
+    LaunchedEffect(selectedTab) {
+        if (selectedTab !in visitedTabs) {
+            visitedTabs = visitedTabs + selectedTab
+        }
     }
 
     // Handle back button:
+    // - From Premium -> return to Home
     // - From MediaDetailScreen -> return to Genre screen or previous tab
     // - From Genre Screen -> return to previous tab
     // - From open search or non-Home tab -> return to Homepage
-    BackHandler(enabled = selectedMedia != null || activeGenrePage != null || isSearchOpen || selectedTab != BottomNavTab.HOME) {
-        if (selectedMedia != null) {
+    BackHandler(enabled = (showPremiumPage && !isTvDevice) || selectedMedia != null || activeGenrePage != null || isSearchOpen || selectedTab != BottomNavTab.HOME) {
+        if (showPremiumPage && !isTvDevice) {
+            showPremiumPage = false
+            isSearchOpen = false
+            neliViewModel.selectTab(BottomNavTab.HOME)
+        } else if (selectedMedia != null) {
             onReleaseInlinePlayer?.invoke()
             neliViewModel.navigateBackFromMediaDetails()
         } else if (activeGenrePage != null) {
@@ -616,141 +627,36 @@ fun HomeScreen(
         }
     }
 
-    if (selectedMedia != null) {
-        val seriesEpisodes = remember(selectedMedia.id, episodesCatalog) {
-            if (selectedMedia.isSeries) {
-                MediaContentRepository.getEpisodesForSeries(selectedMedia.id)
-            } else {
-                emptyList()
-            }
-        }
-        val recommended = remember(selectedMedia.id, selectedMedia.genre, mediaCatalog) {
-            MediaContentRepository.getRelatedMedia(selectedMedia.id, selectedMedia.genre)
-        }
-        Box(modifier = modifier.fillMaxSize()) {
-            MediaDetailScreen(
-                media = selectedMedia,
-                episodes = seriesEpisodes,
-                recommendedMedia = recommended,
-                isInWatchlist = watchlistIds.contains(selectedMedia.id),
-                isDownloaded = downloadedIds.contains(selectedMedia.id),
-                downloadedIds = downloadedIds,
-                downloads = downloads,
-                downloadProgress = downloadProgress,
-                downloadBannerMessage = downloadBannerMessage,
-                sharedInlinePlayerController = sharedInlinePlayerController,
-                onAcquireInlinePlayer = onAcquireInlinePlayer,
-                onExpandInlineToFullscreen = { playable ->
-                    val resolvedChannel = OfflineDownloadManager.resolveOfflineAwareChannel(
-                        context = context,
-                        channel = playable,
-                        downloads = downloads
-                    )
-                    if (onExpandInlineToFullscreen != null) {
-                        onExpandInlineToFullscreen(resolvedChannel)
-                    } else {
-                        handleChannelSelection(resolvedChannel)
-                    }
-                },
-                onBack = {
-                    onReleaseInlinePlayer?.invoke()
-                    neliViewModel.navigateBackFromMediaDetails()
-                    val hostAct = com.example.data.AuthenticationRepository.findActivity(context)
-                    if (hostAct != null) {
-                        com.example.ads.NeliAdManager.showExitToCatalogInterstitial(hostAct, "media_details_exit")
-                    }
-                },
-                onPlayChannel = { playable ->
-                    val resolvedChannel = OfflineDownloadManager.resolveOfflineAwareChannel(
-                        context = context,
-                        channel = playable,
-                        downloads = downloads
-                    )
-                    handleChannelSelection(resolvedChannel)
-                },
-                onToggleWatchlist = { neliViewModel.toggleWatchlist(it) },
-                onDownloadMedia = { target ->
-                    com.example.ads.NeliAdManager.requestDownloadWithQuotaGate(
-                        context = context,
-                        contentTitle = target.title,
-                        isSeries = target.isSeries
-                    ) {
-                        neliViewModel.addDownload(target)
-                    }
-                },
-                onDownloadEpisode = { ep ->
-                    com.example.ads.NeliAdManager.requestDownloadWithQuotaGate(
-                        context = context,
-                        contentTitle = "${selectedMedia.title} • Ep ${ep.episodeNumber}",
-                        isSeries = true
-                    ) {
-                        neliViewModel.addEpisodeDownload(
-                            episode = ep,
-                            seriesTitle = selectedMedia.title,
-                            seriesPoster = selectedMedia.posterUrl
-                        )
-                    }
-                },
-                onDownloadMediaWithQuality = { media, quality ->
-                    com.example.ads.NeliAdManager.requestDownloadWithQuotaGate(
-                        context = context,
-                        contentTitle = media.title,
-                        isSeries = media.isSeries
-                    ) {
-                        neliViewModel.addDownload(media, quality)
-                    }
-                },
-                onDownloadEpisodeWithQuality = { ep, quality ->
-                    com.example.ads.NeliAdManager.requestDownloadWithQuotaGate(
-                        context = context,
-                        contentTitle = "${selectedMedia.title} • Ep ${ep.episodeNumber}",
-                        isSeries = true
-                    ) {
-                        neliViewModel.addEpisodeDownload(
-                            episode = ep,
-                            seriesTitle = selectedMedia.title,
-                            seriesPoster = selectedMedia.posterUrl,
-                            quality = quality
-                        )
-                    }
-                },
-                onSelectRecommendedMedia = { rec ->
-                    openMediaSafely(rec)
-                },
-                onOpenGenre = { genre ->
-                    onReleaseInlinePlayer?.invoke()
-                    neliViewModel.navigateBackFromMediaDetails()
-                    neliViewModel.openGenrePage(genre)
-                },
-                onOpenDownloadsTab = {
-                    onReleaseInlinePlayer?.invoke()
-                    neliViewModel.navigateBackFromMediaDetails()
-                    neliViewModel.closeGenrePage()
-                    activeLibrarySection = LibrarySectionTab.DOWNLOADS
-                    neliViewModel.selectTab(BottomNavTab.LIBRARY)
-                },
-                onDismissDownloadBanner = {
-                    neliViewModel.dismissDownloadBanner()
-                },
-                modifier = Modifier.fillMaxSize()
+    val resumeContinueWatchingEntry: (com.example.data.ContinueWatchingEntry) -> Unit = { entry ->
+        val matchedMedia = MediaContentRepository.getMediaById(entry.id)
+            ?: entry.seriesId.takeIf { it.isNotBlank() }?.let { MediaContentRepository.getMediaById(it) }
+        if (matchedMedia != null && matchedMedia.streamUrl.isNotBlank() && !entry.isSeries) {
+            val playable = OfflineDownloadManager.resolveOfflineAwareChannel(
+                context = context,
+                channel = matchedMedia.toPlayableChannel(),
+                downloads = downloads
             )
+            handleChannelSelection(playable)
+        } else if (entry.streamUrl.isNotBlank()) {
+            handleChannelSelection(
+                LiveChannel(
+                    id = entry.id,
+                    name = entry.title,
+                    description = entry.lastLineLabel,
+                    streamUrl = entry.streamUrl,
+                    streamFormat = if (entry.streamUrl.contains(".m3u8", true)) "hls" else "mp4",
+                    thumbnailUrl = entry.posterUrl,
+                    categories = listOf(if (entry.isSeries) "series" else "movies"),
+                    isLiveBroadcast = entry.isLiveBroadcast,
+                    seriesId = entry.seriesId,
+                    episodeId = if (entry.isSeries) entry.id else ""
+                )
+            )
+        } else if (matchedMedia != null) {
+            openMediaSafely(matchedMedia)
+        } else if (entry.isLiveBroadcast) {
+            ChannelRepository.getChannelById(entry.id)?.let { handleChannelSelection(it) }
         }
-        return
-    }
-
-    val genreToShow = activeGenrePage
-    if (genreToShow != null) {
-        NeliplayGenreScreen(
-            genreTitle = genreToShow,
-            mediaCatalog = mediaCatalog,
-            isTvDevice = isTvDevice,
-            onBack = { neliViewModel.closeGenrePage() },
-            onMediaSelected = { media ->
-                openMediaSafely(media)
-            },
-            modifier = modifier.fillMaxSize()
-        )
-        return
     }
 
     val mainTabsContent: @Composable () -> Unit = {
@@ -759,6 +665,334 @@ fun HomeScreen(
                 .fillMaxWidth()
                 .fillMaxHeight()
         ) {
+            // 1. HOME tab — permanently mounted from launch for 0ms instant return from every page
+            PersistentTabSlot(visible = isHomeTabVisible) {
+                NeliplayMovieHomeTab(
+                    mediaCatalog = mediaCatalog,
+                    watchlistIds = watchlistIds,
+                    isRefreshing = isRefreshingDiscovery,
+                    isTvDevice = isTvDevice,
+                    isScreenActive = isHomeTabVisible,
+                    adminSmsMessage = adminSmsMessage,
+                    homeListState = neliViewModel.homeMoviesListState,
+                    externalSelectedTopTab = homeTopTab,
+                    onExternalSelectTopTab = { neliViewModel.selectHomeTopTab(it) },
+                    selectedLanguageFilter = selectedLanguageFilter,
+                    onLanguageFilterSelected = { neliViewModel.selectLanguageFilter(it) },
+                    onRefresh = { neliViewModel.refreshDiscoveryCatalog(forceNetworkSync = true) },
+                    onMediaSelected = { media ->
+                        openMediaSafely(media)
+                    },
+                    onPlayMedia = { media ->
+                        if (!media.hasPlayableStream || media.isSeries) {
+                            openMediaSafely(media)
+                        } else {
+                            val playable = OfflineDownloadManager.resolveOfflineAwareChannel(
+                                context = context,
+                                channel = media.toPlayableChannel(),
+                                downloads = downloads
+                            )
+                            handleChannelSelection(playable)
+                        }
+                    },
+                    onToggleWatchlist = { media ->
+                        neliViewModel.toggleWatchlist(media)
+                    },
+                    onResumeContinueWatching = resumeContinueWatchingEntry,
+                    onOpenSearchDiscovery = {
+                        isSearchOpen = false
+                        neliViewModel.selectTab(BottomNavTab.DISCOVERY)
+                    },
+                    onOpenLiveTv = {
+                        isSearchOpen = false
+                        neliViewModel.selectTab(BottomNavTab.LIVE_TV)
+                    },
+                    onOpenLibrary = {
+                        activeLibrarySection = LibrarySectionTab.WATCHED
+                        isSearchOpen = false
+                        neliViewModel.selectTab(BottomNavTab.LIBRARY)
+                    },
+                    onOpenGenre = { genre ->
+                        isSearchOpen = false
+                        neliViewModel.openGenrePage(genre)
+                    }
+                )
+            }
+
+            // 2. LIVE TV tab — lazy-mounted on first visit & kept alive so switching back NEVER reloads
+            if (BottomNavTab.LIVE_TV in mountedTabs) {
+                PersistentTabSlot(visible = isLiveTvTabVisible) {
+                    LiveTvHomeTab(
+                        liveChannels = liveChannels,
+                        mediaCatalog = mediaCatalog,
+                        selectedCategory = selectedLiveCategory,
+                        listState = neliViewModel.homeLiveTvListState,
+                        isOfflineMode = isOfflineMode,
+                        isRefreshing = isRefreshingLiveTv,
+                        isTvDevice = isTvDevice,
+                        isScreenActive = isLiveTvTabVisible,
+                        isPremiumActive = isPremiumActive,
+                        lockedChannelIds = lockedChannelIds,
+                        lockAllForFree = lockAllForFree,
+                        isCastActive = isCastActive,
+                        onCastClick = { showCastDialog = true },
+                        onSearchClick = {
+                            isSearchOpen = false
+                            neliViewModel.selectTab(BottomNavTab.DISCOVERY)
+                        },
+                        onOpenDiscovery = {
+                            isSearchOpen = false
+                            neliViewModel.selectTab(BottomNavTab.DISCOVERY)
+                        },
+                        onMediaSelected = { media ->
+                            openMediaSafely(media)
+                        },
+                        onRefresh = { neliViewModel.refreshLiveTvFeed() },
+                        onOpenDownloads = {
+                            activeLibrarySection = LibrarySectionTab.DOWNLOADS
+                            neliViewModel.selectTab(BottomNavTab.LIBRARY)
+                        },
+                        onCategorySelected = { neliViewModel.selectLiveCategory(it) },
+                        onChannelSelected = { ch -> handleChannelSelection(ch) },
+                        adminSmsMessage = adminSmsMessage,
+                        adminBannerPlacement = adminBannerPlacement
+                    )
+                }
+            }
+
+            // 3. DISCOVERY / SEARCH tab — lazy-mounted & kept alive so explore grid never reloads
+            if (BottomNavTab.DISCOVERY in mountedTabs) {
+                PersistentTabSlot(visible = isDiscoveryTabVisible) {
+                    NeliplayInstagramDiscoveryScreen(
+                        mediaCatalog = mediaCatalog,
+                        liveChannels = liveChannels,
+                        catalogRotationSeed = catalogRotationSeed,
+                        isRefreshing = isRefreshingDiscovery,
+                        isTvDevice = isTvDevice,
+                        exploreListState = neliViewModel.discoveryExploreListState,
+                        searchListState = neliViewModel.discoverySearchListState,
+                        externalQuery = discoverySearchQuery,
+                        onExternalQueryChange = { neliViewModel.updateDiscoverySearchQuery(it) },
+                        onRefreshDiscovery = { neliViewModel.refreshDiscoveryCatalog(forceNetworkSync = true) },
+                        onShuffleExplore = { neliViewModel.rotateDiscoveryMovies() },
+                        onMediaSelected = { media ->
+                            openMediaSafely(media)
+                        },
+                        onChannelSelected = { ch -> handleChannelSelection(ch) },
+                        onOpenGenre = { genre ->
+                            neliViewModel.openGenrePage(genre)
+                        },
+                        networkRestoredTick = networkRestoredTick
+                    )
+                }
+            }
+
+            // 4. LIBRARY tab — lazy-mounted & kept alive
+            if (BottomNavTab.LIBRARY in mountedTabs) {
+                PersistentTabSlot(visible = isLibraryTabVisible) {
+                    NeliplayLibraryScreen(
+                        selectedSection = activeLibrarySection,
+                        onSelectSection = { activeLibrarySection = it },
+                        downloads = downloads,
+                        downloadProgress = downloadProgress,
+                        downloadedIds = downloadedIds,
+                        downloadingIds = downloadingIds,
+                        watchlist = watchlist,
+                        mediaCatalog = mediaCatalog,
+                        isOfflineMode = isOfflineMode,
+                        isTvDevice = isTvDevice,
+                        downloadBannerMessage = downloadBannerMessage,
+                        onDismissBanner = { neliViewModel.dismissDownloadBanner() },
+                        onStartQuickDownload = { media ->
+                            if (media.isDownloadPermitted) {
+                                pendingQuickDownloadMedia = media
+                            } else {
+                                openMediaSafely(media)
+                            }
+                        },
+                        onPauseDownload = { id -> neliViewModel.pauseDownload(id) },
+                        onRetryDownload = { item -> neliViewModel.retryDownload(item) },
+                        onCancelDownload = { id -> neliViewModel.cancelDownload(id) },
+                        onPlayDownloaded = { entity ->
+                            val resolvedPath = OfflineDownloadManager.resolvePlayableUriForDownloadedEntity(
+                                context = context,
+                                entity = entity
+                            )
+                            onChannelSelected(
+                                LiveChannel(
+                                    id = "dl_${entity.id}",
+                                    name = entity.title,
+                                    description = "${entity.genre} • ${entity.duration} • Offline In-App Playback",
+                                    streamUrl = resolvedPath,
+                                    streamFormat = if (resolvedPath.endsWith(".m3u8", true)) "hls" else "mp4",
+                                    thumbnailUrl = entity.posterUrl,
+                                    categories = listOf(entity.genre.lowercase()),
+                                    isLiveBroadcast = false
+                                )
+                            )
+                        },
+                        onPlayQuickMediaOffline = { media ->
+                            if (media.id in downloadedIds) {
+                                val playable = OfflineDownloadManager.resolveOfflineAwareChannel(
+                                    context = context,
+                                    channel = media.toPlayableChannel(),
+                                    downloads = downloads
+                                )
+                                onChannelSelected(playable)
+                            } else if (!media.hasPlayableStream) {
+                                openMediaSafely(media)
+                            } else {
+                                val playable = OfflineDownloadManager.resolveOfflineAwareChannel(
+                                    context = context,
+                                    channel = media.toPlayableChannel(),
+                                    downloads = downloads
+                                )
+                                handleChannelSelection(playable)
+                            }
+                        },
+                        onDeleteDownload = { id -> neliViewModel.deleteDownload(id) },
+                        onResumeContinueWatching = resumeContinueWatchingEntry,
+                        onOpenWatchlistItem = { wItem ->
+                            val existingChannel = ChannelRepository.getChannelById(wItem.id)
+                            if (existingChannel != null) {
+                                handleChannelSelection(existingChannel)
+                            } else {
+                                val existingMedia = MediaContentRepository.getMediaById(wItem.id)
+                                if (existingMedia != null) {
+                                    neliViewModel.openMediaDetails(existingMedia.id)
+                                }
+                            }
+                        },
+                        onRemoveWatchlistItem = { wItem ->
+                            neliViewModel.removeWatchlistById(wItem.id)
+                        },
+                        onOpenMediaDetails = { media ->
+                            openMediaSafely(media)
+                        },
+                        onExploreMovies = {
+                            isSearchOpen = false
+                            neliViewModel.selectTab(BottomNavTab.DISCOVERY)
+                        },
+                        onPickLocalVideos = {
+                            runCatching {
+                                localVideoPickerLauncher.launch(arrayOf("video/*"))
+                            }
+                        },
+                        onRetryOnline = {
+                            neliViewModel.refreshConnectivityState()
+                        },
+                        downloadsListState = neliViewModel.libraryDownloadsListState
+                    )
+
+                    val quickMedia = pendingQuickDownloadMedia
+                    if (quickMedia != null) {
+                        DownloadQualityDialog(
+                            title = quickMedia.title,
+                            isEpisode = false,
+                            selectedQuality = quickDownloadSelectedQuality,
+                            onSelectQuality = { quickDownloadSelectedQuality = it },
+                            onConfirmDownload = { chosenQuality ->
+                                pendingQuickDownloadMedia = null
+                                com.example.ads.NeliAdManager.requestDownloadWithQuotaGate(
+                                    context = context,
+                                    contentTitle = quickMedia.title,
+                                    isSeries = quickMedia.isSeries
+                                ) {
+                                    neliViewModel.addDownload(quickMedia, chosenQuality)
+                                }
+                            },
+                            onDismiss = { pendingQuickDownloadMedia = null }
+                        )
+                    }
+                }
+            }
+
+            // 5. ACCOUNT / ME tab — lazy-mounted & kept alive
+            if (BottomNavTab.ACCOUNT in mountedTabs) {
+                PersistentTabSlot(visible = isAccountTabVisible) {
+                    val hostActivity = remember(context) {
+                        com.example.data.AuthenticationRepository.findActivity(context)
+                    }
+                    val googleFallbackMessage by neliViewModel.googleFallbackMessage.collectAsState()
+                    val showGoogleSignInSheet by neliViewModel.showGoogleSignInSheet.collectAsState()
+                    val savedGoogleAccounts by neliViewModel.savedGoogleAccounts.collectAsState()
+                    AccountTabContent(
+                        currentUser = currentUser,
+                        authError = authError,
+                        googleFallbackMessage = googleFallbackMessage,
+                        isAuthLoading = isAuthLoading,
+                        showGoogleSignInSheet = showGoogleSignInSheet,
+                        savedGoogleAccounts = savedGoogleAccounts,
+                        firebaseConfig = firebaseConfig,
+                        watchlist = watchlist,
+                        downloadsCount = downloads.count { it.downloadStatus == "COMPLETED" },
+                        onSignInWithGoogle = {
+                            neliViewModel.signInWithGoogle(hostActivity ?: context)
+                        },
+                        onChooseGoogleAccount = {
+                            neliViewModel.chooseGoogleAccount(hostActivity ?: context)
+                        },
+                        onCompleteGoogleSignIn = { emailArg, displayNameArg ->
+                            neliViewModel.completeGoogleSignIn(emailArg, displayNameArg, hostActivity ?: context)
+                        },
+                        onDismissGoogleSignInSheet = {
+                            neliViewModel.dismissGoogleSignInSheet()
+                        },
+                        onSignUp = { realNameArg, emailArg, passwordArg ->
+                            neliViewModel.signUpUser(realNameArg, emailArg, passwordArg)
+                        },
+                        onSignIn = { emailArg, passwordArg ->
+                            neliViewModel.signInUser(emailArg, passwordArg)
+                        },
+                        onSignInAsGuest = { guestNameArg ->
+                            neliViewModel.signInAsGuest(guestNameArg)
+                        },
+                        onSignInWithPhone = { phoneArg, realNameArg, passwordArg ->
+                            neliViewModel.signInWithPhone(phoneArg, realNameArg, passwordArg)
+                        },
+                        onSignInWithPhoneCredentials = { phoneOrUsernameArg, passwordArg ->
+                            neliViewModel.signInWithPhoneCredentials(phoneOrUsernameArg, passwordArg)
+                        },
+                        onSignUpWithPhone = { usernameArg, phoneArg, passwordArg ->
+                            neliViewModel.signUpWithPhone(usernameArg, phoneArg, passwordArg)
+                        },
+                        onSignOut = {
+                            neliViewModel.signOutUser()
+                        },
+                        onClearAuthError = {
+                            neliViewModel.clearAuthError()
+                        },
+                        onUpdateNetworkPreferences = { mode, allowMobile ->
+                            neliViewModel.updateNetworkPreferences(mode, allowMobile)
+                        },
+                        onPlayWatchlistItem = { wItem ->
+                            val existingChannel = ChannelRepository.getChannelById(wItem.id)
+                            if (existingChannel != null) {
+                                handleChannelSelection(existingChannel)
+                            } else {
+                                val existingMedia = MediaContentRepository.getMediaById(wItem.id)
+                                if (existingMedia != null) {
+                                    openMediaSafely(existingMedia)
+                                }
+                            }
+                        },
+                        onResumeContinueWatching = resumeContinueWatchingEntry,
+                        usernameUpdateMessage = usernameUpdateMessage,
+                        onUpdateUsername = { newUsername ->
+                            neliViewModel.updateUsername(newUsername)
+                        },
+                        onClearUsernameUpdateMessage = {
+                            neliViewModel.clearUsernameUpdateMessage()
+                        },
+                        onOpenNeliAi = onOpenNeliAi,
+                        onOpenLibrarySection = { targetSection ->
+                            activeLibrarySection = targetSection
+                            neliViewModel.selectTab(BottomNavTab.LIBRARY)
+                        }
+                    )
+                }
+            }
+
             if (isSearchOpen) {
                 SearchTabContent(
                     searchQuery = searchQuery,
@@ -776,353 +1010,6 @@ fun HomeScreen(
                         handleChannelSelection(ch)
                     }
                 )
-            } else {
-                val resumeContinueWatchingEntry: (com.example.data.ContinueWatchingEntry) -> Unit = { entry ->
-                    val matchedMedia = MediaContentRepository.getMediaById(entry.id)
-                        ?: entry.seriesId.takeIf { it.isNotBlank() }?.let { MediaContentRepository.getMediaById(it) }
-                    if (matchedMedia != null && matchedMedia.streamUrl.isNotBlank() && !entry.isSeries) {
-                        val playable = OfflineDownloadManager.resolveOfflineAwareChannel(
-                            context = context,
-                            channel = matchedMedia.toPlayableChannel(),
-                            downloads = downloads
-                        )
-                        handleChannelSelection(playable)
-                    } else if (entry.streamUrl.isNotBlank()) {
-                        handleChannelSelection(
-                            LiveChannel(
-                                id = entry.id,
-                                name = entry.title,
-                                description = entry.lastLineLabel,
-                                streamUrl = entry.streamUrl,
-                                streamFormat = if (entry.streamUrl.contains(".m3u8", true)) "hls" else "mp4",
-                                thumbnailUrl = entry.posterUrl,
-                                categories = listOf(if (entry.isSeries) "series" else "movies"),
-                                isLiveBroadcast = entry.isLiveBroadcast,
-                                seriesId = entry.seriesId,
-                                episodeId = if (entry.isSeries) entry.id else ""
-                            )
-                        )
-                    } else if (matchedMedia != null) {
-                        openMediaSafely(matchedMedia)
-                    } else if (entry.isLiveBroadcast) {
-                        ChannelRepository.getChannelById(entry.id)?.let { handleChannelSelection(it) }
-                    }
-                }
-
-                when (selectedTab) {
-                    BottomNavTab.HOME -> {
-                        NeliplayMovieHomeTab(
-                            mediaCatalog = mediaCatalog,
-                            watchlistIds = watchlistIds,
-                            isRefreshing = isRefreshingDiscovery,
-                            isTvDevice = isTvDevice,
-                            adminSmsMessage = adminSmsMessage,
-                            homeListState = neliViewModel.homeMoviesListState,
-                            externalSelectedTopTab = homeTopTab,
-                            onExternalSelectTopTab = { neliViewModel.selectHomeTopTab(it) },
-                            selectedLanguageFilter = selectedLanguageFilter,
-                            onLanguageFilterSelected = { neliViewModel.selectLanguageFilter(it) },
-                            onRefresh = { neliViewModel.refreshDiscoveryCatalog(forceNetworkSync = true) },
-                            onMediaSelected = { media ->
-                                openMediaSafely(media)
-                            },
-                            onPlayMedia = { media ->
-                                if (!media.hasPlayableStream || media.isSeries) {
-                                    openMediaSafely(media)
-                                } else {
-                                    val playable = OfflineDownloadManager.resolveOfflineAwareChannel(
-                                        context = context,
-                                        channel = media.toPlayableChannel(),
-                                        downloads = downloads
-                                    )
-                                    handleChannelSelection(playable)
-                                }
-                            },
-                            onToggleWatchlist = { media ->
-                                neliViewModel.toggleWatchlist(media)
-                            },
-                            onResumeContinueWatching = resumeContinueWatchingEntry,
-                            onOpenSearchDiscovery = {
-                                isSearchOpen = false
-                                neliViewModel.selectTab(BottomNavTab.DISCOVERY)
-                            },
-                            onOpenLiveTv = {
-                                isSearchOpen = false
-                                neliViewModel.selectTab(BottomNavTab.LIVE_TV)
-                            },
-                            onOpenLibrary = {
-                                activeLibrarySection = LibrarySectionTab.WATCHED
-                                isSearchOpen = false
-                                neliViewModel.selectTab(BottomNavTab.LIBRARY)
-                            },
-                            onOpenGenre = { genre ->
-                                isSearchOpen = false
-                                neliViewModel.openGenrePage(genre)
-                            }
-                        )
-                    }
-
-                    BottomNavTab.LIVE_TV -> {
-                        LiveTvHomeTab(
-                            liveChannels = liveChannels,
-                            mediaCatalog = mediaCatalog,
-                            selectedCategory = selectedLiveCategory,
-                            listState = neliViewModel.homeLiveTvListState,
-                            isOfflineMode = isOfflineMode,
-                            isRefreshing = isRefreshingLiveTv,
-                            isTvDevice = isTvDevice,
-                            isPremiumActive = isPremiumActive,
-                            lockedChannelIds = lockedChannelIds,
-                            lockAllForFree = lockAllForFree,
-                            isCastActive = isCastActive,
-                            onCastClick = { showCastDialog = true },
-                            onSearchClick = {
-                                isSearchOpen = false
-                                neliViewModel.selectTab(BottomNavTab.DISCOVERY)
-                            },
-                            onOpenDiscovery = {
-                                isSearchOpen = false
-                                neliViewModel.selectTab(BottomNavTab.DISCOVERY)
-                            },
-                            onMediaSelected = { media ->
-                                openMediaSafely(media)
-                            },
-                            onRefresh = { neliViewModel.refreshLiveTvFeed() },
-                            onOpenDownloads = {
-                                activeLibrarySection = LibrarySectionTab.DOWNLOADS
-                                neliViewModel.selectTab(BottomNavTab.LIBRARY)
-                            },
-                            onCategorySelected = { neliViewModel.selectLiveCategory(it) },
-                            onChannelSelected = { ch -> handleChannelSelection(ch) },
-                            adminSmsMessage = adminSmsMessage,
-                            adminBannerPlacement = adminBannerPlacement
-                        )
-                    }
-
-                    BottomNavTab.DISCOVERY -> {
-                        NeliplayInstagramDiscoveryScreen(
-                            mediaCatalog = mediaCatalog,
-                            liveChannels = liveChannels,
-                            catalogRotationSeed = catalogRotationSeed,
-                            isRefreshing = isRefreshingDiscovery,
-                            isTvDevice = isTvDevice,
-                            exploreListState = neliViewModel.discoveryExploreListState,
-                            searchListState = neliViewModel.discoverySearchListState,
-                            externalQuery = discoverySearchQuery,
-                            onExternalQueryChange = { neliViewModel.updateDiscoverySearchQuery(it) },
-                            onRefreshDiscovery = { neliViewModel.refreshDiscoveryCatalog(forceNetworkSync = true) },
-                            onShuffleExplore = { neliViewModel.rotateDiscoveryMovies() },
-                            onMediaSelected = { media ->
-                                openMediaSafely(media)
-                            },
-                            onChannelSelected = { ch -> handleChannelSelection(ch) },
-                            onOpenGenre = { genre ->
-                                neliViewModel.openGenrePage(genre)
-                            },
-                            networkRestoredTick = networkRestoredTick
-                        )
-                    }
-
-                    BottomNavTab.LIBRARY -> {
-                        NeliplayLibraryScreen(
-                            selectedSection = activeLibrarySection,
-                            onSelectSection = { activeLibrarySection = it },
-                            downloads = downloads,
-                            downloadProgress = downloadProgress,
-                            downloadedIds = downloadedIds,
-                            downloadingIds = downloadingIds,
-                            watchlist = watchlist,
-                            mediaCatalog = mediaCatalog,
-                            isOfflineMode = isOfflineMode,
-                            isTvDevice = isTvDevice,
-                            downloadBannerMessage = downloadBannerMessage,
-                            onDismissBanner = { neliViewModel.dismissDownloadBanner() },
-                            onStartQuickDownload = { media ->
-                                if (media.isDownloadPermitted) {
-                                    pendingQuickDownloadMedia = media
-                                } else {
-                                    openMediaSafely(media)
-                                }
-                            },
-                            onPauseDownload = { id -> neliViewModel.pauseDownload(id) },
-                            onRetryDownload = { item -> neliViewModel.retryDownload(item) },
-                            onCancelDownload = { id -> neliViewModel.cancelDownload(id) },
-                            onPlayDownloaded = { entity ->
-                                val resolvedPath = OfflineDownloadManager.resolvePlayableUriForDownloadedEntity(
-                                    context = context,
-                                    entity = entity
-                                )
-                                onChannelSelected(
-                                    LiveChannel(
-                                        id = "dl_${entity.id}",
-                                        name = entity.title,
-                                        description = "${entity.genre} • ${entity.duration} • Offline In-App Playback",
-                                        streamUrl = resolvedPath,
-                                        streamFormat = if (resolvedPath.endsWith(".m3u8", true)) "hls" else "mp4",
-                                        thumbnailUrl = entity.posterUrl,
-                                        categories = listOf(entity.genre.lowercase()),
-                                        isLiveBroadcast = false
-                                    )
-                                )
-                            },
-                            onPlayQuickMediaOffline = { media ->
-                                if (media.id in downloadedIds) {
-                                    val playable = OfflineDownloadManager.resolveOfflineAwareChannel(
-                                        context = context,
-                                        channel = media.toPlayableChannel(),
-                                        downloads = downloads
-                                    )
-                                    onChannelSelected(playable)
-                                } else if (!media.hasPlayableStream) {
-                                    openMediaSafely(media)
-                                } else {
-                                    val playable = OfflineDownloadManager.resolveOfflineAwareChannel(
-                                        context = context,
-                                        channel = media.toPlayableChannel(),
-                                        downloads = downloads
-                                    )
-                                    handleChannelSelection(playable)
-                                }
-                            },
-                            onDeleteDownload = { id -> neliViewModel.deleteDownload(id) },
-                            onResumeContinueWatching = resumeContinueWatchingEntry,
-                            onOpenWatchlistItem = { wItem ->
-                                val existingChannel = ChannelRepository.getChannelById(wItem.id)
-                                if (existingChannel != null) {
-                                    handleChannelSelection(existingChannel)
-                                } else {
-                                    val existingMedia = MediaContentRepository.getMediaById(wItem.id)
-                                    if (existingMedia != null) {
-                                        neliViewModel.openMediaDetails(existingMedia.id)
-                                    }
-                                }
-                            },
-                            onRemoveWatchlistItem = { wItem ->
-                                neliViewModel.removeWatchlistById(wItem.id)
-                            },
-                            onOpenMediaDetails = { media ->
-                                openMediaSafely(media)
-                            },
-                            onExploreMovies = {
-                                isSearchOpen = false
-                                neliViewModel.selectTab(BottomNavTab.DISCOVERY)
-                            },
-                            onPickLocalVideos = {
-                                runCatching {
-                                    localVideoPickerLauncher.launch(arrayOf("video/*"))
-                                }
-                            },
-                            onRetryOnline = {
-                                neliViewModel.refreshConnectivityState()
-                            },
-                            downloadsListState = neliViewModel.libraryDownloadsListState
-                        )
-
-                        val quickMedia = pendingQuickDownloadMedia
-                        if (quickMedia != null) {
-                            DownloadQualityDialog(
-                                title = quickMedia.title,
-                                isEpisode = false,
-                                selectedQuality = quickDownloadSelectedQuality,
-                                onSelectQuality = { quickDownloadSelectedQuality = it },
-                                onConfirmDownload = { chosenQuality ->
-                                    pendingQuickDownloadMedia = null
-                                    com.example.ads.NeliAdManager.requestDownloadWithQuotaGate(
-                                        context = context,
-                                        contentTitle = quickMedia.title,
-                                        isSeries = quickMedia.isSeries
-                                    ) {
-                                        neliViewModel.addDownload(quickMedia, chosenQuality)
-                                    }
-                                },
-                                onDismiss = { pendingQuickDownloadMedia = null }
-                            )
-                        }
-                    }
-
-                    BottomNavTab.ACCOUNT -> {
-                        val hostActivity = remember(context) {
-                            com.example.data.AuthenticationRepository.findActivity(context)
-                        }
-                        val googleFallbackMessage by neliViewModel.googleFallbackMessage.collectAsState()
-                        val showGoogleSignInSheet by neliViewModel.showGoogleSignInSheet.collectAsState()
-                        val savedGoogleAccounts by neliViewModel.savedGoogleAccounts.collectAsState()
-                        AccountTabContent(
-                            currentUser = currentUser,
-                            authError = authError,
-                            googleFallbackMessage = googleFallbackMessage,
-                            isAuthLoading = isAuthLoading,
-                            showGoogleSignInSheet = showGoogleSignInSheet,
-                            savedGoogleAccounts = savedGoogleAccounts,
-                            firebaseConfig = firebaseConfig,
-                            watchlist = watchlist,
-                            downloadsCount = downloads.count { it.downloadStatus == "COMPLETED" },
-                            onSignInWithGoogle = {
-                                neliViewModel.signInWithGoogle(hostActivity ?: context)
-                            },
-                            onChooseGoogleAccount = {
-                                neliViewModel.chooseGoogleAccount(hostActivity ?: context)
-                            },
-                            onCompleteGoogleSignIn = { emailArg, displayNameArg ->
-                                neliViewModel.completeGoogleSignIn(emailArg, displayNameArg, hostActivity ?: context)
-                            },
-                            onDismissGoogleSignInSheet = {
-                                neliViewModel.dismissGoogleSignInSheet()
-                            },
-                            onSignUp = { realNameArg, emailArg, passwordArg ->
-                                neliViewModel.signUpUser(realNameArg, emailArg, passwordArg)
-                            },
-                            onSignIn = { emailArg, passwordArg ->
-                                neliViewModel.signInUser(emailArg, passwordArg)
-                            },
-                            onSignInAsGuest = { guestNameArg ->
-                                neliViewModel.signInAsGuest(guestNameArg)
-                            },
-                            onSignInWithPhone = { phoneArg, realNameArg, passwordArg ->
-                                neliViewModel.signInWithPhone(phoneArg, realNameArg, passwordArg)
-                            },
-                            onSignInWithPhoneCredentials = { phoneOrUsernameArg, passwordArg ->
-                                neliViewModel.signInWithPhoneCredentials(phoneOrUsernameArg, passwordArg)
-                            },
-                            onSignUpWithPhone = { usernameArg, phoneArg, passwordArg ->
-                                neliViewModel.signUpWithPhone(usernameArg, phoneArg, passwordArg)
-                            },
-                            onSignOut = {
-                                neliViewModel.signOutUser()
-                            },
-                            onClearAuthError = {
-                                neliViewModel.clearAuthError()
-                            },
-                            onUpdateNetworkPreferences = { mode, allowMobile ->
-                                neliViewModel.updateNetworkPreferences(mode, allowMobile)
-                            },
-                            onPlayWatchlistItem = { wItem ->
-                                val existingChannel = ChannelRepository.getChannelById(wItem.id)
-                                if (existingChannel != null) {
-                                    handleChannelSelection(existingChannel)
-                                } else {
-                                    val existingMedia = MediaContentRepository.getMediaById(wItem.id)
-                                    if (existingMedia != null) {
-                                        openMediaSafely(existingMedia)
-                                    }
-                                }
-                            },
-                            onResumeContinueWatching = resumeContinueWatchingEntry,
-                            usernameUpdateMessage = usernameUpdateMessage,
-                            onUpdateUsername = { newUsername ->
-                                neliViewModel.updateUsername(newUsername)
-                            },
-                            onClearUsernameUpdateMessage = {
-                                neliViewModel.clearUsernameUpdateMessage()
-                            },
-                            onOpenNeliAi = onOpenNeliAi,
-                            onOpenLibrarySection = { targetSection ->
-                                activeLibrarySection = targetSection
-                                neliViewModel.selectTab(BottomNavTab.LIBRARY)
-                            }
-                        )
-                    }
-                }
             }
         }
     }
@@ -1174,10 +1061,21 @@ fun HomeScreen(
             }
         }
 
+        Box(modifier = modifier.fillMaxSize()) {
         BoxWithConstraints(
-            modifier = modifier
+            modifier = Modifier
                 .fillMaxSize()
                 .background(NeliBackground)
+                .layout { measurable, constraints ->
+                    val placeable = measurable.measure(constraints)
+                    if (!isFullScreenOverlayOpen) {
+                        layout(placeable.width, placeable.height) {
+                            placeable.place(0, 0)
+                        }
+                    } else {
+                        layout(0, 0) {}
+                    }
+                }
                 .testTag("home_screen")
         ) {
             val isTabletDeviceLayout = maxWidth >= 600.dp || (maxHeight >= 600.dp && minOf(maxWidth, maxHeight) >= 580.dp)
@@ -1469,6 +1367,155 @@ fun HomeScreen(
                 }
             }
         }
+
+        // Full-screen overlay layers (Genre, Media Details, Premium) rendered ABOVE the live tabs
+        // so returning to Homepage from any detail/genre/premium page is instant (0ms, zero reload)!
+        if (genreToShow != null && selectedMedia == null && !showPremiumPage) {
+            NeliplayGenreScreen(
+                genreTitle = genreToShow,
+                mediaCatalog = mediaCatalog,
+                isTvDevice = isTvDevice,
+                onBack = { neliViewModel.closeGenrePage() },
+                onMediaSelected = { media ->
+                    openMediaSafely(media)
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        if (selectedMedia != null && !showPremiumPage) {
+            val seriesEpisodes = remember(selectedMedia.id, episodesCatalog) {
+                if (selectedMedia.isSeries) {
+                    MediaContentRepository.getEpisodesForSeries(selectedMedia.id)
+                } else {
+                    emptyList()
+                }
+            }
+            val recommended = remember(selectedMedia.id, selectedMedia.genre, mediaCatalog) {
+                MediaContentRepository.getRelatedMedia(selectedMedia.id, selectedMedia.genre)
+            }
+            Box(modifier = Modifier.fillMaxSize()) {
+                MediaDetailScreen(
+                    media = selectedMedia,
+                    episodes = seriesEpisodes,
+                    recommendedMedia = recommended,
+                    isInWatchlist = watchlistIds.contains(selectedMedia.id),
+                    isDownloaded = downloadedIds.contains(selectedMedia.id),
+                    downloadedIds = downloadedIds,
+                    downloads = downloads,
+                    downloadProgress = downloadProgress,
+                    downloadBannerMessage = downloadBannerMessage,
+                    sharedInlinePlayerController = sharedInlinePlayerController,
+                    onAcquireInlinePlayer = onAcquireInlinePlayer,
+                    onExpandInlineToFullscreen = { playable ->
+                        val resolvedChannel = OfflineDownloadManager.resolveOfflineAwareChannel(
+                            context = context,
+                            channel = playable,
+                            downloads = downloads
+                        )
+                        if (onExpandInlineToFullscreen != null) {
+                            onExpandInlineToFullscreen(resolvedChannel)
+                        } else {
+                            handleChannelSelection(resolvedChannel)
+                        }
+                    },
+                    onBack = {
+                        onReleaseInlinePlayer?.invoke()
+                        neliViewModel.navigateBackFromMediaDetails()
+                        val hostAct = com.example.data.AuthenticationRepository.findActivity(context)
+                        if (hostAct != null) {
+                            com.example.ads.NeliAdManager.showExitToCatalogInterstitial(hostAct, "media_details_exit")
+                        }
+                    },
+                    onPlayChannel = { playable ->
+                        val resolvedChannel = OfflineDownloadManager.resolveOfflineAwareChannel(
+                            context = context,
+                            channel = playable,
+                            downloads = downloads
+                        )
+                        handleChannelSelection(resolvedChannel)
+                    },
+                    onToggleWatchlist = { neliViewModel.toggleWatchlist(it) },
+                    onDownloadMedia = { target ->
+                        com.example.ads.NeliAdManager.requestDownloadWithQuotaGate(
+                            context = context,
+                            contentTitle = target.title,
+                            isSeries = target.isSeries
+                        ) {
+                            neliViewModel.addDownload(target)
+                        }
+                    },
+                    onDownloadEpisode = { ep ->
+                        com.example.ads.NeliAdManager.requestDownloadWithQuotaGate(
+                            context = context,
+                            contentTitle = "${selectedMedia.title} • Ep ${ep.episodeNumber}",
+                            isSeries = true
+                        ) {
+                            neliViewModel.addEpisodeDownload(
+                                episode = ep,
+                                seriesTitle = selectedMedia.title,
+                                seriesPoster = selectedMedia.posterUrl
+                            )
+                        }
+                    },
+                    onDownloadMediaWithQuality = { media, quality ->
+                        com.example.ads.NeliAdManager.requestDownloadWithQuotaGate(
+                            context = context,
+                            contentTitle = media.title,
+                            isSeries = media.isSeries
+                        ) {
+                            neliViewModel.addDownload(media, quality)
+                        }
+                    },
+                    onDownloadEpisodeWithQuality = { ep, quality ->
+                        com.example.ads.NeliAdManager.requestDownloadWithQuotaGate(
+                            context = context,
+                            contentTitle = "${selectedMedia.title} • Ep ${ep.episodeNumber}",
+                            isSeries = true
+                        ) {
+                            neliViewModel.addEpisodeDownload(
+                                episode = ep,
+                                seriesTitle = selectedMedia.title,
+                                seriesPoster = selectedMedia.posterUrl,
+                                quality = quality
+                            )
+                        }
+                    },
+                    onSelectRecommendedMedia = { rec ->
+                        openMediaSafely(rec)
+                    },
+                    onOpenGenre = { genre ->
+                        onReleaseInlinePlayer?.invoke()
+                        neliViewModel.navigateBackFromMediaDetails()
+                        neliViewModel.openGenrePage(genre)
+                    },
+                    onOpenDownloadsTab = {
+                        onReleaseInlinePlayer?.invoke()
+                        neliViewModel.navigateBackFromMediaDetails()
+                        neliViewModel.closeGenrePage()
+                        activeLibrarySection = LibrarySectionTab.DOWNLOADS
+                        neliViewModel.selectTab(BottomNavTab.LIBRARY)
+                    },
+                    onDismissDownloadBanner = {
+                        neliViewModel.dismissDownloadBanner()
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+
+        if (showPremiumPage && !isTvDevice) {
+            NeliNewPremiumScreen(
+                currentUser = currentUser,
+                onBackToHome = {
+                    showPremiumPage = false
+                    isSearchOpen = false
+                    neliViewModel.selectTab(BottomNavTab.HOME)
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+        }
     }
 }
 
@@ -1481,6 +1528,29 @@ fun HomeScreen(
  * - Full-bleed edge-to-edge cinematic Hero Carousel with floating NeliTv brand mark
  * - Clean 2-column All Channels cinema tiles + Movies & Series 2:3 poster rail
  */
+@Composable
+private fun PersistentTabSlot(
+    visible: Boolean,
+    content: @Composable () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .layout { measurable, constraints ->
+                val placeable = measurable.measure(constraints)
+                if (visible) {
+                    layout(placeable.width, placeable.height) {
+                        placeable.place(0, 0)
+                    }
+                } else {
+                    layout(0, 0) {}
+                }
+            }
+    ) {
+        content()
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun LiveTvHomeTab(
@@ -1491,6 +1561,7 @@ private fun LiveTvHomeTab(
     isOfflineMode: Boolean,
     isRefreshing: Boolean,
     isTvDevice: Boolean,
+    isScreenActive: Boolean = true,
     isPremiumActive: Boolean,
     lockedChannelIds: Set<String>,
     lockAllForFree: Boolean,
@@ -1691,6 +1762,7 @@ private fun LiveTvHomeTab(
                             topInset = if (adminSmsMessage.isNotBlank() && adminBannerPlacement == AdminBannerPlacement.ABOVE_SLIDER) 10.dp else safeTopInset,
                             showFloatingTopChrome = true,
                             isTvDevice = false,
+                            isScreenActive = isScreenActive,
                             onPlayChannel = onChannelSelected
                         )
                     }
@@ -2396,14 +2468,15 @@ private fun LiveTvHeroBanner(
     topInset: androidx.compose.ui.unit.Dp,
     showFloatingTopChrome: Boolean,
     isTvDevice: Boolean,
+    isScreenActive: Boolean = true,
     onPlayChannel: (LiveChannel) -> Unit
 ) {
     val pagerState = rememberPagerState(pageCount = { heroSlides.size })
     val coroutineScope = rememberCoroutineScope()
     val screenProfile = rememberNeliScreenProfile()
 
-    LaunchedEffect(heroSlides.size) {
-        if (heroSlides.size > 1) {
+    LaunchedEffect(heroSlides.size, isScreenActive) {
+        if (isScreenActive && heroSlides.size > 1) {
             while (true) {
                 delay(5500)
                 if (!pagerState.isScrollInProgress) {

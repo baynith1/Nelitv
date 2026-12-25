@@ -421,6 +421,12 @@ fun NeliplayInstagramDiscoveryScreen(
         }
     }
 
+    DisposableEffect(Unit) {
+        onDispose {
+            TmdbRepository.isInteractiveSearchActive.set(false)
+        }
+    }
+
     val remoteDirectHitIds = remember(remoteSearchResults) {
         remoteSearchResults.map { it.id }.toSet()
     }

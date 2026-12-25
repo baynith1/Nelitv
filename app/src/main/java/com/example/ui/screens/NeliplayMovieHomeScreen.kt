@@ -72,8 +72,10 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -124,6 +126,7 @@ import com.example.ui.theme.rememberNeliScreenProfile
 import com.example.ui.tv.tvGeminiFocusable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -159,6 +162,121 @@ private data class HomeComputedSectionsState(
     val endlessFeedItems: List<MediaContent> = emptyList(),
     val endlessRows: List<List<MediaContent>> = emptyList()
 )
+
+private class HomeComputeInputs(
+    val mediaCatalog: List<MediaContent>,
+    val continueWatchingAll: List<ContinueWatchingEntry>,
+    val continueMovies: List<ContinueWatchingEntry>,
+    val watchlistIds: Set<String>,
+    val userInterests: Set<String>,
+    val regionInfo: com.example.data.UserRegionInfo,
+    val tmdbSpotlight: TmdbRepository.TmdbTrendingSpotlight,
+    val rotationSeed: Long,
+    val monthlyEffectiveSeed: Long,
+    val isFamilyMode: Boolean,
+    val selectedTopTab: String,
+    val activeLanguageFilter: String,
+    val selectedSeriesFilter: String,
+    val selectedMovieFilter: String,
+    val selectedAnimeFilter: String,
+    val selectedShortFilter: String,
+    val endlessColumns: Int
+) {
+    fun matches(other: HomeComputeInputs?): Boolean {
+        if (other == null) return false
+        return mediaCatalog === other.mediaCatalog &&
+            continueWatchingAll === other.continueWatchingAll &&
+            continueMovies === other.continueMovies &&
+            watchlistIds === other.watchlistIds &&
+            userInterests === other.userInterests &&
+            regionInfo.countryCode == other.regionInfo.countryCode &&
+            regionInfo.isSwahiliRegion == other.regionInfo.isSwahiliRegion &&
+            tmdbSpotlight === other.tmdbSpotlight &&
+            rotationSeed == other.rotationSeed &&
+            monthlyEffectiveSeed == other.monthlyEffectiveSeed &&
+            isFamilyMode == other.isFamilyMode &&
+            selectedTopTab == other.selectedTopTab &&
+            activeLanguageFilter == other.activeLanguageFilter &&
+            selectedSeriesFilter == other.selectedSeriesFilter &&
+            selectedMovieFilter == other.selectedMovieFilter &&
+            selectedAnimeFilter == other.selectedAnimeFilter &&
+            selectedShortFilter == other.selectedShortFilter &&
+            endlessColumns == other.endlessColumns
+    }
+
+    fun hasSameUiFiltersAs(other: HomeComputeInputs?): Boolean {
+        if (other == null) return false
+        return isFamilyMode == other.isFamilyMode &&
+            selectedTopTab == other.selectedTopTab &&
+            activeLanguageFilter == other.activeLanguageFilter &&
+            selectedSeriesFilter == other.selectedSeriesFilter &&
+            selectedMovieFilter == other.selectedMovieFilter &&
+            selectedAnimeFilter == other.selectedAnimeFilter &&
+            selectedShortFilter == other.selectedShortFilter &&
+            endlessColumns == other.endlessColumns
+    }
+}
+
+private object NeliHomeSectionsMemoryCache {
+    @Volatile
+    private var cachedState: HomeComputedSectionsState? = null
+
+    @Volatile
+    private var cachedIsFamilyMode: Boolean = false
+
+    @Volatile
+    private var lastTmdbSpotlightRefreshMs: Long = 0L
+
+    private const val TMDB_REFRESH_COOLDOWN_MS = 5 * 60 * 1000L
+
+    fun getInitialState(
+        isFamilyMode: Boolean
+    ): HomeComputedSectionsState {
+        val existing = cachedState ?: return HomeComputedSectionsState()
+        if (!existing.hasComputedInitial || existing.safeCatalog.isEmpty()) {
+            return HomeComputedSectionsState()
+        }
+        // Always restore the last valid Home state on Frame 0 (respecting Family Mode)
+        // so returning from Fullscreen Player or any route NEVER flashes empty N-logo skeletons.
+        return if (cachedIsFamilyMode == isFamilyMode) existing else HomeComputedSectionsState()
+    }
+
+    fun save(
+        inputs: HomeComputeInputs,
+        state: HomeComputedSectionsState
+    ) {
+        if (state.hasComputedInitial && state.safeCatalog.isNotEmpty()) {
+            cachedIsFamilyMode = inputs.isFamilyMode
+            cachedState = state
+        }
+    }
+
+    fun shouldRefreshTmdbSpotlightNow(): Boolean {
+        val now = System.currentTimeMillis()
+        if (now - lastTmdbSpotlightRefreshMs < TMDB_REFRESH_COOLDOWN_MS) return false
+        lastTmdbSpotlightRefreshMs = now
+        return true
+    }
+}
+
+private object NeliLoadedArtworkCache {
+    private const val MAX_ENTRIES = 600
+    private val loadedUrls = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    fun isLoaded(url: String): Boolean = url.isNotBlank() && loadedUrls.contains(url)
+
+    fun markLoaded(url: String) {
+        if (url.isBlank()) return
+        if (loadedUrls.size >= MAX_ENTRIES) {
+            loadedUrls.clear()
+        }
+        loadedUrls.add(url)
+    }
+
+    fun markFailed(url: String) {
+        if (url.isNotBlank()) loadedUrls.remove(url)
+    }
+}
 
 private fun computeHomeSectionsOffMainThread(
     mediaCatalog: List<MediaContent>,
@@ -648,6 +766,7 @@ fun NeliplayMovieHomeTab(
     watchlistIds: Set<String>,
     isRefreshing: Boolean,
     isTvDevice: Boolean,
+    isScreenActive: Boolean = true,
     adminSmsMessage: String = "",
     onRefresh: () -> Unit,
     onMediaSelected: (MediaContent) -> Unit,
@@ -697,7 +816,9 @@ fun NeliplayMovieHomeTab(
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
             runCatching { MediaContentRepository.loadUserInterests(movieHomeContext) }
-            runCatching { TmdbRepository.refreshTmdbTrendingAndLatest() }
+            if (NeliHomeSectionsMemoryCache.shouldRefreshTmdbSpotlightNow()) {
+                runCatching { TmdbRepository.refreshTmdbTrendingAndLatest() }
+            }
         }
     }
 
@@ -759,55 +880,94 @@ fun NeliplayMovieHomeTab(
     }
 
     // Compute ALL heavy Home catalog sorting, scoring, ranking & shelf partitions OFF THE MAIN THREAD
-    // on Dispatchers.Default with automatic cancellation + coalescing so Home NEVER freezes or ANRs!
-    var computedSections by remember { mutableStateOf(HomeComputedSectionsState()) }
-    LaunchedEffect(
-        mediaCatalog,
-        continueWatchingAll,
-        continueMovies,
-        watchlistIds,
-        userInterests,
-        regionInfo.countryCode,
-        regionInfo.isSwahiliRegion,
-        tmdbSpotlight,
-        rotationSeed,
-        monthlyEffectiveSeed,
-        isFamilyMode,
-        selectedTopTab,
-        activeLanguageFilter,
-        selectedSeriesFilter,
-        selectedMovieFilter,
-        selectedAnimeFilter,
-        selectedShortFilter,
-        endlessColumns
-    ) {
-        // Coalesce rapid background catalog updates (after first frame is already painted) so sync bursts
-        // never cause back-to-back recalculations or main-thread jank.
-        if (computedSections.hasComputedInitial && computedSections.safeCatalog.isNotEmpty()) {
-            delay(75L)
-        }
-        val next = withContext(Dispatchers.Default) {
-            computeHomeSectionsOffMainThread(
-                mediaCatalog = mediaCatalog,
-                continueWatchingAll = continueWatchingAll,
-                continueMovies = continueMovies,
-                watchlistIds = watchlistIds,
-                userInterests = userInterests,
-                regionInfo = regionInfo,
-                tmdbSpotlight = tmdbSpotlight,
-                rotationSeed = rotationSeed,
-                monthlyEffectiveSeed = monthlyEffectiveSeed,
-                isFamilyMode = isFamilyMode,
-                selectedTopTab = selectedTopTab,
-                activeLanguageFilter = activeLanguageFilter,
-                selectedSeriesFilter = selectedSeriesFilter,
-                selectedMovieFilter = selectedMovieFilter,
-                selectedAnimeFilter = selectedAnimeFilter,
-                selectedShortFilter = selectedShortFilter,
-                endlessColumns = endlessColumns
+    // on Dispatchers.Default. Restore the last computed Home state synchronously on Frame 0 so
+    // returning from Search / Live TV / Library / Detail NEVER flashes empty N-logo skeletons,
+    // and collect updates via non-cancelling conflated snapshotFlow so background search merges
+    // NEVER cancel or starve in-flight Home recomputation!
+    var computedSections by remember {
+        mutableStateOf(
+            NeliHomeSectionsMemoryCache.getInitialState(
+                isFamilyMode = isFamilyMode
             )
-        }
-        computedSections = next
+        )
+    }
+
+    val latestComputeInputsState = rememberUpdatedState(
+        HomeComputeInputs(
+            mediaCatalog = mediaCatalog,
+            continueWatchingAll = continueWatchingAll,
+            continueMovies = continueMovies,
+            watchlistIds = watchlistIds,
+            userInterests = userInterests,
+            regionInfo = regionInfo,
+            tmdbSpotlight = tmdbSpotlight,
+            rotationSeed = rotationSeed,
+            monthlyEffectiveSeed = monthlyEffectiveSeed,
+            isFamilyMode = isFamilyMode,
+            selectedTopTab = selectedTopTab,
+            activeLanguageFilter = activeLanguageFilter,
+            selectedSeriesFilter = selectedSeriesFilter,
+            selectedMovieFilter = selectedMovieFilter,
+            selectedAnimeFilter = selectedAnimeFilter,
+            selectedShortFilter = selectedShortFilter,
+            endlessColumns = endlessColumns
+        )
+    )
+
+    LaunchedEffect(Unit) {
+        var lastProcessed: HomeComputeInputs? = null
+        snapshotFlow { latestComputeInputsState.value }
+            .conflate()
+            .collect { triggeredInputs ->
+                if (triggeredInputs.matches(lastProcessed) &&
+                    computedSections.hasComputedInitial &&
+                    computedSections.safeCatalog.isNotEmpty()
+                ) {
+                    return@collect
+                }
+                // Coalesce rapid background catalog updates ONLY when real posters are already painted
+                // AND the user did not actively switch a tab or filter chip.
+                if (computedSections.hasComputedInitial &&
+                    computedSections.safeCatalog.isNotEmpty() &&
+                    lastProcessed != null &&
+                    triggeredInputs.hasSameUiFiltersAs(lastProcessed)
+                ) {
+                    delay(120L)
+                }
+                val activeInputs = latestComputeInputsState.value
+                if (activeInputs.matches(lastProcessed) &&
+                    computedSections.hasComputedInitial &&
+                    computedSections.safeCatalog.isNotEmpty()
+                ) {
+                    return@collect
+                }
+                val next = withContext(Dispatchers.Default) {
+                    computeHomeSectionsOffMainThread(
+                        mediaCatalog = activeInputs.mediaCatalog,
+                        continueWatchingAll = activeInputs.continueWatchingAll,
+                        continueMovies = activeInputs.continueMovies,
+                        watchlistIds = activeInputs.watchlistIds,
+                        userInterests = activeInputs.userInterests,
+                        regionInfo = activeInputs.regionInfo,
+                        tmdbSpotlight = activeInputs.tmdbSpotlight,
+                        rotationSeed = activeInputs.rotationSeed,
+                        monthlyEffectiveSeed = activeInputs.monthlyEffectiveSeed,
+                        isFamilyMode = activeInputs.isFamilyMode,
+                        selectedTopTab = activeInputs.selectedTopTab,
+                        activeLanguageFilter = activeInputs.activeLanguageFilter,
+                        selectedSeriesFilter = activeInputs.selectedSeriesFilter,
+                        selectedMovieFilter = activeInputs.selectedMovieFilter,
+                        selectedAnimeFilter = activeInputs.selectedAnimeFilter,
+                        selectedShortFilter = activeInputs.selectedShortFilter,
+                        endlessColumns = activeInputs.endlessColumns
+                    )
+                }
+                if (next.safeCatalog.isNotEmpty() || !computedSections.hasComputedInitial) {
+                    computedSections = next
+                    NeliHomeSectionsMemoryCache.save(activeInputs, next)
+                }
+                lastProcessed = activeInputs
+            }
     }
 
     val safeCatalog = computedSections.safeCatalog
@@ -909,9 +1069,10 @@ fun NeliplayMovieHomeTab(
         }
     }
 
-    LaunchedEffect(selectedTopTab) {
-        NeliAdManager.setMidnightContentActive(selectedTopTab == "Midnight")
+    LaunchedEffect(selectedTopTab, isScreenActive) {
+        NeliAdManager.setMidnightContentActive(isScreenActive && selectedTopTab == "Midnight")
         NeliMidnightSecurityManager.setMidnightSensitiveUiActive(false)
+        if (!isScreenActive) return@LaunchedEffect
         if (selectedTopTab == "Midnight") {
             val realCount = MediaContentRepository.mediaCatalog.value.count {
                 it.published && MediaContentRepository.isMidnightMedia(it) && !MediaContentRepository.isSeededLocalMidnightId(it.id)
@@ -949,8 +1110,8 @@ fun NeliplayMovieHomeTab(
     }
 
     var hintIndex by remember { mutableIntStateOf(0) }
-    LaunchedEffect(searchHintTitles) {
-        if (searchHintTitles.size > 1) {
+    LaunchedEffect(searchHintTitles, isScreenActive) {
+        if (isScreenActive && searchHintTitles.size > 1) {
             while (true) {
                 delay(4_500L)
                 hintIndex = (hintIndex + 1) % searchHintTitles.size
@@ -1028,7 +1189,7 @@ fun NeliplayMovieHomeTab(
     val pullRefreshState = rememberPullToRefreshState()
 
     // Pressing device Back while on Midnight / Movie / TV / ShortTV / Anime / Kids / Swahili returns cleanly to Trending
-    BackHandler(enabled = selectedTopTab != "Trending") {
+    BackHandler(enabled = isScreenActive && selectedTopTab != "Trending") {
         setSelectedTopTab("Trending")
         categoryTabScope.launch {
             homeListState.scrollToItem(0)
@@ -1174,6 +1335,7 @@ fun NeliplayMovieHomeTab(
                             directSliderAds = tzSliderAds,
                             isTvDevice = isTvDevice,
                             isInitialLoading = safeCatalog.isEmpty() && isCatalogLoading,
+                            isScreenActive = isScreenActive,
                             onMediaSelected = onMediaSelected,
                             onPlayMedia = onPlayMedia
                         )
@@ -1867,6 +2029,7 @@ private fun MovieBoxHeroCarouselSection(
     directSliderAds: List<com.example.ads.NeliDirectAdItem> = emptyList(),
     isTvDevice: Boolean,
     isInitialLoading: Boolean,
+    isScreenActive: Boolean = true,
     onMediaSelected: (MediaContent) -> Unit,
     onPlayMedia: (MediaContent) -> Unit
 ) {
@@ -1907,9 +2070,9 @@ private fun MovieBoxHeroCarouselSection(
 
     val pagerState = rememberPagerState(pageCount = { slides.size })
     val coroutineScope = rememberCoroutineScope()
-    // Automatic smooth movie slider change every 4.5s (pauses naturally while user drags)
-    LaunchedEffect(pagerState, slides.size) {
-        if (slides.size > 1) {
+    // Automatic smooth movie slider change every 4.5s (pauses naturally while user drags or Home is hidden)
+    LaunchedEffect(pagerState, slides.size, isScreenActive) {
+        if (isScreenActive && slides.size > 1) {
             while (true) {
                 delay(4_500L)
                 if (!pagerState.isScrollInProgress && slides.size > 1) {
@@ -3846,7 +4009,10 @@ internal fun NeliCinemaArtworkImage(
     val isNetworkValidated by com.example.data.NeliPosterRecoveryBus.isNetworkValidated.collectAsState()
 
     var stage by remember(mediaId, safePrimary, safeSecondary) { mutableIntStateOf(0) }
-    var isPosterLoaded by remember(mediaId, safePrimary, safeSecondary) { mutableStateOf(false) }
+    val initialCandidateUrl = safePrimary.ifBlank { safeSecondary }
+    var isPosterLoaded by remember(mediaId, safePrimary, safeSecondary) {
+        mutableStateOf(NeliLoadedArtworkCache.isLoaded(initialCandidateUrl))
+    }
     var retryNonce by remember(mediaId, safePrimary, safeSecondary) { mutableIntStateOf(0) }
     var autoRetryAttempts by remember(mediaId, safePrimary, safeSecondary) { mutableIntStateOf(0) }
 
@@ -3911,9 +4077,11 @@ internal fun NeliCinemaArtworkImage(
                     .build()
             },
             onSuccess = {
+                NeliLoadedArtworkCache.markLoaded(candidateUrl)
                 if (!isPosterLoaded) isPosterLoaded = true
             },
             onError = {
+                NeliLoadedArtworkCache.markFailed(candidateUrl)
                 isPosterLoaded = false
                 if (stage < 2) {
                     stage += 1

@@ -392,47 +392,84 @@ object UserLocationManager {
      * Checks whether [media] originates from [countryCode] using TMDB productionCountries
      * and provider region metadata (`production`).
      */
+    private val englishMarketCodes = setOf("US", "GB", "CA", "AU", "NZ")
+
+    private fun entryMatchesAlias(entryLower: String, alias: String): Boolean {
+        if (alias.length > 2) return entryLower.contains(alias)
+        if (entryLower == alias) return true
+        // Fast zero-allocation whole-token boundary check for 2-letter ISO codes (e.g. "us", "uk")
+        var idx = entryLower.indexOf(alias)
+        while (idx >= 0) {
+            val leftOk = idx == 0 || isCountryTokenSep(entryLower[idx - 1])
+            val endIdx = idx + alias.length
+            val rightOk = endIdx == entryLower.length || isCountryTokenSep(entryLower[endIdx])
+            if (leftOk && rightOk) return true
+            idx = entryLower.indexOf(alias, idx + 1)
+        }
+        return false
+    }
+
+    private fun isCountryTokenSep(ch: Char): Boolean {
+        return ch == ',' || ch == '/' || ch == ' ' || ch == '-' || ch == '·' || ch == ';' || ch == '|'
+    }
+
+    private fun matchesCountryRaw(media: MediaContent, normalizedCode: String): Boolean {
+        val aliases = countryAliases[normalizedCode] ?: return false
+        for (raw in media.productionCountries) {
+            if (raw.isBlank()) continue
+            val lower = raw.trim().lowercase(Locale.US)
+            for (alias in aliases) {
+                if (entryMatchesAlias(lower, alias)) return true
+            }
+        }
+        val prod = media.production
+        if (prod.isNotBlank()) {
+            val lower = prod.trim().lowercase(Locale.US)
+            for (alias in aliases) {
+                if (entryMatchesAlias(lower, alias)) return true
+            }
+        }
+        return false
+    }
+
     fun matchesCountry(media: MediaContent, countryCode: String): Boolean {
         val code = countryCode.trim().uppercase(Locale.US)
         if (code.length != 2) return false
-        val aliases = countryAliases[code] ?: setOf(
-            code.lowercase(Locale.US),
-            resolveCountryDisplayName(code).lowercase(Locale.US)
-        )
-        val combinedCountries = buildList {
-            addAll(media.productionCountries)
-            if (media.production.isNotBlank()) add(media.production)
-        }.map { it.trim().lowercase(Locale.US) }.filter { it.isNotBlank() }
-
-        if (combinedCountries.isEmpty()) return false
-
-        return combinedCountries.any { entry ->
-            aliases.any { alias ->
-                if (alias.length <= 2) {
-                    entry == alias ||
-                        entry.split(",", "/", " ", "-", "·").any { token -> token.trim() == alias }
-                } else {
-                    entry.contains(alias)
-                }
-            }
+        if (countryAliases.containsKey(code)) {
+            return matchesCountryRaw(media, code)
         }
+        val fallbackAlias = code.lowercase(Locale.US)
+        val fallbackName = resolveCountryDisplayName(code).lowercase(Locale.US)
+        for (raw in media.productionCountries) {
+            if (raw.isBlank()) continue
+            val lower = raw.trim().lowercase(Locale.US)
+            if (entryMatchesAlias(lower, fallbackAlias) || entryMatchesAlias(lower, fallbackName)) return true
+        }
+        if (media.production.isNotBlank()) {
+            val lower = media.production.trim().lowercase(Locale.US)
+            if (entryMatchesAlias(lower, fallbackAlias) || entryMatchesAlias(lower, fallbackName)) return true
+        }
+        return false
     }
 
     /**
      * Computes a country affinity score for ranking Hero Slider & Home recommendations:
      * - Direct TMDB/provider country match gets highest priority (+120).
-     * - For English-speaking markets (US/GB/CA/AU/NZ), English-language Hollywood/Western releases get a secondary affinity (+30).
+     * - For English-speaking markets (US/GB/CA/AU/NZ), English-language Hollywood/Western releases get a secondary affinity (+35).
      */
     fun countryAffinityScore(media: MediaContent, countryCode: String): Int {
         val code = countryCode.trim().uppercase(Locale.US)
         if (code.isBlank()) return 0
         if (matchesCountry(media, code)) return 120
 
-        val englishMarkets = setOf("US", "GB", "CA", "AU", "NZ")
-        if (code in englishMarkets) {
-            val anyWestern = englishMarkets.any { matchesCountry(media, it) }
-            if (anyWestern || media.originalLanguage.equals("en", ignoreCase = true)) {
+        if (code in englishMarketCodes) {
+            if (media.originalLanguage.equals("en", ignoreCase = true)) {
                 return 35
+            }
+            for (market in englishMarketCodes) {
+                if (market != code && matchesCountryRaw(media, market)) {
+                    return 35
+                }
             }
         }
         return 0
