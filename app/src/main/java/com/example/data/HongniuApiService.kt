@@ -176,13 +176,13 @@ object HongniuApiService {
             .build()
     }
 
-    // Ultra-fast client for interactive search so slow/unreachable Hongniu mirrors fail fast instead of stalling Search UI
+    // Ultra-fast client for interactive search so slow/unreachable Hongniu mirrors fail fast (<1.6s) instead of stalling Search UI
     private val searchHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectionPool(ConnectionPool(8, 2, TimeUnit.MINUTES))
-            .connectTimeout(3, TimeUnit.SECONDS)
-            .readTimeout(4, TimeUnit.SECONDS)
-            .callTimeout(5, TimeUnit.SECONDS)
+            .connectTimeout(1_200, TimeUnit.MILLISECONDS)
+            .readTimeout(1_400, TimeUnit.MILLISECONDS)
+            .callTimeout(1_600, TimeUnit.MILLISECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .retryOnConnectionFailure(false)
@@ -374,9 +374,8 @@ object HongniuApiService {
         val primaryOutcome = executeSingleGet(url, isInteractiveSearch = isInteractiveSearch)
         if (primaryOutcome.success) return@withContext primaryOutcome
 
-        // Provider-documented fallback: retry Hongniu hosts over http:// ("remove the 's'") when HTTPS fails quickly.
-        // During interactive search, skip redundant HTTP retry if HTTPS already burned >2.2s timing out.
-        if (!isInteractiveSearch || primaryOutcome.responseTimeMs < 2_200L) {
+        // During interactive search, skip redundant HTTP retry if HTTPS already burned >=700ms timing out.
+        if (!isInteractiveSearch || primaryOutcome.responseTimeMs < 700L) {
             val httpFallbackUrl = buildHttpDowngradeUrl(url)
             if (httpFallbackUrl != null) {
                 val fallbackOutcome = executeSingleGet(httpFallbackUrl, isInteractiveSearch = isInteractiveSearch)
@@ -743,7 +742,7 @@ object HongniuApiService {
                 allBackups.forEach { spec ->
                     if (none { it.key == spec.key }) add(spec)
                 }
-            }.take(if (isInteractiveSearch) 3 else 5)
+            }.take(if (isInteractiveSearch) 1 else 5)
 
             for (candidate in prioritizedBackups) {
                 val retryUrl = buildQueryUrl(candidate.url, queryParams)

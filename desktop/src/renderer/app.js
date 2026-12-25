@@ -283,6 +283,7 @@ async function handleStartBatchDownload(mediaList, label = "Season") {
 }
 
 let searchDebounceTimer = null;
+let searchRequestSeq = 0;
 function scheduleSearch(
   query,
   filter,
@@ -290,12 +291,14 @@ function scheduleSearch(
   { genre = state.searchGenre, year = state.searchYear, sortBy = state.searchSort } = {}
 ) {
   clearTimeout(searchDebounceTimer);
+  const seq = ++searchRequestSeq;
   state.searchQuery = query;
   state.searchFilter = filter;
   state.searchGenre = genre;
   state.searchYear = year;
   state.searchSort = sortBy;
-  if (!query.trim()) {
+  const trimmed = String(query || "").trim();
+  if (!trimmed) {
     state.searchResults = [];
     state.searchSuggestions = [];
     state.searchAvailableGenres = ["All"];
@@ -303,28 +306,63 @@ function scheduleSearch(
     renderCurrentPage();
     return;
   }
-  state.isSearching = true;
-  renderCurrentPage();
 
-  searchDebounceTimer = setTimeout(async () => {
-    const res = await api.searchCatalog({
+  // Stage 1 (Instant <30ms): show local catalog + Live TV hits immediately with zero waiting
+  state.isSearching = true;
+  api
+    .searchCatalog({
       query,
       filter,
       genre: state.searchGenre,
       year: state.searchYear,
       sortBy: state.searchSort,
-      includeRemote: true,
-    });
-    if (state.searchQuery !== query) return;
-    state.searchResults = res.results || [];
-    state.searchSuggestions = res.suggestions || [];
-    state.searchAvailableGenres = res.availableGenres || ["All"];
-    state.isSearching = false;
-    if (saveHistory && query.trim().length >= 2) {
-      state.library.searchHistory = await api.addSearchHistory(query.trim());
+      includeRemote: false,
+    })
+    .then((localRes) => {
+      if (seq !== searchRequestSeq || state.searchQuery !== query) return;
+      const localItems = localRes?.results || [];
+      state.searchResults = localItems;
+      state.searchSuggestions = localRes?.suggestions || [];
+      state.searchAvailableGenres = localRes?.availableGenres || ["All"];
+      // Clear spinner immediately as soon as local hits are visible (or for 1-char prefixes)
+      if (localItems.length > 0 || trimmed.length < 2) {
+        state.isSearching = false;
+      }
+      renderCurrentPage();
+    })
+    .catch(() => {});
+
+  if (trimmed.length < 2) {
+    return;
+  }
+
+  // Stage 2 (Fast remote <=1.6s): enrich with Cloudflare Edge, Hongniu & IMDb suggestions
+  const delayMs = saveHistory ? 0 : 60;
+  searchDebounceTimer = setTimeout(async () => {
+    try {
+      const res = await api.searchCatalog({
+        query,
+        filter,
+        genre: state.searchGenre,
+        year: state.searchYear,
+        sortBy: state.searchSort,
+        includeRemote: true,
+      });
+      if (seq !== searchRequestSeq || state.searchQuery !== query) return;
+      state.searchResults = res.results || [];
+      state.searchSuggestions = res.suggestions || [];
+      state.searchAvailableGenres = res.availableGenres || ["All"];
+      state.isSearching = false;
+      if (saveHistory && trimmed.length >= 2) {
+        state.library.searchHistory = await api.addSearchHistory(trimmed);
+      }
+      renderCurrentPage();
+    } catch {
+      if (seq !== searchRequestSeq || state.searchQuery !== query) return;
+      state.isSearching = false;
+      renderCurrentPage();
     }
-    renderCurrentPage();
-  }, 160);
+  }, delayMs);
 }
 
 function handleNotificationRoute({ route, tab, action } = {}) {

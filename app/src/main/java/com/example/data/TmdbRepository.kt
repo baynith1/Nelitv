@@ -1380,35 +1380,58 @@ object TmdbRepository {
         var enJson: JSONObject? = null
         var imdbFallback = TmdbSearchBridgeResult()
 
-        // Fast race: if TMDB is available, give it a tight 1.1s budget in parallel with IMDb CDN so
-        // slow/throttled TMDB connections NEVER block instant IMDb posters; cancel IMDb immediately if TMDB wins.
+        // True parallel race: fire TMDB and IMDb CDN together and return the FIRST non-empty winner
+        // immediately (strictly <= 1.2s total, zero slow sequential fallback waterfall!).
         coroutineScope {
             if (hasDirectKeyOrCustomProxy) {
-                val tmdbDef = async { fetchEndpoint("search/multi", normalizedQuery, 1_400L) }
-                val imdbDef = async {
-                    withTimeoutOrNull(1_300L) { fetchImdbSuggestionFallbackBridge(normalizedQuery) }
-                        ?: TmdbSearchBridgeResult()
+                val raceCh = kotlinx.coroutines.channels.Channel<Pair<String, Any?>>(
+                    capacity = kotlinx.coroutines.channels.Channel.UNLIMITED
+                )
+                val tmdbJob = launch {
+                    val j = fetchEndpoint("search/multi", normalizedQuery, 1_150L)
+                    raceCh.trySend("tmdb" to j)
                 }
-                enJson = withTimeoutOrNull(900L) { tmdbDef.await() }
-                if ((enJson?.optJSONArray("results")?.length() ?: 0) > 0) {
-                    imdbDef.cancel()
-                } else {
-                    imdbFallback = runCatching { imdbDef.await() }.getOrDefault(TmdbSearchBridgeResult())
-                    if (imdbFallback.discoveryItems.isEmpty()) {
-                        enJson = runCatching { tmdbDef.await() }.getOrNull()
-                    } else {
-                        tmdbDef.cancel()
+                val imdbJob = launch {
+                    val b = withTimeoutOrNull(1_150L) { fetchImdbSuggestionFallbackBridge(normalizedQuery) }
+                        ?: TmdbSearchBridgeResult()
+                    raceCh.trySend("imdb" to b)
+                }
+                val deadline = System.currentTimeMillis() + 1_200L
+                var received = 0
+                while (received < 2) {
+                    val rem = (deadline - System.currentTimeMillis()).coerceAtLeast(1L)
+                    val ev = withTimeoutOrNull(rem) { raceCh.receive() } ?: break
+                    received++
+                    if (ev.first == "tmdb") {
+                        val j = ev.second as? JSONObject
+                        if ((j?.optJSONArray("results")?.length() ?: 0) > 0) {
+                            enJson = j
+                            break
+                        }
+                    } else if (ev.first == "imdb") {
+                        val b = ev.second as? TmdbSearchBridgeResult
+                        if (b != null && b.discoveryItems.isNotEmpty()) {
+                            imdbFallback = b
+                            // Give TMDB at most 180ms grace to arrive with richer metadata, then return immediately
+                            if (received < 2) {
+                                val quickTmdb = withTimeoutOrNull(180L) { raceCh.receive() }
+                                if (quickTmdb?.first == "tmdb") {
+                                    val j = quickTmdb.second as? JSONObject
+                                    if ((j?.optJSONArray("results")?.length() ?: 0) > 0) enJson = j
+                                }
+                            }
+                            break
+                        }
                     }
                 }
+                tmdbJob.cancel()
+                imdbJob.cancel()
+                raceCh.close()
             } else {
-                imdbFallback = withTimeoutOrNull(1_500L) {
+                imdbFallback = withTimeoutOrNull(1_200L) {
                     fetchImdbSuggestionFallbackBridge(normalizedQuery)
                 } ?: TmdbSearchBridgeResult()
             }
-        }
-
-        if (hasDirectKeyOrCustomProxy && (enJson?.optJSONArray("results")?.length() ?: 0) == 0 && imdbFallback.discoveryItems.isEmpty()) {
-            enJson = fetchEndpoint("search/movie", normalizedQuery, 1_100L)
         }
 
         var result = parseFastEnJsonToBridge(enJson)
@@ -1440,7 +1463,7 @@ object TmdbRepository {
             return@withContext TmdbSearchBridgeResult()
         }
         val url = "https://v3.sg.media-imdb.com/suggestion/x/$encoded.json"
-        val json = withTimeoutOrNull(2_800L) {
+        val json = withTimeoutOrNull(1_200L) {
             try {
                 val req = Request.Builder()
                     .url(url)

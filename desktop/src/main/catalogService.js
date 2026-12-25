@@ -830,6 +830,8 @@ function createCatalogService({ fetchImpl = global.fetch, store, locationService
   let cachedCatalog = null;
   let cachedChannels = null;
   let lastSyncMs = 0;
+  const remoteSearchCache = new Map();
+  const REMOTE_SEARCH_CACHE_TTL_MS = 5 * 60 * 1000;
 
   function loadBundledLocalData() {
     const paths = getBundledCatalogPaths();
@@ -1178,7 +1180,11 @@ function createCatalogService({ fetchImpl = global.fetch, store, locationService
     const queryCompact = compactText(clean);
 
     if (!cachedCatalog) {
-      await syncAll();
+      // Load bundled local catalog immediately (<15ms) instead of stalling search on a full remote syncAll()
+      const bundled = loadBundledLocalData();
+      cachedCatalog = bundled.catalog || [];
+      cachedChannels = bundled.channels || [];
+      syncAll().catch(() => {});
     }
 
     if (!queryNorm) {
@@ -1198,62 +1204,106 @@ function createCatalogService({ fetchImpl = global.fetch, store, locationService
     let suggestions = [];
 
     if (includeRemote && clean.length >= 2) {
-      const cdnBase = getCdnBaseUrl();
-      const firstChar = clean[0].toLowerCase().replace(/[^a-z0-9]/g, "") || "a";
-      const imdbUrl = `https://v2.sg.media-imdb.com/suggestion/${firstChar}/${encodeURIComponent(
-        clean.toLowerCase()
-      )}.json`;
+      const cacheEntry = remoteSearchCache.get(queryNorm);
+      if (cacheEntry && Date.now() - cacheEntry.ts < REMOTE_SEARCH_CACHE_TTL_MS) {
+        remoteSearchItems = cacheEntry.items;
+        suggestions = cacheEntry.suggestions;
+      } else {
+        const cdnBase = getCdnBaseUrl();
+        const firstChar = clean[0].toLowerCase().replace(/[^a-z0-9]/g, "") || "a";
+        const imdbUrl = `https://v2.sg.media-imdb.com/suggestion/${firstChar}/${encodeURIComponent(
+          clean.toLowerCase()
+        )}.json`;
 
-      const imdbRes = await fetchJsonWithTimeout(fetchImpl, imdbUrl, {}, 3500).catch(() => null);
-      if (Array.isArray(imdbRes?.d)) {
-        suggestions = imdbRes.d
-          .map((d) => String(d.l || "").trim())
-          .filter((t) => t.length >= 2)
-          .slice(0, 6);
-      }
+        // Build query variants synchronously (NEVER wait sequentially for IMDb before querying Edge/Hongniu!)
+        const variants = buildSearchQueryVariants(clean, []);
+        const collectedEdge = [];
+        const collectedHongniu = [];
+        let collectedSuggestions = [];
 
-      // Query normalized variants (e.g. "spiderman" + "Spider-Man") against BOTH Cloudflare Edge and Hongniu
-      const variants = buildSearchQueryVariants(clean, suggestions);
+        const tasks = [];
 
-      const edgePromises = variants.slice(0, 2).map((variant) =>
-        fetchJsonWithTimeout(
-          fetchImpl,
-          `${cdnBase}/api/search?q=${encodeURIComponent(variant)}`,
-          {},
-          6500
-        ).catch(() => null)
-      );
+        tasks.push(
+          fetchJsonWithTimeout(fetchImpl, imdbUrl, {}, 1100)
+            .then((imdbRes) => {
+              if (Array.isArray(imdbRes?.d)) {
+                collectedSuggestions = imdbRes.d
+                  .map((d) => String(d.l || "").trim())
+                  .filter((t) => t.length >= 2)
+                  .slice(0, 6);
+              }
+            })
+            .catch(() => null)
+        );
 
-      const hongniuPromises = variants.slice(0, 2).map((variant) =>
-        fetchHongniuJson(fetchImpl, { ac: "detail", wd: variant }, 6500).catch(() => null)
-      );
-
-      const [edgeResponses, hongniuResponses] = await Promise.all([
-        Promise.all(edgePromises),
-        Promise.all(hongniuPromises),
-      ]);
-
-      for (const edgeRes of edgeResponses) {
-        const rawEdgeList = Array.isArray(edgeRes)
-          ? edgeRes
-          : Array.isArray(edgeRes?.results)
-          ? edgeRes.results
-          : Array.isArray(edgeRes?.items)
-          ? edgeRes.items
-          : [];
-        for (let i = 0; i < rawEdgeList.length; i += 1) {
-          const item = normalizeRemoteCatalogItem(rawEdgeList[i], i, rawEdgeList[i]?.type || "movie");
-          if (item) remoteSearchItems.push(item);
+        for (const variant of variants.slice(0, 2)) {
+          tasks.push(
+            fetchJsonWithTimeout(
+              fetchImpl,
+              `${cdnBase}/api/search?q=${encodeURIComponent(variant)}`,
+              {},
+              1450
+            )
+              .then((edgeRes) => {
+                if (edgeRes) collectedEdge.push(edgeRes);
+              })
+              .catch(() => null)
+          );
+          tasks.push(
+            fetchHongniuJson(fetchImpl, { ac: "detail", wd: variant }, 1450)
+              .then((hnRes) => {
+                if (hnRes) collectedHongniu.push(hnRes);
+              })
+              .catch(() => null)
+          );
         }
-      }
 
-      for (const hnRes of hongniuResponses) {
-        if (!Array.isArray(hnRes?.list)) continue;
-        for (let i = 0; i < hnRes.list.length; i += 1) {
-          const item = normalizeRemoteCatalogItem(hnRes.list[i], i, "movie");
-          if (item && (item.streamUrl || item.episodes.length > 0)) {
-            remoteSearchItems.push(item);
+        // Strict 1.6s ceiling: collect every provider that finishes fast so search ALWAYS returns under 2 seconds!
+        let deadlineTimer = null;
+        await Promise.race([
+          Promise.allSettled(tasks),
+          new Promise((resolve) => {
+            deadlineTimer = setTimeout(resolve, 1600);
+          }),
+        ]);
+        if (deadlineTimer) clearTimeout(deadlineTimer);
+
+        suggestions = collectedSuggestions;
+
+        for (const edgeRes of collectedEdge) {
+          const rawEdgeList = Array.isArray(edgeRes)
+            ? edgeRes
+            : Array.isArray(edgeRes?.results)
+            ? edgeRes.results
+            : Array.isArray(edgeRes?.items)
+            ? edgeRes.items
+            : [];
+          for (let i = 0; i < rawEdgeList.length; i += 1) {
+            const item = normalizeRemoteCatalogItem(rawEdgeList[i], i, rawEdgeList[i]?.type || "movie");
+            if (item) remoteSearchItems.push(item);
           }
+        }
+
+        for (const hnRes of collectedHongniu) {
+          if (!Array.isArray(hnRes?.list)) continue;
+          for (let i = 0; i < hnRes.list.length; i += 1) {
+            const item = normalizeRemoteCatalogItem(hnRes.list[i], i, "movie");
+            if (item && (item.streamUrl || item.episodes.length > 0)) {
+              remoteSearchItems.push(item);
+            }
+          }
+        }
+
+        if (remoteSearchItems.length > 0 || suggestions.length > 0) {
+          if (remoteSearchCache.size >= 60) {
+            const oldestKey = remoteSearchCache.keys().next().value;
+            if (oldestKey !== undefined) remoteSearchCache.delete(oldestKey);
+          }
+          remoteSearchCache.set(queryNorm, {
+            items: remoteSearchItems,
+            suggestions,
+            ts: Date.now(),
+          });
         }
       }
     }

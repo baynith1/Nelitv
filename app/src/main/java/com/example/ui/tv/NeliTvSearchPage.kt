@@ -157,8 +157,8 @@ fun NeliTvSearchPage(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    // 150ms debounce keeps TV D-pad responsive while showing search results dramatically faster
-    val coordinator = remember { NeliSearchCoordinator(scope = scope, debounceMs = 150L) }
+    // 75ms debounce keeps TV D-pad responsive while showing search results well under 2 seconds
+    val coordinator = remember { NeliSearchCoordinator(scope = scope, debounceMs = 75L) }
     val searchState by coordinator.state.collectAsState()
 
     var query by remember { mutableStateOf(initialQuery) }

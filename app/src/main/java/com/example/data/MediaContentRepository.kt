@@ -64,9 +64,9 @@ object MediaContentRepository {
     // Reused fast search client for Cloudflare Edge /api/search so sockets stay warm and timeouts cancel immediately
     private val edgeSearchHttpClient: OkHttpClient by lazy {
         highScaleHttpClient.newBuilder()
-            .connectTimeout(2, TimeUnit.SECONDS)
-            .readTimeout(3, TimeUnit.SECONDS)
-            .callTimeout(3500, TimeUnit.MILLISECONDS)
+            .connectTimeout(1_200, TimeUnit.MILLISECONDS)
+            .readTimeout(1_400, TimeUnit.MILLISECONDS)
+            .callTimeout(1_600, TimeUnit.MILLISECONDS)
             .retryOnConnectionFailure(false)
             .build()
     }
@@ -2195,7 +2195,7 @@ object MediaContentRepository {
             val totalProbes = 1 + hongniuQueries.size
             coroutineScope {
                 val edgeJob = launch {
-                    val res = kotlinx.coroutines.withTimeoutOrNull(1_700L) {
+                    val res = kotlinx.coroutines.withTimeoutOrNull(1_250L) {
                         runCatching {
                             searchCloudflareEdgeCatalog(
                                 keyword = cleanKeyword,
@@ -2209,7 +2209,7 @@ object MediaContentRepository {
                 }
                 val hnJobs = hongniuQueries.map { qTerm ->
                     launch {
-                        val res = kotlinx.coroutines.withTimeoutOrNull(1_800L) {
+                        val res = kotlinx.coroutines.withTimeoutOrNull(1_350L) {
                             runCatching {
                                 HongniuApiService.searchProvider(keyword = qTerm, page = page, pageSize = 24)
                             }.getOrNull()
@@ -2222,7 +2222,7 @@ object MediaContentRepository {
 
                 var receivedCount = 0
                 while (receivedCount < totalProbes) {
-                    val timeoutForNext = if (collectedItems.isNotEmpty()) 140L else 1_900L
+                    val timeoutForNext = if (collectedItems.isNotEmpty()) 100L else 1_400L
                     val next = kotlinx.coroutines.withTimeoutOrNull(timeoutForNext) {
                         winnerChannel.receive()
                     } ?: break
@@ -2286,8 +2286,8 @@ object MediaContentRepository {
             applyCachedEnglishFields(TmdbRepository.applyTmdbBridgeMetadataToItem(item, tmdbBridge))
         }
         val cjkSubset = initialResolvedPlayable.filter { TitleTranslationService.containsCjk(it.title) }.take(if (fastMode) 6 else 8)
-        val resolvedPlayable = if (cjkSubset.isNotEmpty()) {
-            val translatedNow = kotlinx.coroutines.withTimeoutOrNull(if (fastMode) 550L else 850L) {
+        val resolvedPlayable = if (cjkSubset.isNotEmpty() && !fastMode) {
+            val translatedNow = kotlinx.coroutines.withTimeoutOrNull(850L) {
                 runCatching { translateItemListTitlesToEnglish(cjkSubset) }.getOrNull()
             }.orEmpty()
             if (translatedNow.isNotEmpty()) {
@@ -2297,6 +2297,12 @@ object MediaContentRepository {
                 initialResolvedPlayable
             }
         } else {
+            if (cjkSubset.isNotEmpty() && fastMode) {
+                // Warm English titles asynchronously without delaying search results!
+                backgroundMergeScope.launch {
+                    runCatching { translateItemListTitlesToEnglish(cjkSubset) }
+                }
+            }
             initialResolvedPlayable
         }
 
