@@ -104,6 +104,7 @@
     <application
         android:name=".NeliApplication"
         android:allowBackup="true"
+        android:largeHeap="true"
         android:banner="@drawable/tv_banner"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"

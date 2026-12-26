@@ -239,7 +239,11 @@ object EmulatorManifestFullScreenHelper {
 
         if (variants.size < 2) return null
 
-        val best = variants.maxWithOrNull(
+        // Prefer the highest rendition <= 720p (1280x720) on emulators so decoded frames match the
+        // surface buffer 1:1 (no corner crop) without exhausting sandboxed WebView renderer RAM (code -1).
+        val maxEmulatorPixels = 1280L * 720L
+        val preferredPool = variants.filter { it.pixels in 1L..maxEmulatorPixels }.ifEmpty { variants }
+        val best = preferredPool.maxWithOrNull(
             compareBy<HlsVariant> { it.pixels }.thenBy { it.bandwidth }
         ) ?: return null
 
@@ -296,7 +300,13 @@ object EmulatorManifestFullScreenHelper {
                     }
                 if (!isVideoSet) continue
 
-                val bestRep = reps.maxWithOrNull(
+                val maxEmulatorPixels = 1280L * 720L
+                val preferredReps = reps.filter { r ->
+                    val w = r.getAttribute("width").toLongOrNull() ?: 0L
+                    val h = r.getAttribute("height").toLongOrNull() ?: 0L
+                    (w * h) in 1L..maxEmulatorPixels
+                }.ifEmpty { reps }
+                val bestRep = preferredReps.maxWithOrNull(
                     compareBy<Element> { r ->
                         val w = r.getAttribute("width").toLongOrNull() ?: 0L
                         val h = r.getAttribute("height").toLongOrNull() ?: 0L

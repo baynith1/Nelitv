@@ -591,10 +591,11 @@ fun NeliTrailerPreviewDialog(
                                 onDispose {
                                     runCatching {
                                         webViewRef?.let { wv ->
-                                            wv.stopLoading()
-                                            wv.onPause()
                                             wv.webChromeClient = null
                                             wv.webViewClient = WebViewClient()
+                                            wv.stopLoading()
+                                            wv.onPause()
+                                            wv.loadUrl("about:blank")
                                             (wv.parent as? ViewGroup)?.removeView(wv)
                                             wv.removeAllViews()
                                             wv.destroy()
@@ -635,7 +636,7 @@ fun NeliTrailerPreviewDialog(
                                                 }
                                             }
                                             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-                                                setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_BOUND, true)
+                                                setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
                                             }
                                             webViewClient = object : WebViewClient() {
                                                 override fun onRenderProcessGone(

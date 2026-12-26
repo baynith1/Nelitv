@@ -4275,10 +4275,12 @@ fun EmbeddedChannelWebViewPlayer(
             try {
                 webViewRef?.let { wv ->
                     if (!isWebViewDisposed) {
-                        silenceAndStopWebView(wv, true)
                         isWebViewDisposed = true
                         wv.webChromeClient = null
                         wv.webViewClient = android.webkit.WebViewClient()
+                        wv.stopLoading()
+                        wv.onPause()
+                        wv.loadUrl("about:blank")
                         wv.clearHistory()
                         (wv.parent as? ViewGroup)?.removeView(wv)
                         wv.removeAllViews()
@@ -4618,93 +4620,7 @@ fun EmbeddedChannelWebViewPlayer(
 }
 
 private const val EMULATOR_WIDEVINE_EME_GUARD_JS =
-    "(function(){try{" +
-        "if(navigator&&navigator.requestMediaKeySystemAccess&&!navigator.__neliWvGuard){" +
-            "navigator.__neliWvGuard=true;" +
-            "var orig=navigator.requestMediaKeySystemAccess.bind(navigator);" +
-            "navigator.requestMediaKeySystemAccess=function(ks,cfg){" +
-                "var k=(ks||'').toLowerCase();" +
-                "if(k.indexOf('widevine')>=0||k.indexOf('playready')>=0||k.indexOf('fairplay')>=0||k.indexOf('apple.fps')>=0){" +
-                    "return Promise.reject(new DOMException('Unsupported keySystem','NotSupportedError'));" +
-                "}" +
-                "return orig(ks,cfg);" +
-            "};" +
-        "}" +
-        "if(window.fetch&&!window.__neliEmuFetchGuard){" +
-            "window.__neliEmuFetchGuard=true;" +
-            "var origFetch=window.fetch.bind(window);" +
-            "function filterHls(txt){" +
-                "if(txt.indexOf('#EXT-X-STREAM-INF')<0)return null;" +
-                "var lines=txt.split(/\\r?\\n/),hdr=[],vars=[],i=0;" +
-                "while(i<lines.length){" +
-                    "var l=lines[i],t=l.trim();" +
-                    "if(t.indexOf('#EXT-X-STREAM-INF:')===0){" +
-                        "var j=i+1;while(j<lines.length&&(lines[j].trim()===''||lines[j].trim().charAt(0)==='#'))j++;" +
-                        "if(j<lines.length){" +
-                            "var rm=/RESOLUTION=(\\d+)x(\\d+)/i.exec(t),bm=/BANDWIDTH=(\\d+)/i.exec(t);" +
-                            "var px=rm?(parseInt(rm[1],10)*parseInt(rm[2],10)):0,bw=bm?parseInt(bm[1],10):0;" +
-                            "vars.push({inf:l,uri:lines[j],px:px,bw:bw});i=j+1;continue;" +
-                        "}" +
-                    "}" +
-                    "hdr.push(l);i++;" +
-                "}" +
-                "if(vars.length<2)return null;" +
-                "vars.sort(function(a,b){return (b.px-a.px)||(b.bw-a.bw);});" +
-                "return hdr.join('\\n')+'\\n'+vars[0].inf+'\\n'+vars[0].uri+'\\n';" +
-            "}" +
-            "function filterMpd(txt){" +
-                "if(txt.indexOf('<MPD')<0&&txt.indexOf('<mpd')<0)return null;" +
-                "var doc=new DOMParser().parseFromString(txt,'application/xml');" +
-                "if(!doc||doc.getElementsByTagName('parsererror').length>0)return null;" +
-                "var sets=doc.getElementsByTagName('*'),mod=false;" +
-                "for(var s=0;s<sets.length;s++){" +
-                    "var el=sets[s];if((el.localName||'').toLowerCase()!=='adaptationset')continue;" +
-                    "var reps=[];for(var c=0;c<el.childNodes.length;c++){" +
-                        "var ch=el.childNodes[c];if(ch.nodeType===1&&(ch.localName||'').toLowerCase()==='representation')reps.push(ch);" +
-                    "}" +
-                    "if(reps.length<2)continue;" +
-                    "var mt=(el.getAttribute('mimeType')||'').toLowerCase(),ct=(el.getAttribute('contentType')||'').toLowerCase();" +
-                    "var isVid=mt.indexOf('video/')===0||ct==='video'||reps.some(function(r){return (r.getAttribute('mimeType')||'').toLowerCase().indexOf('video/')===0||(r.hasAttribute('width')&&r.hasAttribute('height'));});" +
-                    "if(!isVid)continue;" +
-                    "reps.sort(function(a,b){" +
-                        "var pa=(parseInt(a.getAttribute('width')||'0',10)*parseInt(a.getAttribute('height')||'0',10));" +
-                        "var pb=(parseInt(b.getAttribute('width')||'0',10)*parseInt(b.getAttribute('height')||'0',10));" +
-                        "return (pb-pa)||((parseInt(b.getAttribute('bandwidth')||'0',10))-(parseInt(a.getAttribute('bandwidth')||'0',10)));" +
-                    "});" +
-                    "var best=reps[0];" +
-                    "for(var k=1;k<reps.length;k++){el.removeChild(reps[k]);mod=true;}" +
-                    "var bw=best.getAttribute('width'),bh=best.getAttribute('height');" +
-                    "if(bw&&bh){el.setAttribute('maxWidth',bw);el.setAttribute('minWidth',bw);el.setAttribute('maxHeight',bh);el.setAttribute('minHeight',bh);}" +
-                "}" +
-                "return mod?new XMLSerializer().serializeToString(doc):null;" +
-            "}" +
-            "window.fetch=function(input,init){" +
-                "var u=(typeof input==='string'?input:(input&&input.url?input.url:'')).toLowerCase();" +
-                "if(u.indexOf('.ts')>=0||u.indexOf('.m4s')>=0||u.indexOf('.mp4')>=0||u.indexOf('.aac')>=0||u.indexOf('.png')>=0||u.indexOf('.jpg')>=0){return origFetch(input,init);}" +
-                "return origFetch(input,init).then(function(resp){" +
-                    "try{" +
-                        "if(!resp||resp.status!==200)return resp;" +
-                        "var ct=(resp.headers&&resp.headers.get('content-type')||'').toLowerCase();" +
-                        "var maybeManifest=ct.indexOf('mpegurl')>=0||ct.indexOf('dash+xml')>=0||u.indexOf('.m3u8')>=0||u.indexOf('.mpd')>=0||u.indexOf('manifest')>=0||u.indexOf('playlist')>=0;" +
-                        "if(!maybeManifest)return resp;" +
-                        "var cl=parseInt(resp.headers.get('content-length')||'0',10);" +
-                        "if(cl>262144)return resp;" +
-                        "return resp.clone().text().then(function(txt){" +
-                            "var out=null;" +
-                            "if(txt&&txt.length<=262144){" +
-                                "var tr=txt.trim();" +
-                                "if(tr.indexOf('#EXTM3U')===0)out=filterHls(txt);" +
-                                "else if(tr.indexOf('<')===0)out=filterMpd(txt);" +
-                            "}" +
-                            "if(!out)return resp;" +
-                            "var nh=new Headers(resp.headers);nh.delete('content-length');nh.delete('content-encoding');" +
-                            "return new Response(out,{status:resp.status,statusText:resp.statusText,headers:nh});" +
-                        "}).catch(function(){return resp;});" +
-                    "}catch(e){return resp;}" +
-                "});" +
-            "};" +
-        "}" +
-    "}catch(e){}})();"
+    "(function(){try{if(navigator&&navigator.requestMediaKeySystemAccess&&!navigator.__neliWvGuard){navigator.__neliWvGuard=true;var orig=navigator.requestMediaKeySystemAccess.bind(navigator);navigator.requestMediaKeySystemAccess=function(ks,cfg){var k=(ks||'').toLowerCase();if(k.indexOf('widevine')>=0||k.indexOf('playready')>=0||k.indexOf('fairplay')>=0||k.indexOf('apple.fps')>=0){return Promise.reject(new DOMException('Unsupported keySystem','NotSupportedError'));}return orig(ks,cfg);};}}catch(e){}})();"
 
 private val embedHtmlInterceptClient: okhttp3.OkHttpClient by lazy {
     okhttp3.OkHttpClient.Builder()
@@ -5025,7 +4941,9 @@ private fun createConfiguredEmbedWebView(
         } catch (_: Throwable) {
         }
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-            setRendererPriorityPolicy(android.webkit.WebView.RENDERER_PRIORITY_IMPORTANT, true)
+            // Keep renderer IMPORTANT without waiving during brief rotation/overlay transitions so Android lmkd
+            // never SIGKILLs (code -1) the active live player renderer process.
+            setRendererPriorityPolicy(android.webkit.WebView.RENDERER_PRIORITY_IMPORTANT, false)
         }
         webViewClient = object : android.webkit.WebViewClient() {
             override fun onRenderProcessGone(

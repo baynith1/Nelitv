@@ -17,8 +17,8 @@ android {
     applicationId = "com.nelitv.app"
     minSdk = 24
     targetSdk = 36
-    versionCode = 586
-    versionName = "5.8.6"
+    versionCode = 587
+    versionName = "5.8.7"
 
     buildConfigField("String", "TMDB_PROXY_BASE_URL", "\"\"")
     buildConfigField("long", "APP_BUILD_TIMESTAMP_MS", "${System.currentTimeMillis()}L")
