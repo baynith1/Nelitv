@@ -165,21 +165,9 @@ object ChannelRepository {
                lower.contains("azam xtra") ||
                lower.contains("clouds tv") ||
                lower.contains("azam movie") ||
-               lower.contains("super sport") ||
-               lower.contains("supersport") ||
-               lower.contains("epl league tv") ||
-               lower.contains("premier league tv") ||
-               lower == "baynith sport 1" ||
-               lower == "baynith sport 2" ||
-               lower == "baynith sports 1" ||
-               lower == "baynith sports 2" ||
                lower == "baynith sports hd" ||
                lower == "baynith sport hd" ||
                lower.contains("cartoon network") ||
-               idLower == "baynith_sport_1" ||
-               idLower == "baynith_sport_2" ||
-               idLower == "super_sport_live" ||
-               idLower == "epl_league_tv_live" ||
                idLower == "80212719-1b5c-45b3-9e52-b59e533705f1" ||
                idLower.startsWith("fb_") ||
                idLower.startsWith("firebase_") ||
@@ -191,36 +179,133 @@ object ChannelRepository {
     }
 
     /**
-     * When true, Azam channels temporarily stream working free TZ/Sports HLS streams
-     * (easy to swap back once new permanent Azam streams are configured).
+     * When true, Azam channels use our trusted Baynith embedded links instead of legacy Azam CDN DASH relays.
      */
     const val USE_TEMPORARY_FREE_TZ_SPORTS_STREAMS_FOR_AZAM = true
 
+    fun isSuperSportOrEplChannel(channel: LiveChannel): Boolean {
+        val lowerName = channel.name.trim().lowercase()
+        val lowerId = channel.id.trim().lowercase()
+        return lowerId == "baynith_sport_1" ||
+            lowerId == "baynith_sport_2" ||
+            lowerId == "super_sport_live" ||
+            lowerId == "epl_league_tv_live" ||
+            lowerName.contains("super sport") ||
+            lowerName.contains("supersport") ||
+            lowerName.contains("epl league") ||
+            lowerName.contains("premier league tv")
+    }
+
+    fun isAzamBouquetChannel(channel: LiveChannel): Boolean {
+        val lowerName = channel.name.trim().lowercase()
+        val lowerId = channel.id.trim().lowercase()
+        return channel.isAzam ||
+            lowerName.contains("azam") ||
+            lowerName.contains("sinema zetu") ||
+            lowerId == "c405ae74-c4c5-4842-9f26-130ce380b307" ||
+            lowerId == "008ffe6e-a30f-4ed1-9ddb-4033dde18576" ||
+            lowerId == "f56ca8c1-3d3f-4dd2-8d9d-b0b54b559f6e" ||
+            lowerId == "r17juvbcezu2etbjne74" ||
+            lowerId == "f74ba826-f031-4e64-9ec1-f7ffa4e6ec0f" ||
+            lowerId == "1c976127-e8a4-4bd6-8e73-5da0edce369b" ||
+            lowerId == "244bcd50-b3bf-4d5e-8419-08cc7bad1a7c" ||
+            lowerId == "azam_sport_5_baynith" ||
+            lowerId == "afrozstream:azamsport5"
+    }
+
     /**
-     * All Tanzania & World channels are now visible globally to every user.
-     * (Paid VIP gating for Azam channels applies strictly to Tanzania users on non-holidays via NeliAdminManager.)
+     * Regional Live TV visibility policy:
+     * - Super Sport HD & EPL League TV: strictly visible & streaming in Tanzania (TZ) ONLY.
+     * - Azam channels (Azam One, Azam Two, Sinema Zetu, Azam Sports 1-5): visible in Tanzania (TZ) and Kenya (KE) ONLY
+     *   (Premium in TZ except Azam One & Sinema Zetu which are always free; Free in Kenya).
+     * - All other Tanzania, World, Kids, Movies, News & Sports channels: visible globally.
      */
     fun isChannelAllowedInCurrentRegion(channel: LiveChannel): Boolean {
+        val region = UserLocationManager.regionInfo.value
+        val code = region.countryCode.trim().uppercase()
+        if (isSuperSportOrEplChannel(channel)) {
+            return region.isTanzania || code == "TZ"
+        }
+        if (isAzamBouquetChannel(channel)) {
+            return region.isTanzania || code == "TZ" || code == "KE"
+        }
         return true
+    }
+
+    private fun applyBaynithExactOverridePreservingIdentity(ch: LiveChannel): LiveChannel {
+        val ov = BaynithLiveChannelsClient.findExactOverrideForChannel(ch.name, ch.slug) ?: return ch
+        val updatedLogo = ov.logoOverride?.takeIf { it.isNotBlank() } ?: ch.thumbnailUrl
+        return ch.copy(
+            streamUrl = ov.embedUrl,
+            embedUrl = ov.embedUrl,
+            embeddedHtml = BaynithLiveChannelsClient.buildStandardEmbedHtml(ov.embedUrl, ch.name),
+            streamFormat = "embedded",
+            encryptionType = "none",
+            clearKeys = emptyMap(),
+            thumbnailUrl = updatedLogo
+        )
     }
 
     /**
      * Refreshes the Live TV channel feed in-place without restarting the app:
-     * re-applies the latest Azam CDN host/token to all stream URLs and re-sorts
-     * strictly by priority, enforcing TZ-only visibility for Azam TV channels.
+     * merges built-in channels + Admin channels + all 117+ cached/live Baynith backend channels
+     * without duplicating existing channels and without altering existing names or logos.
      */
     fun refreshLiveChannels(): List<LiveChannel> {
         val adminChannels = NeliAdminManager.customAddedChannels.value
-        val current = (adminChannels + channels + _liveChannelsFlow.value).distinctBy { it.id }
+        val baynithServerChannels = BaynithLiveChannelsClient.serverChannels.value
+        val baseExisting = (adminChannels + channels).distinctBy { it.id }
+            .map { applyBaynithExactOverridePreservingIdentity(it) }
+
+        // Deduplicate against existing channels by normalized key while keeping existing names & logos
+        val existingByKey = LinkedHashMap<String, LiveChannel>()
+        baseExisting.forEach { ch ->
+            val key = BaynithLiveChannelsClient.normalizeMatchKey(ch.name).ifBlank { ch.id.lowercase() }
+            if (!existingByKey.containsKey(key)) {
+                existingByKey[key] = ch
+            }
+        }
+
+        // Overlay embed URLs from Baynith server onto matching existing channels (without changing name/logo!)
+        // and append all new channels (117+ total) from the trusted Baynith backend automatically.
+        val serverExtras = mutableListOf<LiveChannel>()
+        baynithServerChannels.forEach { srv ->
+            val key = BaynithLiveChannelsClient.normalizeMatchKey(srv.name).ifBlank { srv.id.lowercase() }
+            val existing = existingByKey[key]
+            if (existing != null) {
+                val hasExplicitOverride = BaynithLiveChannelsClient.findExactOverrideForChannel(existing.name, existing.slug) != null
+                if (!hasExplicitOverride && srv.embedUrl.isNotBlank()) {
+                    existingByKey[key] = existing.copy(
+                        streamUrl = srv.embedUrl,
+                        embedUrl = srv.embedUrl,
+                        embeddedHtml = srv.embeddedHtml.ifBlank {
+                            BaynithLiveChannelsClient.buildStandardEmbedHtml(srv.embedUrl, existing.name)
+                        },
+                        backupStreamUrl = srv.backupStreamUrl.ifBlank { existing.backupStreamUrl },
+                        streamFormat = "embedded",
+                        encryptionType = "none",
+                        clearKeys = emptyMap()
+                    )
+                }
+            } else {
+                val decorated = applyBaynithExactOverridePreservingIdentity(srv)
+                existingByKey[key] = decorated
+                serverExtras.add(decorated)
+            }
+        }
+
+        val combined = existingByKey.values.toList()
             .filter {
                 !NeliAdminManager.isChannelHidden(it.id) &&
                     !isExcludedChannel(it.name, it.id) &&
                     it.priorityTier >= 0 &&
                     isChannelAllowedInCurrentRegion(it)
             }
+
         val merged = mergeWithBackupChannels(
-            getPrioritizedAllChannels(current).map { ch ->
-                ch.copy(
+            getPrioritizedAllChannels(combined).map { ch ->
+                if (ch.isEmbedded) ch
+                else ch.copy(
                     streamUrl = normalizeDashStreamUrl(ch.streamUrl),
                     backupStreamUrl = if (ch.backupStreamUrl.isNotBlank()) normalizeDashStreamUrl(ch.backupStreamUrl) else ""
                 )
@@ -236,9 +321,11 @@ object ChannelRepository {
                 !isExcludedChannel(it.name, it.id) &&
                 it.priorityTier >= 0 &&
                 isChannelAllowedInCurrentRegion(it)
-        }
+        }.map { applyBaynithExactOverridePreservingIdentity(it) }
+
         val refreshed = AzamResolverRepository.overlayManagedAzamChannels(merged)
             .filter { isChannelAllowedInCurrentRegion(it) }
+            .distinctBy { it.id }
         _liveChannelsFlow.value = refreshed
         lastRefreshedEpochMs = System.currentTimeMillis()
         return refreshed
@@ -278,20 +365,15 @@ object ChannelRepository {
     )
 
     val channels: List<LiveChannel> = listOf(
-        // 1. AZAM ONE (Temporary Free TZ Stream • Paid for TZ Users except Holidays)
+        // 1. AZAM ONE (Always FREE • Baynith Embed Live • Visible in TZ & KE)
         LiveChannel(
             id = "c405ae74-c4c5-4842-9f26-130ce380b307",
             slug = "AzamOne",
             name = "Azam One",
             description = "Burudani na Filamu za Afrika Mashariki • Tanzania Live",
-            streamUrl = "https://mahaasintv.livebox.co.in/mahaasintvhls/mahaasintv.m3u8",
-            backupStreamUrl = "https://goliveafrica.media:9998/live/625965017ed69/index.m3u8",
-            backupStreamUrls = listOf(
-                "https://goliveafrica.media:9998/live/625965017ed69/index.m3u8",
-                "https://fta.ektv.in/live/410/master.m3u8",
-                "https://bein-xtra-bein.amagi.tv/playlist.m3u8"
-            ),
-            streamFormat = "hls",
+            streamUrl = "https://baynith-tv.base44.app/embed-live/6b2f1f250e11253066120051",
+            backupStreamUrl = "https://baynith-tv.base44.app/embed-live/6b2f1f250e11253066120051",
+            streamFormat = "embedded",
             thumbnailUrl = "https://i.ibb.co/8gtr1n42/1000221072.jpg",
             categories = listOf("entertainment", "movies", "tanzania"),
             language = "sw",
@@ -299,23 +381,19 @@ object ChannelRepository {
             country = "Tanzania",
             countryCode = "TZ",
             featured = true,
-            isLockedDefault = true,
-            isAzam = true
+            isLockedDefault = false,
+            isAzam = true,
+            embedUrl = "https://baynith-tv.base44.app/embed-live/6b2f1f250e11253066120051"
         ),
-        // 2. AZAM TWO (Temporary Free TZ Stream • Paid for TZ Users except Holidays)
+        // 2. AZAM TWO (Baynith Embed Live • Paid in TZ, Free in KE)
         LiveChannel(
             id = "008ffe6e-a30f-4ed1-9ddb-4033dde18576",
             slug = "AzamTwo",
             name = "Azam Two",
             description = "Tamthilia za Kiswahili na Burudani Live • Tanzania",
-            streamUrl = "https://goliveafrica.media:9998/live/625965017ed69/index.m3u8",
-            backupStreamUrl = "https://mahaasintv.livebox.co.in/mahaasintvhls/mahaasintv.m3u8",
-            backupStreamUrls = listOf(
-                "https://mahaasintv.livebox.co.in/mahaasintvhls/mahaasintv.m3u8",
-                "https://fta.ektv.in/live/410/master.m3u8",
-                "https://bein-xtra-bein.amagi.tv/playlist.m3u8"
-            ),
-            streamFormat = "hls",
+            streamUrl = "https://baynith-tv.base44.app/embed-live/6b2f1f250e11253066120052",
+            backupStreamUrl = "https://baynith-tv.base44.app/embed-live/6b2f1f250e11253066120052",
+            streamFormat = "embedded",
             thumbnailUrl = "https://i.ibb.co/Z6sdp2tg/1000221074.jpg",
             categories = listOf("entertainment", "tanzania"),
             language = "sw",
@@ -324,22 +402,18 @@ object ChannelRepository {
             countryCode = "TZ",
             featured = true,
             isLockedDefault = true,
-            isAzam = true
+            isAzam = true,
+            embedUrl = "https://baynith-tv.base44.app/embed-live/6b2f1f250e11253066120052"
         ),
-        // 3. SINEMA ZETU (Temporary Free TZ Stream • Paid for TZ Users except Holidays)
+        // 3. SINEMA ZETU (Always FREE • Baynith Embed Live • Visible in TZ & KE)
         LiveChannel(
             id = "f56ca8c1-3d3f-4dd2-8d9d-b0b54b559f6e",
             slug = "SinemaZetu",
             name = "Sinema Zetu",
             description = "Filamu za Kiswahili & Bongo Movies 24/7 • Tanzania",
-            streamUrl = "https://fta.ektv.in/live/410/master.m3u8",
-            backupStreamUrl = "https://mahaasintv.livebox.co.in/mahaasintvhls/mahaasintv.m3u8",
-            backupStreamUrls = listOf(
-                "https://mahaasintv.livebox.co.in/mahaasintvhls/mahaasintv.m3u8",
-                "https://goliveafrica.media:9998/live/625965017ed69/index.m3u8",
-                "https://moviesphereuk-samsunguk.amagi.tv/playlist.m3u8"
-            ),
-            streamFormat = "hls",
+            streamUrl = "https://baynith-tv.base44.app/embed-live/6b2f215e19088d6c3f28acd0",
+            backupStreamUrl = "https://baynith-tv.base44.app/embed-live/6b2f215e19088d6c3f28acd0",
+            streamFormat = "embedded",
             thumbnailUrl = "https://i.ibb.co/twBGTs4s/1000221073.jpg",
             categories = listOf("entertainment", "movies", "tanzania"),
             language = "sw",
@@ -347,37 +421,46 @@ object ChannelRepository {
             country = "Tanzania",
             countryCode = "TZ",
             featured = true,
-            isLockedDefault = true,
-            isAzam = true
+            isLockedDefault = false,
+            isAzam = true,
+            embedUrl = "https://baynith-tv.base44.app/embed-live/6b2f215e19088d6c3f28acd0"
         ),
-        // SUPER SPORT (Formerly Baynith Sport 1 - Embedded Code Player)
+        // SUPER SPORT HD (Tanzania ONLY • Monthly Subscription ONLY)
         LiveChannel(
             id = "baynith_sport_1",
-            name = "Super Sport",
-            description = "Super Sport Live • Football & World Class Sports HD",
+            name = "Super Sport HD",
+            description = "Super Sport HD Live • Tanzania Monthly VIP Exclusive",
             streamUrl = "https://baynith-tv.base44.app/embed/sport-1",
             backupStreamUrl = "https://baynith-tv.base44.app/embed/sport-1",
             streamFormat = "embedded",
             thumbnailUrl = "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQRXdkBQjulSPjDIGj-uoSq4M-KtghT3B5s8wHWxPA8uw&s=10",
-            categories = listOf("sports", "entertainment"),
+            categories = listOf("sports", "entertainment", "tanzania"),
             language = "sw",
             encryptionType = "none",
+            country = "Tanzania",
+            countryCode = "TZ",
             featured = true,
+            isLockedDefault = true,
+            embedUrl = "https://baynith-tv.base44.app/embed/sport-1",
             embeddedHtml = """<iframe src="https://baynith-tv.base44.app/embed/sport-1" width="100%" height="100%" style="aspect-ratio:16/9;border:0;" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen></iframe>"""
         ),
-        // EPL LEAGUE TV (Formerly Baynith Sport 2 - Embedded Code Player)
+        // EPL LEAGUE TV (Tanzania ONLY • Monthly Subscription ONLY)
         LiveChannel(
             id = "baynith_sport_2",
             name = "EPL League Tv",
-            description = "EPL League Tv Live • Premier League & Match Highlights HD",
+            description = "EPL League Tv Live • Tanzania Monthly VIP Exclusive",
             streamUrl = "https://baynith-tv.base44.app/embed/sport-2",
             backupStreamUrl = "https://baynith-tv.base44.app/embed/sport-2",
             streamFormat = "embedded",
             thumbnailUrl = "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRCz0sRYKbBB2ulNZ5yIvWFMPp7IRlkD8KcJAmTZDlAwA&s=10",
-            categories = listOf("sports", "entertainment"),
+            categories = listOf("sports", "entertainment", "tanzania"),
             language = "sw",
             encryptionType = "none",
+            country = "Tanzania",
+            countryCode = "TZ",
             featured = true,
+            isLockedDefault = true,
+            embedUrl = "https://baynith-tv.base44.app/embed/sport-2",
             embeddedHtml = """<iframe src="https://baynith-tv.base44.app/embed/sport-2" width="100%" height="100%" style="aspect-ratio:16/9;border:0;" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen></iframe>"""
         ),
         // 4. TOM AND JERRY (Free Channel • Juu Juu 24/7 Non-stop Kids Cartoons)
@@ -395,20 +478,33 @@ object ChannelRepository {
             featured = true,
             isLockedDefault = false
         ),
-        // 5. AZAM SPORTS 1 HD (Temporary Free TZ/Sports HLS • Paid for TZ users except Holidays)
+        // NICKELODEON (Kids • Baynith Embed Live with exact requested logo)
+        LiveChannel(
+            id = "nickelodeon_baynith_live",
+            slug = "Nickelodeon",
+            name = "Nickelodeon",
+            description = "Nickelodeon Kids Cartoons & Family Fun Live 24/7",
+            streamUrl = "https://baynith-tv.base44.app/embed-live/6b2f215e19088d6c3f28acd4",
+            backupStreamUrl = "https://baynith-tv.base44.app/embed-live/6b2f215e19088d6c3f28acd4",
+            streamFormat = "embedded",
+            thumbnailUrl = "https://i.scdn.co/image/ab6761610000e5eb48c209065ea0afd328c8d43e",
+            categories = listOf("kids", "entertainment"),
+            language = "en",
+            encryptionType = "none",
+            country = "International",
+            featured = true,
+            isLockedDefault = false,
+            embedUrl = "https://baynith-tv.base44.app/embed-live/6b2f215e19088d6c3f28acd4"
+        ),
+        // 5. AZAM SPORTS 1 HD (Baynith Embed Live • Paid in TZ, Free in KE)
         LiveChannel(
             id = "R17JUvbCEzu2eTbjnE74",
             slug = "AzamSport1",
             name = "Azam Sports 1 HD",
             description = "Mpira Live • Ligi Kuu Tanzania Bara",
-            streamUrl = "https://bein-xtra-bein.amagi.tv/playlist.m3u8",
-            backupStreamUrl = "https://goliveafrica.media:9998/live/625965017ed69/index.m3u8",
-            backupStreamUrls = listOf(
-                "https://goliveafrica.media:9998/live/625965017ed69/index.m3u8",
-                "https://d2w9q46ikgrcwx.cloudfront.net/v1/master/3722c60a815c199d9c0ef36c5b73da68a62b09d1/cc-of5cbk3sav3w5/v1/sysdata_s_p_a_fifa_7/samsungheadend_us/latest/main/hls/playlist.m3u8",
-                "https://rbmn-live.akamaized.net/hls/live/590964/BoRB-AT/master.m3u8"
-            ),
-            streamFormat = "hls",
+            streamUrl = "https://baynith-tv.base44.app/embed-live/6b2f1f250e11253066120053",
+            backupStreamUrl = "https://baynith-tv.base44.app/embed-live/6b2f1f250e11253066120053",
+            streamFormat = "embedded",
             thumbnailUrl = "https://i.ibb.co/B29Xvb5P/azam-sport-1-01.png",
             categories = listOf("sports", "sport", "entertainment", "tanzania"),
             language = "sw",
@@ -417,22 +513,18 @@ object ChannelRepository {
             countryCode = "TZ",
             featured = true,
             isLockedDefault = true,
-            isAzam = true
+            isAzam = true,
+            embedUrl = "https://baynith-tv.base44.app/embed-live/6b2f1f250e11253066120053"
         ),
-        // 6. AZAM SPORTS 2 HD (Temporary Free TZ/Sports HLS • Paid for TZ users except Holidays)
+        // 6. AZAM SPORTS 2 HD (Baynith Embed Live • Paid in TZ, Free in KE)
         LiveChannel(
             id = "f74ba826-f031-4e64-9ec1-f7ffa4e6ec0f",
             slug = "AzamSport2",
             name = "Azam Sports 2 HD",
             description = "Mpira Live • Ligi Kuu & Mashindano",
-            streamUrl = "https://d2w9q46ikgrcwx.cloudfront.net/v1/master/3722c60a815c199d9c0ef36c5b73da68a62b09d1/cc-of5cbk3sav3w5/v1/sysdata_s_p_a_fifa_7/samsungheadend_us/latest/main/hls/playlist.m3u8",
-            backupStreamUrl = "https://bein-xtra-bein.amagi.tv/playlist.m3u8",
-            backupStreamUrls = listOf(
-                "https://bein-xtra-bein.amagi.tv/playlist.m3u8",
-                "https://goliveafrica.media:9998/live/625965017ed69/index.m3u8",
-                "https://rmtv.akamaized.net/hls/live/2043154/rmtv-en-web/bitrate_3.m3u8"
-            ),
-            streamFormat = "hls",
+            streamUrl = "https://baynith-tv.base44.app/embed-live/6b2f1f250e11253066120054",
+            backupStreamUrl = "https://baynith-tv.base44.app/embed-live/6b2f1f250e11253066120054",
+            streamFormat = "embedded",
             thumbnailUrl = "https://i.ibb.co/Y7Cj3Wtj/azam-sport-2-01.png",
             categories = listOf("sports", "sport", "entertainment", "tanzania"),
             language = "sw",
@@ -441,22 +533,18 @@ object ChannelRepository {
             countryCode = "TZ",
             featured = true,
             isLockedDefault = true,
-            isAzam = true
+            isAzam = true,
+            embedUrl = "https://baynith-tv.base44.app/embed-live/6b2f1f250e11253066120054"
         ),
-        // 7. AZAM SPORTS 3 HD (Temporary Free TZ/Sports HLS • Paid for TZ users except Holidays)
+        // 7. AZAM SPORTS 3 HD (Baynith Embed Live • Paid in TZ, Free in KE)
         LiveChannel(
             id = "1c976127-e8a4-4bd6-8e73-5da0edce369b",
             slug = "AzamSport3",
             name = "Azam Sports 3 HD",
             description = "Mpira Live & Michezo Mbalimbali",
-            streamUrl = "https://rbmn-live.akamaized.net/hls/live/590964/BoRB-AT/master.m3u8",
-            backupStreamUrl = "https://bein-xtra-bein.amagi.tv/playlist.m3u8",
-            backupStreamUrls = listOf(
-                "https://bein-xtra-bein.amagi.tv/playlist.m3u8",
-                "https://mahaasintv.livebox.co.in/mahaasintvhls/mahaasintv.m3u8",
-                "https://d3k8wzt41aflvx.cloudfront.net/INTERTV/Live_aac128.m3u8"
-            ),
-            streamFormat = "hls",
+            streamUrl = "https://baynith-tv.base44.app/embed-live/6b2f1f250e11253066120055",
+            backupStreamUrl = "https://baynith-tv.base44.app/embed-live/6b2f1f250e11253066120055",
+            streamFormat = "embedded",
             thumbnailUrl = "https://i.ibb.co/2YfLQ545/1000221070.png",
             categories = listOf("sports", "sport", "entertainment", "tanzania"),
             language = "sw",
@@ -465,22 +553,18 @@ object ChannelRepository {
             countryCode = "TZ",
             featured = true,
             isLockedDefault = true,
-            isAzam = true
+            isAzam = true,
+            embedUrl = "https://baynith-tv.base44.app/embed-live/6b2f1f250e11253066120055"
         ),
-        // 8. AZAM SPORTS 4 HD (Temporary Free TZ/Sports HLS • Paid for TZ users except Holidays)
+        // 8. AZAM SPORTS 4 HD (Baynith Embed Live • Paid in TZ, Free in KE)
         LiveChannel(
             id = "244bcd50-b3bf-4d5e-8419-08cc7bad1a7c",
             slug = "AzamSport4",
             name = "Azam Sports 4 HD",
             description = "Mpira Live • Ligi & Michezo HD",
-            streamUrl = "https://rmtv.akamaized.net/hls/live/2043154/rmtv-en-web/bitrate_3.m3u8",
-            backupStreamUrl = "https://bein-xtra-bein.amagi.tv/playlist.m3u8",
-            backupStreamUrls = listOf(
-                "https://bein-xtra-bein.amagi.tv/playlist.m3u8",
-                "https://goliveafrica.media:9998/live/625965017ed69/index.m3u8",
-                "https://rbmn-live.akamaized.net/hls/live/590964/BoRB-AT/master.m3u8"
-            ),
-            streamFormat = "hls",
+            streamUrl = "https://baynith-tv.base44.app/embed-live/6b2f1f250e11253066120056",
+            backupStreamUrl = "https://baynith-tv.base44.app/embed-live/6b2f1f250e11253066120056",
+            streamFormat = "embedded",
             thumbnailUrl = "https://i.ibb.co/SwtFQNsh/1000221063.jpg",
             categories = listOf("sports", "sport", "entertainment", "tanzania"),
             language = "sw",
@@ -489,7 +573,28 @@ object ChannelRepository {
             countryCode = "TZ",
             featured = true,
             isLockedDefault = true,
-            isAzam = true
+            isAzam = true,
+            embedUrl = "https://baynith-tv.base44.app/embed-live/6b2f1f250e11253066120056"
+        ),
+        // 8B. AZAM SPORTS 5 HD (Baynith Embed Live • Paid in TZ, Free in KE)
+        LiveChannel(
+            id = "azam_sport_5_baynith",
+            slug = "AzamSport5",
+            name = "Azam Sport 5",
+            description = "Mpira Live • Michezo HD • Azam TV",
+            streamUrl = "https://baynith-tv.base44.app/embed-live/6b2f1f250e11253066120057",
+            backupStreamUrl = "https://baynith-tv.base44.app/embed-live/6b2f1f250e11253066120057",
+            streamFormat = "embedded",
+            thumbnailUrl = "https://i.ibb.co/SwtFQNsh/1000221063.jpg",
+            categories = listOf("sports", "sport", "entertainment", "tanzania"),
+            language = "sw",
+            encryptionType = "none",
+            country = "Tanzania",
+            countryCode = "TZ",
+            featured = true,
+            isLockedDefault = true,
+            isAzam = true,
+            embedUrl = "https://baynith-tv.base44.app/embed-live/6b2f1f250e11253066120057"
         ),
         // 9. beIN Sports (Official Live Stream - Verified HTTP 200)
         LiveChannel(
@@ -822,23 +927,25 @@ object ChannelRepository {
             featured = true,
             isLockedDefault = true
         ),
-        // 13. UTV (MPD + ClearKey)
+        // 13. UTV (Baynith Embed Live • Preserving Name & Logo)
         LiveChannel(
             id = "d7b415f7-d024-4c7f-a570-653367e8dc5c",
             slug = "UTV",
             name = "UTV",
-            description = "Habari, Michezo na Burudani • Azam TV",
-            streamUrl = "https://afrostream-cdn-relay.mosesstanslaus.workers.dev/cdn-proxy/Yjovsjp_57ebfwC2blHBcA==,1796508313/live/eds/UTV/DASH/UTV.mpd?cdntoken=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzUxMiJ9.eyJwYXRoIjoiL2xpdmUvZWRzL1VUVi9EQVNIL1VUVi5tcGQiLCJkZXZpY2VfaWQiOiJmNzE5ZGIzMy01Y2QwLTQ1MTctODkwMi0zZTBiMDRmNzk5ZTgiLCJtYXhfc2Vzc2lvbnMiOjEsInNpcCI6Ijc0LjIyMC40OC4xODYiLCJleHAiOjE3OTY0OTc4MTMsImNsaWVudF9pZCI6IjQ4NDA4MzIifQ.dgT11neLBXEGRFXlCU0CI_iAXadHGneP_w38baHc9ykuR-ow0HtK6AkdKRLVBwiRGjo5AinMRPzie8PVz6aGUw",
-            backupStreamUrl = "$DEFAULT_AZAM_CDN_HOST/live/eds/UTV/DASH/UTV.mpd",
-            streamFormat = "dash",
+            description = "Habari, Michezo na Burudani • Tanzania",
+            streamUrl = "https://baynith-tv.base44.app/embed-live/6b2f2f3e3875a5e0e2acc5f0",
+            backupStreamUrl = "https://baynith-tv.base44.app/embed-live/6b2f2f3e3875a5e0e2acc5f0",
+            streamFormat = "embedded",
             thumbnailUrl = "https://i.ibb.co/N2nCDLwD/1000221071.png",
-            categories = listOf("entertainment", "tanzania"),
-            language = "en",
-            encryptionType = "clearkey",
-            clearKeys = mapOf("31b8fc6289fe3ca698588a59d845160c" to "f8c4e73f419cb80db3bdf4a974e31894"),
+            categories = listOf("news", "entertainment", "tanzania"),
+            language = "sw",
+            encryptionType = "none",
             country = "Tanzania",
+            countryCode = "TZ",
             featured = true,
-            isAzam = true
+            isLockedDefault = false,
+            isAzam = false,
+            embedUrl = "https://baynith-tv.base44.app/embed-live/6b2f2f3e3875a5e0e2acc5f0"
         ),
         // 14. ZBC2 (DASH + ClearKey)
         LiveChannel(
@@ -945,43 +1052,44 @@ object ChannelRepository {
             featured = true,
             isLockedDefault = false
         ),
-        // 16. KIX Movies (Live-Verified HLS from channels.json)
+        // 16. KIX Movies (Baynith Embed Live • Preserving Name & Logo)
         LiveChannel(
             id = "4f36f2d1-ff7f-467b-b4f2-6f303263f28b",
             slug = "KIXMovies",
             name = "KIX Movies",
             description = "Action Movies • Live HD",
-            streamUrl = "https://freem3u.xyz/api/live/play.m3u8?vid=9901",
-            backupStreamUrl = "https://jmp2.uk/plu-68487fb3f212bedacf5a53e3.m3u8",
-            streamFormat = "hls",
+            streamUrl = "https://baynith-tv.base44.app/embed-live/6b2f2f3e3875a5e0e2acc5ef",
+            backupStreamUrl = "https://baynith-tv.base44.app/embed-live/6b2f2f3e3875a5e0e2acc5ef",
+            streamFormat = "embedded",
             thumbnailUrl = "https://i.ibb.co/Y4YTfZ3q/1745861711450-KIXMovies-poster-Image.webp",
             categories = listOf("movies"),
             language = "en",
             encryptionType = "none",
             featured = true,
-            isLockedDefault = false,
+            isLockedDefault = true,
             isAzam = false,
             isFromNeliTvServer = true,
-            streamZoneProvider = "afrozstream",
-            streamZoneProviderChannelId = "KIXMovies"
+            embedUrl = "https://baynith-tv.base44.app/embed-live/6b2f2f3e3875a5e0e2acc5ef"
         ),
-        // 17. Crown Tv (DASH + ClearKey)
+        // 17. Crown Tv (Baynith Embed Live • Preserving Name & Logo)
         LiveChannel(
             id = "bba104f4-f5ac-41c9-aa36-7af71aaa1993",
             slug = "CrownTv",
             name = "Crown Tv",
             description = "Muziki na Burudani Live • Tanzania",
-            streamUrl = "https://afrostream-cdn-relay.mosesstanslaus.workers.dev/cdn-proxy/R_a-Mi7aupZKfwk5k084Jw==,1796508366/live/eds/CrownTv/DASH/CrownTv.mpd?cdntoken=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzUxMiJ9.eyJwYXRoIjoiL2xpdmUvZWRzL0Nyb3duVHYvREFTSC9Dcm93blR2Lm1wZCIsImRldmljZV9pZCI6ImY3MTlkYjMzLTVjZDAtNDUxNy04OTAyLTNlMGIwNGY3OTllOCIsIm1heF9zZXNzaW9ucyI6MSwic2lwIjoiNzQuMjIwLjQ4LjE4NiIsImV4cCI6MTc5NjQ5Nzg2NiwiY2xpZW50X2lkIjoiNDg0MDgzMiJ9.06a4ssR7L-0M4A86zd8KmxD5ySY3uP2LtW00gSCx5sXv7_R_1pVKNPClNdkMeZ9eUh-HjiIaJHuhON4o-wGO9Q",
-            backupStreamUrl = "$DEFAULT_AZAM_CDN_HOST/live/eds/CrownTv/DASH/CrownTv.mpd",
-            streamFormat = "dash",
+            streamUrl = "https://baynith-tv.base44.app/embed-live/6b2f2f3e3875a5e0e2acc5ee",
+            backupStreamUrl = "https://baynith-tv.base44.app/embed-live/6b2f2f3e3875a5e0e2acc5ee",
+            streamFormat = "embedded",
             thumbnailUrl = "https://i.ibb.co/GfWDtdQT/1000221075.png",
             categories = listOf("music", "tanzania"),
-            language = "en",
-            encryptionType = "clearkey",
-            clearKeys = mapOf("e3eb6e0656ec3c22aa308aaa3f82c565" to "a7634d6defd2c255135095c45bc442fb"),
+            language = "sw",
+            encryptionType = "none",
             country = "Tanzania",
+            countryCode = "TZ",
             featured = true,
-            isAzam = true
+            isLockedDefault = false,
+            isAzam = false,
+            embedUrl = "https://baynith-tv.base44.app/embed-live/6b2f2f3e3875a5e0e2acc5ee"
         ),
         // 18. Wasafi (DASH + ClearKey)
         LiveChannel(

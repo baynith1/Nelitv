@@ -310,21 +310,41 @@ fun PlayerScreen(
         }
     }
 
-    // Dedicated Embedded Player for Super Sport & EPL League Tv (Clean WebView with Back & PiP button)
-    if (activeChannel.isEmbedded) {
-        EmbeddedChannelWebViewPlayer(
-            channel = activeChannel,
-            onBack = onBack,
-            onEnterPipMode = onEnterPipMode ?: {}
-        )
-        return
-    }
-
     val activeSeriesMedia = remember(activeChannel.seriesId, activeChannel.id, episodesCatalog) {
         val lookupId = activeChannel.seriesId.ifBlank {
             activeChannel.id.removePrefix("ep_").removePrefix("vod_").removePrefix("dl_")
         }
         MediaContentRepository.getMediaById(lookupId)
+    }
+
+    val isShortDramaChannel = remember(
+        activeChannel.isLiveBroadcast,
+        activeChannel.categories,
+        activeSeriesMedia?.isVerticalShortDrama,
+        activeSeriesMedia?.isShortDrama
+    ) {
+        !activeChannel.isLiveBroadcast && (
+            activeSeriesMedia?.isVerticalShortDrama == true ||
+                activeSeriesMedia?.isShortDrama == true ||
+                activeChannel.categories.any { cat ->
+                    cat.contains("short drama", ignoreCase = true) ||
+                        cat.contains("shorttv", ignoreCase = true) ||
+                        cat.contains("ai drama", ignoreCase = true) ||
+                        cat.contains("9:16", ignoreCase = true) ||
+                        cat.contains("短剧")
+                }
+            )
+    }
+
+    // Dedicated Embedded Player for Live TV (Landscape only) and VOD/Short Drama embeds (9:16 portrait for Short Dramas)
+    if (activeChannel.isEmbedded) {
+        EmbeddedChannelWebViewPlayer(
+            channel = activeChannel,
+            onBack = onBack,
+            onEnterPipMode = onEnterPipMode ?: {},
+            forcePortrait9By16 = isShortDramaChannel
+        )
+        return
     }
 
     // Automatically pull ALL episodes for 9:16 Short Dramas and multi-episode Series if only 0-1 episode is loaded
@@ -713,12 +733,12 @@ fun PlayerScreen(
         }
     }
 
-    LaunchedEffect(orientationMode, isTvDevice, isVerticalDramaMode) {
+    LaunchedEffect(orientationMode, isTvDevice, isVerticalDramaMode, activeChannel.isLiveBroadcast) {
         if (!isTvDevice) {
-            val targetOrientation = if (isVerticalDramaMode || orientationMode == PlayerOrientationMode.PORTRAIT) {
-                ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-            } else {
-                orientationMode.activityOrientationConstant
+            val targetOrientation = when {
+                activeChannel.isLiveBroadcast -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                isVerticalDramaMode || orientationMode == PlayerOrientationMode.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                else -> orientationMode.activityOrientationConstant
             }
             if (activity != null && activity.requestedOrientation != targetOrientation) {
                 view.post {
@@ -3930,10 +3950,13 @@ private fun formatDurationMs(ms: Long): String {
 fun EmbeddedChannelWebViewPlayer(
     channel: LiveChannel,
     onBack: () -> Unit,
-    onEnterPipMode: () -> Unit = {}
+    onEnterPipMode: () -> Unit = {},
+    forcePortrait9By16: Boolean = false
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val isTvDevice = remember(context) { com.example.ui.tv.NeliTvDetector.isTelevision(context) }
+    val isNetworkConnected by com.example.data.NeliPosterRecoveryBus.isNetworkValidated.collectAsState()
     val activity = remember(context) {
         var currentContext: android.content.Context? = context
         while (currentContext is android.content.ContextWrapper) {
@@ -3948,13 +3971,64 @@ fun EmbeddedChannelWebViewPlayer(
     var hasLoadError by remember(channel.id) { mutableStateOf(false) }
     var isPageLoading by remember(channel.id) { mutableStateOf(true) }
     var reloadToken by remember { mutableIntStateOf(0) }
+    var autoRetryCount by remember(channel.id) { mutableIntStateOf(0) }
+    var wasOffline by remember(channel.id) { mutableStateOf(false) }
     var customFullscreenView by remember { mutableStateOf<android.view.View?>(null) }
     var customViewCallback by remember { mutableStateOf<android.webkit.WebChromeClient.CustomViewCallback?>(null) }
     var ytMetadata by remember(channel.id) { mutableStateOf<com.example.data.YouTubeVideoMetadata?>(null) }
     var isVideoUnavailable by remember(channel.id) { mutableStateOf(false) }
     var showAttributionBanner by remember(channel.id) { mutableStateOf(true) }
 
-    val isYoutubeEmbed = !channel.isPipAllowedForChannel || channel.isYoutubeEmbedded
+    val rawCandidateUrl = remember(channel.id, channel.embedUrl, channel.streamUrl) {
+        channel.embedUrl.ifBlank { channel.streamUrl }.trim()
+    }
+    val isBaynithLiveEmbed = remember(channel.id, rawCandidateUrl, channel.isLiveBroadcast) {
+        com.example.player.NeliEmbedPlayerHelper.isBaynithLiveEmbedUrl(rawCandidateUrl) ||
+            (channel.isLiveBroadcast && channel.isEmbedded)
+    }
+    val isYoutubeEmbed = !isBaynithLiveEmbed && (!channel.isPipAllowedForChannel || channel.isYoutubeEmbedded)
+
+    // Automatic network recovery: when internet drops and comes back, seamlessly reconnect the live stream
+    LaunchedEffect(isNetworkConnected, channel.id) {
+        if (!isNetworkConnected) {
+            wasOffline = true
+        } else if (wasOffline) {
+            wasOffline = false
+            hasLoadError = false
+            isRendererCrashed = false
+            autoRetryCount = 0
+            val wv = webViewRef
+            if (wv != null && isBaynithLiveEmbed) {
+                try {
+                    wv.evaluateJavascript(
+                        "(function(){try{if(window.__neliReloadLive){window.__neliReloadLive();return 'ok';}}catch(e){}return 'miss';})();"
+                    ) { result ->
+                        if (result == null || !result.contains("ok")) {
+                            reloadToken++
+                        }
+                    }
+                } catch (_: Throwable) {
+                    reloadToken++
+                }
+            } else {
+                isPageLoading = true
+                reloadToken++
+            }
+        }
+    }
+
+    // Automatic retry backoff (up to 4 attempts) for transient network glitches on Live TV embeds
+    LaunchedEffect(hasLoadError, isRendererCrashed, isNetworkConnected, autoRetryCount) {
+        if ((hasLoadError || isRendererCrashed) && isNetworkConnected && !isVideoUnavailable && autoRetryCount < 4) {
+            val backoffMs = ((autoRetryCount + 1) * 2_000L).coerceAtMost(8_000L)
+            delay(backoffMs)
+            autoRetryCount++
+            hasLoadError = false
+            isRendererCrashed = false
+            isPageLoading = true
+            reloadToken++
+        }
+    }
 
     // Fetch YouTube Data API v3 metadata (title, channel attribution, duration, embeddable/deleted check)
     LaunchedEffect(channel.id, channel.streamUrl, channel.embedUrl, isYoutubeEmbed, reloadToken) {
@@ -4054,12 +4128,25 @@ fun EmbeddedChannelWebViewPlayer(
         }
     }
 
-    DisposableEffect(channel.id, reloadToken) {
+    DisposableEffect(channel.id, reloadToken, forcePortrait9By16, isTvDevice) {
         val originalOrientation = activity?.requestedOrientation
+        val targetOrientation = if (forcePortrait9By16 && !channel.isLiveBroadcast && !isTvDevice) {
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        }
         activity?.window?.decorView?.post {
             try {
-                if (activity.requestedOrientation != ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE) {
-                    activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                activity.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                    val winAttrs = activity.window.attributes
+                    if (winAttrs.layoutInDisplayCutoutMode != WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES) {
+                        winAttrs.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                        activity.window.attributes = winAttrs
+                    }
+                }
+                if (!isTvDevice && activity.requestedOrientation != targetOrientation) {
+                    activity.requestedOrientation = targetOrientation
                 }
                 val win = activity.window
                 val insetsController = androidx.core.view.WindowCompat.getInsetsController(win, win.decorView)
@@ -4089,6 +4176,7 @@ fun EmbeddedChannelWebViewPlayer(
                 activity?.window?.decorView?.post {
                     try {
                         if (!activity.isFinishing && !activity.isDestroyed) {
+                            activity.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                             if (originalOrientation != null && activity.requestedOrientation != originalOrientation) {
                                 activity.requestedOrientation = originalOrientation
                             }
@@ -4130,13 +4218,21 @@ fun EmbeddedChannelWebViewPlayer(
         return
     }
 
-    // Unified 100% Full-Screen Embedded Player covering the entire screen just like Super Sport & EPL League Tv
+    // Unified Full-Screen Embedded Player (Landscape 16:9 for Live TV, Strict 9:16 Portrait for Short Drama)
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
             .testTag("embedded_player_container")
     ) {
+        val webViewStageModifier = if (forcePortrait9By16 && !channel.isLiveBroadcast) {
+            Modifier
+                .fillMaxHeight()
+                .aspectRatio(9f / 16f)
+                .align(Alignment.Center)
+        } else {
+            Modifier.fillMaxSize()
+        }
         if (!isRendererCrashed && !hasLoadError && !isVideoUnavailable) {
             key(channel.id, reloadToken) {
                 AndroidView(
@@ -4146,9 +4242,13 @@ fun EmbeddedChannelWebViewPlayer(
                             channel = channel,
                             resolvedTargetUrl = resolvedTargetUrl,
                             isYoutubeEmbed = isYoutubeEmbed,
+                            isBaynithLiveEmbed = isBaynithLiveEmbed,
                             onWebViewReady = { webViewRef = it },
                             onPageStarted = { isPageLoading = true },
-                            onPageFinished = { isPageLoading = false },
+                            onPageFinished = {
+                                isPageLoading = false
+                                autoRetryCount = 0
+                            },
                             onLoadError = {
                                 isPageLoading = false
                                 hasLoadError = true
@@ -4168,7 +4268,7 @@ fun EmbeddedChannelWebViewPlayer(
                             }
                         )
                     },
-                    modifier = Modifier.fillMaxSize()
+                    modifier = webViewStageModifier
                 )
             }
             if (isPageLoading) {
@@ -4183,20 +4283,51 @@ fun EmbeddedChannelWebViewPlayer(
             EmbeddedPlayerRecoveryCard(
                 title = when {
                     isVideoUnavailable -> "Video haipatikani (Imefutwa au hairuhusu embed)"
-                    hasLoadError -> "Imeshindwa kupakia video (Angalia intaneti)"
+                    !isNetworkConnected -> "Mtandao umekatika — itajiunga yenyewe ukirudi"
+                    hasLoadError -> "Inaunganisha tena chaneli..."
                     else -> "Player imeanza upya (Renderer Reset)"
                 },
                 onRetry = {
                     hasLoadError = false
                     isRendererCrashed = false
                     isVideoUnavailable = false
+                    autoRetryCount = 0
                     isPageLoading = true
                     reloadToken++
                 }
             )
         }
 
-        // Minimal corner Back button + auto-hiding channel attribution chip (NO PiP button for YouTube/embedded movies)
+        if (!isNetworkConnected) {
+            Box(
+                modifier = Modifier
+                    .statusBarsPadding()
+                    .padding(top = 14.dp)
+                    .align(Alignment.TopCenter)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Color(0xCC181020))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    CircularProgressIndicator(
+                        color = Color(0xFFF59E0B),
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = "Mtandao umekatika — inasubiri kurudi...",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+
+        // Minimal corner Back button + auto-hiding channel badge (zero permanent overlay clutter)
         val displayTitle = ytMetadata?.title?.takeIf { it.isNotBlank() } ?: channel.name
         val displayChannelAttribution = ytMetadata?.channelTitle?.takeIf { it.isNotBlank() }
             ?: channel.channelAttribution
@@ -4223,7 +4354,30 @@ fun EmbeddedChannelWebViewPlayer(
                     modifier = Modifier.size(22.dp)
                 )
             }
-            if (isYoutubeEmbed && showAttributionBanner && (displayTitle.isNotBlank() || displayChannelAttribution.isNotBlank())) {
+            if (isBaynithLiveEmbed) {
+                IconButton(
+                    onClick = {
+                        hasLoadError = false
+                        isRendererCrashed = false
+                        autoRetryCount = 0
+                        isPageLoading = true
+                        reloadToken++
+                    },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .background(Color.Black.copy(alpha = 0.55f), CircleShape)
+                        .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape)
+                        .testTag("embedded_player_reload_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = "Pakia upya",
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+            if (showAttributionBanner && (displayTitle.isNotBlank() || displayChannelAttribution.isNotBlank())) {
                 Column(
                     modifier = Modifier
                         .clip(RoundedCornerShape(12.dp))
@@ -4246,6 +4400,13 @@ fun EmbeddedChannelWebViewPlayer(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                    } else if (isBaynithLiveEmbed) {
+                        Text(
+                            text = "LIVE HD",
+                            color = Color(0xFFFF4D6D),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
                     }
                 }
             }
@@ -4258,6 +4419,7 @@ private fun createConfiguredEmbedWebView(
     channel: LiveChannel,
     resolvedTargetUrl: String,
     isYoutubeEmbed: Boolean,
+    isBaynithLiveEmbed: Boolean,
     onWebViewReady: (android.webkit.WebView) -> Unit,
     onPageStarted: () -> Unit,
     onPageFinished: () -> Unit,
@@ -4468,9 +4630,22 @@ private fun createConfiguredEmbedWebView(
             }
         }
         setBackgroundColor(android.graphics.Color.BLACK)
+        setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
         onWebViewReady(this)
 
-        if (isYoutubeEmbed) {
+        if (isBaynithLiveEmbed && resolvedTargetUrl.startsWith("http", ignoreCase = true)) {
+            val fastLiveHtml = com.example.player.NeliEmbedPlayerHelper.buildFastLiveTvEmbedHtml(
+                embedUrl = resolvedTargetUrl,
+                title = channel.name
+            )
+            loadDataWithBaseURL(
+                "${com.example.player.NeliEmbedPlayerHelper.NELI_EMBED_ORIGIN}/",
+                fastLiveHtml,
+                "text/html",
+                "UTF-8",
+                null
+            )
+        } else if (isYoutubeEmbed) {
             // Frame inside a full-screen 100% viewport HTML wrapper with HTTPS baseUrl so origin/referer & allow="autoplay" work identically to live websites
             val fullScreenHtml = com.example.player.NeliEmbedPlayerHelper.buildFullScreenNeliEmbedHtml(
                 resolvedTargetUrl.ifBlank { channel.streamUrl }

@@ -174,11 +174,57 @@ object NeliCelebrationEngine {
         }
     }
 
+    @Volatile
+    private var dateReceiverRegistered: Boolean = false
+
+    private fun computeMillisUntilNextLocalMidnight(): Long {
+        val now = Calendar.getInstance()
+        val nextMidnight = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 1)
+            set(Calendar.MILLISECOND, 0)
+            add(Calendar.DAY_OF_YEAR, 1)
+        }
+        return (nextMidnight.timeInMillis - now.timeInMillis).coerceIn(1_000L, 24L * 60L * 60L * 1000L + 5_000L)
+    }
+
+    private fun registerDateChangeReceiver(appCtx: Context) {
+        if (dateReceiverRegistered) return
+        dateReceiverRegistered = true
+        try {
+            val filter = android.content.IntentFilter().apply {
+                addAction(android.content.Intent.ACTION_DATE_CHANGED)
+                addAction(android.content.Intent.ACTION_TIME_CHANGED)
+                addAction(android.content.Intent.ACTION_TIMEZONE_CHANGED)
+            }
+            val receiver = object : android.content.BroadcastReceiver() {
+                override fun onReceive(context: Context?, intent: android.content.Intent?) {
+                    engineScope.launch {
+                        refreshCountryAndTimezone(appCtx)
+                        evaluateNow(appCtx)
+                    }
+                }
+            }
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                appCtx.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                appCtx.registerReceiver(receiver, filter)
+            }
+        } catch (_: Throwable) {
+            dateReceiverRegistered = false
+        }
+    }
+
     private fun startLiveClockWatcher(appCtx: Context) {
+        registerDateChangeReceiver(appCtx)
         liveTickerJob?.cancel()
         liveTickerJob = engineScope.launch {
             while (isActive) {
-                delay(60_000L) // Automatic theme activation & expiration without app restart
+                val msToMidnight = computeMillisUntilNextLocalMidnight()
+                // Sleep until exact 00:00:01 midnight OR 60s safety check (whichever is sooner)
+                delay(minOf(msToMidnight, 60_000L))
                 evaluateNow(appCtx)
             }
         }

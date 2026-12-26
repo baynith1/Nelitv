@@ -358,10 +358,19 @@ fun HomeScreen(
 
     val tvDirectPlayScope = rememberCoroutineScope()
     val openMediaSafely: (MediaContent) -> Unit = { rawMedia ->
-        // CRITICAL: Always use the canonical MediaContent returned by ensureMediaInCatalog.
-        // If rawMedia merged into an existing catalog entry under a different canonical ID (e.g. TMDB stub
-        // merged into a playable Hongniu record), opening rawMedia.id would resolve to null and kick the user out!
-        val media = MediaContentRepository.ensureMediaInCatalog(rawMedia)
+        // O(1) lookup first so tapping a movie/search item NEVER freezes the main thread scanning the full catalog.
+        // Only insert into catalog when missing, or merge off-main when already playable.
+        val existingInCatalog = MediaContentRepository.getMediaById(rawMedia.id)
+        val media = if (existingInCatalog != null) {
+            existingInCatalog
+        } else if (rawMedia.hasPlayableStream) {
+            tvDirectPlayScope.launch(kotlinx.coroutines.Dispatchers.Default) {
+                MediaContentRepository.ensureMediaInCatalog(rawMedia)
+            }
+            rawMedia
+        } else {
+            MediaContentRepository.ensureMediaInCatalog(rawMedia)
+        }
         val hasDirectPlayable = media.hasPlayableStream
         if (!hasDirectPlayable) {
             // Never launch PlayerScreen for metadata-only/upcoming items without a stream URL
@@ -707,6 +716,7 @@ fun HomeScreen(
                         isSearchOpen = false
                         neliViewModel.selectTab(BottomNavTab.LIVE_TV)
                     },
+                    onChannelSelected = { ch -> handleChannelSelection(ch) },
                     onOpenLibrary = {
                         activeLibrarySection = LibrarySectionTab.WATCHED
                         isSearchOpen = false
@@ -1551,6 +1561,16 @@ private fun PersistentTabSlot(
     }
 }
 
+private object LiveTvCountryUiCache {
+    private val cache = java.util.concurrent.ConcurrentHashMap<String, List<LiveChannel>>()
+    fun get(countryCode: String): List<LiveChannel>? = cache[countryCode.uppercase(java.util.Locale.US)]
+    fun put(countryCode: String, channels: List<LiveChannel>) {
+        if (channels.isNotEmpty()) {
+            cache[countryCode.uppercase(java.util.Locale.US)] = channels
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun LiveTvHomeTab(
@@ -1605,31 +1625,48 @@ private fun LiveTvHomeTab(
     var selectedCountryCode by rememberSaveable { mutableStateOf("ALL") }
     var showAllCountriesSheet by remember { mutableStateOf(false) }
     var showLiveTvSearchModal by remember { mutableStateOf(false) }
-    var activeCountryChannels by remember { mutableStateOf<List<LiveChannel>>(emptyList()) }
+    var activeCountryChannels by remember {
+        mutableStateOf<List<LiveChannel>>(LiveTvCountryUiCache.get(selectedCountryCode).orEmpty())
+    }
     var isLoadingCountryChannels by remember { mutableStateOf(false) }
+    val latestPrioritizedChannels by androidx.compose.runtime.rememberUpdatedState(allPrioritizedChannels)
 
     val selectedCountryEntry = remember(selectedCountryCode) {
         com.example.model.WorldCountriesDirectory.findByCodeOrName(selectedCountryCode)
             ?: com.example.model.WorldCountriesDirectory.ALL_NATIONS
     }
 
-    LaunchedEffect(selectedCountryCode, allPrioritizedChannels) {
+    // Key ONLY on selectedCountryCode so scrolling or background catalog refreshes NEVER reset or flicker the Live TV list!
+    LaunchedEffect(selectedCountryCode) {
         if (selectedCountryCode.equals("ALL", ignoreCase = true)) {
             activeCountryChannels = emptyList()
             isLoadingCountryChannels = false
         } else {
-            // Instant 0ms cached/curated display while fetching full live country playlist in background
-            activeCountryChannels = com.example.data.WorldIptvCountryDirectoryClient.getCachedCountryChannels(
+            val baseSnapshot = latestPrioritizedChannels
+            val memCached = LiveTvCountryUiCache.get(selectedCountryCode)
+            if (!memCached.isNullOrEmpty()) {
+                activeCountryChannels = memCached
+                isLoadingCountryChannels = false
+                return@LaunchedEffect
+            }
+            val instantCached = com.example.data.WorldIptvCountryDirectoryClient.getCachedCountryChannels(
                 countryCode = selectedCountryCode,
-                baseChannels = allPrioritizedChannels
+                baseChannels = baseSnapshot
             )
-            isLoadingCountryChannels = true
+            if (instantCached.isNotEmpty()) {
+                activeCountryChannels = instantCached
+                LiveTvCountryUiCache.put(selectedCountryCode, instantCached)
+            }
+            isLoadingCountryChannels = instantCached.isEmpty()
             val fetched = com.example.data.WorldIptvCountryDirectoryClient.fetchCountryChannels(
                 context = context,
                 countryCode = selectedCountryCode,
-                baseChannels = allPrioritizedChannels
+                baseChannels = baseSnapshot
             )
-            activeCountryChannels = fetched
+            if (fetched.isNotEmpty()) {
+                activeCountryChannels = fetched
+                LiveTvCountryUiCache.put(selectedCountryCode, fetched)
+            }
             isLoadingCountryChannels = false
         }
     }
@@ -2160,7 +2197,7 @@ private fun LiveTvHomeTab(
                     val sectionRows = secChannels.chunked(columnsPerRow)
                     itemsIndexed(
                         items = sectionRows,
-                        key = { rIdx, row -> "cg_row_${secIdx}_${rIdx}_${row.firstOrNull()?.id.orEmpty()}" },
+                        key = { rIdx, row -> "cg_row_${secIdx}_${secTargetCode}_${rIdx}_${row.joinToString("_") { it.id }}" },
                         contentType = { _, _ -> "channel_row" }
                     ) { rowIndex, rowItems ->
                         ChannelGridRowItem(
@@ -2174,39 +2211,23 @@ private fun LiveTvHomeTab(
                             modifier = Modifier.testTag("country_group_${secIdx}_row_$rowIndex")
                         )
                     }
-                    if (!isTvDevice && secIdx == 0) {
-                        item(key = "live_tv_mid_banner_after_tz", contentType = "ad_banner") {
-                            NeliUnityBannerAd(
-                                adTag = "live_tv_after_tz_banner",
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
-                            )
-                        }
-                    }
                 }
             } else {
                 itemsIndexed(
                     items = allChannelRows,
-                    key = { rowIdx, row -> "ch_row_${rowIdx}_${row.firstOrNull()?.id.orEmpty()}" },
+                    key = { rowIdx, row -> "ch_row_${selectedCountryCode}_${selectedCategory}_${rowIdx}_${row.joinToString("_") { it.id }}" },
                     contentType = { _, _ -> "channel_row" }
                 ) { rowIndex, rowItems ->
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        ChannelGridRowItem(
-                            rowItems = rowItems,
-                            columnsPerRow = columnsPerRow,
-                            lockedChannelIds = lockedChannelIdLookup,
-                            channelNumberById = tvChannelNumberById,
-                            isTvMode = isTvDevice,
-                            rowStartIndex = rowIndex * columnsPerRow,
-                            onChannelSelected = onChannelSelected,
-                            modifier = Modifier.testTag("all_channels_vertical_block_$rowIndex")
-                        )
-                        if (!isTvDevice && (rowIndex + 1) % 3 == 0) {
-                            NeliUnityBannerAd(
-                                adTag = "live_tv_row_banner_$rowIndex",
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
-                            )
-                        }
-                    }
+                    ChannelGridRowItem(
+                        rowItems = rowItems,
+                        columnsPerRow = columnsPerRow,
+                        lockedChannelIds = lockedChannelIdLookup,
+                        channelNumberById = tvChannelNumberById,
+                        isTvMode = isTvDevice,
+                        rowStartIndex = rowIndex * columnsPerRow,
+                        onChannelSelected = onChannelSelected,
+                        modifier = Modifier.testTag("all_channels_vertical_block_$rowIndex")
+                    )
                 }
             }
 
@@ -2225,7 +2246,7 @@ private fun LiveTvHomeTab(
                 }
                 itemsIndexed(
                     items = extraUniversalRows,
-                    key = { rowIdx, row -> "univ_row_${rowIdx}_${row.firstOrNull()?.id.orEmpty()}" },
+                    key = { rowIdx, row -> "univ_row_${selectedCountryCode}_${rowIdx}_${row.joinToString("_") { it.id }}" },
                     contentType = { _, _ -> "channel_row" }
                 ) { rowIndex, rowItems ->
                     ChannelGridRowItem(
@@ -2240,18 +2261,7 @@ private fun LiveTvHomeTab(
                     )
                 }
             }
-
-            // Unity Ads Banner anchored cleanly at the end of Live TV feed (strictly 0 ads on TV)
-            if (!isTvDevice) {
-                item(key = "home_unity_banner_below_live_tv", contentType = "ad_banner") {
-                    NeliUnityBannerAd(
-                        adTag = "home_below_live_tv",
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 14.dp, bottom = 6.dp)
-                    )
-                }
-            }
+            // ZERO Ads on Live TV page (clean, flicker-free scrolling across all countries & categories)
         }
     }
 

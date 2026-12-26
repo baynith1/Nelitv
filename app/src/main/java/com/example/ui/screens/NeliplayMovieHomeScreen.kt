@@ -326,7 +326,7 @@ private fun computeHomeSectionsOffMainThread(
 
     val tabPool = when (selectedTopTab) {
         "Movie" -> safeCatalog.filter { it.isMovie && !it.isSeries }
-        "TV" -> safeCatalog.filter { it.isSeries && !it.isVerticalShortDrama }
+        "Series", "TV" -> safeCatalog.filter { it.isSeries && !it.isVerticalShortDrama }
         "ShortTV" -> safeCatalog.filter {
             it.isVerticalShortDrama || it.isShortDrama || it.genre.contains("Short Drama", true)
         }
@@ -775,6 +775,7 @@ fun NeliplayMovieHomeTab(
     onResumeContinueWatching: (ContinueWatchingEntry) -> Unit,
     onOpenSearchDiscovery: () -> Unit,
     onOpenLiveTv: () -> Unit,
+    onChannelSelected: (com.example.model.LiveChannel) -> Unit = { onOpenLiveTv() },
     onOpenLibrary: () -> Unit,
     onOpenGenre: (String) -> Unit = { onOpenSearchDiscovery() },
     externalSelectedTopTab: String? = null,
@@ -857,7 +858,7 @@ fun NeliplayMovieHomeTab(
         buildList {
             add("Trending")
             add("Movie")
-            add("TV")
+            add("Series")
             add("ShortTV")
             if (!isFamilyMode) add("Midnight")
             add("Anime")
@@ -1090,11 +1091,11 @@ fun NeliplayMovieHomeTab(
             val currentShorts = MediaContentRepository.mediaCatalog.value.count {
                 it.published && !it.isAdult && (it.isVerticalShortDrama || it.isShortDrama)
             }
-            if (currentShorts < 15) {
+            if (currentShorts < 36) {
                 kotlinx.coroutines.withTimeoutOrNull(8_000L) {
                     MediaContentRepository.syncMoreShortDramaPages(
                         context = movieHomeContext,
-                        pagesToFetch = 3,
+                        pagesToFetch = 5,
                         forceRefresh = false
                     )
                 }
@@ -1121,7 +1122,99 @@ fun NeliplayMovieHomeTab(
 
     val livePreviewChannelsRaw by com.example.data.ChannelRepository.liveChannelsFlow.collectAsState()
     val livePreviewChannels = remember(livePreviewChannelsRaw, regionInfo.isTanzania) {
-        livePreviewChannelsRaw.filter { com.example.data.ChannelRepository.isChannelAllowedInCurrentRegion(it) }
+        com.example.data.ChannelRepository.getPrioritizedAllChannels(livePreviewChannelsRaw)
+            .filter { com.example.data.ChannelRepository.isChannelAllowedInCurrentRegion(it) }
+    }
+    val liveSportsChannels = remember(livePreviewChannels, regionInfo.isTanzania) {
+        val sports = livePreviewChannels.filter { ch ->
+            val cat = com.example.model.WorldChannelCategory.fromRawTag(ch.categories.joinToString(" "), ch.name)
+            cat == com.example.model.WorldChannelCategory.SPORTS ||
+                ch.name.contains("sport", true) ||
+                ch.name.contains("epl", true) ||
+                ch.name.contains("football", true) ||
+                ch.name.contains("bein", true)
+        }
+        if (regionInfo.isTanzania) {
+            sports.sortedByDescending { ch ->
+                when {
+                    ch.name.contains("azam sport", true) -> 300
+                    ch.name.contains("super sport", true) || ch.name.contains("epl", true) -> 260
+                    ch.name.contains("tv3 sport", true) -> 220
+                    else -> 100
+                }
+            }
+        } else sports
+    }
+    val liveMovieAndKidsChannels = remember(livePreviewChannels, regionInfo.isTanzania) {
+        val list = livePreviewChannels.filter { ch ->
+            val cat = com.example.model.WorldChannelCategory.fromRawTag(ch.categories.joinToString(" "), ch.name)
+            cat == com.example.model.WorldChannelCategory.MOVIES ||
+                cat == com.example.model.WorldChannelCategory.KIDS ||
+                ch.name.contains("sinema", true) ||
+                ch.name.contains("azam one", true) ||
+                ch.name.contains("kix", true) ||
+                ch.name.contains("nickelodeon", true) ||
+                ch.name.contains("mr bean", true) ||
+                ch.name.contains("mr. bean", true) ||
+                ch.name.contains("tom and jerry", true) ||
+                ch.name.contains("tiny pop", true)
+        }
+        if (regionInfo.isTanzania) {
+            list.sortedByDescending { ch ->
+                when {
+                    ch.name.contains("sinema zetu", true) || ch.name.contains("azam one", true) -> 300
+                    ch.name.contains("kix", true) || ch.name.contains("nickelodeon", true) -> 240
+                    else -> 100
+                }
+            }
+        } else list
+    }
+    val liveNewsAndMusicChannels = remember(livePreviewChannels, regionInfo.isTanzania) {
+        val list = livePreviewChannels.filter { ch ->
+            val cat = com.example.model.WorldChannelCategory.fromRawTag(ch.categories.joinToString(" "), ch.name)
+            cat == com.example.model.WorldChannelCategory.NEWS ||
+                cat == com.example.model.WorldChannelCategory.MUSIC ||
+                ch.name.equals("utv", true) ||
+                ch.name.contains("azam two", true) ||
+                ch.name.contains("tbc", true) ||
+                ch.name.contains("crown", true) ||
+                ch.name.contains("clown", true) ||
+                ch.name.contains("wasafi", true) ||
+                ch.name.contains("zbc", true)
+        }
+        if (regionInfo.isTanzania) {
+            list.sortedByDescending { ch ->
+                when {
+                    ch.name.contains("azam", true) || ch.name.equals("utv", true) -> 300
+                    ch.name.contains("tbc", true) || ch.name.contains("crown", true) || ch.name.contains("clown", true) -> 240
+                    else -> 100
+                }
+            }
+        } else list
+    }
+    val liveMovieTabChannels = remember(liveMovieAndKidsChannels, livePreviewChannels) {
+        livePreviewChannels.filter { ch ->
+            val cat = com.example.model.WorldChannelCategory.fromRawTag(ch.categories.joinToString(" "), ch.name)
+            cat == com.example.model.WorldChannelCategory.MOVIES ||
+                ch.name.contains("sinema", true) ||
+                ch.name.contains("azam one", true) ||
+                ch.name.contains("azam two", true) ||
+                ch.name.contains("kix", true)
+        }.take(16)
+    }
+    val liveKidsTabChannels = remember(livePreviewChannels) {
+        livePreviewChannels.filter { ch ->
+            val cat = com.example.model.WorldChannelCategory.fromRawTag(ch.categories.joinToString(" "), ch.name)
+            cat == com.example.model.WorldChannelCategory.KIDS ||
+                ch.name.contains("nickelodeon", true) ||
+                ch.name.contains("nick", true) ||
+                ch.name.contains("mr bean", true) ||
+                ch.name.contains("mr. bean", true) ||
+                ch.name.contains("tom and jerry", true) ||
+                ch.name.contains("tiny pop", true) ||
+                ch.name.contains("lego", true) ||
+                ch.name.contains("cartoon", true)
+        }.take(16)
     }
     var remindedMediaIds by rememberSaveable { mutableStateOf(emptySet<String>()) }
 
@@ -1296,7 +1389,7 @@ fun NeliplayMovieHomeTab(
                     }
                 }
 
-                // ── SHORT TV DEDICATED SHOWCASE (MovieBox Screenshot 16 Layout) ──
+                // ── SHORT TV DEDICATED SHOWCASE (Expanded Categories + Hero Slider Kept) ──
                 if (selectedTopTab == "ShortTV") {
                     item(key = "short_tv_vertical_hero", contentType = "short_hero") {
                         MovieBoxShortTvHeroSection(
@@ -1316,19 +1409,68 @@ fun NeliplayMovieHomeTab(
                             )
                         }
                     }
+                    val romanceShorts = shortDramas.filter {
+                        it.genre.contains("Romance", true) || it.title.contains("Love", true) ||
+                            it.title.contains("Marriage", true) || it.title.contains("Wife", true) ||
+                            it.title.contains("Bride", true)
+                    }.ifEmpty { shortDramas.take(12) }
+                    val asianShorts = shortDramas.filter {
+                        it.genre.contains("Asian", true) || it.genre.contains("Drama", true) ||
+                            it.genre.contains("Chinese", true) || it.genre.contains("Korean", true) ||
+                            it.title.contains("Emperor", true) || it.title.contains("Palace", true)
+                    }.ifEmpty { shortDramas.drop(4).take(14) }
+                    val ceoRevengeShorts = shortDramas.filter {
+                        it.title.contains("CEO", true) || it.title.contains("Billionaire", true) ||
+                            it.title.contains("Revenge", true) || it.title.contains("King", true) ||
+                            it.title.contains("Boss", true) || it.title.contains("Reborn", true)
+                    }.ifEmpty { shortDramas.drop(8).take(14) }
+
                     if (shortDramas.isNotEmpty()) {
                         item(key = "short_tv_new_arrivals", contentType = "rail") {
                             MoviePosterCarouselSection(
-                                title = "New Arrivals",
-                                items = shortDramas.take(16),
+                                title = "🔥 Trending Short Dramas",
+                                items = shortDramas.take(18),
                                 actionLabel = "All >",
                                 onActionClick = { onOpenGenre("Short Drama") },
                                 onMediaSelected = onMediaSelected
                             )
                         }
                     }
-                } else {
-                    // ── 1. MovieBox Full-Bleed Hero Banner + Floating Info Strip (2026/2025 TMDB Single Movies + TZ Sponsor Slide) ──
+                    if (romanceShorts.isNotEmpty()) {
+                        item(key = "short_tv_romance_row", contentType = "rail") {
+                            MoviePosterCarouselSection(
+                                title = "💕 Romance & Passion",
+                                items = romanceShorts.take(16),
+                                actionLabel = "All >",
+                                onActionClick = { onOpenGenre("Short Drama") },
+                                onMediaSelected = onMediaSelected
+                            )
+                        }
+                    }
+                    if (asianShorts.isNotEmpty()) {
+                        item(key = "short_tv_asian_land_row", contentType = "rail") {
+                            MoviePosterCarouselSection(
+                                title = "⭐ Asian Land",
+                                items = asianShorts.take(16),
+                                actionLabel = "All >",
+                                onActionClick = { onOpenGenre("Short Drama") },
+                                onMediaSelected = onMediaSelected
+                            )
+                        }
+                    }
+                    if (ceoRevengeShorts.isNotEmpty()) {
+                        item(key = "short_tv_ceo_revenge_row", contentType = "rail") {
+                            MoviePosterCarouselSection(
+                                title = "👑 CEO, Billionaire & Revenge",
+                                items = ceoRevengeShorts.take(16),
+                                actionLabel = "All >",
+                                onActionClick = { onOpenGenre("Short Drama") },
+                                onMediaSelected = onMediaSelected
+                            )
+                        }
+                    }
+                } else if (selectedTopTab != "Movie" && selectedTopTab != "Series" && selectedTopTab != "TV") {
+                    // ── 1. Hero Banner kept for Trending, Midnight, Anime, Kids & Swahili (REMOVED on Movie & Series tabs) ──
                     item(key = "movie_hero_carousel", contentType = "hero") {
                         MovieBoxHeroCarouselSection(
                             heroItems = heroItems,
@@ -1339,6 +1481,40 @@ fun NeliplayMovieHomeTab(
                             onMediaSelected = onMediaSelected,
                             onPlayMedia = onPlayMedia
                         )
+                    }
+                }
+
+                // ── TANZANIA PRIORITY: Put 3 Live TV Category Shelves right at the TOP of Homepage (Azam TV first) ──
+                if (regionInfo.isTanzania && selectedTopTab == "Trending") {
+                    if (liveSportsChannels.isNotEmpty()) {
+                        item(key = "tz_top_live_sports_section", contentType = "live_preview") {
+                            MovieBoxLivePreviewSection(
+                                title = "⚽ Live Sports Channels",
+                                channels = liveSportsChannels.take(16),
+                                onOpenLiveTv = onOpenLiveTv,
+                                onChannelSelected = onChannelSelected
+                            )
+                        }
+                    }
+                    if (liveMovieAndKidsChannels.isNotEmpty()) {
+                        item(key = "tz_top_live_movie_kids_section", contentType = "live_preview") {
+                            MovieBoxLivePreviewSection(
+                                title = "🎬 Movie & Kids Live TV",
+                                channels = liveMovieAndKidsChannels.take(16),
+                                onOpenLiveTv = onOpenLiveTv,
+                                onChannelSelected = onChannelSelected
+                            )
+                        }
+                    }
+                    if (liveNewsAndMusicChannels.isNotEmpty()) {
+                        item(key = "tz_top_live_news_music_section", contentType = "live_preview") {
+                            MovieBoxLivePreviewSection(
+                                title = "📰 News & Music Live TV",
+                                channels = liveNewsAndMusicChannels.take(16),
+                                onOpenLiveTv = onOpenLiveTv,
+                                onChannelSelected = onChannelSelected
+                            )
+                        }
                     }
                 }
 
@@ -1362,8 +1538,10 @@ fun NeliplayMovieHomeTab(
                     }
                 }
 
+                val isSeriesTab = selectedTopTab == "Series" || selectedTopTab == "TV"
+
                 // ── 1B. Continue Watching Rail (Android TV ONLY — on Mobile, Continue Watching lives inside Library -> Watched) ──
-                if (isTvDevice && continueMovies.isNotEmpty() && (selectedTopTab == "Trending" || selectedTopTab == "Movie" || selectedTopTab == "TV")) {
+                if (isTvDevice && continueMovies.isNotEmpty() && (selectedTopTab == "Trending" || selectedTopTab == "Movie" || isSeriesTab)) {
                     item(key = "home_continue_watching_section", contentType = "continue_watching") {
                         Column(
                             modifier = Modifier
@@ -1393,7 +1571,7 @@ fun NeliplayMovieHomeTab(
 
                 // ── 1C. Netflix-Style Personalized "Because You Watched" Rail ──
                 if (becauseYouWatchedRail != null &&
-                    (selectedTopTab == "Trending" || selectedTopTab == "Movie" || selectedTopTab == "TV")
+                    (selectedTopTab == "Trending" || selectedTopTab == "Movie" || isSeriesTab)
                 ) {
                     item(key = "home_because_you_watched_section", contentType = "because_you_watched") {
                         Box(modifier = Modifier.testTag("home_because_you_watched_rail")) {
@@ -1410,7 +1588,7 @@ fun NeliplayMovieHomeTab(
 
                 // ── 1D. Netflix-Style "TOP 10 TODAY" Ranked Row with Oversized Rank Numerals (1..10) ──
                 if (topTenTodayItems.isNotEmpty() &&
-                    (selectedTopTab == "Trending" || selectedTopTab == "Movie" || selectedTopTab == "TV")
+                    (selectedTopTab == "Trending" || selectedTopTab == "Movie" || isSeriesTab)
                 ) {
                     item(key = "home_top_10_today_section", contentType = "top_10_today") {
                         com.example.ui.components.NeliTopTenTodayRail(
@@ -1426,7 +1604,7 @@ fun NeliplayMovieHomeTab(
                 if (rankedMovies.isNotEmpty() && (selectedTopTab == "Trending" || selectedTopTab == "Movie")) {
                     item(key = "movie_rankings_section", contentType = "rankings") {
                         MovieBoxRankedCarouselSection(
-                            title = "Movie Rankings",
+                            title = if (selectedTopTab == "Movie") "Trending Movies" else "Movie Rankings",
                             filterChips = movieSubFilters,
                             selectedFilter = selectedMovieFilter,
                             items = rankedMovies,
@@ -1437,11 +1615,11 @@ fun NeliplayMovieHomeTab(
                     }
                 }
 
-                // ── 3. Series Rankings with Inline Filter Pills (MovieBox Screenshot 1 & 2) ──
-                if (rankedSeries.isNotEmpty() && (selectedTopTab == "Trending" || selectedTopTab == "TV")) {
+                // ── 3. Series Rankings with Inline Filter Pills ──
+                if (rankedSeries.isNotEmpty() && (selectedTopTab == "Trending" || isSeriesTab)) {
                     item(key = "series_rankings_section", contentType = "rankings") {
                         MovieBoxRankedCarouselSection(
-                            title = "Series Rankings",
+                            title = if (isSeriesTab) "Trending Series" else "Series Rankings",
                             filterChips = seriesSubFilters,
                             selectedFilter = selectedSeriesFilter,
                             items = rankedSeries,
@@ -1457,6 +1635,30 @@ fun NeliplayMovieHomeTab(
                                 modifier = Modifier.padding(horizontal = 14.dp)
                             )
                         }
+                    }
+                }
+
+                // ── Live Movie & Series Channels inside Movie & Series tabs ──
+                if (liveMovieTabChannels.isNotEmpty() && (selectedTopTab == "Movie" || isSeriesTab)) {
+                    item(key = "movie_series_live_channels_section", contentType = "live_preview") {
+                        MovieBoxLivePreviewSection(
+                            title = "🎬 Live Movie & Series Channels",
+                            channels = liveMovieTabChannels,
+                            onOpenLiveTv = onOpenLiveTv,
+                            onChannelSelected = onChannelSelected
+                        )
+                    }
+                }
+
+                // ── Live Kids & Animation Channels inside Anime & Kids tabs ──
+                if (liveKidsTabChannels.isNotEmpty() && (selectedTopTab == "Kids" || selectedTopTab == "Anime")) {
+                    item(key = "kids_anime_live_channels_section", contentType = "live_preview") {
+                        MovieBoxLivePreviewSection(
+                            title = "🧸 Kids & Animation Live TV",
+                            channels = liveKidsTabChannels,
+                            onOpenLiveTv = onOpenLiveTv,
+                            onChannelSelected = onChannelSelected
+                        )
                     }
                 }
 
@@ -1499,7 +1701,7 @@ fun NeliplayMovieHomeTab(
                 }
 
                 // ── 6. Hot Returnings 2026 (MovieBox Screenshot 3) ──
-                if (hotReturnings2026.isNotEmpty() && (selectedTopTab == "Trending" || selectedTopTab == "TV")) {
+                if (hotReturnings2026.isNotEmpty() && (selectedTopTab == "Trending" || isSeriesTab)) {
                     item(key = "hot_returnings_2026_section", contentType = "rail") {
                         MoviePosterCarouselSection(
                             title = "Hot Returnings 2026",
@@ -1575,18 +1777,42 @@ fun NeliplayMovieHomeTab(
                     }
                 }
 
-                // ── 10. Live Channels Horizontal Preview Strip (MovieBox Screenshot 4) ──
-                if (livePreviewChannels.isNotEmpty() && selectedTopTab == "Trending") {
-                    item(key = "home_live_preview_section", contentType = "live_preview") {
-                        MovieBoxLivePreviewSection(
-                            channels = livePreviewChannels.take(10),
-                            onOpenLiveTv = onOpenLiveTv
-                        )
+                // ── 10. Non-Tanzania Live Channels (3 Horizontal Categories below Movies/Series) ──
+                if (!regionInfo.isTanzania && selectedTopTab == "Trending") {
+                    if (liveSportsChannels.isNotEmpty()) {
+                        item(key = "home_live_sports_section", contentType = "live_preview") {
+                            MovieBoxLivePreviewSection(
+                                title = "⚽ Live Sports Channels",
+                                channels = liveSportsChannels.take(16),
+                                onOpenLiveTv = onOpenLiveTv,
+                                onChannelSelected = onChannelSelected
+                            )
+                        }
+                    }
+                    if (liveMovieAndKidsChannels.isNotEmpty()) {
+                        item(key = "home_live_movie_kids_section", contentType = "live_preview") {
+                            MovieBoxLivePreviewSection(
+                                title = "🎬 Movie & Kids Live TV",
+                                channels = liveMovieAndKidsChannels.take(16),
+                                onOpenLiveTv = onOpenLiveTv,
+                                onChannelSelected = onChannelSelected
+                            )
+                        }
+                    }
+                    if (liveNewsAndMusicChannels.isNotEmpty()) {
+                        item(key = "home_live_news_music_section", contentType = "live_preview") {
+                            MovieBoxLivePreviewSection(
+                                title = "📰 News & Music Live TV",
+                                channels = liveNewsAndMusicChannels.take(16),
+                                onOpenLiveTv = onOpenLiveTv,
+                                onChannelSelected = onChannelSelected
+                            )
+                        }
                     }
                 }
 
                 // ── 11. K-Drama Row (MovieBox Screenshot 4) ──
-                if (kDramaItems.isNotEmpty() && (selectedTopTab == "Trending" || selectedTopTab == "TV")) {
+                if (kDramaItems.isNotEmpty() && (selectedTopTab == "Trending" || isSeriesTab)) {
                     item(key = "home_kdrama_section", contentType = "rail") {
                         MoviePosterCarouselSection(
                             title = "K-Drama",
@@ -1599,7 +1825,7 @@ fun NeliplayMovieHomeTab(
                 }
 
                 // ── 12. C-Drama Row (MovieBox Screenshot 5) ──
-                if (cDramaItems.isNotEmpty() && (selectedTopTab == "Trending" || selectedTopTab == "TV")) {
+                if (cDramaItems.isNotEmpty() && (selectedTopTab == "Trending" || isSeriesTab)) {
                     item(key = "home_cdrama_section", contentType = "rail") {
                         MoviePosterCarouselSection(
                             title = "C-Drama",
@@ -3719,13 +3945,19 @@ private fun PickInterestChipStrip(
 
 @Composable
 private fun MovieBoxLivePreviewSection(
+    title: String = "Live TV",
     channels: List<com.example.model.LiveChannel>,
-    onOpenLiveTv: () -> Unit
+    onOpenLiveTv: () -> Unit,
+    onChannelSelected: (com.example.model.LiveChannel) -> Unit = { onOpenLiveTv() }
 ) {
     val context = LocalContext.current
+    val subState by com.example.data.NeliSubscriptionManager.subscriptionState.collectAsState()
+    val lockAllForFree by com.example.data.NeliAdminManager.areAllChannelsLocked.collectAsState()
+    val lockAllAzamForFree by com.example.data.NeliAdminManager.areAllAzamChannelsLocked.collectAsState()
+    val lockedChannelIds by com.example.data.NeliAdminManager.lockedChannelIds.collectAsState()
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         MovieSectionHeader(
-            title = "Live",
+            title = title,
             actionLabel = "All >",
             onActionClick = onOpenLiveTv
         )
@@ -3733,21 +3965,28 @@ private fun MovieBoxLivePreviewSection(
             contentPadding = PaddingValues(horizontal = 14.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            items(channels, key = { "home_live_${it.id}" }) { ch ->
+            items(channels, key = { "home_live_${title.hashCode()}_${it.id}" }) { ch ->
+                val isLocked = com.example.data.NeliAdminManager.isChannelLockedForUser(
+                    channelId = ch.id,
+                    channelObj = ch,
+                    isPremiumActive = subState.isActiveNow,
+                    context = context
+                )
+                val isMonthlyOnly = com.example.data.NeliAdminManager.isMonthlyOnlyExclusiveChannel(ch)
                 Column(
                     modifier = Modifier
-                        .width(184.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .width(172.dp)
+                        .clip(RoundedCornerShape(12.dp))
                         .background(Color(0xFF0C1428))
-                        .border(0.75.dp, Color(0xFF1F3058), RoundedCornerShape(10.dp))
-                        .tvGeminiFocusable(shape = RoundedCornerShape(10.dp), onClick = onOpenLiveTv)
-                        .clickable(onClick = onOpenLiveTv)
+                        .border(0.75.dp, Color(0xFF1F3058), RoundedCornerShape(12.dp))
+                        .tvGeminiFocusable(shape = RoundedCornerShape(12.dp), onClick = { onChannelSelected(ch) })
+                        .clickable { onChannelSelected(ch) }
                         .testTag("home_live_card_${ch.id}")
                 ) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(94.dp)
+                            .height(92.dp)
                             .background(
                                 Brush.linearGradient(
                                     listOf(Color(0xFF2B1028), Color(0xFF1B1228), Color(0xFF0B1630))
@@ -3800,6 +4039,23 @@ private fun MovieBoxLivePreviewSection(
                                 fontSize = 9.5.sp,
                                 fontWeight = FontWeight.Black
                             )
+                        }
+                        if (isLocked) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(7.dp)
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(Color(0xE6F59E0B))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = if (isMonthlyOnly) "MONTHLY" else "VIP",
+                                    color = Color(0xFF120C00),
+                                    fontSize = 8.5.sp,
+                                    fontWeight = FontWeight.Black
+                                )
+                            }
                         }
                     }
                     Text(

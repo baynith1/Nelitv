@@ -4605,9 +4605,8 @@ fun AccountTabContent(
                                     )
                                 }
 
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
                                     Box(
                                         modifier = Modifier
@@ -4620,7 +4619,10 @@ fun AccountTabContent(
                                             text = "ID: $deviceDisplayId",
                                             color = NeliTextSecondary,
                                             fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                     if (isVerifiedPremiumMember) {
@@ -4628,14 +4630,16 @@ fun AccountTabContent(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(99.dp))
                                                 .background(NeliLogoGradientBrush)
-                                                .padding(horizontal = 9.dp, vertical = 3.dp)
+                                                .padding(horizontal = 10.dp, vertical = 3.dp)
                                                 .testTag("account_premium_verified_badge")
                                         ) {
                                             Text(
                                                 text = if (isSpecialAdFreeUser || isFreeForeverVipUser) "VIP Ad-Free" else "VIP",
                                                 color = Color.White,
                                                 fontSize = 10.5.sp,
-                                                fontWeight = FontWeight.ExtraBold
+                                                fontWeight = FontWeight.ExtraBold,
+                                                maxLines = 1,
+                                                softWrap = false
                                             )
                                         }
                                     }
@@ -5089,10 +5093,7 @@ fun AccountTabContent(
                 }
             }
 
-            // ── Global Celebration Engine User Settings ──
-            item(key = "me_celebration_settings") {
-                com.example.celebration.NeliCelebrationSettingsSection()
-            }
+            // Global Celebration Engine runs silently in the backend (no user-facing tester UI on Me page)
 
             // ── Official Website Footer Pill ──
             item(key = "me_official_footer") {

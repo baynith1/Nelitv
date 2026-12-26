@@ -144,6 +144,15 @@
                 <category android:name="android.intent.category.LAUNCHER" />
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
+            <!-- Standard Android Voice Assistant & Google Assistant Media Play/Search Controls -->
+            <intent-filter>
+                <action android:name="android.media.action.MEDIA_PLAY_FROM_SEARCH" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEARCH" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
             <!-- Allow opening any local phone video (including Movies/NeliPlay Movies) directly in NeliPlay Player offline -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />

@@ -184,6 +184,8 @@ class MainActivity : FragmentActivity() {
         com.example.data.NeliAppUpdateManager.onAppEnteredForeground(this)
         com.example.celebration.NeliCelebrationEngine.onAppEnteredForeground(this)
         com.example.data.AzamResolverRepository.syncResolverAsync()
+        com.example.data.BaynithLiveChannelsClient.syncAsync()
+        com.example.data.NeliSubscriptionManager.expireSubscriptionIfNeeded(this)
         com.example.security.NeliMidnightSecurityManager.checkAndRefreshSession(this)
         // Expanding PiP back to full screen reaches onResume(); clear any pending PiP-exit timestamp
         lastExitedPipAtRealtimeMs = 0L
@@ -222,9 +224,11 @@ class MainActivity : FragmentActivity() {
         }
         // Start NeliTv's built-in local server & preload bootstrap cache strictly off the main thread
         // so MainActivity's initial SurfaceSyncGroup transactions commit well within the 1000ms budget.
+        com.example.player.NeliMediaSessionManager.initialize(this)
         lifecycleScope.launch(Dispatchers.IO) {
             com.example.data.NeliInAppLocalServer.ensureStarted(this@MainActivity)
             com.example.data.NeliTvRepository.preloadOnStartup(this@MainActivity)
+            com.example.data.BaynithLiveChannelsClient.initialize(this@MainActivity)
             com.example.data.AzamResolverRepository.init(this@MainActivity)
             com.example.celebration.NeliCelebrationEngine.initialize(this@MainActivity)
         }
@@ -555,6 +559,7 @@ class MainActivity : FragmentActivity() {
             }
             isPipReceiverRegistered = false
         }
+        com.example.player.NeliMediaSessionManager.release()
         NeliPlaybackReleaseHook.onReleaseActivePlayback?.invoke()
         super.onDestroy()
     }
@@ -567,6 +572,18 @@ class MainActivity : FragmentActivity() {
 
     private fun extractDeepLinkFromIntent(intent: Intent?) {
         if (intent == null) return
+        if (intent.action == "android.media.action.MEDIA_PLAY_FROM_SEARCH" ||
+            intent.action == Intent.ACTION_SEARCH
+        ) {
+            val spokenQuery = intent.getStringExtra(android.app.SearchManager.QUERY)
+                ?.takeIf { it.isNotBlank() }
+                ?: intent.getStringExtra("query")?.takeIf { it.isNotBlank() }
+                ?: ""
+            if (spokenQuery.isNotBlank()) {
+                com.example.player.NeliMediaSessionManager.emitVoiceSearchFromIntent(spokenQuery)
+                return
+            }
+        }
         if (intent.action == Intent.ACTION_VIEW) {
             val dataUri = intent.data
             val rawUri = dataUri?.toString().orEmpty()
@@ -1298,6 +1315,85 @@ fun NeliApp(
                 if (activeChannel != null) closeAndReleasePlayback()
                 neliViewModel.openGenreFilter(null)
                 neliViewModel.selectTab(BottomNavTab.HOME)
+            }
+        }
+    }
+
+    // Standard Android MediaSession voice assistant command receiver (Play, Pause, Stop/Exit, Seek, PlayFromSearch)
+    LaunchedEffect(Unit) {
+        com.example.player.NeliMediaSessionManager.voiceCommands.collect { cmd ->
+            when (cmd) {
+                is com.example.player.VoiceMediaCommand.Play -> {
+                    sharedPlayerController?.play()
+                }
+                is com.example.player.VoiceMediaCommand.Pause -> {
+                    sharedPlayerController?.pause()
+                }
+                is com.example.player.VoiceMediaCommand.StopAndExitPlayer -> {
+                    if (activeChannel != null) {
+                        closeAndReleasePlayback()
+                    }
+                    com.example.player.NeliMediaSessionManager.updateStoppedState()
+                }
+                is com.example.player.VoiceMediaCommand.SeekTo -> {
+                    sharedPlayerController?.seekTo(cmd.positionMs)
+                }
+                is com.example.player.VoiceMediaCommand.Next -> {
+                    advanceShortDramaEpisodeInPip()
+                }
+                is com.example.player.VoiceMediaCommand.Previous -> {
+                    sharedPlayerController?.seekTo(0L)
+                }
+                is com.example.player.VoiceMediaCommand.PlaySearchQuery -> {
+                    val (matchedChannel, matchedMedia) = com.example.player.NeliMediaSessionManager.findDirectVoiceMatch(cmd.query)
+                    if (matchedChannel != null) {
+                        neliViewModel.openGenreFilter(null)
+                        neliViewModel.selectTab(BottomNavTab.LIVE_TV)
+                        val subNow = com.example.data.NeliSubscriptionManager.subscriptionState.value
+                        val locked = com.example.data.NeliAdminManager.isChannelLockedForUser(
+                            channelId = matchedChannel.id,
+                            channelObj = matchedChannel,
+                            isPremiumActive = subNow.isActiveNow,
+                            context = context
+                        )
+                        if (!locked) {
+                            activeChannel = matchedChannel
+                        }
+                    } else if (matchedMedia != null) {
+                        if (activeChannel != null) closeAndReleasePlayback()
+                        neliViewModel.openGenreFilter(null)
+                        neliViewModel.openMediaDetails(matchedMedia.id)
+                    } else {
+                        if (activeChannel != null) closeAndReleasePlayback()
+                        neliViewModel.openGenreFilter(null)
+                        neliViewModel.selectTab(BottomNavTab.DISCOVERY)
+                        neliViewModel.updateDiscoverySearchQuery(cmd.query)
+                    }
+                }
+            }
+        }
+    }
+
+    // Keep Android MediaSession metadata & playback state synced with active Live TV / VOD playback
+    LaunchedEffect(activeChannel?.id, sharedPlayerController) {
+        val ch = activeChannel
+        if (ch == null) {
+            com.example.player.NeliMediaSessionManager.updateStoppedState()
+        } else {
+            com.example.player.NeliMediaSessionManager.updatePlaybackState(
+                title = ch.name,
+                subtitle = if (ch.isLiveBroadcast) "NeliPlay Live TV" else "NeliPlay",
+                isPlaying = true
+            )
+            sharedPlayerController?.playbackInfo?.collect { info ->
+                com.example.player.NeliMediaSessionManager.updatePlaybackState(
+                    title = ch.name,
+                    subtitle = if (ch.isLiveBroadcast) "NeliPlay Live TV" else "NeliPlay",
+                    isPlaying = info.isPlaying,
+                    isBuffering = false,
+                    positionMs = info.currentPosition,
+                    durationMs = info.duration
+                )
             }
         }
     }

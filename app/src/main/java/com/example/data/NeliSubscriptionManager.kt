@@ -147,6 +147,19 @@ data class PremiumSubscriptionState(
         return isFreeForeverAccount || (isVerified && expiresAtMs > nowMs)
     }
 
+    val isMonthlyActiveNow: Boolean
+        get() = isMonthlyActiveAt(System.currentTimeMillis())
+
+    fun isMonthlyActiveAt(nowMs: Long): Boolean {
+        if (isFreeForeverAccount) return true
+        if (!isActiveAt(nowMs)) return false
+        val isMonthlyPlan = SubscriptionPlanType.fromId(planId) == SubscriptionPlanType.MONTHLY ||
+            planId.contains("MONTH", ignoreCase = true) ||
+            amountTzs >= SubscriptionPlanType.MONTHLY.amountTzs ||
+            totalPackageDays >= 28
+        return isMonthlyPlan
+    }
+
     val isLinkedToUserAccount: Boolean
         get() = linkedUserEmail.isNotBlank() || linkedUserUid.isNotBlank()
 

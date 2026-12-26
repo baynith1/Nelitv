@@ -376,12 +376,16 @@ object NeliAdManager {
 
     fun isAdsAllowed(context: Context): Boolean {
         if (NeliTvDetector.isTelevision(context)) return false
+        NeliSubscriptionManager.expireSubscriptionIfNeeded(context)
         val subState = NeliSubscriptionManager.subscriptionState.value
         val activeEmail = subState.linkedUserEmail.ifBlank { _currentSignedInEmail.value }
         if (subState.isActiveNow) return false
         if (isEmailExemptFromAdsAndLimits(activeEmail)) return false
         if (isEmailExemptFromAdsAndLimits(_currentSignedInEmail.value)) return false
         if (NeliAdminManager.isAdminSessionActive.value) return false
+        if (!sdkInitialized.get() && !isRunningOnEmulator() && !isRunningInRobolectricTest()) {
+            runCatching { initialize(context.applicationContext) }
+        }
         return true
     }
 

@@ -109,6 +109,84 @@ object NeliEmbedPlayerHelper {
     }
 
     /**
+     * Returns true when [rawUrl] points to a Baynith Live TV embedded stream (`/embed-live/` or `/embed/sport-`).
+     * Distinct from YouTube VOD embeds so Live TV never calls the YouTube API and plays immediately in landscape.
+     */
+    fun isBaynithLiveEmbedUrl(rawUrl: String?): Boolean {
+        val clean = rawUrl?.trim()?.lowercase(Locale.US).orEmpty()
+        if (clean.isEmpty()) return false
+        return clean.contains("baynith-tv.base44.app/embed-live/") ||
+            clean.contains("baynith-tv.base44.app/embed/sport-") ||
+            clean.contains("baynith-tv.base44.app/live?channel=") ||
+            clean.contains("/embed-live/")
+    }
+
+    /**
+     * Ultra-fast 100% full-viewport landscape Live TV embed wrapper with automatic stall/network recovery.
+     */
+    fun buildFastLiveTvEmbedHtml(embedUrl: String, title: String = "Live TV"): String {
+        val safeSrc = embedUrl.trim()
+        val safeTitle = title.replace("\"", "&quot;")
+        return """
+            <!DOCTYPE html>
+            <html lang="en">
+            <head>
+                <meta charset="UTF-8">
+                <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+                <style>
+                    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+                    html, body {
+                        margin: 0; padding: 0; width: 100%; height: 100%;
+                        background: #000000; overflow: hidden;
+                    }
+                    #live-stage {
+                        position: fixed; inset: 0; width: 100%; height: 100%;
+                        background: #000000; overflow: hidden;
+                    }
+                    iframe {
+                        position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+                        border: 0; display: block; background: #000000;
+                    }
+                </style>
+            </head>
+            <body>
+                <div id="live-stage">
+                    <iframe
+                        id="baynith-live-frame"
+                        src="$safeSrc"
+                        title="$safeTitle"
+                        frameborder="0"
+                        scrolling="no"
+                        allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
+                        allowfullscreen
+                        referrerpolicy="no-referrer-when-downgrade">
+                    </iframe>
+                </div>
+                <script>
+                    (function() {
+                        var baseSrc = "$safeSrc";
+                        function getFrame() {
+                            return document.getElementById('baynith-live-frame') || document.querySelector('iframe');
+                        }
+                        window.__neliReloadLive = function() {
+                            try {
+                                var f = getFrame();
+                                if (!f) return;
+                                var sep = baseSrc.indexOf('?') >= 0 ? '&' : '?';
+                                f.src = baseSrc + sep + '_r=' + Date.now();
+                            } catch (e) {}
+                        };
+                        window.addEventListener('online', function() {
+                            setTimeout(function() { window.__neliReloadLive(); }, 450);
+                        });
+                    })();
+                </script>
+            </body>
+            </html>
+        """.trimIndent()
+    }
+
+    /**
      * Determines whether a Studio media record uses YouTube / Baynith TV embed video playback.
      */
     fun isYoutubeOrEmbedNeliSource(

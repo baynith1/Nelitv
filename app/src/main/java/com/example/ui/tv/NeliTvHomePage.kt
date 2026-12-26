@@ -234,18 +234,80 @@ fun NeliTvHomePage(
     }
 
     // Prioritized regional Live TV channels
-    val orderedChannels = remember(channels) {
+    val orderedChannels = remember(channels, regionInfo.isTanzania) {
         ChannelRepository.getPrioritizedAllChannels(channels)
+            .filter { ChannelRepository.isChannelAllowedInCurrentRegion(it) }
             .distinctBy { it.id }
     }
+    val tvSportsChannels = remember(orderedChannels, regionInfo.isTanzania) {
+        val list = orderedChannels.filter { ch ->
+            val cat = com.example.model.WorldChannelCategory.fromRawTag(ch.categories.joinToString(" "), ch.name)
+            cat == com.example.model.WorldChannelCategory.SPORTS ||
+                ch.name.contains("sport", true) || ch.name.contains("epl", true) || ch.name.contains("bein", true)
+        }
+        if (regionInfo.isTanzania) {
+            list.sortedByDescending { ch ->
+                when {
+                    ch.name.contains("azam sport", true) -> 300
+                    ch.name.contains("super sport", true) || ch.name.contains("epl", true) -> 260
+                    else -> 100
+                }
+            }
+        } else list
+    }
+    val tvMovieAndKidsChannels = remember(orderedChannels, regionInfo.isTanzania) {
+        val list = orderedChannels.filter { ch ->
+            val cat = com.example.model.WorldChannelCategory.fromRawTag(ch.categories.joinToString(" "), ch.name)
+            cat == com.example.model.WorldChannelCategory.MOVIES ||
+                cat == com.example.model.WorldChannelCategory.KIDS ||
+                ch.name.contains("sinema", true) || ch.name.contains("azam one", true) ||
+                ch.name.contains("kix", true) || ch.name.contains("nickelodeon", true) ||
+                ch.name.contains("mr bean", true) || ch.name.contains("mr. bean", true)
+        }
+        if (regionInfo.isTanzania) {
+            list.sortedByDescending { ch ->
+                when {
+                    ch.name.contains("sinema zetu", true) || ch.name.contains("azam one", true) -> 300
+                    ch.name.contains("kix", true) || ch.name.contains("nickelodeon", true) -> 240
+                    else -> 100
+                }
+            }
+        } else list
+    }
+    val tvNewsAndMusicChannels = remember(orderedChannels, regionInfo.isTanzania) {
+        val list = orderedChannels.filter { ch ->
+            val cat = com.example.model.WorldChannelCategory.fromRawTag(ch.categories.joinToString(" "), ch.name)
+            cat == com.example.model.WorldChannelCategory.NEWS ||
+                cat == com.example.model.WorldChannelCategory.MUSIC ||
+                ch.name.equals("utv", true) || ch.name.contains("azam two", true) ||
+                ch.name.contains("tbc", true) || ch.name.contains("crown", true) || ch.name.contains("clown", true)
+        }
+        if (regionInfo.isTanzania) {
+            list.sortedByDescending { ch ->
+                when {
+                    ch.name.contains("azam", true) || ch.name.equals("utv", true) -> 300
+                    else -> 100
+                }
+            }
+        } else list
+    }
+    val tvMovieLiveChannels = remember(orderedChannels) {
+        orderedChannels.filter { ch ->
+            val cat = com.example.model.WorldChannelCategory.fromRawTag(ch.categories.joinToString(" "), ch.name)
+            cat == com.example.model.WorldChannelCategory.MOVIES ||
+                ch.name.contains("sinema", true) || ch.name.contains("azam one", true) ||
+                ch.name.contains("azam two", true) || ch.name.contains("kix", true)
+        }.take(16)
+    }
 
-    // Featured hero slider items tailored to active destination (up to 6 real catalog items with artwork)
-    val featuredSliderItems = remember(selectedDestination, partitioned) {
+    // Featured hero slider kept ONLY for HOME & MIDNIGHT (removed on MOVIES & SERIES tabs per user spec)
+    val shouldShowHeroSlider = selectedDestination == TvNavDestination.HOME ||
+        selectedDestination == TvNavDestination.MIDNIGHT
+
+    val featuredSliderItems = remember(selectedDestination, partitioned, shouldShowHeroSlider) {
+        if (!shouldShowHeroSlider) return@remember emptyList()
         val pool = when (selectedDestination) {
-            TvNavDestination.MOVIES -> partitioned.movies
-            TvNavDestination.SERIES -> partitioned.series
             TvNavDestination.MIDNIGHT -> partitioned.midnight
-            TvNavDestination.SHORTS -> partitioned.shorts
             else -> (partitioned.movies + partitioned.series)
         }
         val withArt = pool.filter { item ->
@@ -285,12 +347,7 @@ fun NeliTvHomePage(
     // Request safe focus on first load when Home is visible
     LaunchedEffect(selectedDestination, expandedCategory == null, moreInfoMedia == null, featuredSliderItems.isNotEmpty()) {
         if (moreInfoMedia == null && expandedCategory == null) {
-            if (featuredSliderItems.isNotEmpty() && (
-                selectedDestination == TvNavDestination.HOME ||
-                selectedDestination == TvNavDestination.MOVIES ||
-                selectedDestination == TvNavDestination.SERIES ||
-                selectedDestination == TvNavDestination.MIDNIGHT
-            )) {
+            if (shouldShowHeroSlider && featuredSliderItems.isNotEmpty()) {
                 runCatching { initialPlayFocusRequester.requestFocus() }
             } else {
                 runCatching { headerFocusRequester.requestFocus() }
@@ -371,8 +428,8 @@ fun NeliTvHomePage(
                                 contentPadding = PaddingValues(bottom = 44.dp),
                                 verticalArrangement = Arrangement.spacedBy(26.dp)
                             ) {
-                                // B. Large Cinematic Featured Hero Slider
-                                if (featuredSliderItems.isNotEmpty()) {
+                                // B. Large Cinematic Featured Hero Slider (HOME & MIDNIGHT only; removed on MOVIES & SERIES)
+                                if (shouldShowHeroSlider && featuredSliderItems.isNotEmpty()) {
                                     item(
                                         key = "tv_featured_hero_${selectedDestination.name}",
                                         contentType = "hero_slider"
@@ -395,6 +452,78 @@ fun NeliTvHomePage(
                                                 }
                                             },
                                             onMoreInfo = { activeHero -> moreInfoMedia = activeHero }
+                                        )
+                                    }
+                                }
+
+                                // TANZANIA PRIORITY ON TV/PC: Place 3 Categorized Live TV Shelves at the TOP of Home
+                                if (selectedDestination == TvNavDestination.HOME && regionInfo.isTanzania) {
+                                    if (tvSportsChannels.isNotEmpty()) {
+                                        item(key = "tv_tz_top_sports", contentType = "live_tv_shelf") {
+                                            TvLiveChannelShelfRow(
+                                                title = "⚽ Live Sports Channels",
+                                                channels = tvSportsChannels,
+                                                onOpenCategory = {
+                                                    expandedCategory = TvExpandedCategoryState(
+                                                        id = "live_tv_sports",
+                                                        title = "Live Sports Channels",
+                                                        liveChannels = tvSportsChannels
+                                                    )
+                                                },
+                                                onSelectChannel = onSelectChannel
+                                            )
+                                        }
+                                    }
+                                    if (tvMovieAndKidsChannels.isNotEmpty()) {
+                                        item(key = "tv_tz_top_movie_kids", contentType = "live_tv_shelf") {
+                                            TvLiveChannelShelfRow(
+                                                title = "🎬 Movie & Kids Live TV",
+                                                channels = tvMovieAndKidsChannels,
+                                                onOpenCategory = {
+                                                    expandedCategory = TvExpandedCategoryState(
+                                                        id = "live_tv_movie_kids",
+                                                        title = "Movie & Kids Live TV",
+                                                        liveChannels = tvMovieAndKidsChannels
+                                                    )
+                                                },
+                                                onSelectChannel = onSelectChannel
+                                            )
+                                        }
+                                    }
+                                    if (tvNewsAndMusicChannels.isNotEmpty()) {
+                                        item(key = "tv_tz_top_news_music", contentType = "live_tv_shelf") {
+                                            TvLiveChannelShelfRow(
+                                                title = "📰 News & Music Live TV",
+                                                channels = tvNewsAndMusicChannels,
+                                                onOpenCategory = {
+                                                    expandedCategory = TvExpandedCategoryState(
+                                                        id = "live_tv_news_music",
+                                                        title = "News & Music Live TV",
+                                                        liveChannels = tvNewsAndMusicChannels
+                                                    )
+                                                },
+                                                onSelectChannel = onSelectChannel
+                                            )
+                                        }
+                                    }
+                                }
+
+                                // Live Movie & Series Channels inside TV MOVIES & SERIES tabs
+                                if ((selectedDestination == TvNavDestination.MOVIES || selectedDestination == TvNavDestination.SERIES) &&
+                                    tvMovieLiveChannels.isNotEmpty()
+                                ) {
+                                    item(key = "tv_movie_series_live_channels", contentType = "live_tv_shelf") {
+                                        TvLiveChannelShelfRow(
+                                            title = "🎬 Live Movie & Series Channels",
+                                            channels = tvMovieLiveChannels,
+                                            onOpenCategory = {
+                                                expandedCategory = TvExpandedCategoryState(
+                                                    id = "live_tv_movies",
+                                                    title = "Live Movie & Series Channels",
+                                                    liveChannels = tvMovieLiveChannels
+                                                )
+                                            },
+                                            onSelectChannel = onSelectChannel
                                         )
                                     }
                                 }
@@ -441,53 +570,57 @@ fun NeliTvHomePage(
                                             )
                                         }
                                     }
+                                }
 
-                                    // Insert Live TV horizontal shelf cleanly right after Shorts on Home Page
-                                    if (selectedDestination == TvNavDestination.HOME &&
-                                        shelf.id == "shorts" &&
-                                        orderedChannels.isNotEmpty()
-                                    ) {
-                                        item(
-                                            key = "tv_shelf_live_tv_inline",
-                                            contentType = "live_tv_shelf"
-                                        ) {
+                                // Non-Tanzania TV Home: Show 3 Categorized Live TV Shelves below Movies & Series
+                                if (selectedDestination == TvNavDestination.HOME && !regionInfo.isTanzania) {
+                                    if (tvSportsChannels.isNotEmpty()) {
+                                        item(key = "tv_global_live_sports", contentType = "live_tv_shelf") {
                                             TvLiveChannelShelfRow(
-                                                title = "Live TV",
-                                                channels = orderedChannels,
+                                                title = "⚽ Live Sports Channels",
+                                                channels = tvSportsChannels,
                                                 onOpenCategory = {
                                                     expandedCategory = TvExpandedCategoryState(
-                                                        id = "live_tv",
-                                                        title = "Live TV",
-                                                        liveChannels = orderedChannels
+                                                        id = "live_tv_sports",
+                                                        title = "Live Sports Channels",
+                                                        liveChannels = tvSportsChannels
                                                     )
                                                 },
                                                 onSelectChannel = onSelectChannel
                                             )
                                         }
                                     }
-                                }
-
-                                // If Home has no Shorts shelf, still show Live TV shelf cleanly on Home
-                                if (selectedDestination == TvNavDestination.HOME &&
-                                    shelvesToRender.none { it.id == "shorts" } &&
-                                    orderedChannels.isNotEmpty()
-                                ) {
-                                    item(
-                                        key = "tv_shelf_live_tv_fallback",
-                                        contentType = "live_tv_shelf"
-                                    ) {
-                                        TvLiveChannelShelfRow(
-                                            title = "Live TV",
-                                            channels = orderedChannels,
-                                            onOpenCategory = {
-                                                expandedCategory = TvExpandedCategoryState(
-                                                    id = "live_tv",
-                                                    title = "Live TV",
-                                                    liveChannels = orderedChannels
-                                                )
-                                            },
-                                            onSelectChannel = onSelectChannel
-                                        )
+                                    if (tvMovieAndKidsChannels.isNotEmpty()) {
+                                        item(key = "tv_global_live_movie_kids", contentType = "live_tv_shelf") {
+                                            TvLiveChannelShelfRow(
+                                                title = "🎬 Movie & Kids Live TV",
+                                                channels = tvMovieAndKidsChannels,
+                                                onOpenCategory = {
+                                                    expandedCategory = TvExpandedCategoryState(
+                                                        id = "live_tv_movie_kids",
+                                                        title = "Movie & Kids Live TV",
+                                                        liveChannels = tvMovieAndKidsChannels
+                                                    )
+                                                },
+                                                onSelectChannel = onSelectChannel
+                                            )
+                                        }
+                                    }
+                                    if (tvNewsAndMusicChannels.isNotEmpty()) {
+                                        item(key = "tv_global_live_news_music", contentType = "live_tv_shelf") {
+                                            TvLiveChannelShelfRow(
+                                                title = "📰 News & Music Live TV",
+                                                channels = tvNewsAndMusicChannels,
+                                                onOpenCategory = {
+                                                    expandedCategory = TvExpandedCategoryState(
+                                                        id = "live_tv_news_music",
+                                                        title = "News & Music Live TV",
+                                                        liveChannels = tvNewsAndMusicChannels
+                                                    )
+                                                },
+                                                onSelectChannel = onSelectChannel
+                                            )
+                                        }
                                     }
                                 }
                             }

@@ -117,8 +117,13 @@ fun LockedChannelQuickPayPopup(
         return
     }
 
+    val isMonthlyOnlyChannel = remember(channel.id, channel.name) {
+        com.example.data.NeliAdminManager.isMonthlyOnlyExclusiveChannel(channel)
+    }
     var currentStep by remember(channel.id) { mutableStateOf(QuickPayPopupStep.SELECT_PLAN) }
-    var selectedPlan by remember(channel.id) { mutableStateOf(SubscriptionPlanType.DAILY) }
+    var selectedPlan by remember(channel.id, isMonthlyOnlyChannel) {
+        mutableStateOf(if (isMonthlyOnlyChannel) SubscriptionPlanType.MONTHLY else SubscriptionPlanType.DAILY)
+    }
     var phoneInput by remember(channel.id) {
         mutableStateOf(subState.phoneNumber.ifBlank { subState.pendingPhone })
     }
@@ -191,7 +196,12 @@ fun LockedChannelQuickPayPopup(
                             SelectPlanPopupStepContent(
                                 channel = channel,
                                 selectedPlan = selectedPlan,
-                                onSelectPlan = { selectedPlan = it },
+                                isMonthlyOnly = isMonthlyOnlyChannel,
+                                onSelectPlan = {
+                                    if (!isMonthlyOnlyChannel || it == SubscriptionPlanType.MONTHLY) {
+                                        selectedPlan = it
+                                    }
+                                },
                                 onPayClick = {
                                     phoneError = null
                                     currentStep = QuickPayPopupStep.ENTER_PHONE
@@ -281,12 +291,17 @@ fun LockedChannelQuickPayPopup(
                                                     realName = currentUser.realName
                                                 )
                                             }
-                                            android.widget.Toast.makeText(
-                                                context,
-                                                "Karibu Active Member! Channel za VIP zimefunguliwa.",
-                                                android.widget.Toast.LENGTH_SHORT
-                                            ).show()
-                                            onPaymentUnlockedChannel(channel)
+                                            if (isMonthlyOnlyChannel && !NeliSubscriptionManager.subscriptionState.value.isMonthlyActiveNow) {
+                                                paidLookupError =
+                                                    "Namba $normalized ina kifurushi cha Siku/Wiki. ${channel.name} inahitaji kifurushi cha MWEZI (10,000 TSh) pekee."
+                                            } else {
+                                                android.widget.Toast.makeText(
+                                                    context,
+                                                    "Karibu Active Member! Channel za VIP zimefunguliwa.",
+                                                    android.widget.Toast.LENGTH_SHORT
+                                                ).show()
+                                                onPaymentUnlockedChannel(channel)
+                                            }
                                         } else {
                                             paidLookupError =
                                                 "Namba $normalized haijalipiwa au kifurushi kimeisha. Lipia sasa kufungua VIP."
@@ -316,6 +331,7 @@ fun LockedChannelQuickPayPopup(
 private fun SelectPlanPopupStepContent(
     channel: LiveChannel,
     selectedPlan: SubscriptionPlanType,
+    isMonthlyOnly: Boolean = false,
     onSelectPlan: (SubscriptionPlanType) -> Unit,
     onPayClick: () -> Unit,
     onAlreadyPaidClick: () -> Unit,
@@ -350,7 +366,7 @@ private fun SelectPlanPopupStepContent(
                     modifier = Modifier.size(14.dp)
                 )
                 Text(
-                    text = "VIP CHANNEL",
+                    text = if (isMonthlyOnly) "MONTHLY VIP ONLY" else "VIP CHANNEL",
                     color = Color(0xFFFDE68A),
                     fontSize = 10.5.sp,
                     fontWeight = FontWeight.Black
@@ -407,7 +423,11 @@ private fun SelectPlanPopupStepContent(
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = "Chagua kifurushi hapa chini ufungue channel ZOTE za VIP papo hapo",
+                text = if (isMonthlyOnly) {
+                    "${channel.name} inapatikana Tanzania pekee kwa kifurushi cha MWEZI (10,000 TSh) bila matangazo!"
+                } else {
+                    "Chagua kifurushi hapa chini ufungue channel ZOTE za VIP papo hapo"
+                },
                 color = Color(0xFFCBD5E1),
                 fontSize = 12.sp,
                 lineHeight = 16.5.sp,
@@ -415,37 +435,39 @@ private fun SelectPlanPopupStepContent(
             )
         }
 
-        // Interactive Selectable Plan Cards (Siku 1, Wiki 1, Mwezi 1)
+        // Interactive Selectable Plan Cards (Monthly-Only for SuperSport/EPL; Siku/Wiki/Mwezi for standard VIP)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            QuickPlanOptionTile(
-                plan = SubscriptionPlanType.DAILY,
-                tagLabel = "SIKU",
-                durationLabel = "Siku 1",
-                priceShort = "1,000",
-                selected = selectedPlan == SubscriptionPlanType.DAILY,
-                onClick = { onSelectPlan(SubscriptionPlanType.DAILY) },
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("quick_pay_plan_1000")
-            )
-            QuickPlanOptionTile(
-                plan = SubscriptionPlanType.WEEKLY,
-                tagLabel = "WIKI",
-                durationLabel = "Wiki 1",
-                priceShort = "3,000",
-                selected = selectedPlan == SubscriptionPlanType.WEEKLY,
-                onClick = { onSelectPlan(SubscriptionPlanType.WEEKLY) },
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("quick_pay_plan_3000")
-            )
+            if (!isMonthlyOnly) {
+                QuickPlanOptionTile(
+                    plan = SubscriptionPlanType.DAILY,
+                    tagLabel = "SIKU",
+                    durationLabel = "Siku 1",
+                    priceShort = "1,000",
+                    selected = selectedPlan == SubscriptionPlanType.DAILY,
+                    onClick = { onSelectPlan(SubscriptionPlanType.DAILY) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("quick_pay_plan_1000")
+                )
+                QuickPlanOptionTile(
+                    plan = SubscriptionPlanType.WEEKLY,
+                    tagLabel = "WIKI",
+                    durationLabel = "Wiki 1",
+                    priceShort = "3,000",
+                    selected = selectedPlan == SubscriptionPlanType.WEEKLY,
+                    onClick = { onSelectPlan(SubscriptionPlanType.WEEKLY) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("quick_pay_plan_3000")
+                )
+            }
             QuickPlanOptionTile(
                 plan = SubscriptionPlanType.MONTHLY,
-                tagLabel = "MWEZI",
-                durationLabel = "Mwezi 1",
+                tagLabel = if (isMonthlyOnly) "MWEZI PEKEE" else "MWEZI",
+                durationLabel = "Mwezi 1 (Siku 30)",
                 priceShort = "10,000",
                 selected = selectedPlan == SubscriptionPlanType.MONTHLY,
                 onClick = { onSelectPlan(SubscriptionPlanType.MONTHLY) },

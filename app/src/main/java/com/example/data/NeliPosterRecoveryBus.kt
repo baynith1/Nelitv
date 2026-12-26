@@ -171,7 +171,8 @@ object NeliPosterExemptions {
     }
 
     /**
-     * Returns the integrated bundled drawable resource ID for exempted titles (or null for normal titles).
+     * Returns null so Spider-Man: Brand New Day always loads its genuine official TMDB poster
+     * instead of the legacy mismatched local placeholder drawable.
      */
     fun bundledPosterDrawableResOrNull(
         title: String = "",
@@ -179,29 +180,29 @@ object NeliPosterExemptions {
         alternativeTitle: String = "",
         tmdbId: Long = 0L
     ): Int? {
-        return if (isSpiderManBrandNewDay(title, originalTitle, alternativeTitle, tmdbId)) {
-            R.drawable.img_spiderman_brand_new_day
-        } else {
-            null
-        }
+        return null
     }
 
     /**
-     * Returns the permanent integrated local resource URI for exempted titles so any MediaContent record
-     * always carries the integrated poster immediately (0ms, zero network dependency).
+     * Returns the official TMDB poster URL for Spider-Man: Brand New Day so every card,
+     * hero banner, and search result renders its genuine official poster.
      */
     fun integratedPosterUriOrNull(media: MediaContent): String? {
-        return if (isSpiderManBrandNewDay(media)) SPIDERMAN_BRAND_NEW_DAY_LOCAL_URI else null
+        return if (isSpiderManBrandNewDay(media)) SPIDERMAN_BRAND_NEW_DAY_TMDB_POSTER_URL else null
     }
 
     fun applyPosterExemption(media: MediaContent): MediaContent {
         if (!isSpiderManBrandNewDay(media)) return media
+        val currentPoster = media.posterUrl.trim()
+        val hasValidRemotePoster = currentPoster.startsWith("https://image.tmdb.org/", ignoreCase = true)
+        val officialPoster = if (hasValidRemotePoster) currentPoster else SPIDERMAN_BRAND_NEW_DAY_TMDB_POSTER_URL
         return media.copy(
             tmdbId = if (media.tmdbId <= 0L) SPIDERMAN_BRAND_NEW_DAY_TMDB_ID else media.tmdbId,
-            posterUrl = SPIDERMAN_BRAND_NEW_DAY_LOCAL_URI,
-            backdropUrl = media.backdropUrl.ifBlank { SPIDERMAN_BRAND_NEW_DAY_LOCAL_URI },
-            thumbnailUrl = SPIDERMAN_BRAND_NEW_DAY_LOCAL_URI,
-            imageUrl = SPIDERMAN_BRAND_NEW_DAY_LOCAL_URI
+            posterUrl = officialPoster,
+            backdropUrl = media.backdropUrl.takeIf { it.startsWith("https://image.tmdb.org/", ignoreCase = true) }
+                ?: officialPoster,
+            thumbnailUrl = officialPoster,
+            imageUrl = officialPoster
         )
     }
 }

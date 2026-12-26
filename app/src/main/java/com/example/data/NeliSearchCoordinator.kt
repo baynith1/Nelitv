@@ -964,13 +964,8 @@ class NeliSearchCoordinator(
                 }
                 return
             }
-            // Never register standalone unplayable discovery stubs — only merge them into already-playable hits
-            if (isDiscoveryStub) return
-            val hasPlayable = !item.isTmdbDiscoveryOnly && (
-                item.hasPlayableStream ||
-                    (item.isSeries && MediaContentRepository.getEpisodesForSeries(item.id).any { it.streamUrl.isNotBlank() })
-                )
-            if (!hasPlayable) return
+            // Allow TMDB discovery results (e.g. "Spider-Man", "Hexed") so users NEVER see empty results;
+            // playable records already registered first and score higher.
             merged[item.id] = item
             if (item.tmdbId > 0L) idByTmdbId[item.tmdbId] = item.id
             if (aKey.isNotEmpty()) idByAliasKey[aKey] = item.id
@@ -993,10 +988,6 @@ class NeliSearchCoordinator(
                 .mapNotNull { NeliFuzzySearchMatcher.prepareQuery(it) }
 
             local.filter { item ->
-                if (item.isTmdbDiscoveryOnly) return@filter false
-                val hasPlayable = item.hasPlayableStream ||
-                    (item.isSeries && MediaContentRepository.getEpisodesForSeries(item.id).any { it.streamUrl.isNotBlank() })
-                if (!hasPlayable) return@filter false
                 if (item.isSportsCategory) return@filter false
                 if (!allowMature && MediaContentRepository.isMidnightMedia(item)) return@filter false
                 if (item.tmdbId > 0L && item.tmdbId in tmdbIdSet) return@filter true
@@ -1005,7 +996,7 @@ class NeliSearchCoordinator(
             }
         }
 
-        // Prefer playable remote records first, then matched playable local catalog; use TMDB only to enrich matched playable hits
+        // Prefer playable remote records first, then matched local catalog, then TMDB discovery hits
         for (item in remote) register(NeliPosterExemptions.applyPosterExemption(item))
         for (item in quickLocalCandidates) {
             if (!merged.containsKey(item.id)) register(NeliPosterExemptions.applyPosterExemption(item))

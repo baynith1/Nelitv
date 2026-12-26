@@ -1,0 +1,336 @@
+package com.example.data
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.util.Log
+import com.example.model.LiveChannel
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Trusted Baynith Live TV Backend Client (`https://baynith-tv.base44.app/functions/serverApi?path=/123/channels`):
+ * - Caches all 117+ server channels in RAM + SharedPreferences disk cache so leaving & returning
+ *   to Live TV or Homepage renders in 0ms without re-downloading.
+ * - Automatically syncs newly added admin channels in the background without duplicating existing
+ *   built-in channels and without changing existing channel names or logos.
+ */
+object BaynithLiveChannelsClient {
+
+    private const val TAG = "BaynithLiveClient"
+    const val SERVER_CHANNELS_URL = "https://baynith-tv.base44.app/functions/serverApi?path=/123/channels"
+    private const val PREFS_NAME = "neli_baynith_live_channels_cache_v1"
+    private const val KEY_RAW_JSON = "baynith_channels_json"
+    private const val KEY_LAST_SYNC_MS = "baynith_channels_last_sync_ms"
+    private const val REFRESH_INTERVAL_MS = 10L * 60L * 1000L // 10 minutes background cache TTL
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val initialized = AtomicBoolean(false)
+    private val isSyncing = AtomicBoolean(false)
+
+    @Volatile
+    private var prefs: SharedPreferences? = null
+
+    @Volatile
+    private var lastSyncedAtMs: Long = 0L
+
+    private val _serverChannels = MutableStateFlow<List<LiveChannel>>(emptyList())
+    val serverChannels: StateFlow<List<LiveChannel>> = _serverChannels.asStateFlow()
+
+    private val httpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
+
+    /**
+     * Exact curated Baynith `/embed-live/...` mappings provided by the channel owner.
+     * Existing channel names and logos are strictly preserved (except Nickelodeon's updated logo).
+     */
+    data class ExactBaynithOverride(
+        val matchKeys: Set<String>,
+        val embedUrl: String,
+        val logoOverride: String? = null
+    )
+
+    val EXACT_EMBED_OVERRIDES: List<ExactBaynithOverride> = listOf(
+        ExactBaynithOverride(
+            matchKeys = setOf("azamone", "azamonehd", "azam1"),
+            embedUrl = "https://baynith-tv.base44.app/embed-live/6b2f1f250e11253066120051"
+        ),
+        ExactBaynithOverride(
+            matchKeys = setOf("azamtwo", "azamtwohd", "azam2"),
+            embedUrl = "https://baynith-tv.base44.app/embed-live/6b2f1f250e11253066120052"
+        ),
+        ExactBaynithOverride(
+            matchKeys = setOf("sinemazetu", "sinemazetuhd"),
+            embedUrl = "https://baynith-tv.base44.app/embed-live/6b2f215e19088d6c3f28acd0"
+        ),
+        ExactBaynithOverride(
+            matchKeys = setOf("utv", "utvhd", "azamutv"),
+            embedUrl = "https://baynith-tv.base44.app/embed-live/6b2f2f3e3875a5e0e2acc5f0"
+        ),
+        ExactBaynithOverride(
+            matchKeys = setOf("kix", "kixmovies", "kixhd"),
+            embedUrl = "https://baynith-tv.base44.app/embed-live/6b2f2f3e3875a5e0e2acc5ef"
+        ),
+        ExactBaynithOverride(
+            matchKeys = setOf("crowntv", "clowntv", "crown", "clown"),
+            embedUrl = "https://baynith-tv.base44.app/embed-live/6b2f2f3e3875a5e0e2acc5ee"
+        ),
+        ExactBaynithOverride(
+            matchKeys = setOf("nickelodeon", "nickelodeonhd"),
+            embedUrl = "https://baynith-tv.base44.app/embed-live/6b2f215e19088d6c3f28acd4",
+            logoOverride = "https://i.scdn.co/image/ab6761610000e5eb48c209065ea0afd328c8d43e"
+        ),
+        ExactBaynithOverride(
+            matchKeys = setOf("azamsport1", "azamsports1", "azamsports1hd", "azamsport1hd"),
+            embedUrl = "https://baynith-tv.base44.app/embed-live/6b2f1f250e11253066120053"
+        ),
+        ExactBaynithOverride(
+            matchKeys = setOf("azamsport2", "azamsports2", "azamsports2hd", "azamsport2hd"),
+            embedUrl = "https://baynith-tv.base44.app/embed-live/6b2f1f250e11253066120054"
+        ),
+        ExactBaynithOverride(
+            matchKeys = setOf("azamsport3", "azamsports3", "azamsports3hd", "azamsport3hd"),
+            embedUrl = "https://baynith-tv.base44.app/embed-live/6b2f1f250e11253066120055"
+        ),
+        ExactBaynithOverride(
+            matchKeys = setOf("azamsport4", "azamsports4", "azamsports4hd", "azamsport4hd"),
+            embedUrl = "https://baynith-tv.base44.app/embed-live/6b2f1f250e11253066120056"
+        ),
+        ExactBaynithOverride(
+            matchKeys = setOf("azamsport5", "azamsports5", "azamsports5hd", "azamsport5hd"),
+            embedUrl = "https://baynith-tv.base44.app/embed-live/6b2f1f250e11253066120057"
+        )
+    )
+
+    fun buildStandardEmbedHtml(embedUrl: String, title: String): String {
+        val safeUrl = embedUrl.trim()
+        val safeTitle = title.replace("\"", "&quot;")
+        return """<div style="position:relative;width:100%;height:100%;overflow:hidden;background:#000;"><iframe src="$safeUrl" title="$safeTitle" style="position:absolute;top:0;left:0;width:100%;height:100%;border:0;" frameborder="0" scrolling="no" allow="autoplay; fullscreen; encrypted-media; picture-in-picture" allowfullscreen></iframe></div>"""
+    }
+
+    fun normalizeMatchKey(raw: String): String {
+        return raw.lowercase(Locale.US)
+            .replace("live", "")
+            .replace("channel", "")
+            .replace(Regex("[^a-z0-9]"), "")
+            .trim()
+    }
+
+    fun findExactOverrideForChannel(name: String, slug: String = ""): ExactBaynithOverride? {
+        val k1 = normalizeMatchKey(name)
+        val k2 = normalizeMatchKey(slug)
+        return EXACT_EMBED_OVERRIDES.firstOrNull { ov ->
+            (k1.isNotBlank() && k1 in ov.matchKeys) || (k2.isNotBlank() && k2 in ov.matchKeys)
+        }
+    }
+
+    fun initialize(context: Context) {
+        val appCtx = context.applicationContext ?: context
+        if (prefs == null) {
+            prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        }
+        if (initialized.compareAndSet(false, true)) {
+            loadFromDiskCacheSync()
+        }
+        syncAsync(forceRefresh = false)
+    }
+
+    private fun loadFromDiskCacheSync() {
+        val sp = prefs ?: return
+        val cachedJson = sp.getString(KEY_RAW_JSON, "").orEmpty()
+        lastSyncedAtMs = sp.getLong(KEY_LAST_SYNC_MS, 0L)
+        if (cachedJson.isNotBlank()) {
+            val parsed = runCatching { parseChannelsJson(cachedJson) }.getOrDefault(emptyList())
+            if (parsed.isNotEmpty()) {
+                _serverChannels.value = parsed
+                ChannelRepository.refreshLiveChannels()
+            }
+        }
+    }
+
+    fun syncAsync(forceRefresh: Boolean = false) {
+        scope.launch {
+            syncNow(forceRefresh = forceRefresh)
+        }
+    }
+
+    suspend fun syncNow(forceRefresh: Boolean = false): List<LiveChannel> = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val cached = _serverChannels.value
+        if (!forceRefresh && cached.isNotEmpty() && lastSyncedAtMs > 0L && (now - lastSyncedAtMs) < REFRESH_INTERVAL_MS) {
+            return@withContext cached
+        }
+        if (!isSyncing.compareAndSet(false, true)) {
+            return@withContext cached
+        }
+        try {
+            val req = Request.Builder()
+                .url(SERVER_CHANNELS_URL)
+                .header("Accept", "application/json")
+                .header("User-Agent", "NeliPlay-Android/2.0")
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (resp.isSuccessful && body.isNotBlank()) {
+                    val parsed = parseChannelsJson(body)
+                    if (parsed.isNotEmpty()) {
+                        _serverChannels.value = parsed
+                        lastSyncedAtMs = System.currentTimeMillis()
+                        prefs?.edit()
+                            ?.putString(KEY_RAW_JSON, body)
+                            ?.putLong(KEY_LAST_SYNC_MS, lastSyncedAtMs)
+                            ?.apply()
+                        ChannelRepository.refreshLiveChannels()
+                        Log.i(TAG, "Synced ${parsed.size} live channels from Baynith backend.")
+                        return@withContext parsed
+                    }
+                } else {
+                    Log.w(TAG, "Baynith server HTTP ${resp.code}")
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Baynith server sync skipped: ${e.message}")
+        } finally {
+            isSyncing.set(false)
+        }
+        return@withContext _serverChannels.value
+    }
+
+    fun parseChannelsJson(rawJson: String): List<LiveChannel> {
+        val trimmed = rawJson.trim()
+        if (trimmed.isBlank()) return emptyList()
+        val array: JSONArray = when {
+            trimmed.startsWith("[") -> JSONArray(trimmed)
+            trimmed.startsWith("{") -> {
+                val obj = JSONObject(trimmed)
+                obj.optJSONArray("channels")
+                    ?: obj.optJSONArray("data")
+                    ?: obj.optJSONObject("data")?.optJSONArray("channels")
+                    ?: obj.optJSONArray("items")
+                    ?: JSONArray()
+            }
+            else -> JSONArray()
+        }
+
+        val out = ArrayList<LiveChannel>(array.length())
+        val seenIds = HashSet<String>(array.length() * 2)
+        for (i in 0 until array.length()) {
+            val item = array.optJSONObject(i) ?: continue
+            val rawId = item.optString("id", "").trim()
+            val rawName = item.optString("name", "").trim()
+                .ifBlank { item.optString("title", "").trim() }
+            if (rawName.isBlank()) continue
+
+            val embedUrl = item.optString("embed_url", "").trim()
+            val watchUrl = item.optString("watch_url", "").trim()
+            val playbackEndpoint = item.optString("playback_endpoint", "").trim()
+            val directStream = item.optString("stream_url", item.optString("streamUrl", "")).trim()
+            val embedCode = item.optString("embed_code", "").trim()
+
+            val primaryUrl = when {
+                embedUrl.isNotBlank() -> embedUrl
+                watchUrl.isNotBlank() -> watchUrl
+                directStream.isNotBlank() -> directStream
+                else -> continue
+            }
+
+            val id = if (rawId.isNotBlank()) "baynith_$rawId" else "baynith_${normalizeMatchKey(rawName)}"
+            if (!seenIds.add(id)) continue
+
+            val logo = item.optString("logo", item.optString("thumbnailUrl", "")).trim()
+            val rawCategory = item.optString("category", "").trim()
+            val rawGroup = item.optString("group", "").trim()
+            val rawCountry = item.optString("country", "").trim()
+            val language = item.optString("language", "sw").trim().ifBlank { "sw" }
+            val description = item.optString("description", "").trim()
+                .ifBlank { "$rawName Live HD • ${rawCategory.ifBlank { "Live TV" }}" }
+
+            val (resolvedCountryCode, resolvedCountryName) = resolveCountry(rawCountry, rawName)
+            val categories = buildList {
+                if (rawCategory.isNotBlank()) add(rawCategory.lowercase(Locale.US))
+                if (rawGroup.isNotBlank() && !rawGroup.equals("other", true)) add(rawGroup.lowercase(Locale.US))
+                if (resolvedCountryCode == "TZ") add("tanzania")
+                if (resolvedCountryCode == "KE") add("kenya")
+                if (isEmpty()) add("entertainment")
+            }.distinct()
+
+            val isEmbedChannel = embedUrl.isNotBlank() ||
+                embedCode.isNotBlank() ||
+                primaryUrl.contains("/embed-live/", ignoreCase = true) ||
+                primaryUrl.contains("/embed/", ignoreCase = true)
+
+            val nameLower = rawName.lowercase(Locale.US)
+            val isAzamChannel = nameLower.contains("azam") || nameLower.contains("sinema zetu")
+
+            out.add(
+                LiveChannel(
+                    id = id,
+                    slug = rawId.ifBlank { normalizeMatchKey(rawName) },
+                    name = rawName,
+                    description = description,
+                    streamUrl = primaryUrl,
+                    backupStreamUrl = playbackEndpoint.ifBlank { watchUrl },
+                    backupStreamUrls = listOfNotNull(
+                        playbackEndpoint.takeIf { it.isNotBlank() },
+                        watchUrl.takeIf { it.isNotBlank() && it != primaryUrl }
+                    ),
+                    streamFormat = if (isEmbedChannel) "embedded" else "hls",
+                    thumbnailUrl = logo,
+                    categories = categories,
+                    language = language,
+                    encryptionType = "none",
+                    country = resolvedCountryName,
+                    countryCode = resolvedCountryCode,
+                    featured = isAzamChannel || rawCategory.equals("Sports", true) || rawCategory.equals("Movies", true),
+                    isLiveBroadcast = true,
+                    isAzam = isAzamChannel,
+                    embedUrl = embedUrl.ifBlank { if (isEmbedChannel) primaryUrl else "" },
+                    embeddedHtml = embedCode.ifBlank {
+                        if (isEmbedChannel) buildStandardEmbedHtml(primaryUrl, rawName) else ""
+                    },
+                    isFromNeliTvServer = true
+                )
+            )
+        }
+        return out
+    }
+
+    private fun resolveCountry(rawCountry: String, channelName: String): Pair<String, String> {
+        val clean = rawCountry.trim().uppercase(Locale.US)
+        val entry = if (clean.isNotBlank()) {
+            com.example.model.WorldCountriesDirectory.findByCodeOrName(clean)
+        } else {
+            null
+        }
+        if (entry != null && entry.code != "ALL") {
+            return entry.code to entry.name
+        }
+        val lowerName = channelName.lowercase(Locale.US)
+        if (lowerName.contains("azam") || lowerName.contains("sinema zetu") || lowerName.contains("tbc") ||
+            lowerName.contains("zbc") || lowerName.contains("wasafi") || lowerName.contains("utv") ||
+            lowerName.contains("tanzania") || lowerName.contains("eatv") || lowerName.contains("star tv")
+        ) {
+            return "TZ" to "Tanzania"
+        }
+        if (clean.length == 2) return clean to clean
+        return "TZ" to "Tanzania"
+    }
+}

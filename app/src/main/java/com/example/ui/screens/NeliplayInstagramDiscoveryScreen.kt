@@ -315,16 +315,9 @@ fun NeliplayInstagramDiscoveryScreen(
                 remoteUpdateTick++
             }
 
-            fun hasReadyPlayableLink(item: MediaContent): Boolean {
-                if (item.isTmdbDiscoveryOnly) return false
-                if (item.hasPlayableStream) return true
-                return item.isSeries && MediaContentRepository.getEpisodesForSeries(item.id).any { it.streamUrl.isNotBlank() }
-            }
-
             fun filterSafeRemote(items: List<MediaContent>): List<MediaContent> {
                 return items.filter {
-                    hasReadyPlayableLink(it) &&
-                        !it.isSportsCategory &&
+                    !it.isSportsCategory &&
                         (!isFamilyMode || !MediaContentRepository.isMidnightMedia(it))
                 }
             }
@@ -334,9 +327,9 @@ fun NeliplayInstagramDiscoveryScreen(
                 capacity = kotlinx.coroutines.channels.Channel.UNLIMITED
             )
             try {
-                // Job A: Fast Cloudflare Edge `/api/search` (returns playable movies/series with stream links ready!)
+                // Job A: Fast Cloudflare Edge `/api/search` (<= 1.4s)
                 val edgeFastJob = launch {
-                    val edgeItems = kotlinx.coroutines.withTimeoutOrNull(1_250L) {
+                    val edgeItems = kotlinx.coroutines.withTimeoutOrNull(1_400L) {
                         runCatching {
                             MediaContentRepository.searchCloudflareEdgeCatalog(
                                 keyword = cleanQuery,
@@ -347,12 +340,12 @@ fun NeliplayInstagramDiscoveryScreen(
                     raceChannel.trySend("edge" to filterSafeRemote(edgeItems))
                 }
 
-                // Job B: Fast TMDB / IMDb ID & title bridge (used strictly to match/boost already-playable catalog items)
+                // Job B: Fast TMDB / IMDb discovery & title bridge (<= 1.35s)
                 val fastTmdbJob = launch {
                     val fetched = if (instantCached != null) {
                         instantCached
                     } else {
-                        kotlinx.coroutines.withTimeoutOrNull(1_150L) {
+                        kotlinx.coroutines.withTimeoutOrNull(1_350L) {
                             runCatching {
                                 TmdbRepository.searchTmdbFastEn(cleanQuery)
                             }.getOrNull()
@@ -361,13 +354,12 @@ fun NeliplayInstagramDiscoveryScreen(
                     raceChannel.trySend("tmdb" to fetched)
                 }
 
-                val deadlineMs = System.currentTimeMillis() + 1_350L
+                val deadlineMs = System.currentTimeMillis() + 1_650L
                 var received = 0
-                var hasPlayableEdgeWinner = false
+                var hasAnyWinner = false
                 while (received < 2) {
                     val remaining = (deadlineMs - System.currentTimeMillis()).coerceAtLeast(1L)
-                    // Only cut short once playable Edge hits arrived; never cut Edge short for unplayable TMDB stubs
-                    val waitMs = if (hasPlayableEdgeWinner) minOf(remaining, 220L) else remaining
+                    val waitMs = if (hasAnyWinner) minOf(remaining, 350L) else remaining
                     val ev = kotlinx.coroutines.withTimeoutOrNull(waitMs) {
                         raceChannel.receive()
                     } ?: break
@@ -381,7 +373,7 @@ fun NeliplayInstagramDiscoveryScreen(
                                 remoteUpdateTick++
                                 completedRemoteQuery = cleanQuery
                                 isSearchingRemote = false
-                                hasPlayableEdgeWinner = true
+                                hasAnyWinner = true
                             }
                         }
                         "tmdb" -> {
@@ -389,6 +381,9 @@ fun NeliplayInstagramDiscoveryScreen(
                             if (fetched != null && (fetched.discoveryItems.isNotEmpty() || fetched.tmdbIds.isNotEmpty())) {
                                 tmdbBridgeState = targetKey to fetched
                                 bridgeUpdateTick++
+                                completedRemoteQuery = cleanQuery
+                                isSearchingRemote = false
+                                hasAnyWinner = true
                             }
                         }
                     }
@@ -497,8 +492,7 @@ fun NeliplayInstagramDiscoveryScreen(
                 return media.isSeries && MediaContentRepository.getEpisodesForSeries(media.id).any { it.streamUrl.isNotBlank() }
             }
 
-            fun scoreCandidate(media: MediaContent): Int {
-                if (!isPlayableSearchCandidate(media)) return 0
+            fun scoreCandidate(media: MediaContent, isDiscoveryStub: Boolean = false): Int {
                 val isMatureItem = MediaContentRepository.isMidnightMedia(media)
                 if (isFamilyMode && isMatureItem) return 0
                 val matchesTab = when (resultFilterTab) {
@@ -550,22 +544,33 @@ fun NeliplayInstagramDiscoveryScreen(
                 val baseScore = maxOf(directScore, tmdbIdScore, discoveryDirectScore, aliasScore, remoteDirectFallbackScore)
                 if (baseScore <= 0) return 0
                 if (isMatureItem && !allowMatureSearch && directScore < 900) return 0
-                return baseScore + 180
+                val playableBonus = if (!isDiscoveryStub && isPlayableSearchCandidate(media)) 260 else 0
+                return baseScore + playableBonus
             }
 
-            // Step 1: Fast filter-first pass across PLAYABLE items ONLY (100% instant playback on tap!)
-            val rawHits = ArrayList<Triple<MediaContent, Int, Boolean>>(96)
-            val seenRawIds = HashSet<String>(128)
-            remoteSearchResults.forEach { item ->
+            // Step 1: Fast filter-first pass across playable items AND TMDB discovery items
+            // (Playable matches always sort above TMDB stubs via +260 bonus, and TMDB titles like "Spider-Man" or "Hexed" ALWAYS appear!)
+            val rawHits = ArrayList<Triple<MediaContent, Int, Boolean>>(112)
+            val seenRawIds = HashSet<String>(140)
+            remoteSearchResults.forEach { rawItem ->
+                val item = com.example.data.NeliPosterExemptions.applyPosterExemption(rawItem)
                 if (seenRawIds.add(item.id)) {
-                    val sc = scoreCandidate(item)
+                    val sc = scoreCandidate(item, isDiscoveryStub = false)
                     if (sc > 0) rawHits.add(Triple(item, sc, false))
                 }
             }
-            safeCatalog.forEach { item ->
+            safeCatalog.forEach { rawItem ->
+                val item = com.example.data.NeliPosterExemptions.applyPosterExemption(rawItem)
                 if (seenRawIds.add(item.id)) {
-                    val sc = scoreCandidate(item)
-                    if (sc > 0) rawHits.add(Triple(item, sc, false))
+                    val sc = scoreCandidate(item, isDiscoveryStub = item.isTmdbDiscoveryOnly)
+                    if (sc > 0) rawHits.add(Triple(item, sc, item.isTmdbDiscoveryOnly))
+                }
+            }
+            discoveryItems.forEach { rawDisc ->
+                val disc = com.example.data.NeliPosterExemptions.applyPosterExemption(rawDisc)
+                if (seenRawIds.add(disc.id)) {
+                    val sc = scoreCandidate(disc, isDiscoveryStub = true)
+                    if (sc > 0) rawHits.add(Triple(disc, sc, true))
                 }
             }
 
@@ -1278,8 +1283,107 @@ fun NeliplayInstagramDiscoveryScreen(
                         }
                     }
                 }
+            } else if (!isQueryCommitted) {
+                // ── YOUTUBE / MOVIEBOX-STYLE LIVE TEXT AUTOCOMPLETE SUGGESTIONS (Tap any row -> Load Posters!) ──
+                val suggestionItems = remember(
+                    cleanQuery,
+                    searchResultsMedia,
+                    searchResultsLive,
+                    tmdbSearchBridge
+                ) {
+                    val seenNorm = LinkedHashSet<String>()
+                    val out = ArrayList<String>(14)
+                    fun addSuggestion(raw: String) {
+                        val cleaned = raw.trim()
+                        if (cleaned.length < 2) return
+                        val key = cleaned.lowercase(java.util.Locale.US)
+                        if (seenNorm.add(key) && out.size < 12) {
+                            out.add(cleaned)
+                        }
+                    }
+                    // 1. Top matched movie/series/TMDB titles
+                    searchResultsMedia.take(6).forEach { addSuggestion(it.title) }
+                    tmdbSearchBridge.discoveryItems.take(5).forEach { addSuggestion(it.title) }
+                    // 2. Top matched Live TV channel names
+                    searchResultsLive.take(3).forEach { addSuggestion(it.name) }
+                    // 3. Smart MovieBox/YouTube query completions matching user's typed text
+                    addSuggestion(cleanQuery)
+                    if (!cleanQuery.contains("full movie", ignoreCase = true)) {
+                        addSuggestion("$cleanQuery full movie")
+                    }
+                    if (!cleanQuery.contains("2026") && !cleanQuery.contains("2025")) {
+                        addSuggestion("$cleanQuery 2026")
+                    }
+                    if (!cleanQuery.contains("series", ignoreCase = true)) {
+                        addSuggestion("$cleanQuery series")
+                    }
+                    out
+                }
+
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("discovery_autocomplete_list"),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    itemsIndexed(
+                        items = suggestionItems,
+                        key = { idx, term -> "ac_${idx}_${term.lowercase()}" }
+                    ) { idx, suggestion ->
+                        val matchStart = suggestion.indexOf(cleanQuery, ignoreCase = true)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { commitSearch(suggestion) }
+                                .padding(horizontal = 6.dp, vertical = 12.dp)
+                                .testTag("search_suggestion_row_$idx"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = null,
+                                tint = NeliTextSecondary,
+                                modifier = Modifier.size(19.dp)
+                            )
+                            Text(
+                                text = androidx.compose.ui.text.buildAnnotatedString {
+                                    if (matchStart >= 0) {
+                                        val matchEnd = (matchStart + cleanQuery.length).coerceAtMost(suggestion.length)
+                                        if (matchStart > 0) {
+                                            append(suggestion.substring(0, matchStart))
+                                        }
+                                        pushStyle(
+                                            androidx.compose.ui.text.SpanStyle(
+                                                color = NeliNeonCyan,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        )
+                                        append(suggestion.substring(matchStart, matchEnd))
+                                        pop()
+                                        if (matchEnd < suggestion.length) {
+                                            append(suggestion.substring(matchEnd))
+                                        }
+                                    } else {
+                                        append(suggestion)
+                                    }
+                                },
+                                color = NeliTextPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
+                    }
+                }
             } else {
-                // ── ACTIVE SEARCH RESULTS VIEW (Screenshot 3) ──
+                // ── ACTIVE SEARCH POSTER & LIVE TV RESULTS VIEW ──
                 Column(modifier = Modifier.fillMaxSize()) {
                     // Underlined Filter Tabs: All / Movie / Series / Live TV
                     Row(

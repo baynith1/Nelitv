@@ -234,6 +234,15 @@ object NeliAdminManager {
         }
     }
 
+    /**
+     * Super Sport HD & EPL League TV are Tanzania-only exclusives that ALWAYS stay locked
+     * until the user has an active MONTHLY subscription (Daily/Weekly plans & holidays do NOT unlock).
+     */
+    fun isMonthlyOnlyExclusiveChannel(channel: LiveChannel?): Boolean {
+        if (channel == null) return false
+        return ChannelRepository.isSuperSportOrEplChannel(channel)
+    }
+
     fun isChannelExplicitlyFree(channel: LiveChannel): Boolean {
         if (!channel.isLiveBroadcast) return true
         val name = channel.name.trim().lowercase()
@@ -244,24 +253,36 @@ object NeliAdminManager {
             return true
         }
 
-        // 0. Azam channels require payment for TZ users (free on holidays via NeliCelebrationEngine)
+        // Super Sport HD & EPL League TV are NEVER free (TZ Monthly subscription ONLY)
+        if (isMonthlyOnlyExclusiveChannel(channel)) {
+            return false
+        }
+
+        // Azam One, Sinema Zetu, UTV, Crown TV & Nickelodeon are ALWAYS FREE
+        if (id == "c405ae74-c4c5-4842-9f26-130ce380b307" || name == "azam one" || name == "azam 1") return true
+        if (id == "f56ca8c1-3d3f-4dd2-8d9d-b0b54b559f6e" || name.contains("sinema zetu")) return true
+        if (name == "utv" || id == "d7b415f7-d024-4c7f-a570-653367e8dc5c") return true
+        if (name.contains("crown tv") || name.contains("clown tv") || id == "bba104f4-f5ac-41c9-aa36-7af71aaa1993" || id == "dc8114f0-ec7b-40fa-8640-5e36a6cfd767") return true
+        if (name.contains("nickelodeon") || id == "nickelodeon_baynith_live") return true
+
+        // Paid Azam channels (Azam Two, Azam Sports 1-5) & KIX require VIP in Tanzania (free in Kenya & on holidays)
         if (channel.isAzam ||
-            name.contains("azam") ||
-            name.contains("sinema zetu") ||
-            id == "c405ae74-c4c5-4842-9f26-130ce380b307" ||
+            name.contains("azam two") ||
+            name.contains("azam sport") ||
+            name.contains("kix") ||
             id == "008ffe6e-a30f-4ed1-9ddb-4033dde18576" ||
-            id == "f56ca8c1-3d3f-4dd2-8d9d-b0b54b559f6e" ||
             id == "r17juvbcezu2etbjne74" ||
             id == "f74ba826-f031-4e64-9ec1-f7ffa4e6ec0f" ||
             id == "1c976127-e8a4-4bd6-8e73-5da0edce369b" ||
-            id == "244bcd50-b3bf-4d5e-8419-08cc7bad1a7c"
+            id == "244bcd50-b3bf-4d5e-8419-08cc7bad1a7c" ||
+            id == "azam_sport_5_baynith" ||
+            id == "4f36f2d1-ff7f-467b-b4f2-6f303263f28b"
         ) {
             return false
         }
 
         // 1. All World Country Directory channels and Free Tanzania channels (visible & free globally)
-        if (id.startsWith("world_") || id.startsWith("iptv_") || channel.countryCode.isNotBlank()) return true
-        if (name == "utv" || id == "d7b415f7-d024-4c7f-a570-653367e8dc5c") return true
+        if (id.startsWith("world_") || id.startsWith("iptv_") || id.startsWith("baynith_") || channel.countryCode.isNotBlank()) return true
         if (name == "zbc" || name == "zbc2" || name == "zbc 2" || id == "101e9c3f-de90-47fb-a69c-342be8a0bb80" || id == "b502217f-a9d0-4aef-99e6-8a784adedc65") return true
         if (name.contains("tbc 1") || id == "tbc_1_live") return true
         if (name.contains("tbc 2") || id == "tbc_2_live") return true
@@ -371,6 +392,14 @@ object NeliAdminManager {
         if (resolvedChannel != null && (!resolvedChannel.isLiveBroadcast || resolvedChannel.streamUrl.startsWith("file:", ignoreCase = true))) {
             return false
         }
+        // Super Sport HD & EPL League TV: ALWAYS locked in Tanzania unless user has an active MONTHLY plan
+        if (resolvedChannel != null && isMonthlyOnlyExclusiveChannel(resolvedChannel)) {
+            val hasMonthly = NeliSubscriptionManager.subscriptionState.value.isMonthlyActiveAt(nowMs) ||
+                NeliFreeForeverAccountsManager.isSpecialAdFreeUser(currentUser) ||
+                NeliFreeForeverAccountsManager.isFreeForeverUser(currentUser)
+            return !hasMonthly
+        }
+
         val hasActiveVip = isPremiumActive ||
             NeliSubscriptionManager.isPremiumMemberActive(nowMs = nowMs, context = context) ||
             NeliFreeForeverAccountsManager.isSpecialAdFreeUser(currentUser) ||

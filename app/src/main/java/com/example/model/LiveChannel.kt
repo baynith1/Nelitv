@@ -128,9 +128,10 @@ data class LiveChannel(
 
     val isEmbedded: Boolean
         get() = embeddedHtml.isNotBlank() ||
-            embedUrl.isNotBlank() && streamFormat.equals("embed", ignoreCase = true) ||
+            embedUrl.isNotBlank() ||
             streamFormat.equals("embed", ignoreCase = true) ||
             streamFormat.equals("embedded", ignoreCase = true) ||
+            com.example.player.NeliEmbedPlayerHelper.isBaynithLiveEmbedUrl(streamUrl) ||
             com.example.player.NeliEmbedPlayerHelper.isYoutubeOrEmbedNeliUrl(streamUrl)
 
     val isPipAllowedForChannel: Boolean
@@ -363,14 +364,9 @@ data class LiveChannel(
      */
     val priorityTier: Int
         get() = when {
-            // Excluded / temporarily hidden channels (including Super Sport & EPL League Tv)
+            // Excluded / permanently hidden channels
             id == "baynith_sports_hd" ||
-                id == "baynith_sport_1" || id == "baynith_sport_2" ||
-                id == "super_sport_live" || id == "epl_league_tv_live" ||
-                name.contains("super sport", ignoreCase = true) || name.contains("supersport", ignoreCase = true) ||
-                name.contains("epl league tv", ignoreCase = true) || name.contains("premier league tv", ignoreCase = true) ||
                 name.equals("baynith sports hd", ignoreCase = true) ||
-                name.equals("baynith sport 1", ignoreCase = true) || name.equals("baynith sport 2", ignoreCase = true) ||
                 id.contains("azam_xtra") || id.contains("azam_movies") || id.contains("azam_clouds") || id.contains("azam_itv") ||
                 name.contains("itv tanzania", ignoreCase = true) || name.contains("azam xtra", ignoreCase = true) ||
                 name.contains("clouds tv", ignoreCase = true) || name.contains("azam movie", ignoreCase = true) ||
@@ -382,12 +378,16 @@ data class LiveChannel(
             id == "008ffe6e-a30f-4ed1-9ddb-4033dde18576" || name.equals("Azam Two", ignoreCase = true) || name.equals("Azam 2", ignoreCase = true) -> 2950
             id == "f56ca8c1-3d3f-4dd2-8d9d-b0b54b559f6e" || name.equals("Sinema Zetu", ignoreCase = true) -> 2900
 
-            // 2. Azam sports channel From Azam sport 1 to 4
+            // Super Sport HD & EPL League TV (Tanzania Monthly VIP Exclusives)
+            id == "baynith_sport_1" || id == "super_sport_live" || name.contains("Super Sport", ignoreCase = true) || name.contains("SuperSport", ignoreCase = true) -> 2860
+            id == "baynith_sport_2" || id == "epl_league_tv_live" || name.contains("EPL League", ignoreCase = true) || name.contains("Premier League TV", ignoreCase = true) -> 2840
+
+            // 2. Azam sports channel From Azam sport 1 to 5
             id == "R17JUvbCEzu2eTbjnE74" || name.contains("Azam Sport 1", ignoreCase = true) || name.contains("Azam Sports 1", ignoreCase = true) -> 2750
             id == "f74ba826-f031-4e64-9ec1-f7ffa4e6ec0f" || name.contains("Azam Sport 2", ignoreCase = true) || name.contains("Azam Sports 2", ignoreCase = true) -> 2700
             id == "1c976127-e8a4-4bd6-8e73-5da0edce369b" || name.contains("Azam Sport 3", ignoreCase = true) || name.contains("Azam Sports 3", ignoreCase = true) -> 2650
             id == "244bcd50-b3bf-4d5e-8419-08cc7bad1a7c" || name.contains("Azam Sport 4", ignoreCase = true) || name.contains("Azam Sports 4", ignoreCase = true) -> 2600
-            id == "afrozstream:AzamSport5" || name.contains("Azam Sport 5", ignoreCase = true) || name.contains("Azam Sports 5", ignoreCase = true) -> 2598
+            id == "afrozstream:AzamSport5" || id == "azam_sport_5_baynith" || name.contains("Azam Sport 5", ignoreCase = true) || name.contains("Azam Sports 5", ignoreCase = true) -> 2598
 
             // New User Requested Sports Channels right under Azam Sports 1-4
             id == "bein_sports_official_live" || name.equals("beIN Sports", ignoreCase = true) -> 2595

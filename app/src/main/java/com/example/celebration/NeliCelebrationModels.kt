@@ -540,8 +540,8 @@ object NeliGlobalHolidayCatalog {
             category = CelebrationCategory.CHRISTIAN,
             ruleType = HolidayDateRuleType.FIXED_MMDD,
             month = 12,
-            day = 24,
-            durationDays = 3, // Dec 24, 25, 26
+            day = 25,
+            durationDays = 1, // Strictly Dec 25 (00:00 -> 23:59), automatically reverts at 00:00 Dec 26
             priority = 95,
             themeId = CelebrationThemeId.CHRISTMAS,
             greetingTitleTemplate = "Merry Christmas, {name}!",
@@ -556,7 +556,7 @@ object NeliGlobalHolidayCatalog {
             ruleType = HolidayDateRuleType.FIXED_MMDD,
             month = 1,
             day = 1,
-            durationDays = 2, // Jan 1–2
+            durationDays = 1, // Strictly Jan 1 (00:00 -> 23:59), automatically reverts at 00:00 Jan 2
             priority = 92,
             themeId = CelebrationThemeId.NEW_YEAR,
             greetingTitleTemplate = "Happy New Year, {name}!",
