@@ -215,27 +215,24 @@ object ChannelRepository {
 
     /**
      * Regional Live TV visibility policy:
-     * - Super Sport HD & EPL League TV: strictly visible & streaming in Tanzania (TZ) ONLY.
-     * - Azam channels (Azam One, Azam Two, Sinema Zetu, Azam Sports 1-5): always visible and prioritized at the top
-     *   (Premium in TZ except Azam One & Sinema Zetu which are always free; Free in Kenya & outside Tanzania).
+     * - Super Sport HD & EPL League TV: FREE and visible worldwide.
+     * - Azam channels (Azam One, Azam Two, Sinema Zetu, Azam Sports 1-5): always visible and prioritized at the top.
      * - All other Tanzania, World, Kids, Movies, News & Sports channels: visible globally.
      */
     fun isChannelAllowedInCurrentRegion(channel: LiveChannel): Boolean {
-        val region = UserLocationManager.regionInfo.value
-        val code = region.countryCode.trim().uppercase()
-        if (isSuperSportOrEplChannel(channel)) {
-            return region.isTanzania || code == "TZ"
-        }
         return true
     }
 
     private fun applyBaynithExactOverridePreservingIdentity(ch: LiveChannel): LiveChannel {
         val ov = BaynithLiveChannelsClient.findExactOverrideForChannel(ch.name, ch.slug) ?: return ch
         val updatedLogo = ov.logoOverride?.takeIf { it.isNotBlank() } ?: ch.thumbnailUrl
+        val preservedHtml = ch.embeddedHtml.takeIf {
+            it.contains("<iframe", ignoreCase = true) && it.contains(ov.embedUrl, ignoreCase = true)
+        } ?: BaynithLiveChannelsClient.buildStandardEmbedHtml(ov.embedUrl, ch.name)
         return ch.copy(
             streamUrl = ov.embedUrl,
             embedUrl = ov.embedUrl,
-            embeddedHtml = BaynithLiveChannelsClient.buildStandardEmbedHtml(ov.embedUrl, ch.name),
+            embeddedHtml = preservedHtml,
             streamFormat = "embedded",
             encryptionType = "none",
             clearKeys = emptyMap(),
@@ -278,7 +275,7 @@ object ChannelRepository {
                         embeddedHtml = srv.embeddedHtml.ifBlank {
                             BaynithLiveChannelsClient.buildStandardEmbedHtml(srv.embedUrl, existing.name)
                         },
-                        backupStreamUrl = srv.backupStreamUrl.ifBlank { existing.backupStreamUrl },
+                        backupStreamUrl = srv.embedUrl,
                         streamFormat = "embedded",
                         encryptionType = "none",
                         clearKeys = emptyMap()
@@ -422,11 +419,11 @@ object ChannelRepository {
             isAzam = true,
             embedUrl = "https://baynith-tv.base44.app/embed-live/6b2f215e19088d6c3f28acd0"
         ),
-        // SUPER SPORT HD (Tanzania ONLY • Monthly Subscription ONLY)
+        // SUPER SPORT HD (Free & Visible Worldwide)
         LiveChannel(
             id = "baynith_sport_1",
             name = "Super Sport HD",
-            description = "Super Sport HD Live • Tanzania Monthly VIP Exclusive",
+            description = "Super Sport HD Live • Free Worldwide",
             streamUrl = "https://baynith-tv.base44.app/embed/sport-1",
             backupStreamUrl = "https://baynith-tv.base44.app/embed/sport-1",
             streamFormat = "embedded",
@@ -434,18 +431,19 @@ object ChannelRepository {
             categories = listOf("sports", "entertainment", "tanzania"),
             language = "sw",
             encryptionType = "none",
-            country = "Tanzania",
-            countryCode = "TZ",
+            country = "International",
+            countryCode = "ALL",
             featured = true,
-            isLockedDefault = true,
+            isLockedDefault = false,
+            isUniversalAllNations = true,
             embedUrl = "https://baynith-tv.base44.app/embed/sport-1",
             embeddedHtml = """<iframe src="https://baynith-tv.base44.app/embed/sport-1" width="100%" height="100%" style="aspect-ratio:16/9;border:0;" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen></iframe>"""
         ),
-        // EPL LEAGUE TV (Tanzania ONLY • Monthly Subscription ONLY)
+        // EPL LEAGUE TV (Free & Visible Worldwide)
         LiveChannel(
             id = "baynith_sport_2",
             name = "EPL League Tv",
-            description = "EPL League Tv Live • Tanzania Monthly VIP Exclusive",
+            description = "EPL League Tv Live • Free Worldwide",
             streamUrl = "https://baynith-tv.base44.app/embed/sport-2",
             backupStreamUrl = "https://baynith-tv.base44.app/embed/sport-2",
             streamFormat = "embedded",
@@ -453,10 +451,11 @@ object ChannelRepository {
             categories = listOf("sports", "entertainment", "tanzania"),
             language = "sw",
             encryptionType = "none",
-            country = "Tanzania",
-            countryCode = "TZ",
+            country = "International",
+            countryCode = "ALL",
             featured = true,
-            isLockedDefault = true,
+            isLockedDefault = false,
+            isUniversalAllNations = true,
             embedUrl = "https://baynith-tv.base44.app/embed/sport-2",
             embeddedHtml = """<iframe src="https://baynith-tv.base44.app/embed/sport-2" width="100%" height="100%" style="aspect-ratio:16/9;border:0;" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen></iframe>"""
         ),
@@ -511,7 +510,8 @@ object ChannelRepository {
             featured = true,
             isLockedDefault = true,
             isAzam = true,
-            embedUrl = "https://baynith-tv.base44.app/embed-live/6b2f1f250e11253066120053"
+            embedUrl = "https://baynith-tv.base44.app/embed-live/6b2f1f250e11253066120053",
+            embeddedHtml = """<iframe src="https://baynith-tv.base44.app/embed-live/6b2f1f250e11253066120053" width="100%" height="100%" style="aspect-ratio:16/9;border:0;" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen></iframe>"""
         ),
         // 6. AZAM SPORTS 2 HD (Baynith Embed Live • Paid in TZ, Free in KE)
         LiveChannel(
@@ -3251,7 +3251,7 @@ object ChannelRepository {
 
             if (matchedBackup != null) {
                 matchedBackupIds.add(matchedBackup.id)
-                if (USE_TEMPORARY_FREE_TZ_SPORTS_STREAMS_FOR_AZAM && primary.isAzam) {
+                if (primary.isEmbedded || (USE_TEMPORARY_FREE_TZ_SPORTS_STREAMS_FOR_AZAM && primary.isAzam)) {
                     return@map primary
                 }
                 val isServerDrivenTbc = isServerDrivenTbcChannel(primary.id, primary.name)

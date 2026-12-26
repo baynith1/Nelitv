@@ -65,17 +65,30 @@ class SafeMedia3RenderersFactory(
             val product = Build.PRODUCT.orEmpty().lowercase()
             val brand = Build.BRAND.orEmpty().lowercase()
             val device = Build.DEVICE.orEmpty().lowercase()
+            val board = Build.BOARD.orEmpty().lowercase()
             return fingerprint.startsWith("generic") ||
                 fingerprint.contains("emulator") ||
                 fingerprint.contains("vbox") ||
-                fingerprint.contains("test-keys") && (hardware.contains("ranchu") || hardware.contains("goldfish")) ||
+                fingerprint.contains("cutf") ||
+                fingerprint.contains("vsoc") ||
+                (fingerprint.contains("test-keys") && (hardware.contains("ranchu") || hardware.contains("goldfish") || hardware.contains("cutf"))) ||
                 model.contains("emulator") ||
+                model.contains("cuttlefish") ||
                 model.contains("android sdk built for") ||
                 model.contains("sdk_gphone") ||
                 manufacturer.contains("genymotion") ||
                 hardware.contains("goldfish") ||
                 hardware.contains("ranchu") ||
+                hardware.contains("cutf") ||
+                board.contains("cutf") ||
+                board.contains("goldfish") ||
+                device.contains("vsoc") ||
+                device.contains("cutf") ||
                 product.contains("sdk_gphone") ||
+                product.contains("cf_x86") ||
+                product.contains("cf_arm") ||
+                product.contains("aosp_cf") ||
+                product.contains("cuttlefish") ||
                 product.contains("emulator") ||
                 product.contains("simulator") ||
                 (brand.startsWith("generic") && device.startsWith("generic"))

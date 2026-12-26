@@ -135,7 +135,8 @@ data class LiveChannel(
             com.example.player.NeliEmbedPlayerHelper.isYoutubeOrEmbedNeliUrl(streamUrl)
 
     val isPipAllowedForChannel: Boolean
-        get() = allowPip &&
+        get() = !isLiveBroadcast &&
+            allowPip &&
             !isYoutubeEmbedded &&
             !streamUrl.contains("/embed-video/", ignoreCase = true) &&
             !streamUrl.contains("/embed-neli/", ignoreCase = true) &&

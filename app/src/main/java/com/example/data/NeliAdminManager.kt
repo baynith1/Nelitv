@@ -235,12 +235,10 @@ object NeliAdminManager {
     }
 
     /**
-     * Super Sport HD & EPL League TV are Tanzania-only exclusives that ALWAYS stay locked
-     * until the user has an active MONTHLY subscription (Daily/Weekly plans & holidays do NOT unlock).
+     * Super Sport HD & EPL League TV are now FREE and visible worldwide.
      */
     fun isMonthlyOnlyExclusiveChannel(channel: LiveChannel?): Boolean {
-        if (channel == null) return false
-        return ChannelRepository.isSuperSportOrEplChannel(channel)
+        return false
     }
 
     fun isChannelExplicitlyFree(channel: LiveChannel): Boolean {
@@ -253,9 +251,9 @@ object NeliAdminManager {
             return true
         }
 
-        // Super Sport HD & EPL League TV are NEVER free (TZ Monthly subscription ONLY)
-        if (isMonthlyOnlyExclusiveChannel(channel)) {
-            return false
+        // Super Sport HD & EPL League TV are FREE and visible worldwide
+        if (ChannelRepository.isSuperSportOrEplChannel(channel)) {
+            return true
         }
 
         // Azam One, Sinema Zetu, UTV, Crown TV & Nickelodeon are ALWAYS FREE

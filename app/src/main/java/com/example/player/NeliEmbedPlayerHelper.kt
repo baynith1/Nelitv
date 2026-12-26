@@ -122,7 +122,8 @@ object NeliEmbedPlayerHelper {
     }
 
     /**
-     * Ultra-fast 100% full-viewport landscape Live TV embed wrapper with automatic stall/network recovery.
+     * Ultra-fast 100% full-viewport responsive Live TV embed wrapper (Phone, Tablet & TV)
+     * with automatic stall/network recovery and clean same-origin `<video>` full-screen fit.
      */
     fun buildFastLiveTvEmbedHtml(embedUrl: String, title: String = "Live TV"): String {
         val safeSrc = embedUrl.trim()
@@ -134,18 +135,41 @@ object NeliEmbedPlayerHelper {
                 <meta charset="UTF-8">
                 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
                 <style>
-                    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+                    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; margin: 0; padding: 0; }
                     html, body {
-                        margin: 0; padding: 0; width: 100%; height: 100%;
-                        background: #000000; overflow: hidden;
+                        margin: 0;
+                        padding: 0;
+                        width: 100%;
+                        height: 100%;
+                        min-width: 100%;
+                        min-height: 100%;
+                        background: #000000;
+                        overflow: hidden;
                     }
                     #live-stage {
-                        position: fixed; inset: 0; width: 100%; height: 100%;
-                        background: #000000; overflow: hidden;
+                        position: fixed;
+                        inset: 0;
+                        top: 0;
+                        left: 0;
+                        right: 0;
+                        bottom: 0;
+                        width: 100%;
+                        height: 100%;
+                        background: #000000;
+                        overflow: hidden;
                     }
-                    iframe {
-                        position: absolute; top: 0; left: 0; width: 100%; height: 100%;
-                        border: 0; display: block; background: #000000;
+                    #baynith-live-frame {
+                        position: fixed;
+                        inset: 0;
+                        top: 0;
+                        left: 0;
+                        right: 0;
+                        bottom: 0;
+                        width: 100%;
+                        height: 100%;
+                        border: 0;
+                        display: block;
+                        background: #000000;
                     }
                 </style>
             </head>
@@ -155,8 +179,9 @@ object NeliEmbedPlayerHelper {
                         id="baynith-live-frame"
                         src="$safeSrc"
                         title="$safeTitle"
-                        frameborder="0"
-                        scrolling="no"
+                        width="100%"
+                        height="100%"
+                        style="position:fixed;inset:0;width:100%;height:100%;border:0;"
                         allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
                         allowfullscreen
                         referrerpolicy="no-referrer-when-downgrade">
@@ -165,9 +190,39 @@ object NeliEmbedPlayerHelper {
                 <script>
                     (function() {
                         var baseSrc = "$safeSrc";
+                        var currentFill = false;
                         function getFrame() {
                             return document.getElementById('baynith-live-frame') || document.querySelector('iframe');
                         }
+                        function applyInnerVideoFit(isFill) {
+                            try {
+                                var f = getFrame();
+                                if (!f || !f.contentDocument) return;
+                                var doc = f.contentDocument;
+                                var head = doc.head || doc.getElementsByTagName('head')[0];
+                                var fitVal = isFill ? 'cover' : 'contain';
+                                if (head) {
+                                    var st = doc.getElementById('neli-inner-fit');
+                                    if (!st) {
+                                        st = doc.createElement('style');
+                                        st.id = 'neli-inner-fit';
+                                        head.appendChild(st);
+                                    }
+                                    st.textContent =
+                                        'html,body,#root,#app{margin:0!important;padding:0!important;width:100%!important;height:100%!important;overflow:hidden!important;background:#000!important;}' +
+                                        'video{position:fixed!important;inset:0!important;width:100%!important;height:100%!important;max-width:none!important;max-height:none!important;object-fit:' + fitVal + '!important;background:#000!important;}';
+                                }
+                                doc.querySelectorAll('video').forEach(function(v) {
+                                    v.style.setProperty('width', '100%', 'important');
+                                    v.style.setProperty('height', '100%', 'important');
+                                    v.style.setProperty('object-fit', fitVal, 'important');
+                                });
+                            } catch (e) {}
+                        }
+                        window.__neliSetLiveFill = function(isFill) {
+                            currentFill = !!isFill;
+                            applyInnerVideoFit(currentFill);
+                        };
                         window.__neliReloadLive = function() {
                             try {
                                 var f = getFrame();
@@ -176,6 +231,13 @@ object NeliEmbedPlayerHelper {
                                 f.src = baseSrc + sep + '_r=' + Date.now();
                             } catch (e) {}
                         };
+                        var frame = getFrame();
+                        if (frame) {
+                            frame.addEventListener('load', function() {
+                                applyInnerVideoFit(currentFill);
+                                setTimeout(function() { applyInnerVideoFit(currentFill); }, 800);
+                            });
+                        }
                         window.addEventListener('online', function() {
                             setTimeout(function() { window.__neliReloadLive(); }, 450);
                         });
@@ -283,8 +345,8 @@ object NeliEmbedPlayerHelper {
                     html, body {
                         margin: 0;
                         padding: 0;
-                        width: 100vw;
-                        height: 100vh;
+                        width: 100%;
+                        height: 100%;
                         min-width: 100%;
                         min-height: 100%;
                         background: #000000;
@@ -295,8 +357,10 @@ object NeliEmbedPlayerHelper {
                         inset: 0;
                         top: 0;
                         left: 0;
-                        width: 100vw;
-                        height: 100vh;
+                        right: 0;
+                        bottom: 0;
+                        width: 100%;
+                        height: 100%;
                         background: #000000;
                         overflow: hidden;
                     }
@@ -305,8 +369,10 @@ object NeliEmbedPlayerHelper {
                         inset: 0;
                         top: 0;
                         left: 0;
-                        width: 100vw;
-                        height: 100vh;
+                        right: 0;
+                        bottom: 0;
+                        width: 100%;
+                        height: 100%;
                         border: 0;
                         display: block;
                         background: #000000;

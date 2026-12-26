@@ -586,54 +586,110 @@ fun NeliTrailerPreviewDialog(
                         is TrailerPreviewMode.YoutubeTrailer -> {
                             val embedUrl = "https://www.youtube-nocookie.com/embed/${mode.videoKey}?autoplay=1&playsinline=1&rel=0&modestbranding=1"
                             var webViewRef by remember(mode.videoKey) { mutableStateOf<WebView?>(null) }
+                            var trailerRendererCrashed by remember(mode.videoKey) { mutableStateOf(false) }
                             DisposableEffect(mode.videoKey) {
                                 onDispose {
                                     runCatching {
-                                        webViewRef?.stopLoading()
-                                        webViewRef?.loadUrl("about:blank")
-                                        webViewRef?.destroy()
+                                        webViewRef?.let { wv ->
+                                            wv.stopLoading()
+                                            wv.onPause()
+                                            wv.webChromeClient = null
+                                            wv.webViewClient = WebViewClient()
+                                            (wv.parent as? ViewGroup)?.removeView(wv)
+                                            wv.removeAllViews()
+                                            wv.destroy()
+                                        }
                                     }
                                     webViewRef = null
                                 }
                             }
-                            AndroidView(
-                                factory = { ctx ->
-                                    val suppressBrokenWidevineHal = com.example.player.SafeMedia3RenderersFactory.hasBrokenDrmHal()
-                                    WebView(ctx).apply {
-                                        layoutParams = ViewGroup.LayoutParams(
-                                            ViewGroup.LayoutParams.MATCH_PARENT,
-                                            ViewGroup.LayoutParams.MATCH_PARENT
-                                        )
-                                        setInitialScale(0)
-                                        setBackgroundColor(android.graphics.Color.BLACK)
-                                        settings.javaScriptEnabled = true
-                                        settings.domStorageEnabled = true
-                                        settings.mediaPlaybackRequiresUserGesture = false
-                                        settings.loadWithOverviewMode = false
-                                        settings.useWideViewPort = true
-                                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                                        webChromeClient = WebChromeClient()
-                                        webViewClient = object : WebViewClient() {
-                                            override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
-                                                super.onPageStarted(view, url, favicon)
-                                                if (suppressBrokenWidevineHal && view != null) {
-                                                    runCatching {
-                                                        view.evaluateJavascript(
-                                                            "(function(){try{if(navigator&&navigator.requestMediaKeySystemAccess&&!navigator.__neliWvGuard){navigator.__neliWvGuard=true;var orig=navigator.requestMediaKeySystemAccess.bind(navigator);navigator.requestMediaKeySystemAccess=function(ks,cfg){var k=(ks||'').toLowerCase();if(k.indexOf('widevine')>=0||k.indexOf('playready')>=0||k.indexOf('fairplay')>=0){return Promise.reject(new DOMException('Unsupported keySystem','NotSupportedError'));}return orig(ks,cfg);};}}catch(e){}})();",
-                                                            null
-                                                        )
+                            if (!trailerRendererCrashed) {
+                                AndroidView(
+                                    factory = { ctx ->
+                                        val suppressBrokenWidevineHal = com.example.player.SafeMedia3RenderersFactory.hasBrokenDrmHal()
+                                        WebView(ctx).apply {
+                                            layoutParams = ViewGroup.LayoutParams(
+                                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                                ViewGroup.LayoutParams.MATCH_PARENT
+                                            )
+                                            setInitialScale(0)
+                                            setBackgroundColor(android.graphics.Color.BLACK)
+                                            settings.javaScriptEnabled = true
+                                            settings.domStorageEnabled = true
+                                            settings.mediaPlaybackRequiresUserGesture = false
+                                            settings.loadWithOverviewMode = false
+                                            settings.useWideViewPort = true
+                                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                                            val capturedUserAgent = settings.userAgentString.orEmpty()
+                                            webChromeClient = object : WebChromeClient() {
+                                                override fun onPermissionRequest(request: android.webkit.PermissionRequest?) {
+                                                    if (request == null) return
+                                                    if (suppressBrokenWidevineHal) {
+                                                        val allowed = request.resources.filter {
+                                                            it != android.webkit.PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID
+                                                        }.toTypedArray()
+                                                        if (allowed.isNotEmpty()) request.grant(allowed) else request.deny()
+                                                    } else {
+                                                        super.onPermissionRequest(request)
                                                     }
                                                 }
                                             }
+                                            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                                                setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_BOUND, true)
+                                            }
+                                            webViewClient = object : WebViewClient() {
+                                                override fun onRenderProcessGone(
+                                                    view: WebView?,
+                                                    detail: android.webkit.RenderProcessGoneDetail?
+                                                ): Boolean {
+                                                    webViewRef = null
+                                                    trailerRendererCrashed = true
+                                                    runCatching {
+                                                        view?.let { wv ->
+                                                            wv.webChromeClient = null
+                                                            wv.webViewClient = WebViewClient()
+                                                            (wv.parent as? ViewGroup)?.removeView(wv)
+                                                            wv.post { runCatching { wv.removeAllViews(); wv.destroy() } }
+                                                        }
+                                                    }
+                                                    return true
+                                                }
+
+                                                override fun shouldInterceptRequest(
+                                                    view: WebView?,
+                                                    request: android.webkit.WebResourceRequest?
+                                                ): android.webkit.WebResourceResponse? {
+                                                    if (suppressBrokenWidevineHal) {
+                                                        val patched = com.example.ui.screens.interceptHtmlWithEmulatorWidevineGuard(
+                                                            request = request,
+                                                            userAgent = capturedUserAgent
+                                                        )
+                                                        if (patched != null) return patched
+                                                    }
+                                                    return super.shouldInterceptRequest(view, request)
+                                                }
+
+                                                override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                                                    super.onPageStarted(view, url, favicon)
+                                                    if (suppressBrokenWidevineHal && view != null) {
+                                                        runCatching {
+                                                            view.evaluateJavascript(
+                                                                "(function(){try{if(navigator&&navigator.requestMediaKeySystemAccess&&!navigator.__neliWvGuard){navigator.__neliWvGuard=true;var orig=navigator.requestMediaKeySystemAccess.bind(navigator);navigator.requestMediaKeySystemAccess=function(ks,cfg){var k=(ks||'').toLowerCase();if(k.indexOf('widevine')>=0||k.indexOf('playready')>=0||k.indexOf('fairplay')>=0){return Promise.reject(new DOMException('Unsupported keySystem','NotSupportedError'));}return orig(ks,cfg);};}}catch(e){}})();",
+                                                                null
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            loadUrl(embedUrl)
+                                            webViewRef = this
                                         }
-                                        loadUrl(embedUrl)
-                                        webViewRef = this
-                                    }
-                                },
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .testTag("trailer_preview_youtube_webview")
-                            )
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .testTag("trailer_preview_youtube_webview")
+                                )
+                            }
                         }
 
                         is TrailerPreviewMode.StreamHighlight -> {

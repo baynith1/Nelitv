@@ -123,7 +123,7 @@ object BaynithLiveChannelsClient {
     fun buildStandardEmbedHtml(embedUrl: String, title: String): String {
         val safeUrl = embedUrl.trim()
         val safeTitle = title.replace("\"", "&quot;")
-        return """<div style="position:relative;width:100%;height:100%;overflow:hidden;background:#000;"><iframe src="$safeUrl" title="$safeTitle" style="position:absolute;top:0;left:0;width:100%;height:100%;border:0;" frameborder="0" scrolling="no" allow="autoplay; fullscreen; encrypted-media; picture-in-picture" allowfullscreen></iframe></div>"""
+        return """<iframe src="$safeUrl" title="$safeTitle" width="100%" height="100%" style="aspect-ratio:16/9;border:0;" allow="autoplay; fullscreen; encrypted-media; picture-in-picture" allowfullscreen></iframe>"""
     }
 
     fun normalizeMatchKey(raw: String): String {
@@ -244,9 +244,19 @@ object BaynithLiveChannelsClient {
             val playbackEndpoint = item.optString("playback_endpoint", "").trim()
             val directStream = item.optString("stream_url", item.optString("streamUrl", "")).trim()
             val embedCode = item.optString("embed_code", "").trim()
+            val embedCodeSrcUrl = if (embedCode.contains("<iframe", ignoreCase = true)) {
+                Regex("""src\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+                    .find(embedCode)
+                    ?.groupValues?.getOrNull(1)
+                    .orEmpty()
+                    .trim()
+            } else {
+                ""
+            }
 
             val primaryUrl = when {
                 embedUrl.isNotBlank() -> embedUrl
+                embedCodeSrcUrl.isNotBlank() -> embedCodeSrcUrl
                 watchUrl.isNotBlank() -> watchUrl
                 directStream.isNotBlank() -> directStream
                 else -> continue

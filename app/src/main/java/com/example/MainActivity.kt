@@ -251,6 +251,7 @@ class MainActivity : FragmentActivity() {
         }
         window.decorView.post {
             configureBrowseWindowSystemBars(forceShowSystemBars = false)
+            updateSystemPipParams(false, false)
         }
 
         // Check for android.hardware.type.television and Tablet form factor to dynamically adjust layout & orientation
@@ -459,7 +460,7 @@ class MainActivity : FragmentActivity() {
                                 }
                             },
                             onRequestSystemPipOutsideApp = {
-                                if (!isYoutubeEmbedActive) {
+                                if (!isYoutubeEmbedActive && hasActivePlaybackForPip) {
                                     enterSystemPipIfSupported()
                                 }
                             },
@@ -973,12 +974,17 @@ fun NeliApp(
 
     LaunchedEffect(activeChannel, sharedPlayerController, sharedControllerChan, isCurrentPipVerticalShort) {
         val current = activeChannel ?: sharedControllerChan
-        val isYtEmbedNow = current != null && (current.isYoutubeEmbedded || !current.isPipAllowedForChannel)
-        onYoutubeEmbedStateChanged(isYtEmbedNow)
+        val isPipBlockedNow = current != null && (
+            current.isLiveBroadcast ||
+                current.isYoutubeEmbedded ||
+                !current.isPipAllowedForChannel
+            )
+        onYoutubeEmbedStateChanged(isPipBlockedNow)
         val hasActiveStream = current != null &&
+            !current.isLiveBroadcast &&
             current.isPipAllowedForChannel &&
             (sharedPlayerController != null || current.isEmbedded)
-        onActivePlaybackChanged(hasActiveStream && !isYtEmbedNow, isCurrentPipVerticalShort)
+        onActivePlaybackChanged(hasActiveStream && !isPipBlockedNow, isCurrentPipVerticalShort)
     }
 
     LaunchedEffect(sharedPlaybackInfo?.isPlaying) {
@@ -1404,7 +1410,7 @@ fun NeliApp(
     // Never render a floating PiP overlay inside the NeliPlay app UI!
     val controller = sharedPlayerController
     val pipChannel = activeChannel ?: controller?.currentChannel?.collectAsState()?.value
-    if (isSystemInPipMode && pipChannel != null && pipChannel.isPipAllowedForChannel) {
+    if (isSystemInPipMode && pipChannel != null && pipChannel.isPipAllowedForChannel && !pipChannel.isLiveBroadcast) {
         val closePipAndFinishApp: () -> Unit = {
             closeAndReleasePlayback()
             onClosePipAndApp()
@@ -1498,9 +1504,15 @@ fun NeliApp(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .graphicsLayer(
-                        scaleX = playerGrowScale,
-                        scaleY = playerGrowScale
+                    .then(
+                        if (playerGrowScale != 1.0f) {
+                            Modifier.graphicsLayer(
+                                scaleX = playerGrowScale,
+                                scaleY = playerGrowScale
+                            )
+                        } else {
+                            Modifier
+                        }
                     )
             ) {
                 PlayerScreen(

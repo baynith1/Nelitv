@@ -336,7 +336,8 @@ fun PlayerScreen(
             )
     }
 
-    // Dedicated Embedded Player for Live TV (Landscape only) and VOD/Short Drama embeds (9:16 portrait for Short Dramas)
+    // Dedicated Embedded Player for ALL Live TV embeds (Azam TV, Super Sport HD, EPL League TV, Baynith server)
+    // and VOD/Short Drama embeds — NEVER bypasses embedded Live TV channels into direct ExoPlayer.
     if (activeChannel.isEmbedded) {
         EmbeddedChannelWebViewPlayer(
             channel = activeChannel,
@@ -872,9 +873,20 @@ fun PlayerScreen(
         var wasPausedByLifecycle = false
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
+                Lifecycle.Event.ON_PAUSE -> {
+                    // Live TV has NO Picture-in-Picture: immediately pause & suspend when user leaves the app
+                    if (activeChannel.isLiveBroadcast) {
+                        wasPausedByLifecycle = true
+                        playerController.setBackgroundLoadingState(
+                            isBackgroundLoading = true,
+                            isPictureInPicture = false
+                        )
+                        playerController.suspendPlaybackAndReleaseCodec()
+                    }
+                }
                 Lifecycle.Event.ON_STOP -> {
-                    // Only suspend & release hardware MediaCodec on STOP if Activity is NOT in Picture-in-Picture mode
-                    if (activity?.isInPictureInPictureMode == true) {
+                    // Live TV never stays in PiP; VOD only stays active if OS PiP is active
+                    if (!activeChannel.isLiveBroadcast && activity?.isInPictureInPictureMode == true) {
                         playerController.setBackgroundLoadingState(
                             isBackgroundLoading = false,
                             isPictureInPicture = true
@@ -889,7 +901,7 @@ fun PlayerScreen(
                     }
                 }
                 Lifecycle.Event.ON_RESUME -> {
-                    val inPip = activity?.isInPictureInPictureMode == true
+                    val inPip = !activeChannel.isLiveBroadcast && activity?.isInPictureInPictureMode == true
                     playerController.setBackgroundLoadingState(
                         isBackgroundLoading = false,
                         isPictureInPicture = inPip
@@ -3987,7 +3999,10 @@ fun EmbeddedChannelWebViewPlayer(
         com.example.player.NeliEmbedPlayerHelper.isBaynithLiveEmbedUrl(rawCandidateUrl) ||
             (channel.isLiveBroadcast && channel.isEmbedded)
     }
-    val isYoutubeEmbed = !isBaynithLiveEmbed && (!channel.isPipAllowedForChannel || channel.isYoutubeEmbedded)
+    val isYoutubeEmbed = !isBaynithLiveEmbed && !channel.isLiveBroadcast && (
+        channel.isYoutubeEmbedded ||
+            com.example.player.NeliEmbedPlayerHelper.isYoutubeOrEmbedNeliUrl(rawCandidateUrl)
+        )
 
     val baynithRequestHeaders = remember {
         mapOf(
@@ -3997,7 +4012,13 @@ fun EmbeddedChannelWebViewPlayer(
     }
 
     val resolvedTargetUrl = remember(channel.id, channel.embedUrl, channel.streamUrl, channel.embeddedHtml, isYoutubeEmbed) {
-        val raw = channel.embedUrl.ifBlank { channel.streamUrl }.trim()
+        val raw = channel.embedUrl.ifBlank { channel.streamUrl }.trim().ifBlank {
+            Regex("""src\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+                .find(channel.embeddedHtml)
+                ?.groupValues?.getOrNull(1)
+                .orEmpty()
+                .trim()
+        }
         if (isYoutubeEmbed) {
             com.example.player.NeliEmbedPlayerHelper.resolveNeliEmbedUrl(streamUrl = raw)
         } else {
@@ -4018,8 +4039,7 @@ fun EmbeddedChannelWebViewPlayer(
             if (wv != null && isBaynithLiveEmbed && resolvedTargetUrl.startsWith("http", ignoreCase = true)) {
                 try {
                     isPageLoading = true
-                    wv.stopLoading()
-                    wv.loadUrl(resolvedTargetUrl, baynithRequestHeaders)
+                    wv.evaluateJavascript("(function(){try{if(window.__neliReloadLive){window.__neliReloadLive();}}catch(e){}})();", null)
                 } catch (_: Throwable) {
                     reloadToken++
                 }
@@ -4084,11 +4104,13 @@ fun EmbeddedChannelWebViewPlayer(
         }
     }
 
+    var isWebViewDisposed by remember(channel.id, reloadToken) { mutableStateOf(false) }
+
     val silenceAndStopWebView: (android.webkit.WebView?, Boolean) -> Unit = { wv, fullReset ->
-        if (wv != null) {
+        if (wv != null && !isWebViewDisposed) {
             try {
                 wv.evaluateJavascript(
-                    "(function(){try{if(window.__neliPauseVideo){window.__neliPauseVideo();}document.querySelectorAll('video,audio').forEach(function(m){try{m.muted=true;m.pause();if(${if (true) "true" else "false"} && ${if (fullReset) "true" else "false"}){m.removeAttribute('src');m.srcObject=null;m.load();}}catch(e){}});var f=document.getElementById('baynith-player-frame')||document.querySelector('iframe');if(f&&f.contentWindow){f.contentWindow.postMessage('{\"event\":\"command\",\"func\":\"pauseVideo\",\"args\":[]}','*');}}catch(e){}})();",
+                    "(function(){try{if(window.__neliPauseVideo){window.__neliPauseVideo();}document.querySelectorAll('video,audio').forEach(function(m){try{m.muted=true;m.pause();if(${if (fullReset) "true" else "false"}){m.removeAttribute('src');m.srcObject=null;m.load();}}catch(e){}});var f=document.getElementById('baynith-player-frame')||document.querySelector('iframe');if(f&&f.contentWindow){f.contentWindow.postMessage('{\"event\":\"command\",\"func\":\"pauseVideo\",\"args\":[]}','*');}}catch(e){}})();",
                     null
                 )
             } catch (_: Throwable) {
@@ -4098,10 +4120,6 @@ fun EmbeddedChannelWebViewPlayer(
                     wv.stopLoading()
                 }
                 wv.onPause()
-                wv.pauseTimers()
-                if (fullReset) {
-                    wv.loadUrl("about:blank")
-                }
             } catch (_: Throwable) {
             }
         }
@@ -4125,29 +4143,60 @@ fun EmbeddedChannelWebViewPlayer(
 
     BackHandler(onBack = handleExitFullscreenOrBack)
 
-    // Auto-pause ANY embedded WebView (both YouTube AND Baynith Live TV) when leaving the app (unless in OS PiP)
-    // so audio NEVER keeps playing in the background when hidden!
-    DisposableEffect(lifecycleOwner, channel.id, isYoutubeEmbed) {
+    // Live TV has NO Picture-in-Picture: automatically stop playback when user leaves the app and cleanly reload on return.
+    // Never calls process-wide pauseTimers() so Chromium renderers never freeze or crash.
+    DisposableEffect(lifecycleOwner, channel.id, isYoutubeEmbed, channel.isLiveBroadcast, resolvedTargetUrl) {
+        var stoppedLiveOnBackground = false
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             val wv = webViewRef ?: return@LifecycleEventObserver
-            val inSystemPipNow = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N &&
+            if (isWebViewDisposed) return@LifecycleEventObserver
+            val inSystemPipNow = !channel.isLiveBroadcast &&
+                android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N &&
                 activity?.isInPictureInPictureMode == true
             when (event) {
                 androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> {
-                    if (!inSystemPipNow) {
+                    if (channel.isLiveBroadcast) {
+                        stoppedLiveOnBackground = true
+                        silenceAndStopWebView(wv, true)
+                    } else if (!inSystemPipNow) {
                         silenceAndStopWebView(wv, false)
                     }
                 }
                 androidx.lifecycle.Lifecycle.Event.ON_STOP -> {
-                    if (!inSystemPipNow) {
+                    if (channel.isLiveBroadcast) {
+                        stoppedLiveOnBackground = true
+                        silenceAndStopWebView(wv, true)
+                    } else if (!inSystemPipNow) {
                         silenceAndStopWebView(wv, false)
                     }
                 }
                 androidx.lifecycle.Lifecycle.Event.ON_RESUME -> {
                     try {
-                        wv.resumeTimers()
                         wv.onResume()
-                        if (isYoutubeEmbed) {
+                        if (channel.isLiveBroadcast && stoppedLiveOnBackground) {
+                            stoppedLiveOnBackground = false
+                            if (isBaynithLiveEmbed && resolvedTargetUrl.startsWith("http", ignoreCase = true)) {
+                                isPageLoading = true
+                                val liveIframeHtml = com.example.player.NeliEmbedPlayerHelper.buildFastLiveTvEmbedHtml(
+                                    embedUrl = resolvedTargetUrl,
+                                    title = channel.name
+                                )
+                                wv.stopLoading()
+                                wv.loadDataWithBaseURL(
+                                    "${com.example.player.NeliEmbedPlayerHelper.NELI_EMBED_ORIGIN}/",
+                                    liveIframeHtml,
+                                    "text/html",
+                                    "UTF-8",
+                                    null
+                                )
+                            } else if (resolvedTargetUrl.startsWith("http", ignoreCase = true)) {
+                                isPageLoading = true
+                                wv.stopLoading()
+                                wv.loadUrl(resolvedTargetUrl, baynithRequestHeaders)
+                            } else {
+                                reloadToken++
+                            }
+                        } else if (isYoutubeEmbed) {
                             wv.evaluateJavascript(
                                 "(function(){try{if(window.__neliResumeVideo){window.__neliResumeVideo();}}catch(e){}})();",
                                 null
@@ -4225,11 +4274,16 @@ fun EmbeddedChannelWebViewPlayer(
             customViewCallback = null
             try {
                 webViewRef?.let { wv ->
-                    silenceAndStopWebView(wv, true)
-                    wv.clearHistory()
-                    (wv.parent as? ViewGroup)?.removeView(wv)
-                    wv.removeAllViews()
-                    wv.destroy()
+                    if (!isWebViewDisposed) {
+                        silenceAndStopWebView(wv, true)
+                        isWebViewDisposed = true
+                        wv.webChromeClient = null
+                        wv.webViewClient = android.webkit.WebViewClient()
+                        wv.clearHistory()
+                        (wv.parent as? ViewGroup)?.removeView(wv)
+                        wv.removeAllViews()
+                        wv.destroy()
+                    }
                 }
                 webViewRef = null
             } catch (_: Throwable) {
@@ -4248,17 +4302,63 @@ fun EmbeddedChannelWebViewPlayer(
                 factory = { customFullscreenView!! },
                 modifier = Modifier.fillMaxSize()
             )
+            IconButton(
+                onClick = handleExitFullscreenOrBack,
+                modifier = Modifier
+                    .statusBarsPadding()
+                    .padding(14.dp)
+                    .align(Alignment.TopStart)
+                    .size(48.dp)
+                    .background(Color.Black.copy(alpha = 0.55f), CircleShape)
+                    .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape)
+                    .testTag("embedded_player_fullscreen_back_button")
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Rudi nyuma",
+                    tint = Color.White,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
         }
         return
     }
 
-    // Unified Full-Screen Embedded Player (Landscape 16:9 for Live TV, Strict 9:16 Portrait for Short Drama)
-    Box(
+    // Unified Full-Screen Responsive Embedded Player (Phone, Tablet & TV; Strict 9:16 Portrait only for Short Drama)
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
             .testTag("embedded_player_container")
     ) {
+        val wantsLandscapeStage = isTvDevice || channel.isLiveBroadcast || !forcePortrait9By16
+        val hasValidStageBounds = maxWidth > 0.dp && maxHeight > 0.dp
+        val isTargetOrientationReached = hasValidStageBounds && when {
+            isTvDevice -> true
+            wantsLandscapeStage -> maxWidth >= maxHeight
+            else -> maxHeight >= maxWidth
+        }
+
+        // CRITICAL: Never instantiate Chromium WebView while the Activity is still mid-rotation from Portrait -> Landscape!
+        // Creating WebView during Portrait causes Chromium's VisualViewport / hardware <video> surface to lock at
+        // pre-rotation portrait/zoomed dimensions in the top-left corner. Wait until Landscape bounds settle (~150ms) first.
+        var canMountWebView by remember(channel.id, forcePortrait9By16) {
+            mutableStateOf(isTvDevice || isTargetOrientationReached)
+        }
+        LaunchedEffect(channel.id, forcePortrait9By16, isTargetOrientationReached) {
+            if (!canMountWebView) {
+                if (isTargetOrientationReached) {
+                    // Brief 1-frame settle so immersive bar hiding & display cutout insets finish before WebView init
+                    delay(90L)
+                    canMountWebView = true
+                } else {
+                    // Safety fallback for square split-screen / foldables / OS-locked multi-window
+                    delay(650L)
+                    canMountWebView = true
+                }
+            }
+        }
+
         val webViewStageModifier = if (forcePortrait9By16 && !channel.isLiveBroadcast) {
             Modifier
                 .fillMaxHeight()
@@ -4268,45 +4368,66 @@ fun EmbeddedChannelWebViewPlayer(
             Modifier.fillMaxSize()
         }
         if (!isRendererCrashed && !hasLoadError && !isVideoUnavailable) {
-            key(channel.id, reloadToken) {
-                AndroidView(
-                    factory = { ctx ->
-                        createConfiguredEmbedWebView(
-                            ctx = ctx,
-                            channel = channel,
-                            resolvedTargetUrl = resolvedTargetUrl,
-                            isYoutubeEmbed = isYoutubeEmbed,
-                            isBaynithLiveEmbed = isBaynithLiveEmbed,
-                            initialFitMode = if (isFillScreenZoom) "cover" else "contain",
-                            onWebViewReady = { webViewRef = it },
-                            onPageStarted = { isPageLoading = true },
-                            onPageFinished = {
-                                isPageLoading = false
-                                autoRetryCount = 0
-                            },
-                            onLoadError = {
-                                isPageLoading = false
-                                hasLoadError = true
-                            },
-                            onRendererCrashed = {
-                                webViewRef = null
-                                isPageLoading = false
-                                isRendererCrashed = true
-                            },
-                            onShowCustomFullscreen = { view, cb ->
-                                customFullscreenView = view
-                                customViewCallback = cb
-                            },
-                            onHideCustomFullscreen = {
-                                customFullscreenView = null
-                                customViewCallback = null
+            if (canMountWebView) {
+                val activeFitMode = if (isFillScreenZoom) "cover" else "contain"
+                val stageWidthDp = maxWidth
+                val stageHeightDp = maxHeight
+                key(channel.id, reloadToken) {
+                    AndroidView(
+                        factory = { ctx ->
+                            createConfiguredEmbedWebView(
+                                ctx = ctx,
+                                channel = channel,
+                                resolvedTargetUrl = resolvedTargetUrl,
+                                isYoutubeEmbed = isYoutubeEmbed,
+                                isBaynithLiveEmbed = isBaynithLiveEmbed,
+                                initialFitMode = activeFitMode,
+                                onWebViewReady = { webViewRef = it },
+                                onPageStarted = { isPageLoading = true },
+                                onPageFinished = {
+                                    isPageLoading = false
+                                    autoRetryCount = 0
+                                },
+                                onLoadError = {
+                                    isPageLoading = false
+                                    hasLoadError = true
+                                },
+                                onRendererCrashed = {
+                                    isWebViewDisposed = true
+                                    webViewRef = null
+                                    isPageLoading = false
+                                    isRendererCrashed = true
+                                },
+                                onShowCustomFullscreen = { view, cb ->
+                                    customFullscreenView = view
+                                    customViewCallback = cb
+                                },
+                                onHideCustomFullscreen = {
+                                    customFullscreenView = null
+                                    customViewCallback = null
+                                }
+                            )
+                        },
+                        update = { wv ->
+                            // Only relayout when container bounds actually change (never on unrelated Compose state updates!)
+                            val lp = wv.layoutParams
+                            if (lp == null || lp.width != ViewGroup.LayoutParams.MATCH_PARENT || lp.height != ViewGroup.LayoutParams.MATCH_PARENT) {
+                                wv.layoutParams = ViewGroup.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                )
                             }
-                        )
-                    },
-                    modifier = webViewStageModifier
-                )
+                            val sizeKey = "${stageWidthDp.value.toInt()}x${stageHeightDp.value.toInt()}"
+                            if (stageWidthDp > 0.dp && stageHeightDp > 0.dp && wv.tag != sizeKey) {
+                                wv.tag = sizeKey
+                                wv.requestLayout()
+                            }
+                        },
+                        modifier = webViewStageModifier
+                    )
+                }
             }
-            if (isPageLoading) {
+            if (!canMountWebView || isPageLoading) {
                 CircularProgressIndicator(
                     color = NeliMagenta,
                     modifier = Modifier
@@ -4398,8 +4519,18 @@ fun EmbeddedChannelWebViewPlayer(
                         val wv = webViewRef
                         if (wv != null && !isRendererCrashed && resolvedTargetUrl.startsWith("http", ignoreCase = true)) {
                             try {
+                                val liveIframeHtml = com.example.player.NeliEmbedPlayerHelper.buildFastLiveTvEmbedHtml(
+                                    embedUrl = resolvedTargetUrl,
+                                    title = channel.name
+                                )
                                 wv.stopLoading()
-                                wv.loadUrl(resolvedTargetUrl, baynithRequestHeaders)
+                                wv.loadDataWithBaseURL(
+                                    "${com.example.player.NeliEmbedPlayerHelper.NELI_EMBED_ORIGIN}/",
+                                    liveIframeHtml,
+                                    "text/html",
+                                    "UTF-8",
+                                    null
+                                )
                             } catch (_: Throwable) {
                                 isRendererCrashed = false
                                 reloadToken++
@@ -4429,7 +4560,7 @@ fun EmbeddedChannelWebViewPlayer(
                         val fitMode = if (nextFill) "cover" else "contain"
                         try {
                             webViewRef?.evaluateJavascript(
-                                "(function(){try{window.__neliFitMode='$fitMode';if(window.__neliFitFullPage){window.__neliFitFullPage('$fitMode');}}catch(e){}})();",
+                                "(function(){try{if(window.__neliSetLiveFill){window.__neliSetLiveFill(${if (nextFill) "true" else "false"});}window.__neliFitMode='$fitMode';if(window.__neliFitFullPage){window.__neliFitFullPage('$fitMode');}}catch(e){}})();",
                                 null
                             )
                         } catch (_: Throwable) {
@@ -4487,7 +4618,193 @@ fun EmbeddedChannelWebViewPlayer(
 }
 
 private const val EMULATOR_WIDEVINE_EME_GUARD_JS =
-    "(function(){try{if(navigator&&navigator.requestMediaKeySystemAccess&&!navigator.__neliWvGuard){navigator.__neliWvGuard=true;var orig=navigator.requestMediaKeySystemAccess.bind(navigator);navigator.requestMediaKeySystemAccess=function(ks,cfg){var k=(ks||'').toLowerCase();if(k.indexOf('widevine')>=0||k.indexOf('playready')>=0||k.indexOf('fairplay')>=0||k.indexOf('apple.fps')>=0){return Promise.reject(new DOMException('Unsupported keySystem','NotSupportedError'));}return orig(ks,cfg);};}}catch(e){}})();"
+    "(function(){try{" +
+        "if(navigator&&navigator.requestMediaKeySystemAccess&&!navigator.__neliWvGuard){" +
+            "navigator.__neliWvGuard=true;" +
+            "var orig=navigator.requestMediaKeySystemAccess.bind(navigator);" +
+            "navigator.requestMediaKeySystemAccess=function(ks,cfg){" +
+                "var k=(ks||'').toLowerCase();" +
+                "if(k.indexOf('widevine')>=0||k.indexOf('playready')>=0||k.indexOf('fairplay')>=0||k.indexOf('apple.fps')>=0){" +
+                    "return Promise.reject(new DOMException('Unsupported keySystem','NotSupportedError'));" +
+                "}" +
+                "return orig(ks,cfg);" +
+            "};" +
+        "}" +
+        "if(window.fetch&&!window.__neliEmuFetchGuard){" +
+            "window.__neliEmuFetchGuard=true;" +
+            "var origFetch=window.fetch.bind(window);" +
+            "function filterHls(txt){" +
+                "if(txt.indexOf('#EXT-X-STREAM-INF')<0)return null;" +
+                "var lines=txt.split(/\\r?\\n/),hdr=[],vars=[],i=0;" +
+                "while(i<lines.length){" +
+                    "var l=lines[i],t=l.trim();" +
+                    "if(t.indexOf('#EXT-X-STREAM-INF:')===0){" +
+                        "var j=i+1;while(j<lines.length&&(lines[j].trim()===''||lines[j].trim().charAt(0)==='#'))j++;" +
+                        "if(j<lines.length){" +
+                            "var rm=/RESOLUTION=(\\d+)x(\\d+)/i.exec(t),bm=/BANDWIDTH=(\\d+)/i.exec(t);" +
+                            "var px=rm?(parseInt(rm[1],10)*parseInt(rm[2],10)):0,bw=bm?parseInt(bm[1],10):0;" +
+                            "vars.push({inf:l,uri:lines[j],px:px,bw:bw});i=j+1;continue;" +
+                        "}" +
+                    "}" +
+                    "hdr.push(l);i++;" +
+                "}" +
+                "if(vars.length<2)return null;" +
+                "vars.sort(function(a,b){return (b.px-a.px)||(b.bw-a.bw);});" +
+                "return hdr.join('\\n')+'\\n'+vars[0].inf+'\\n'+vars[0].uri+'\\n';" +
+            "}" +
+            "function filterMpd(txt){" +
+                "if(txt.indexOf('<MPD')<0&&txt.indexOf('<mpd')<0)return null;" +
+                "var doc=new DOMParser().parseFromString(txt,'application/xml');" +
+                "if(!doc||doc.getElementsByTagName('parsererror').length>0)return null;" +
+                "var sets=doc.getElementsByTagName('*'),mod=false;" +
+                "for(var s=0;s<sets.length;s++){" +
+                    "var el=sets[s];if((el.localName||'').toLowerCase()!=='adaptationset')continue;" +
+                    "var reps=[];for(var c=0;c<el.childNodes.length;c++){" +
+                        "var ch=el.childNodes[c];if(ch.nodeType===1&&(ch.localName||'').toLowerCase()==='representation')reps.push(ch);" +
+                    "}" +
+                    "if(reps.length<2)continue;" +
+                    "var mt=(el.getAttribute('mimeType')||'').toLowerCase(),ct=(el.getAttribute('contentType')||'').toLowerCase();" +
+                    "var isVid=mt.indexOf('video/')===0||ct==='video'||reps.some(function(r){return (r.getAttribute('mimeType')||'').toLowerCase().indexOf('video/')===0||(r.hasAttribute('width')&&r.hasAttribute('height'));});" +
+                    "if(!isVid)continue;" +
+                    "reps.sort(function(a,b){" +
+                        "var pa=(parseInt(a.getAttribute('width')||'0',10)*parseInt(a.getAttribute('height')||'0',10));" +
+                        "var pb=(parseInt(b.getAttribute('width')||'0',10)*parseInt(b.getAttribute('height')||'0',10));" +
+                        "return (pb-pa)||((parseInt(b.getAttribute('bandwidth')||'0',10))-(parseInt(a.getAttribute('bandwidth')||'0',10)));" +
+                    "});" +
+                    "var best=reps[0];" +
+                    "for(var k=1;k<reps.length;k++){el.removeChild(reps[k]);mod=true;}" +
+                    "var bw=best.getAttribute('width'),bh=best.getAttribute('height');" +
+                    "if(bw&&bh){el.setAttribute('maxWidth',bw);el.setAttribute('minWidth',bw);el.setAttribute('maxHeight',bh);el.setAttribute('minHeight',bh);}" +
+                "}" +
+                "return mod?new XMLSerializer().serializeToString(doc):null;" +
+            "}" +
+            "window.fetch=function(input,init){" +
+                "var u=(typeof input==='string'?input:(input&&input.url?input.url:'')).toLowerCase();" +
+                "if(u.indexOf('.ts')>=0||u.indexOf('.m4s')>=0||u.indexOf('.mp4')>=0||u.indexOf('.aac')>=0||u.indexOf('.png')>=0||u.indexOf('.jpg')>=0){return origFetch(input,init);}" +
+                "return origFetch(input,init).then(function(resp){" +
+                    "try{" +
+                        "if(!resp||resp.status!==200)return resp;" +
+                        "var ct=(resp.headers&&resp.headers.get('content-type')||'').toLowerCase();" +
+                        "var maybeManifest=ct.indexOf('mpegurl')>=0||ct.indexOf('dash+xml')>=0||u.indexOf('.m3u8')>=0||u.indexOf('.mpd')>=0||u.indexOf('manifest')>=0||u.indexOf('playlist')>=0;" +
+                        "if(!maybeManifest)return resp;" +
+                        "var cl=parseInt(resp.headers.get('content-length')||'0',10);" +
+                        "if(cl>262144)return resp;" +
+                        "return resp.clone().text().then(function(txt){" +
+                            "var out=null;" +
+                            "if(txt&&txt.length<=262144){" +
+                                "var tr=txt.trim();" +
+                                "if(tr.indexOf('#EXTM3U')===0)out=filterHls(txt);" +
+                                "else if(tr.indexOf('<')===0)out=filterMpd(txt);" +
+                            "}" +
+                            "if(!out)return resp;" +
+                            "var nh=new Headers(resp.headers);nh.delete('content-length');nh.delete('content-encoding');" +
+                            "return new Response(out,{status:resp.status,statusText:resp.statusText,headers:nh});" +
+                        "}).catch(function(){return resp;});" +
+                    "}catch(e){return resp;}" +
+                "});" +
+            "};" +
+        "}" +
+    "}catch(e){}})();"
+
+private val embedHtmlInterceptClient: okhttp3.OkHttpClient by lazy {
+    okhttp3.OkHttpClient.Builder()
+        .connectTimeout(3, java.util.concurrent.TimeUnit.SECONDS)
+        .readTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+}
+
+internal fun interceptHtmlWithEmulatorWidevineGuard(
+    request: android.webkit.WebResourceRequest?,
+    userAgent: String
+): android.webkit.WebResourceResponse? {
+    if (request == null) return null
+    if (!request.method.equals("GET", ignoreCase = true)) return null
+    val uri = request.url ?: return null
+    val urlStr = uri.toString()
+    val lowerUrl = urlStr.lowercase(java.util.Locale.US)
+    // Strictly scope HTML interception ONLY to Baynith/YouTube embed player documents so third-party
+    // sub-frames, ads, and analytics scripts never stall Chromium's IO thread or crash the renderer.
+    val isTrustedEmbedDoc = lowerUrl.contains("baynith-tv.base44.app/embed") ||
+        lowerUrl.contains("youtube-nocookie.com/embed/") ||
+        lowerUrl.contains("youtube.com/embed/")
+    if (!isTrustedEmbedDoc) return null
+    if (lowerUrl.endsWith(".js") || lowerUrl.endsWith(".css") || lowerUrl.endsWith(".m3u8") ||
+        lowerUrl.endsWith(".mpd") || lowerUrl.endsWith(".ts") || lowerUrl.endsWith(".m4s") ||
+        lowerUrl.endsWith(".mp4") || lowerUrl.endsWith(".png") || lowerUrl.endsWith(".jpg") ||
+        lowerUrl.endsWith(".webp") || lowerUrl.endsWith(".svg") || lowerUrl.endsWith(".json") ||
+        lowerUrl.endsWith(".woff2")
+    ) {
+        return null
+    }
+    return try {
+        val reqBuilder = okhttp3.Request.Builder().url(urlStr)
+        request.requestHeaders?.forEach { (k, v) ->
+            if (!k.equals("Accept-Encoding", ignoreCase = true) && !k.equals("Host", ignoreCase = true)) {
+                reqBuilder.header(k, v)
+            }
+        }
+        if (userAgent.isNotBlank()) {
+            reqBuilder.header("User-Agent", userAgent)
+        }
+        val cookie = try {
+            android.webkit.CookieManager.getInstance().getCookie(urlStr).orEmpty()
+        } catch (_: Throwable) {
+            ""
+        }
+        if (cookie.isNotBlank()) {
+            reqBuilder.header("Cookie", cookie)
+        }
+        embedHtmlInterceptClient.newCall(reqBuilder.build()).execute().use { resp ->
+            val contentType = resp.header("Content-Type").orEmpty()
+            if (resp.code != 200 || !contentType.contains("text/html", ignoreCase = true)) {
+                return null
+            }
+            val contentLen = resp.body?.contentLength() ?: -1L
+            if (contentLen > 512L * 1024L) return null
+            val rawHtml = resp.body?.string() ?: return null
+            if (rawHtml.length > 512 * 1024) return null
+            val guardTag = "<script>$EMULATOR_WIDEVINE_EME_GUARD_JS</script>"
+            val patchedHtml = when {
+                rawHtml.contains("<head>", ignoreCase = true) -> {
+                    val idx = rawHtml.indexOf("<head>", ignoreCase = true) + 6
+                    rawHtml.substring(0, idx) + guardTag + rawHtml.substring(idx)
+                }
+                rawHtml.contains("<head ", ignoreCase = true) -> {
+                    val start = rawHtml.indexOf("<head ", ignoreCase = true)
+                    val end = rawHtml.indexOf('>', start)
+                    if (end > start) {
+                        rawHtml.substring(0, end + 1) + guardTag + rawHtml.substring(end + 1)
+                    } else {
+                        guardTag + rawHtml
+                    }
+                }
+                else -> guardTag + rawHtml
+            }
+            val headersMap = linkedMapOf<String, String>()
+            for (name in resp.headers.names()) {
+                val lower = name.lowercase(java.util.Locale.US)
+                if (lower == "content-length" || lower == "content-encoding" || lower == "transfer-encoding" ||
+                    lower == "content-security-policy" || lower == "content-security-policy-report-only"
+                ) {
+                    continue
+                }
+                resp.header(name)?.let { headersMap[name] = it }
+            }
+            android.webkit.WebResourceResponse(
+                "text/html",
+                "UTF-8",
+                resp.code,
+                resp.message.ifBlank { "OK" },
+                headersMap,
+                patchedHtml.toByteArray(Charsets.UTF_8).inputStream()
+            )
+        }
+    } catch (_: Throwable) {
+        null
+    }
+}
 
 private fun buildFullPageEmbedFitJs(fitMode: String): String {
     val safeMode = if (fitMode == "cover") "cover" else "contain"
@@ -4495,18 +4812,35 @@ private fun buildFullPageEmbedFitJs(fitMode: String): String {
         (function(){
           try{
             window.__neliFitMode = window.__neliFitMode || '$safeMode';
-            function ensureViewport(){
+            var head = document.head || document.getElementsByTagName('head')[0];
+            if(head){
+              var mv = document.querySelector('meta[name="viewport"]');
+              if(!mv){ mv = document.createElement('meta'); mv.name = 'viewport'; head.appendChild(mv); }
+              mv.content = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover';
+              if(!document.getElementById('neli-fullpage-css')){
+                var st = document.createElement('style');
+                st.id = 'neli-fullpage-css';
+                st.textContent = 'html,body,#root,#app{margin:0!important;padding:0!important;width:100%!important;height:100%!important;min-width:100%!important;min-height:100%!important;max-width:none!important;max-height:none!important;overflow:hidden!important;background:#000!important;}video{position:fixed!important;inset:0!important;top:0!important;left:0!important;right:0!important;bottom:0!important;width:100%!important;height:100%!important;min-width:100%!important;min-height:100%!important;max-width:none!important;max-height:none!important;margin:0!important;padding:0!important;border-radius:0!important;transform:none!important;background:#000!important;object-fit:contain!important;z-index:1!important;}body.neli-fill video{object-fit:cover!important;}iframe{position:fixed!important;inset:0!important;top:0!important;left:0!important;right:0!important;bottom:0!important;width:100%!important;height:100%!important;min-width:100%!important;min-height:100%!important;max-width:none!important;max-height:none!important;margin:0!important;padding:0!important;border:0!important;border-radius:0!important;transform:none!important;background:#000!important;}[class*="control"],[class*="shaka-controls"],[class*="vjs-control-bar"]{z-index:5!important;}';
+                head.appendChild(st);
+              }
+            }
+            function unlockAncestors(el){
               try{
-                var head = document.head || document.getElementsByTagName('head')[0];
-                if(!head) return;
-                var mv = document.querySelector('meta[name="viewport"]');
-                if(!mv){ mv = document.createElement('meta'); mv.name = 'viewport'; head.appendChild(mv); }
-                mv.content = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover';
-                if(!document.getElementById('neli-fullpage-css')){
-                  var st = document.createElement('style');
-                  st.id = 'neli-fullpage-css';
-                  st.textContent = 'html,body,#root,#app{margin:0!important;padding:0!important;width:100vw!important;height:100vh!important;min-width:100vw!important;min-height:100vh!important;max-width:100vw!important;max-height:100vh!important;overflow:hidden!important;background:#000!important;}';
-                  head.appendChild(st);
+                var p = el ? el.parentElement : null;
+                var depth = 0;
+                while(p && p !== document.documentElement && depth < 14){
+                  p.style.setProperty('width', '100%', 'important');
+                  p.style.setProperty('height', '100%', 'important');
+                  p.style.setProperty('max-width', 'none', 'important');
+                  p.style.setProperty('max-height', 'none', 'important');
+                  p.style.setProperty('margin', '0', 'important');
+                  p.style.setProperty('padding', '0', 'important');
+                  p.style.setProperty('transform', 'none', 'important');
+                  p.style.setProperty('filter', 'none', 'important');
+                  p.style.setProperty('contain', 'none', 'important');
+                  p.style.setProperty('border-radius', '0', 'important');
+                  p = p.parentElement;
+                  depth++;
                 }
               }catch(e){}
             }
@@ -4514,86 +4848,56 @@ private fun buildFullPageEmbedFitJs(fitMode: String): String {
               try{
                 if(mode){ window.__neliFitMode = mode; }
                 var m = window.__neliFitMode || '$safeMode';
-                ensureViewport();
-                var vids = document.querySelectorAll('video');
-                if(vids.length > 0){
-                  vids.forEach(function(v){
-                    v.setAttribute('playsinline','');
-                    v.setAttribute('webkit-playsinline','');
-                    var p = v.parentElement;
-                    var depth = 0;
-                    while(p && p !== document.body && p !== document.documentElement && depth < 12){
-                      p.style.setProperty('width','100vw','important');
-                      p.style.setProperty('height','100vh','important');
-                      p.style.setProperty('max-width','100vw','important');
-                      p.style.setProperty('max-height','100vh','important');
-                      p.style.setProperty('margin','0','important');
-                      p.style.setProperty('padding','0','important');
-                      p.style.setProperty('border-radius','0','important');
-                      p.style.setProperty('background','#000','important');
-                      p.style.setProperty('transform','none','important');
-                      p = p.parentElement;
-                      depth++;
-                    }
-                    v.style.setProperty('position','fixed','important');
-                    v.style.setProperty('inset','0','important');
-                    v.style.setProperty('top','0','important');
-                    v.style.setProperty('left','0','important');
-                    v.style.setProperty('width','100vw','important');
-                    v.style.setProperty('height','100vh','important');
-                    v.style.setProperty('max-width','100vw','important');
-                    v.style.setProperty('max-height','100vh','important');
-                    v.style.setProperty('margin','0','important');
-                    v.style.setProperty('padding','0','important');
-                    v.style.setProperty('border-radius','0','important');
-                    v.style.setProperty('object-fit', m, 'important');
-                    v.style.setProperty('background','#000','important');
-                    v.style.setProperty('z-index','1','important');
-                    if(v.paused){
-                      var pr = v.play();
-                      if(pr && pr.catch){ pr.catch(function(){ v.muted = true; v.play(); }); }
-                    }
-                  });
-                  document.querySelectorAll('[class*="control"],[class*="shaka-controls"],[class*="vjs-control-bar"],button').forEach(function(el){
-                    try{
-                      var cs = window.getComputedStyle(el);
-                      if(cs && cs.zIndex !== 'auto'){ return; }
-                      el.style.setProperty('z-index','5','important');
-                    }catch(e){}
-                  });
-                } else {
-                  document.querySelectorAll('iframe').forEach(function(f){
-                    f.style.setProperty('position','fixed','important');
-                    f.style.setProperty('inset','0','important');
-                    f.style.setProperty('top','0','important');
-                    f.style.setProperty('left','0','important');
-                    f.style.setProperty('width','100vw','important');
-                    f.style.setProperty('height','100vh','important');
-                    f.style.setProperty('max-width','100vw','important');
-                    f.style.setProperty('max-height','100vh','important');
-                    f.style.setProperty('border','0','important');
-                    f.style.setProperty('border-radius','0','important');
-                    f.style.setProperty('margin','0','important');
-                    f.style.setProperty('padding','0','important');
-                    f.style.setProperty('background','#000','important');
-                  });
+                if(document.body){
+                  if(m === 'cover'){ document.body.classList.add('neli-fill'); }
+                  else { document.body.classList.remove('neli-fill'); }
                 }
+                window.scrollTo(0, 0);
+                document.querySelectorAll('video').forEach(function(v){
+                  unlockAncestors(v);
+                  v.setAttribute('playsinline','');
+                  v.setAttribute('webkit-playsinline','');
+                  v.style.setProperty('position', 'fixed', 'important');
+                  v.style.setProperty('top', '0', 'important');
+                  v.style.setProperty('left', '0', 'important');
+                  v.style.setProperty('right', '0', 'important');
+                  v.style.setProperty('bottom', '0', 'important');
+                  v.style.setProperty('width', '100%', 'important');
+                  v.style.setProperty('height', '100%', 'important');
+                  v.style.setProperty('transform', 'none', 'important');
+                  v.style.setProperty('object-fit', m === 'cover' ? 'cover' : 'contain', 'important');
+                  if(v.paused){
+                    var pr = v.play();
+                    if(pr && pr.catch){ pr.catch(function(){ v.muted = true; v.play(); }); }
+                  }
+                });
+                document.querySelectorAll('iframe').forEach(function(f){
+                  unlockAncestors(f);
+                  f.style.setProperty('position', 'fixed', 'important');
+                  f.style.setProperty('top', '0', 'important');
+                  f.style.setProperty('left', '0', 'important');
+                  f.style.setProperty('right', '0', 'important');
+                  f.style.setProperty('bottom', '0', 'important');
+                  f.style.setProperty('width', '100%', 'important');
+                  f.style.setProperty('height', '100%', 'important');
+                  f.style.setProperty('max-width', 'none', 'important');
+                  f.style.setProperty('max-height', 'none', 'important');
+                  f.style.setProperty('transform', 'none', 'important');
+                });
               }catch(e){}
             };
             if(!window.__neliLiveHooked){
               window.__neliLiveHooked = true;
+              var fitOnMedia = function(){ window.__neliFitFullPage(); };
+              document.addEventListener('loadedmetadata', fitOnMedia, true);
+              document.addEventListener('playing', fitOnMedia, true);
+              window.addEventListener('resize', fitOnMedia);
+              window.addEventListener('orientationchange', function(){ setTimeout(fitOnMedia, 120); });
               window.addEventListener('online', function(){ setTimeout(function(){ try{ location.reload(); }catch(e){} }, 500); });
-              window.addEventListener('resize', function(){ window.__neliFitFullPage(); });
-              window.addEventListener('orientationchange', function(){ setTimeout(function(){ window.__neliFitFullPage(); }, 180); });
-              try{
-                var mo = new MutationObserver(function(){ window.__neliFitFullPage(); });
-                mo.observe(document.documentElement, { childList: true, subtree: true });
-              }catch(e){}
             }
             window.__neliFitFullPage();
-            setTimeout(function(){ window.__neliFitFullPage(); }, 350);
-            setTimeout(function(){ window.__neliFitFullPage(); }, 1000);
-            setTimeout(function(){ window.__neliFitFullPage(); }, 2500);
+            setTimeout(function(){ window.__neliFitFullPage(); }, 450);
+            setTimeout(function(){ window.__neliFitFullPage(); }, 1600);
           }catch(e){}
         })();
     """.trimIndent()
@@ -4624,14 +4928,14 @@ private fun createConfiguredEmbedWebView(
         settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
-            @Suppress("DEPRECATION")
-            databaseEnabled = true
             mediaPlaybackRequiresUserGesture = false
-            javaScriptCanOpenWindowsAutomatically = true
+            javaScriptCanOpenWindowsAutomatically = false
             setSupportMultipleWindows(false)
-            // Keep 1:1 full-viewport layout scale (NEVER zoom out into overview thumbnail!)
-            loadWithOverviewMode = false
+            // Honor `<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">`
+            // across Phone, Tablet & TV (identical to Super Sport HD & EPL League Tv)
+            loadWithOverviewMode = true
             useWideViewPort = true
+            setSupportZoom(false)
             textZoom = 100
             builtInZoomControls = false
             displayZoomControls = false
@@ -4653,6 +4957,7 @@ private fun createConfiguredEmbedWebView(
                 "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
             }
         }
+        val capturedUserAgent = settings.userAgentString.orEmpty()
         // Enable full touch/focus interaction so timeline scrubbing, speed, quality, subtitles & fullscreen controls work seamlessly
         isFocusable = true
         isFocusableInTouchMode = true
@@ -4720,23 +5025,52 @@ private fun createConfiguredEmbedWebView(
         } catch (_: Throwable) {
         }
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-            setRendererPriorityPolicy(android.webkit.WebView.RENDERER_PRIORITY_IMPORTANT, false)
+            setRendererPriorityPolicy(android.webkit.WebView.RENDERER_PRIORITY_IMPORTANT, true)
         }
         webViewClient = object : android.webkit.WebViewClient() {
             override fun onRenderProcessGone(
                 view: android.webkit.WebView?,
                 detail: android.webkit.RenderProcessGoneDetail?
             ): Boolean {
-                android.util.Log.w("NeliTvPlayer", "WebView renderer process gone. Handled safely without crash.")
+                android.util.Log.w("NeliTvPlayer", "WebView renderer process gone (didCrash=${detail?.didCrash()}). Recovering safely.")
+                onRendererCrashed()
                 try {
                     view?.let { wv ->
+                        wv.webChromeClient = null
+                        wv.webViewClient = android.webkit.WebViewClient()
                         (wv.parent as? ViewGroup)?.removeView(wv)
-                        wv.destroy()
+                        wv.post {
+                            try {
+                                wv.removeAllViews()
+                                wv.destroy()
+                            } catch (_: Throwable) {
+                            }
+                        }
                     }
                 } catch (_: Throwable) {
                 }
-                onRendererCrashed()
                 return true
+            }
+
+            override fun shouldInterceptRequest(
+                view: android.webkit.WebView?,
+                request: android.webkit.WebResourceRequest?
+            ): android.webkit.WebResourceResponse? {
+                if (suppressBrokenWidevineHal) {
+                    if (isBaynithLiveEmbed) {
+                        val fullScreenManifest = com.example.player.EmulatorManifestFullScreenHelper.interceptManifestIfNeeded(
+                            request = request,
+                            userAgent = capturedUserAgent
+                        )
+                        if (fullScreenManifest != null) return fullScreenManifest
+                    }
+                    val patched = interceptHtmlWithEmulatorWidevineGuard(
+                        request = request,
+                        userAgent = capturedUserAgent
+                    )
+                    if (patched != null) return patched
+                }
+                return super.shouldInterceptRequest(view, request)
             }
 
             override fun onPageStarted(
@@ -4745,7 +5079,7 @@ private fun createConfiguredEmbedWebView(
                 favicon: android.graphics.Bitmap?
             ) {
                 super.onPageStarted(view, url, favicon)
-                if (suppressBrokenWidevineHal && view != null) {
+                if (view != null && suppressBrokenWidevineHal) {
                     try {
                         view.evaluateJavascript(EMULATOR_WIDEVINE_EME_GUARD_JS, null)
                     } catch (_: Throwable) {
@@ -4759,7 +5093,6 @@ private fun createConfiguredEmbedWebView(
                 onPageFinished()
                 if (view != null) {
                     try {
-                        view.resumeTimers()
                         view.onResume()
                         if (suppressBrokenWidevineHal) {
                             view.evaluateJavascript(EMULATOR_WIDEVINE_EME_GUARD_JS, null)
@@ -4772,10 +5105,7 @@ private fun createConfiguredEmbedWebView(
                                 "(function(){try{if(window.__neliAutoplayOnce){window.__neliAutoplayOnce();}}catch(e){}})();",
                                 null
                             )
-                        } else if (isBaynithLiveEmbed) {
-                            // Full-page 16:9 viewport normalizer + autoplay & online-reconnect hook for Baynith embed-live
-                            view.evaluateJavascript(buildFullPageEmbedFitJs(initialFitMode), null)
-                        } else {
+                        } else if (!isBaynithLiveEmbed) {
                             view.evaluateJavascript(buildFullPageEmbedFitJs(initialFitMode), null)
                         }
                     } catch (_: Throwable) {
@@ -4827,7 +5157,18 @@ private fun createConfiguredEmbedWebView(
                 if (request == null) return
                 post {
                     try {
-                        request.grant(request.resources)
+                        if (suppressBrokenWidevineHal) {
+                            val allowed = request.resources.filter {
+                                it != android.webkit.PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID
+                            }.toTypedArray()
+                            if (allowed.isNotEmpty()) {
+                                request.grant(allowed)
+                            } else {
+                                request.deny()
+                            }
+                        } else {
+                            request.grant(request.resources)
+                        }
                     } catch (_: Throwable) {
                         try {
                             super.onPermissionRequest(request)
@@ -4862,8 +5203,9 @@ private fun createConfiguredEmbedWebView(
             if ((newW != oldW || newH != oldH) && newW > 0 && newH > 0) {
                 (v as? android.webkit.WebView)?.post {
                     try {
+                        v.scrollTo(0, 0)
                         v.evaluateJavascript(
-                            "(function(){try{window.dispatchEvent(new Event('resize'));if(window.__neliFitFullPage){window.__neliFitFullPage();}}catch(e){}})();",
+                            "(function(){try{window.scrollTo(0,0);window.dispatchEvent(new Event('resize'));if(window.__neliFitFullPage){window.__neliFitFullPage();}}catch(e){}})();",
                             null
                         )
                     } catch (_: Throwable) {
@@ -4874,14 +5216,18 @@ private fun createConfiguredEmbedWebView(
         onWebViewReady(this)
 
         if (isBaynithLiveEmbed && resolvedTargetUrl.startsWith("http", ignoreCase = true)) {
-            // Load Baynith /embed-live/<id> DIRECTLY as a top-level HTTPS page (NOT wrapped in a synthetic loadDataWithBaseURL iframe!)
-            // so HLS/DASH MSE, EME/DRM, cookies, CORS, and autoplay work identically to opening the embed URL in Chrome.
-            loadUrl(
-                resolvedTargetUrl,
-                mapOf(
-                    "Referer" to "${com.example.player.NeliEmbedPlayerHelper.NELI_EMBED_ORIGIN}/",
-                    "Accept-Language" to "en-US,en;q=0.9,sw;q=0.8"
-                )
+            // Host ALL Baynith Live TV channels (Azam TV, Super Sport HD, EPL League TV, and all server channels)
+            // using the unified full-screen 16:9 <iframe> embed template with official HTTPS origin base URL.
+            val liveIframeHtml = com.example.player.NeliEmbedPlayerHelper.buildFastLiveTvEmbedHtml(
+                embedUrl = resolvedTargetUrl,
+                title = channel.name
+            )
+            loadDataWithBaseURL(
+                "${com.example.player.NeliEmbedPlayerHelper.NELI_EMBED_ORIGIN}/",
+                liveIframeHtml,
+                "text/html",
+                "UTF-8",
+                null
             )
         } else if (isYoutubeEmbed) {
             // Frame inside a full-screen 100% viewport HTML wrapper with HTTPS baseUrl so origin/referer & allow="autoplay" work identically to live websites
