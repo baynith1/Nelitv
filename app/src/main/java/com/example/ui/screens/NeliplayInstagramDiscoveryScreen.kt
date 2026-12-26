@@ -713,17 +713,21 @@ fun NeliplayInstagramDiscoveryScreen(
         }
     }
 
-    val allSearchableLiveChannels = remember(liveChannels) {
+    val allSearchableLiveChannels = remember(liveChannels, regionInfo.countryCode, regionInfo.isTanzania) {
         val merged = LinkedHashMap<String, LiveChannel>()
         liveChannels.forEach { ch ->
-            if (!com.example.data.ChannelRepository.isExcludedChannel(ch.name, ch.id)) {
+            if (!com.example.data.ChannelRepository.isExcludedChannel(ch.name, ch.id) &&
+                com.example.data.ChannelRepository.isChannelAllowedInCurrentRegion(ch)
+            ) {
                 val key = com.example.data.ChannelRepository.normalizeChannelMatchKey(ch.name).ifBlank { ch.id.lowercase() }
                 merged[key] = ch
             }
         }
         com.example.data.GlobalCountryChannelCatalog.curatedWorldChannels.forEach { entry ->
             val ch = entry.toLiveChannel()
-            if (!com.example.data.ChannelRepository.isExcludedChannel(ch.name, ch.id)) {
+            if (!com.example.data.ChannelRepository.isExcludedChannel(ch.name, ch.id) &&
+                com.example.data.ChannelRepository.isChannelAllowedInCurrentRegion(ch)
+            ) {
                 val key = com.example.data.ChannelRepository.normalizeChannelMatchKey(ch.name).ifBlank { ch.id.lowercase() }
                 if (!merged.containsKey(key)) merged[key] = ch
             }
@@ -731,7 +735,7 @@ fun NeliplayInstagramDiscoveryScreen(
         merged.values.toList()
     }
 
-    val searchResultsLive = remember(allSearchableLiveChannels, queryLower, resultFilterTab, regionInfo.isTanzania) {
+    val searchResultsLive = remember(allSearchableLiveChannels, queryLower, resultFilterTab, regionInfo.countryCode, regionInfo.isTanzania) {
         if (queryLower.isBlank() || resultFilterTab == "Movie" || resultFilterTab == "Series") {
             emptyList()
         } else {
@@ -740,7 +744,9 @@ fun NeliplayInstagramDiscoveryScreen(
                     ch.country.contains(queryLower, ignoreCase = true) ||
                     ch.countryCode.equals(queryLower, ignoreCase = true) ||
                     ch.description.contains(queryLower, ignoreCase = true) ||
-                    ch.categories.any { it.contains(queryLower, ignoreCase = true) }
+                    ch.categories.any { it.contains(queryLower, ignoreCase = true) } ||
+                    ((queryLower == "kenya" || queryLower == "ke") &&
+                        com.example.data.ChannelRepository.isAzamBouquetChannel(ch))
             }
         }
     }

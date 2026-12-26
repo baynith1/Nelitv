@@ -1766,10 +1766,17 @@ object ChannelRepository {
      * All Azam TV priority channels placed first for the Live TV screen and slider.
      */
     val azamPriorityChannels: List<LiveChannel>
-        get() = if (!UserLocationManager.isTanzaniaUserNow()) {
-            emptyList()
-        } else {
-            _liveChannelsFlow.value.filter { it.isAzamPriority }.ifEmpty { channels.filter { it.isAzamPriority } }
+        get() {
+            val region = UserLocationManager.regionInfo.value
+            val isTzOrKe = region.isTanzania ||
+                region.countryCode.equals("TZ", ignoreCase = true) ||
+                region.countryCode.equals("KE", ignoreCase = true)
+            return if (!isTzOrKe) {
+                emptyList()
+            } else {
+                _liveChannelsFlow.value.filter { it.isAzamPriority && isChannelAllowedInCurrentRegion(it) }
+                    .ifEmpty { channels.filter { it.isAzamPriority && isChannelAllowedInCurrentRegion(it) } }
+            }
         }
 
     /**

@@ -230,6 +230,7 @@ object WorldIptvCountryDirectoryClient {
     private fun matchesCountry(ch: LiveChannel, countryCode: String, countryName: String): Boolean {
         val codeUpper = countryCode.uppercase()
         if (codeUpper == "TZ" && ch.isTanzaniaChannel) return true
+        if (codeUpper == "KE" && ChannelRepository.isAzamBouquetChannel(ch)) return true
         if (ch.countryCode.equals(codeUpper, ignoreCase = true)) return true
         val chCountry = ch.country.trim()
         if (chCountry.equals(countryName, ignoreCase = true)) return true
