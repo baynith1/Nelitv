@@ -229,6 +229,7 @@ class MainActivity : FragmentActivity() {
             com.example.data.NeliInAppLocalServer.ensureStarted(this@MainActivity)
             com.example.data.NeliTvRepository.preloadOnStartup(this@MainActivity)
             com.example.data.BaynithLiveChannelsClient.initialize(this@MainActivity)
+            com.example.data.NeliTmdbCatalogLinker.initialize(this@MainActivity)
             com.example.data.AzamResolverRepository.init(this@MainActivity)
             com.example.celebration.NeliCelebrationEngine.initialize(this@MainActivity)
         }
@@ -1119,6 +1120,7 @@ fun NeliApp(
         activeChannel = null
         val decorView = (context as? Activity)?.window?.decorView
         if (controllerToRelease != null) {
+            runCatching { controllerToRelease.pause() }
             if (decorView != null) {
                 decorView.post {
                     try {

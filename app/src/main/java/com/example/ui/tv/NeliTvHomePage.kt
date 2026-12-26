@@ -233,63 +233,56 @@ fun NeliTvHomePage(
             .take(18)
     }
 
-    // Prioritized regional Live TV channels
-    val orderedChannels = remember(channels, regionInfo.isTanzania) {
+    // Prioritized regional Live TV channels (Azam TV always at top)
+    val orderedChannels = remember(channels, regionInfo.countryCode, regionInfo.isTanzania) {
         ChannelRepository.getPrioritizedAllChannels(channels)
             .filter { ChannelRepository.isChannelAllowedInCurrentRegion(it) }
             .distinctBy { it.id }
     }
-    val tvSportsChannels = remember(orderedChannels, regionInfo.isTanzania) {
-        val list = orderedChannels.filter { ch ->
+    val tvSportsChannels = remember(orderedChannels, regionInfo.countryCode, regionInfo.isTanzania) {
+        orderedChannels.filter { ch ->
             val cat = com.example.model.WorldChannelCategory.fromRawTag(ch.categories.joinToString(" "), ch.name)
             cat == com.example.model.WorldChannelCategory.SPORTS ||
                 ch.name.contains("sport", true) || ch.name.contains("epl", true) || ch.name.contains("bein", true)
-        }
-        if (regionInfo.isTanzania) {
-            list.sortedByDescending { ch ->
-                when {
-                    ch.name.contains("azam sport", true) -> 300
-                    ch.name.contains("super sport", true) || ch.name.contains("epl", true) -> 260
-                    else -> 100
-                }
+        }.sortedByDescending { ch ->
+            when {
+                ch.name.contains("azam sport", true) -> 300
+                ch.name.contains("super sport", true) || ch.name.contains("epl", true) -> 260
+                else -> 100
             }
-        } else list
+        }
     }
-    val tvMovieAndKidsChannels = remember(orderedChannels, regionInfo.isTanzania) {
-        val list = orderedChannels.filter { ch ->
+    val tvMovieAndKidsChannels = remember(orderedChannels, regionInfo.countryCode, regionInfo.isTanzania) {
+        orderedChannels.filter { ch ->
             val cat = com.example.model.WorldChannelCategory.fromRawTag(ch.categories.joinToString(" "), ch.name)
             cat == com.example.model.WorldChannelCategory.MOVIES ||
                 cat == com.example.model.WorldChannelCategory.KIDS ||
                 ch.name.contains("sinema", true) || ch.name.contains("azam one", true) ||
-                ch.name.contains("kix", true) || ch.name.contains("nickelodeon", true) ||
-                ch.name.contains("mr bean", true) || ch.name.contains("mr. bean", true)
-        }
-        if (regionInfo.isTanzania) {
-            list.sortedByDescending { ch ->
-                when {
-                    ch.name.contains("sinema zetu", true) || ch.name.contains("azam one", true) -> 300
-                    ch.name.contains("kix", true) || ch.name.contains("nickelodeon", true) -> 240
-                    else -> 100
-                }
+                ch.name.contains("azam two", true) || ch.name.contains("kix", true) ||
+                ch.name.contains("nickelodeon", true) || ch.name.contains("mr bean", true) ||
+                ch.name.contains("mr. bean", true)
+        }.sortedByDescending { ch ->
+            when {
+                ch.name.contains("azam one", true) || ch.name.contains("sinema zetu", true) -> 300
+                ch.name.contains("azam two", true) -> 280
+                ch.name.contains("kix", true) || ch.name.contains("nickelodeon", true) -> 240
+                else -> 100
             }
-        } else list
+        }
     }
-    val tvNewsAndMusicChannels = remember(orderedChannels, regionInfo.isTanzania) {
-        val list = orderedChannels.filter { ch ->
+    val tvNewsAndMusicChannels = remember(orderedChannels, regionInfo.countryCode, regionInfo.isTanzania) {
+        orderedChannels.filter { ch ->
             val cat = com.example.model.WorldChannelCategory.fromRawTag(ch.categories.joinToString(" "), ch.name)
             cat == com.example.model.WorldChannelCategory.NEWS ||
                 cat == com.example.model.WorldChannelCategory.MUSIC ||
                 ch.name.equals("utv", true) || ch.name.contains("azam two", true) ||
                 ch.name.contains("tbc", true) || ch.name.contains("crown", true) || ch.name.contains("clown", true)
-        }
-        if (regionInfo.isTanzania) {
-            list.sortedByDescending { ch ->
-                when {
-                    ch.name.contains("azam", true) || ch.name.equals("utv", true) -> 300
-                    else -> 100
-                }
+        }.sortedByDescending { ch ->
+            when {
+                ch.name.contains("azam", true) || ch.name.equals("utv", true) -> 300
+                else -> 100
             }
-        } else list
+        }
     }
     val tvMovieLiveChannels = remember(orderedChannels) {
         orderedChannels.filter { ch ->

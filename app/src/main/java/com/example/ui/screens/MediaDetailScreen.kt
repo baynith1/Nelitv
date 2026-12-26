@@ -213,10 +213,31 @@ fun MediaDetailScreen(
     var showAudioMenu by remember { mutableStateOf(false) }
     var showServerMenu by remember { mutableStateOf(false) }
 
-    var tmdbEnrichedMedia by remember(media.id) { mutableStateOf(media) }
-    var tmdbEnrichedEpisodes by remember(media.id, episodes) { mutableStateOf(episodes) }
+    val instantLinkedInitialMedia = remember(media.id, media.streamUrl, media.tmdbId) {
+        if (media.hasPlayableStream) {
+            media
+        } else {
+            val matched = com.example.data.NeliTmdbCatalogLinker.findInstantPlayableMatch(media)
+            if (matched != null) {
+                MediaContentRepository.mergeDiscoveryIntoPlayable(matched, media)
+            } else media
+        }
+    }
+    val instantLinkedInitialEpisodes = remember(instantLinkedInitialMedia.id, episodes) {
+        if (episodes.any { it.streamUrl.isNotBlank() }) {
+            episodes
+        } else if (instantLinkedInitialMedia.isSeries) {
+            MediaContentRepository.getEpisodesForSeries(instantLinkedInitialMedia.id).ifEmpty { episodes }
+        } else episodes
+    }
+
+    var tmdbEnrichedMedia by remember(media.id) { mutableStateOf(instantLinkedInitialMedia) }
+    var tmdbEnrichedEpisodes by remember(media.id, episodes) { mutableStateOf(instantLinkedInitialEpisodes) }
     var isResolvingStream by remember(media.id) {
-        mutableStateOf(!media.hasPlayableStream && !(media.isSeries && episodes.any { it.streamUrl.isNotBlank() }))
+        mutableStateOf(
+            !instantLinkedInitialMedia.hasPlayableStream &&
+                !(instantLinkedInitialMedia.isSeries && instantLinkedInitialEpisodes.any { it.streamUrl.isNotBlank() })
+        )
     }
 
     LaunchedEffect(media) {
@@ -228,7 +249,9 @@ fun MediaDetailScreen(
 
     LaunchedEffect(media.id) {
         try {
-            val (hydratedMedia, hydratedEpisodes) = MediaContentRepository.hydrateHongniuDetailIfNeeded(tmdbEnrichedMedia)
+            val (hydratedMedia, hydratedEpisodes) = kotlinx.coroutines.withTimeoutOrNull(12_000L) {
+                MediaContentRepository.hydrateHongniuDetailIfNeeded(tmdbEnrichedMedia)
+            } ?: (tmdbEnrichedMedia to tmdbEnrichedEpisodes)
             if (hydratedMedia != tmdbEnrichedMedia) tmdbEnrichedMedia = hydratedMedia
             if (hydratedEpisodes.isNotEmpty() && hydratedEpisodes != episodes) {
                 tmdbEnrichedEpisodes = hydratedEpisodes
@@ -508,6 +531,14 @@ fun MediaDetailScreen(
         }
     } else {
         null
+    }
+
+    // Never allow a previously playing shared ExoPlayer to keep playing audio in the background
+    // while this detail page is showing "Finding stream..." or a non-inline poster view.
+    LaunchedEffect(media.id, useInlinePortraitPlayer, sharedInlinePlayerController) {
+        if (!useInlinePortraitPlayer) {
+            runCatching { sharedInlinePlayerController?.pause() }
+        }
     }
 
     // Track exact playback position to restore seamlessly on Continue Watching resume OR mid-stream server switch/failover

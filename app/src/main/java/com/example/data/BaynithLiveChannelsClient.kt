@@ -333,4 +333,151 @@ object BaynithLiveChannelsClient {
         if (clean.length == 2) return clean to clean
         return "TZ" to "Tanzania"
     }
+
+    private data class CachedDirectResolution(
+        val resolvedChannel: LiveChannel?,
+        val fetchedAtMs: Long
+    )
+
+    private val directResolutionCache = java.util.concurrent.ConcurrentHashMap<String, CachedDirectResolution>()
+    private const val DIRECT_RESOLUTION_TTL_MS = 90_000L
+
+    private val directResolveClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .readTimeout(4, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
+
+    /**
+     * Attempts to resolve a Baynith Live TV channel's `playback_endpoint` into a native playable
+     * HLS / MP4 / ClearKey-DASH [LiveChannel] so playback runs in native ExoPlayer (+ in-process
+     * software [com.example.player.Mp4CencDecryptor] for ClearKey) without invoking WebView EME /
+     * Android `DrmHalHidl`. Returns `null` cleanly if the channel is embed-only or unreachable.
+     */
+    suspend fun resolveDirectPlayback(channel: LiveChannel): LiveChannel? = withContext(Dispatchers.IO) {
+        val endpoint = extractPlaybackEndpoint(channel) ?: return@withContext null
+        val now = System.currentTimeMillis()
+        val cached = directResolutionCache[endpoint]
+        if (cached != null && (now - cached.fetchedAtMs) < DIRECT_RESOLUTION_TTL_MS) {
+            return@withContext cached.resolvedChannel
+        }
+
+        val resolved: LiveChannel? = runCatching {
+            val req = Request.Builder()
+                .url(endpoint)
+                .header("Accept", "application/json")
+                .header("Referer", "https://baynith-tv.base44.app/")
+                .header("Origin", "https://baynith-tv.base44.app")
+                .header("User-Agent", "NeliPlay-Android/2.0")
+                .build()
+            directResolveClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val body = resp.body?.string().orEmpty().trim()
+                if (body.isBlank() || !body.startsWith("{")) return@use null
+                parseDirectPlaybackResponse(channel, body)
+            }
+        }.getOrNull()
+
+        directResolutionCache[endpoint] = CachedDirectResolution(resolved, now)
+        resolved
+    }
+
+    private fun extractPlaybackEndpoint(channel: LiveChannel): String? {
+        val candidates = listOf(channel.backupStreamUrl) + channel.backupStreamUrls
+        val explicit = candidates.firstOrNull { url ->
+            url.contains("baynith-tv.base44.app", ignoreCase = true) &&
+                (url.contains("/live/play", ignoreCase = true) || url.contains("playback", ignoreCase = true))
+        }
+        if (!explicit.isNullOrBlank()) return explicit.trim()
+
+        val rawEmbed = channel.embedUrl.ifBlank { channel.streamUrl }.trim()
+        val match = Regex("""baynith-tv\.base44\.app/embed-live/([A-Za-z0-9_-]+)""", RegexOption.IGNORE_CASE)
+            .find(rawEmbed)
+        val embedChannelId = match?.groupValues?.getOrNull(1).orEmpty().trim()
+        if (embedChannelId.isBlank()) return null
+        return "https://baynith-tv.base44.app/functions/serverApi?path=/api/v1/live/play&channel=$embedChannelId"
+    }
+
+    private fun parseDirectPlaybackResponse(channel: LiveChannel, rawJson: String): LiveChannel? {
+        val root = JSONObject(rawJson)
+        val nested = root.optJSONObject("data")
+            ?: root.optJSONObject("playback")
+            ?: root.optJSONObject("stream")
+            ?: root
+
+        val urlKeys = listOf(
+            "hls_url", "m3u8_url", "stream_url", "streamUrl", "playback_url", "playbackUrl",
+            "dash_url", "mpd_url", "manifest_url", "manifestUrl", "url", "src"
+        )
+        var directUrl = ""
+        for (obj in listOf(nested, root)) {
+            for (key in urlKeys) {
+                val candidate = obj.optString(key, "").trim()
+                if (candidate.startsWith("http", ignoreCase = true) &&
+                    !candidate.contains("/embed-live/", ignoreCase = true) &&
+                    !candidate.contains("/embed/", ignoreCase = true) &&
+                    !candidate.contains("/watch", ignoreCase = true)
+                ) {
+                    directUrl = candidate
+                    break
+                }
+            }
+            if (directUrl.isNotBlank()) break
+        }
+        if (directUrl.isBlank()) return null
+
+        val clearKeys = linkedMapOf<String, String>()
+        fun collectKeysFrom(obj: JSONObject?) {
+            if (obj == null) return
+            val singleKid = obj.optString("kid", obj.optString("keyId", "")).trim()
+            val singleKey = obj.optString("key", "").trim()
+            if (singleKid.isNotBlank() && singleKey.isNotBlank()) {
+                clearKeys[singleKid] = singleKey
+            }
+            listOf("clearKeys", "clearkeys", "keys").forEach { k ->
+                val mapObj = obj.optJSONObject(k)
+                if (mapObj != null) {
+                    val it = mapObj.keys()
+                    while (it.hasNext()) {
+                        val kid = it.next().trim()
+                        val keyVal = mapObj.optString(kid, "").trim()
+                        if (kid.isNotBlank() && keyVal.isNotBlank()) {
+                            clearKeys[kid] = keyVal
+                        }
+                    }
+                }
+            }
+        }
+        collectKeysFrom(nested)
+        collectKeysFrom(nested.optJSONObject("drm"))
+        collectKeysFrom(nested.optJSONObject("drm")?.optJSONObject("clearkey"))
+        collectKeysFrom(root)
+        collectKeysFrom(root.optJSONObject("drm"))
+
+        val lowerUrl = directUrl.lowercase(Locale.US)
+        val isDash = lowerUrl.contains(".mpd") || lowerUrl.contains("/dash/")
+        val isWidevineOnly = (nested.optString("drm_type", "").equals("widevine", true) ||
+            nested.optJSONObject("drm")?.optString("type", "").equals("widevine", true)) && clearKeys.isEmpty()
+        if (isWidevineOnly) return null
+
+        val format = when {
+            isDash -> "dash"
+            lowerUrl.contains(".mp4") -> "mp4"
+            else -> "hls"
+        }
+
+        return channel.copy(
+            streamUrl = directUrl,
+            streamFormat = format,
+            encryptionType = if (clearKeys.isNotEmpty()) "clearkey" else "none",
+            clearKeys = channel.clearKeys + clearKeys,
+            embedUrl = "",
+            embeddedHtml = "",
+            widevineLicenseUrl = "",
+            widevineAuthToken = ""
+        )
+    }
 }

@@ -1603,7 +1603,7 @@ private fun LiveTvHomeTab(
     val lockAllAzamForFree by NeliAdminManager.areAllAzamChannelsLocked.collectAsState()
     val regionInfo by com.example.data.UserLocationManager.regionInfo.collectAsState()
 
-    val allPrioritizedChannels = remember(liveChannels, regionInfo.isTanzania) {
+    val allPrioritizedChannels = remember(liveChannels, regionInfo.countryCode, regionInfo.isTanzania) {
         ChannelRepository.getPrioritizedAllChannels(liveChannels)
     }
 
@@ -1826,6 +1826,7 @@ private fun LiveTvHomeTab(
         if (isCountryScoped || !isAllSelected) {
             emptyList()
         } else {
+            val azamTopList = mutableListOf<LiveChannel>()
             val tzList = mutableListOf<LiveChannel>()
             val ukList = mutableListOf<LiveChannel>()
             val usList = mutableListOf<LiveChannel>()
@@ -1841,7 +1842,12 @@ private fun LiveTvHomeTab(
                 )
                 val cCode = ch.countryCode.uppercase()
                 val cName = ch.country.trim().lowercase()
+                val nLower = ch.name.trim().lowercase()
                 when {
+                    ChannelRepository.isAzamBouquetChannel(ch) ||
+                        nLower == "utv" || nLower.startsWith("utv ") ||
+                        nLower == "kix" || nLower.startsWith("kix ") ||
+                        nLower.contains("clown tv") || nLower.contains("crown tv") -> azamTopList.add(ch)
                     ch.isTanzaniaChannel || cCode == "TZ" || cName == "tanzania" -> tzList.add(ch)
                     cat == com.example.model.WorldChannelCategory.KIDS ||
                         ch.name.contains("mr bean", ignoreCase = true) ||
@@ -1856,6 +1862,7 @@ private fun LiveTvHomeTab(
             }
 
             buildList<Triple<String, String, List<LiveChannel>>> {
+                if (azamTopList.isNotEmpty()) add(Triple("📺 Azam TV Live", "TZ", azamTopList))
                 if (tzList.isNotEmpty()) add(Triple("🇹🇿 Tanzania Live TV", "TZ", tzList))
                 if (kidsUniversalList.isNotEmpty()) add(Triple("🧸 Kids, Animations & Mr. Bean (All Nations)", "KIDS_ALL", kidsUniversalList))
                 if (ukList.isNotEmpty()) add(Triple("🇬🇧 United Kingdom", "GB", ukList))

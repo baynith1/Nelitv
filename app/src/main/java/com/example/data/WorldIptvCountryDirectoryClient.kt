@@ -168,7 +168,30 @@ object WorldIptvCountryDirectoryClient {
             }
         }
 
-        matchingBase.forEach(::addUnique)
+        val sortedMatchingBase = if (countryCode.equals("TZ", ignoreCase = true) || countryCode.equals("KE", ignoreCase = true)) {
+            matchingBase.sortedByDescending { ch ->
+                val n = ch.name.trim().lowercase()
+                when {
+                    n.contains("azam one") -> 500
+                    n.contains("azam two") -> 495
+                    n.contains("sinema zetu") -> 490
+                    n.contains("azam sport 1") || n.contains("azam sports 1") -> 485
+                    n.contains("azam sport 2") || n.contains("azam sports 2") -> 480
+                    n.contains("azam sport 3") || n.contains("azam sports 3") -> 475
+                    n.contains("azam sport 4") || n.contains("azam sports 4") -> 470
+                    n.contains("azam sport 5") || n.contains("azam sports 5") -> 465
+                    ChannelRepository.isAzamBouquetChannel(ch) -> 450
+                    n == "utv" || n.startsWith("utv ") -> 430
+                    n == "kix" || n.startsWith("kix ") -> 425
+                    n.contains("clown") || n.contains("crown") -> 420
+                    else -> ch.priorityTier
+                }
+            }
+        } else {
+            matchingBase
+        }
+
+        sortedMatchingBase.forEach(::addUnique)
         curated.forEach(::addUnique)
         remoteCountryChannels.forEach(::addUnique)
 
@@ -229,7 +252,7 @@ object WorldIptvCountryDirectoryClient {
 
     private fun matchesCountry(ch: LiveChannel, countryCode: String, countryName: String): Boolean {
         val codeUpper = countryCode.uppercase()
-        if (codeUpper == "TZ" && ch.isTanzaniaChannel) return true
+        if (codeUpper == "TZ" && (ch.isTanzaniaChannel || ChannelRepository.isAzamBouquetChannel(ch))) return true
         if (codeUpper == "KE" && ChannelRepository.isAzamBouquetChannel(ch)) return true
         if (ch.countryCode.equals(codeUpper, ignoreCase = true)) return true
         val chCountry = ch.country.trim()

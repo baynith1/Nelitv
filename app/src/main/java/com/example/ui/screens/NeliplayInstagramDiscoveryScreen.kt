@@ -568,9 +568,16 @@ fun NeliplayInstagramDiscoveryScreen(
             }
             discoveryItems.forEach { rawDisc ->
                 val disc = com.example.data.NeliPosterExemptions.applyPosterExemption(rawDisc)
-                if (seenRawIds.add(disc.id)) {
-                    val sc = scoreCandidate(disc, isDiscoveryStub = true)
-                    if (sc > 0) rawHits.add(Triple(disc, sc, true))
+                val instantPlayable = com.example.data.NeliTmdbCatalogLinker.findInstantPlayableMatch(disc)
+                val resolvedCandidate = if (instantPlayable != null) {
+                    com.example.data.NeliPosterExemptions.applyPosterExemption(
+                        MediaContentRepository.mergeDiscoveryIntoPlayable(instantPlayable, disc)
+                    )
+                } else disc
+                val isStillStub = !resolvedCandidate.hasPlayableStream
+                if (seenRawIds.add(resolvedCandidate.id)) {
+                    val sc = scoreCandidate(resolvedCandidate, isDiscoveryStub = isStillStub)
+                    if (sc > 0) rawHits.add(Triple(resolvedCandidate, sc, isStillStub))
                 }
             }
 

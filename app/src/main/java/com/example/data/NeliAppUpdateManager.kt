@@ -48,8 +48,8 @@ data class AppUpdateReleaseInfo(
 
 object NeliAppUpdateManager {
 
-    const val CURRENT_APP_VERSION_TAG = "v5.7.0"
-    const val CURRENT_APP_VERSION_NAME = "5.7.0"
+    const val CURRENT_APP_VERSION_TAG = "v5.7.6"
+    const val CURRENT_APP_VERSION_NAME = "5.7.6"
 
     const val DEFAULT_APK_DOWNLOAD_URL =
         "https://github.com/baynith1/Nelitv/releases/download/v5.7.0/Nelitv-release-fresh.apk"

@@ -81,6 +81,14 @@ class SafeMedia3RenderersFactory(
                 (brand.startsWith("generic") && device.startsWith("generic"))
         }
 
+        /**
+         * Returns true on Android emulators (`ranchu`/`goldfish`/`sdk_gphone`) where HIDL passthrough
+         * MediaDrm factories are absent and probing Widevine/ClearKey triggers repeated
+         * `E/DrmHalHidl: Failed to find passthrough drm factories` errors. Uses pure [Build] checks
+         * without ever calling `android.media.MediaDrm`.
+         */
+        fun hasBrokenDrmHal(): Boolean = isAndroidEmulator()
+
         fun buildReliableCodecSelector(
             preferSoftwareVideoProvider: () -> Boolean = { false }
         ): MediaCodecSelector {

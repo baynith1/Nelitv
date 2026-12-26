@@ -2646,25 +2646,82 @@ object MediaContentRepository {
             .filter { it.length >= 2 }
             .distinct()
 
+        fun isSeriesLikeCandidate(cand: MediaContent): Boolean {
+            if (cand.isSeries || cand.seasons.isNotEmpty()) return true
+            val labels = cand.playbackSources.map { it.label + " " + it.versionLabel }
+            return labels.any { lbl ->
+                lbl.contains("集") || lbl.contains("完结") ||
+                    Regex("""(?i)\b(?:ep|episode|s\d+e\d+|season)\b""").containsMatchIn(lbl)
+            }
+        }
+
+        val mediaDistinctiveTokens = normalizeDedupTitleKey(media.title)
+            .let {
+                media.title.lowercase(Locale.US)
+                    .replace(Regex("""[^a-z0-9\u4e00-\u9fff]+"""), " ")
+                    .trim()
+                    .split(Regex("""\s+"""))
+                    .filter { tok -> tok.length >= 2 && tok !in setOf("the", "and", "of", "in", "to", "a", "an", "for", "part", "vol") }
+            }
+        val subtitleTokens = if (media.title.contains(":") || media.title.contains("：")) {
+            media.title.substringAfter(":", media.title.substringAfter("：", ""))
+                .lowercase(Locale.US)
+                .replace(Regex("""[^a-z0-9\u4e00-\u9fff]+"""), " ")
+                .trim()
+                .split(Regex("""\s+"""))
+                .filter { tok -> tok.length >= 2 && tok !in setOf("the", "and", "of", "in", "to", "a", "an", "for") }
+        } else {
+            emptyList()
+        }
+
         fun scorePlayableCandidate(cand: MediaContent): Int {
             if (!cand.hasPlayableStream) return 0
             if (cand.isAdult != media.isAdult) return 0
+            // Strict Movie vs Series isolation: NEVER attach a TV series (e.g., Spider-Noir 8 episodes) to a Movie or vice versa
+            val candLooksSeries = isSeriesLikeCandidate(cand)
+            if (candLooksSeries != media.isSeries) return 0
+            // Strict TMDB ID conflict guard: if both have TMDB IDs and they differ, it is a DIFFERENT title!
+            if (media.tmdbId > 0L && cand.tmdbId > 0L && media.tmdbId != cand.tmdbId) return 0
+            // Strict release year compatibility (tolerance ±1 year) when both years are known
+            if (!areReleaseYearsCompatible(media.releaseYear, cand.releaseYear)) {
+                return 0
+            }
+
             if (media.tmdbId > 0L && cand.tmdbId == media.tmdbId) return 1500
+
             val cTitle = normalizeDedupTitleKey(cand.title)
             val cOrig = normalizeDedupTitleKey(cand.originalTitle)
-            if (normTitle.length >= 4 && (cTitle == normTitle || cOrig == normTitle)) return 1300
-            if (areTitlesEquivalentAlias(media.title, cand.title) && areReleaseYearsCompatible(media.releaseYear, cand.releaseYear)) return 1280
+            val cAlt = normalizeDedupTitleKey(cand.alternativeTitle)
+            if (normTitle.length >= 4 && (cTitle == normTitle || cOrig == normTitle || cAlt == normTitle)) return 1300
+            if (areTitlesEquivalentAlias(media.title, cand.title)) return 1280
             if (normOrig.length >= 2 && (cOrig == normOrig || cTitle == normOrig)) return 1250
-            val bestFuzzy = searchCandidates.maxOfOrNull { q -> NeliFuzzySearchMatcher.scoreMedia(cand, q) } ?: 0
-            val typeBonus = if (cand.isSeries == media.isSeries) 80 else 0
-            if (bestFuzzy >= 560) return bestFuzzy + typeBonus
-            // Franchise/root title match (e.g., "Spider-Man: Brand New Day" -> "Spider: New Day" / "蜘蛛侠" when exact title isn't indexed separately)
-            val rootEn = media.title.substringBefore(":").substringBefore("：").trim()
-            if (rootEn.length >= 4 && !rootEn.equals(media.title.trim(), ignoreCase = true)) {
-                val rootFuzzy = NeliFuzzySearchMatcher.scoreMedia(cand, rootEn)
-                if (rootFuzzy >= 620) return rootFuzzy + typeBonus - 80
+
+            // Require strict full-title & subtitle token alignment (NEVER match another movie/series just by franchise prefix like "Spider-Man"!)
+            val candBlob = "${cand.title} ${cand.originalTitle} ${cand.alternativeTitle}".lowercase(Locale.US)
+                .replace(Regex("""[^a-z0-9\u4e00-\u9fff]+"""), " ")
+            if (subtitleTokens.isNotEmpty()) {
+                val matchedSubTokens = subtitleTokens.count { tok -> candBlob.contains(tok) }
+                // Require at least all (or 2+ out of 3+) distinctive subtitle tokens to appear in candidate!
+                val requiredSubMatches = if (subtitleTokens.size <= 2) subtitleTokens.size else subtitleTokens.size - 1
+                if (matchedSubTokens < requiredSubMatches) return 0
             }
+            if (mediaDistinctiveTokens.size >= 2) {
+                val matchedAll = mediaDistinctiveTokens.count { tok -> candBlob.contains(tok) }
+                val requiredAll = if (mediaDistinctiveTokens.size <= 3) mediaDistinctiveTokens.size else mediaDistinctiveTokens.size - 1
+                if (matchedAll < requiredAll) return 0
+            }
+
+            val bestFuzzy = searchCandidates.maxOfOrNull { q -> NeliFuzzySearchMatcher.scoreMedia(cand, q) } ?: 0
+            if (bestFuzzy >= 860) return bestFuzzy
             return 0
+        }
+
+        // 0. Instant 0ms O(1) TMDB-ID & canonical-title index lookup
+        NeliTmdbCatalogLinker.findInstantPlayableMatch(media)?.let { indexedMatch ->
+            if (scorePlayableCandidate(indexedMatch) > 0) {
+                val eps = getEpisodesForSeries(indexedMatch.id).map { it.copy(seriesId = media.id) }
+                return@coroutineScope attachResolvedStreamToMedia(media, indexedMatch, eps)
+            }
         }
 
         // 1. Instant 0ms match against already-loaded catalog items
@@ -2686,20 +2743,28 @@ object MediaContentRepository {
         if (TitleTranslationService.containsCjk(media.originalTitle)) {
             val zh = media.originalTitle.trim()
             initialQueries.add(zh)
-            val root = zh.substringBefore("：").substringBefore(":").trim()
-            if (root.length >= 2) initialQueries.add(root)
         }
         media.alternativeTitle.split("/").map { it.trim() }.forEach { alt ->
             if (alt.length >= 2 && TitleTranslationService.containsCjk(alt)) {
                 initialQueries.add(alt)
-                val root = alt.substringBefore("：").substringBefore(":").trim()
-                if (root.length >= 2) initialQueries.add(root)
             }
         }
         val cleanTitle = media.title.trim()
-        val franchiseRootEn = cleanTitle.substringBefore(":").substringBefore("：").trim()
 
-        // Start immediate English Hongniu search right away so we don't wait 2.8s before touching the server
+        // Start immediate Cloudflare Edge (TMDB ID + exact English title) AND English Hongniu searches AT t=0ms
+        val edgeImmediateDeferred = async {
+            kotlinx.coroutines.withTimeoutOrNull(2_800L) {
+                runCatching {
+                    searchCloudflareEdgeCatalog(
+                        keyword = cleanTitle,
+                        chineseTitles = initialQueries.filter { TitleTranslationService.containsCjk(it) },
+                        tmdbId = media.tmdbId,
+                        page = 1
+                    )
+                }.getOrNull()
+            } ?: (emptyList<MediaContent>() to emptyMap())
+        }
+
         val immediateEnglishDeferred = if (cleanTitle.length >= 2) {
             async {
                 kotlinx.coroutines.withTimeoutOrNull(2_600L) {
@@ -2710,17 +2775,7 @@ object MediaContentRepository {
             }
         } else null
 
-        val immediateFranchiseEnDeferred = if (franchiseRootEn.length >= 4 && !franchiseRootEn.equals(cleanTitle, ignoreCase = true)) {
-            async {
-                kotlinx.coroutines.withTimeoutOrNull(2_600L) {
-                    runCatching {
-                        HongniuApiService.searchProvider(keyword = franchiseRootEn, page = 1, pageSize = 25)
-                    }.getOrNull()
-                }
-            }
-        } else null
-
-        // Run TMDB Chinese alias lookup + translation concurrently with the English queries above
+        // Run TMDB Chinese alias lookup + translation concurrently with the fast t=0ms queries above
         val aliasDeferred = if (initialQueries.isEmpty() && cleanTitle.length >= 2) {
             async {
                 val aliases = linkedSetOf<String>()
@@ -2731,8 +2786,6 @@ object MediaContentRepository {
                     val trimmed = zh.trim()
                     if (trimmed.length >= 2) {
                         aliases.add(trimmed)
-                        val zhRoot = trimmed.substringBefore("：").substringBefore(":").trim()
-                        if (zhRoot.length >= 2) aliases.add(zhRoot)
                     }
                 }
                 if (aliases.isEmpty() && !TitleTranslationService.containsCjk(cleanTitle)) {
@@ -2747,51 +2800,81 @@ object MediaContentRepository {
             }
         } else null
 
-        val zhQueries = linkedSetOf<String>().apply {
-            addAll(initialQueries)
-            aliasDeferred?.await()?.let { addAll(it) }
+        // Fast-path: check Edge + immediate English Hongniu first (typically completes in 250-700ms!)
+        val (fastEdgeItems, fastEdgeEpisodes) = edgeImmediateDeferred.await()
+        val fastEnglishPage = immediateEnglishDeferred?.await()
+        val fastItems = (fastEdgeItems + fastEnglishPage?.items.orEmpty())
+            .distinctBy { it.providerId.ifBlank { it.id } }
+        val fastEpisodesById = linkedMapOf<String, List<EpisodeItem>>().apply {
+            putAll(fastEdgeEpisodes)
+            fastEnglishPage?.episodesBySeriesId?.let { putAll(it) }
         }
-
-        val edgeDeferred = async {
-            kotlinx.coroutines.withTimeoutOrNull(2_800L) {
-                runCatching {
-                    searchCloudflareEdgeCatalog(
-                        keyword = cleanTitle,
-                        chineseTitles = zhQueries.filter { TitleTranslationService.containsCjk(it) },
-                        tmdbId = media.tmdbId,
-                        page = 1
-                    )
-                }.getOrNull()
-            } ?: (emptyList<MediaContent>() to emptyMap())
-        }
-
-        val zhPages = zhQueries.take(3).map { qTerm ->
-            async {
-                kotlinx.coroutines.withTimeoutOrNull(2_600L) {
-                    runCatching {
-                        HongniuApiService.searchProvider(keyword = qTerm, page = 1, pageSize = 25)
-                    }.getOrNull()
-                }
-            }
-        }.mapNotNull { it.await() }
-
-        val pages = buildList {
-            immediateEnglishDeferred?.await()?.let { add(it) }
-            immediateFranchiseEnDeferred?.await()?.let { add(it) }
-            addAll(zhPages)
-        }
-
-        val (edgeItems, edgeEpisodes) = edgeDeferred.await()
-        val allItems = (edgeItems + pages.flatMap { it.items }).distinctBy { it.providerId.ifBlank { it.id } }
-        val allEpisodesById = linkedMapOf<String, List<EpisodeItem>>()
-        allEpisodesById.putAll(edgeEpisodes)
-        pages.forEach { allEpisodesById.putAll(it.episodesBySeriesId) }
-
-        val bestRemote = allItems
+        val fastBestPair = fastItems
             .map { it to scorePlayableCandidate(it) }
-            .filter { it.second > 0 }
+            .filter { it.second >= 860 }
             .maxByOrNull { it.second }
-            ?.first ?: return@coroutineScope null
+
+        val bestRemote: MediaContent
+        val allEpisodesById = linkedMapOf<String, List<EpisodeItem>>().apply {
+            putAll(fastEpisodesById)
+        }
+
+        if (fastBestPair != null) {
+            aliasDeferred?.cancel()
+            bestRemote = fastBestPair.first
+        } else {
+            val zhQueries = linkedSetOf<String>().apply {
+                addAll(initialQueries)
+                aliasDeferred?.await()?.let { addAll(it) }
+            }
+            val newZhOnly = zhQueries.filter { TitleTranslationService.containsCjk(it) && it !in initialQueries }
+
+            val edgeZhDeferred: kotlinx.coroutines.Deferred<Pair<List<MediaContent>, Map<String, List<EpisodeItem>>>>? =
+                if (newZhOnly.isNotEmpty()) {
+                    async {
+                        kotlinx.coroutines.withTimeoutOrNull(2_600L) {
+                            runCatching {
+                                searchCloudflareEdgeCatalog(
+                                    keyword = cleanTitle,
+                                    chineseTitles = newZhOnly,
+                                    tmdbId = media.tmdbId,
+                                    page = 1
+                                )
+                            }.getOrNull()
+                        } ?: (emptyList<MediaContent>() to emptyMap<String, List<EpisodeItem>>())
+                    }
+                } else {
+                    null
+                }
+
+            val zhPages = zhQueries.take(3).map { qTerm ->
+                async {
+                    kotlinx.coroutines.withTimeoutOrNull(2_400L) {
+                        runCatching {
+                            HongniuApiService.searchProvider(keyword = qTerm, page = 1, pageSize = 25)
+                        }.getOrNull()
+                    }
+                }
+            }.mapNotNull { it.await() }
+
+            val pages = buildList {
+                fastEnglishPage?.let { add(it) }
+                addAll(zhPages)
+            }
+
+            val (zhEdgeItems, zhEdgeEpisodes) = edgeZhDeferred?.await()
+                ?: (emptyList<MediaContent>() to emptyMap<String, List<EpisodeItem>>())
+            val allItems = (fastEdgeItems + zhEdgeItems + pages.flatMap { it.items })
+                .distinctBy { it.providerId.ifBlank { it.id } }
+            allEpisodesById.putAll(zhEdgeEpisodes)
+            pages.forEach { allEpisodesById.putAll(it.episodesBySeriesId) }
+
+            bestRemote = allItems
+                .map { it to scorePlayableCandidate(it) }
+                .filter { it.second > 0 }
+                .maxByOrNull { it.second }
+                ?.first ?: return@coroutineScope null
+        }
 
         // Hydrate full detail if episodes or direct playback sources are missing
         var resolvedSourceMedia = bestRemote
@@ -2849,6 +2932,7 @@ object MediaContentRepository {
             if (sourceEpisodes.isNotEmpty()) mapOf(merged.id to sourceEpisodes) else emptyMap()
         )
         ensureMediaInCatalog(merged)
+        NeliTmdbCatalogLinker.recordResolvedTmdbLink(merged)
         if (sourceEpisodes.isNotEmpty()) {
             ensureEpisodesInCatalog(sourceEpisodes)
         }

@@ -216,8 +216,8 @@ object ChannelRepository {
     /**
      * Regional Live TV visibility policy:
      * - Super Sport HD & EPL League TV: strictly visible & streaming in Tanzania (TZ) ONLY.
-     * - Azam channels (Azam One, Azam Two, Sinema Zetu, Azam Sports 1-5): visible in Tanzania (TZ) and Kenya (KE) ONLY
-     *   (Premium in TZ except Azam One & Sinema Zetu which are always free; Free in Kenya).
+     * - Azam channels (Azam One, Azam Two, Sinema Zetu, Azam Sports 1-5): always visible and prioritized at the top
+     *   (Premium in TZ except Azam One & Sinema Zetu which are always free; Free in Kenya & outside Tanzania).
      * - All other Tanzania, World, Kids, Movies, News & Sports channels: visible globally.
      */
     fun isChannelAllowedInCurrentRegion(channel: LiveChannel): Boolean {
@@ -225,9 +225,6 @@ object ChannelRepository {
         val code = region.countryCode.trim().uppercase()
         if (isSuperSportOrEplChannel(channel)) {
             return region.isTanzania || code == "TZ"
-        }
-        if (isAzamBouquetChannel(channel)) {
-            return region.isTanzania || code == "TZ" || code == "KE"
         }
         return true
     }
@@ -1766,18 +1763,11 @@ object ChannelRepository {
      * All Azam TV priority channels placed first for the Live TV screen and slider.
      */
     val azamPriorityChannels: List<LiveChannel>
-        get() {
-            val region = UserLocationManager.regionInfo.value
-            val isTzOrKe = region.isTanzania ||
-                region.countryCode.equals("TZ", ignoreCase = true) ||
-                region.countryCode.equals("KE", ignoreCase = true)
-            return if (!isTzOrKe) {
-                emptyList()
-            } else {
-                _liveChannelsFlow.value.filter { it.isAzamPriority && isChannelAllowedInCurrentRegion(it) }
-                    .ifEmpty { channels.filter { it.isAzamPriority && isChannelAllowedInCurrentRegion(it) } }
+        get() = _liveChannelsFlow.value
+            .filter { (it.isAzamPriority || isAzamBouquetChannel(it)) && isChannelAllowedInCurrentRegion(it) }
+            .ifEmpty {
+                channels.filter { (it.isAzamPriority || isAzamBouquetChannel(it)) && isChannelAllowedInCurrentRegion(it) }
             }
-        }
 
     /**
      * Strictly the hardcoded AZAM TV live channels defined in [channels].
@@ -1884,7 +1874,28 @@ object ChannelRepository {
                 val resolvedLogo = resolveGuaranteedChannelLogoUrl(ch)
                 if (resolvedLogo != ch.thumbnailUrl) ch.copy(thumbnailUrl = resolvedLogo) else ch
             }
-            .sortedByDescending { it.priorityTier }
+            .sortedWith(
+                compareByDescending<LiveChannel> { ch ->
+                    val n = ch.name.trim().lowercase()
+                    when {
+                        n.contains("azam one") -> 500
+                        n.contains("azam two") -> 495
+                        n.contains("sinema zetu") -> 490
+                        n.contains("azam sport 1") || n.contains("azam sports 1") -> 485
+                        n.contains("azam sport 2") || n.contains("azam sports 2") -> 480
+                        n.contains("azam sport 3") || n.contains("azam sports 3") -> 475
+                        n.contains("azam sport 4") || n.contains("azam sports 4") -> 470
+                        n.contains("azam sport 5") || n.contains("azam sports 5") -> 465
+                        isAzamBouquetChannel(ch) -> 450
+                        n == "utv" || n.startsWith("utv ") -> 430
+                        n == "kix" || n.startsWith("kix ") -> 425
+                        n.contains("clown") || n.contains("crown") -> 420
+                        ch.isAzamPriority -> 410
+                        ch.isTanzaniaChannel -> 300
+                        else -> ch.priorityTier
+                    }
+                }.thenByDescending { it.priorityTier }
+            )
     }
 
     /**

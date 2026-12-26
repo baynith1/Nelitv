@@ -598,18 +598,34 @@ fun NeliTrailerPreviewDialog(
                             }
                             AndroidView(
                                 factory = { ctx ->
+                                    val suppressBrokenWidevineHal = com.example.player.SafeMedia3RenderersFactory.hasBrokenDrmHal()
                                     WebView(ctx).apply {
                                         layoutParams = ViewGroup.LayoutParams(
                                             ViewGroup.LayoutParams.MATCH_PARENT,
                                             ViewGroup.LayoutParams.MATCH_PARENT
                                         )
+                                        setInitialScale(0)
                                         setBackgroundColor(android.graphics.Color.BLACK)
                                         settings.javaScriptEnabled = true
                                         settings.domStorageEnabled = true
                                         settings.mediaPlaybackRequiresUserGesture = false
+                                        settings.loadWithOverviewMode = false
+                                        settings.useWideViewPort = true
                                         settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                                         webChromeClient = WebChromeClient()
-                                        webViewClient = WebViewClient()
+                                        webViewClient = object : WebViewClient() {
+                                            override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                                                super.onPageStarted(view, url, favicon)
+                                                if (suppressBrokenWidevineHal && view != null) {
+                                                    runCatching {
+                                                        view.evaluateJavascript(
+                                                            "(function(){try{if(navigator&&navigator.requestMediaKeySystemAccess&&!navigator.__neliWvGuard){navigator.__neliWvGuard=true;var orig=navigator.requestMediaKeySystemAccess.bind(navigator);navigator.requestMediaKeySystemAccess=function(ks,cfg){var k=(ks||'').toLowerCase();if(k.indexOf('widevine')>=0||k.indexOf('playready')>=0||k.indexOf('fairplay')>=0){return Promise.reject(new DOMException('Unsupported keySystem','NotSupportedError'));}return orig(ks,cfg);};}}catch(e){}})();",
+                                                            null
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
                                         loadUrl(embedUrl)
                                         webViewRef = this
                                     }
@@ -622,7 +638,10 @@ fun NeliTrailerPreviewDialog(
 
                         is TrailerPreviewMode.StreamHighlight -> {
                             val previewExoPlayer = remember(mode.streamUrl) {
-                                ExoPlayer.Builder(context).build().apply {
+                                ExoPlayer.Builder(
+                                    context,
+                                    com.example.player.SafeMedia3RenderersFactory(context)
+                                ).build().apply {
                                     setMediaItem(MediaItem.fromUri(mode.streamUrl))
                                     repeatMode = Player.REPEAT_MODE_ONE
                                     playWhenReady = true

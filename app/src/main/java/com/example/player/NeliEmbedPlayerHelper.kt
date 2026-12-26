@@ -283,25 +283,30 @@ object NeliEmbedPlayerHelper {
                     html, body {
                         margin: 0;
                         padding: 0;
-                        width: 100%;
-                        height: 100%;
+                        width: 100vw;
+                        height: 100vh;
+                        min-width: 100%;
+                        min-height: 100%;
                         background: #000000;
                         overflow: hidden;
                     }
                     #baynith-wrapper {
                         position: fixed;
                         inset: 0;
-                        width: 100%;
-                        height: 100%;
+                        top: 0;
+                        left: 0;
+                        width: 100vw;
+                        height: 100vh;
                         background: #000000;
                         overflow: hidden;
                     }
                     iframe {
-                        position: absolute;
+                        position: fixed;
+                        inset: 0;
                         top: 0;
                         left: 0;
-                        width: 100%;
-                        height: 100%;
+                        width: 100vw;
+                        height: 100vh;
                         border: 0;
                         display: block;
                         background: #000000;

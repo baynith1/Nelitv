@@ -1245,6 +1245,35 @@ class LivePlayerController(
                 return
             }
 
+            val isDrmHalOrSchemeError =
+                error.errorCode == PlaybackException.ERROR_CODE_DRM_SCHEME_UNSUPPORTED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_DRM_PROVISIONING_FAILED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_DRM_LICENSE_ACQUISITION_FAILED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_DRM_SYSTEM_ERROR ||
+                    error.errorCode == PlaybackException.ERROR_CODE_DRM_DEVICE_REVOKED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_DRM_DISALLOWED_OPERATION ||
+                    cause is android.media.UnsupportedSchemeException ||
+                    innerCause is android.media.UnsupportedSchemeException ||
+                    combinedErrorMsg.contains("DrmHal", ignoreCase = true) ||
+                    combinedErrorMsg.contains("MediaDrm", ignoreCase = true) ||
+                    combinedErrorMsg.contains("Widevine", ignoreCase = true)
+
+            if (isDrmHalOrSchemeError && channel.isWidevine) {
+                channel = channel.copy(
+                    encryptionType = if (channel.clearKeys.isNotEmpty()) "clearkey" else "none",
+                    widevineLicenseUrl = "",
+                    widevineAuthToken = ""
+                )
+                _currentChannel.value = channel
+                _uiState.value = PlayerUiState.Buffering
+                mainHandler.post {
+                    exoPlayer?.let { p ->
+                        loadChannelStream(p, preserveVodPosition = !channel.isLiveBroadcast)
+                    }
+                }
+                return
+            }
+
             val isContainerFormatMismatch = cause is UnrecognizedInputFormatException ||
                     cause is ParserException ||
                     (error.message?.contains("EXTM3U", ignoreCase = true) == true) ||
@@ -2572,6 +2601,7 @@ class LivePlayerController(
             val shouldTryStreamZoneMint = channel.isLiveBroadcast &&
                 channel.isDash &&
                 !channel.isWidevine &&
+                !SafeMedia3RenderersFactory.hasBrokenDrmHal() &&
                 hasStreamZoneSession &&
                 streamZoneMintAttemptedForChannelId != channel.id &&
                 (channel.isAzamPriority || channel.streamZoneProvider.equals("afrozstream", ignoreCase = true)) &&
@@ -2798,10 +2828,13 @@ class LivePlayerController(
             }
         }
 
+        val allowHardwareWidevine = liveServerChannel.isWidevine && !SafeMedia3RenderersFactory.hasBrokenDrmHal()
+
         // Always decrypt DASH ClearKey streams in-process via ClearKeyDecryptingDataSource + Mp4CencDecryptor.
-        // IMPORTANT: Bypass ClearKey wrapper for StreamZone Widevine DRM streams so <ContentProtection> stays intact
-        // for Media3's Widevine license session (`nv-authorizations`).
-        val needsClearKeyWrapper = !isLocalOfflineFile && !liveServerChannel.isWidevine && (
+        // IMPORTANT: Bypass ClearKey wrapper for StreamZone Widevine DRM streams on real devices so
+        // <ContentProtection> stays intact for Media3's Widevine license session (`nv-authorizations`),
+        // while emulators without passthrough DRM HAL always use ClearKeyDecryptingDataSource to avoid DrmHalHidl errors.
+        val needsClearKeyWrapper = !isLocalOfflineFile && !allowHardwareWidevine && (
             useDash ||
                 (liveServerChannel.isClearKey && mergedClearKeys.isNotEmpty()) ||
                 effectiveStreamUrl.contains("/live/eds/", ignoreCase = true) ||
@@ -2861,7 +2894,7 @@ class LivePlayerController(
                     mediaItemBuilder.setLiveConfiguration(liveConfiguration)
                 }
 
-                if (liveServerChannel.isWidevine) {
+                if (allowHardwareWidevine) {
                     val activeWidevineToken = liveServerChannel.widevineAuthToken.ifBlank {
                         com.example.player.TokenManager.currentToken
                     }

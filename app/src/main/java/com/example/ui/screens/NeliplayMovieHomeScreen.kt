@@ -1121,56 +1121,52 @@ fun NeliplayMovieHomeTab(
     }
 
     val livePreviewChannelsRaw by com.example.data.ChannelRepository.liveChannelsFlow.collectAsState()
-    val livePreviewChannels = remember(livePreviewChannelsRaw, regionInfo.isTanzania) {
+    val livePreviewChannels = remember(livePreviewChannelsRaw, regionInfo.countryCode, regionInfo.isTanzania) {
         com.example.data.ChannelRepository.getPrioritizedAllChannels(livePreviewChannelsRaw)
             .filter { com.example.data.ChannelRepository.isChannelAllowedInCurrentRegion(it) }
     }
-    val liveSportsChannels = remember(livePreviewChannels, regionInfo.isTanzania) {
-        val sports = livePreviewChannels.filter { ch ->
+    val liveSportsChannels = remember(livePreviewChannels, regionInfo.countryCode, regionInfo.isTanzania) {
+        livePreviewChannels.filter { ch ->
             val cat = com.example.model.WorldChannelCategory.fromRawTag(ch.categories.joinToString(" "), ch.name)
             cat == com.example.model.WorldChannelCategory.SPORTS ||
                 ch.name.contains("sport", true) ||
                 ch.name.contains("epl", true) ||
                 ch.name.contains("football", true) ||
                 ch.name.contains("bein", true)
-        }
-        if (regionInfo.isTanzania) {
-            sports.sortedByDescending { ch ->
-                when {
-                    ch.name.contains("azam sport", true) -> 300
-                    ch.name.contains("super sport", true) || ch.name.contains("epl", true) -> 260
-                    ch.name.contains("tv3 sport", true) -> 220
-                    else -> 100
-                }
+        }.sortedByDescending { ch ->
+            when {
+                ch.name.contains("azam sport", true) -> 300
+                ch.name.contains("super sport", true) || ch.name.contains("epl", true) -> 260
+                ch.name.contains("tv3 sport", true) -> 220
+                else -> 100
             }
-        } else sports
+        }
     }
-    val liveMovieAndKidsChannels = remember(livePreviewChannels, regionInfo.isTanzania) {
-        val list = livePreviewChannels.filter { ch ->
+    val liveMovieAndKidsChannels = remember(livePreviewChannels, regionInfo.countryCode, regionInfo.isTanzania) {
+        livePreviewChannels.filter { ch ->
             val cat = com.example.model.WorldChannelCategory.fromRawTag(ch.categories.joinToString(" "), ch.name)
             cat == com.example.model.WorldChannelCategory.MOVIES ||
                 cat == com.example.model.WorldChannelCategory.KIDS ||
                 ch.name.contains("sinema", true) ||
                 ch.name.contains("azam one", true) ||
+                ch.name.contains("azam two", true) ||
                 ch.name.contains("kix", true) ||
                 ch.name.contains("nickelodeon", true) ||
                 ch.name.contains("mr bean", true) ||
                 ch.name.contains("mr. bean", true) ||
                 ch.name.contains("tom and jerry", true) ||
                 ch.name.contains("tiny pop", true)
-        }
-        if (regionInfo.isTanzania) {
-            list.sortedByDescending { ch ->
-                when {
-                    ch.name.contains("sinema zetu", true) || ch.name.contains("azam one", true) -> 300
-                    ch.name.contains("kix", true) || ch.name.contains("nickelodeon", true) -> 240
-                    else -> 100
-                }
+        }.sortedByDescending { ch ->
+            when {
+                ch.name.contains("azam one", true) || ch.name.contains("sinema zetu", true) -> 300
+                ch.name.contains("azam two", true) -> 280
+                ch.name.contains("kix", true) || ch.name.contains("nickelodeon", true) -> 240
+                else -> 100
             }
-        } else list
+        }
     }
-    val liveNewsAndMusicChannels = remember(livePreviewChannels, regionInfo.isTanzania) {
-        val list = livePreviewChannels.filter { ch ->
+    val liveNewsAndMusicChannels = remember(livePreviewChannels, regionInfo.countryCode, regionInfo.isTanzania) {
+        livePreviewChannels.filter { ch ->
             val cat = com.example.model.WorldChannelCategory.fromRawTag(ch.categories.joinToString(" "), ch.name)
             cat == com.example.model.WorldChannelCategory.NEWS ||
                 cat == com.example.model.WorldChannelCategory.MUSIC ||
@@ -1181,16 +1177,13 @@ fun NeliplayMovieHomeTab(
                 ch.name.contains("clown", true) ||
                 ch.name.contains("wasafi", true) ||
                 ch.name.contains("zbc", true)
-        }
-        if (regionInfo.isTanzania) {
-            list.sortedByDescending { ch ->
-                when {
-                    ch.name.contains("azam", true) || ch.name.equals("utv", true) -> 300
-                    ch.name.contains("tbc", true) || ch.name.contains("crown", true) || ch.name.contains("clown", true) -> 240
-                    else -> 100
-                }
+        }.sortedByDescending { ch ->
+            when {
+                ch.name.contains("azam", true) || ch.name.equals("utv", true) -> 300
+                ch.name.contains("tbc", true) || ch.name.contains("crown", true) || ch.name.contains("clown", true) -> 240
+                else -> 100
             }
-        } else list
+        }
     }
     val liveMovieTabChannels = remember(liveMovieAndKidsChannels, livePreviewChannels) {
         livePreviewChannels.filter { ch ->
