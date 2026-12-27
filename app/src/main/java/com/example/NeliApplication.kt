@@ -69,13 +69,15 @@ class NeliApplication : Application(), ImageLoaderFactory {
             } catch (_: Throwable) {
             }
             ensureWebViewCacheDir()
-            try {
-                com.example.player.NeliLocalStreamEngine.warmUpAzamCdnAndTokenAsync()
-            } catch (_: Throwable) {
-            }
-            try {
-                com.example.data.AzamResolverRepository.init(appCtx)
-            } catch (_: Throwable) {
+            if (!com.example.data.ChannelRepository.USE_TEMPORARY_FREE_TZ_SPORTS_STREAMS_FOR_AZAM) {
+                try {
+                    com.example.player.NeliLocalStreamEngine.warmUpAzamCdnAndTokenAsync()
+                } catch (_: Throwable) {
+                }
+                try {
+                    com.example.data.AzamResolverRepository.init(appCtx)
+                } catch (_: Throwable) {
+                }
             }
             try {
                 com.example.data.NeliCatalogBackgroundSyncJobService.schedulePeriodicSync(appCtx)
@@ -208,6 +210,24 @@ class NeliApplication : Application(), ImageLoaderFactory {
                     runCatching { seedFile.delete() }
                 }
             }
+            // Keep WebView HTTP cache lean so repeated embedded playback never bloats device storage
+            // (strictly touches HTTP Cache only — never cookies, localStorage, or login state).
+            val httpCacheRoot = java.io.File(cacheDir, "WebView/Default/HTTP Cache")
+            if (httpCacheRoot.exists() && httpCacheRoot.isDirectory) {
+                val maxWebViewCacheBytes = 25L * 1024L * 1024L
+                val cacheFiles = httpCacheRoot.walkTopDown().filter { it.isFile }.toList()
+                var totalBytes = cacheFiles.sumOf { it.length() }
+                if (totalBytes > maxWebViewCacheBytes) {
+                    val targetBytes = 15L * 1024L * 1024L
+                    for (file in cacheFiles.sortedBy { it.lastModified() }) {
+                        if (totalBytes <= targetBytes) break
+                        val len = file.length()
+                        if (runCatching { file.delete() }.getOrDefault(false)) {
+                            totalBytes -= len
+                        }
+                    }
+                }
+            }
         } catch (_: Throwable) {
         }
     }
@@ -266,7 +286,7 @@ class NeliApplication : Application(), ImageLoaderFactory {
             .diskCache {
                 DiskCache.Builder()
                     .directory(cacheDir.resolve("neli_image_cache"))
-                    .maxSizeBytes(if (lowRam) 60L * 1024L * 1024L else 100L * 1024L * 1024L)
+                    .maxSizeBytes(if (lowRam) 20L * 1024L * 1024L else 35L * 1024L * 1024L)
                     .build()
             }
             .allowHardware(true)

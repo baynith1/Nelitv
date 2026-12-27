@@ -194,6 +194,31 @@ object NeliEmbedPlayerHelper {
                         function getFrame() {
                             return document.getElementById('baynith-live-frame') || document.querySelector('iframe');
                         }
+                        function styleVideoElement(v, fitVal) {
+                            try {
+                                if (!v) return;
+                                v.removeAttribute('width');
+                                v.removeAttribute('height');
+                                v.setAttribute('playsinline', '');
+                                v.setAttribute('webkit-playsinline', '');
+                                v.style.setProperty('position', 'fixed', 'important');
+                                v.style.setProperty('inset', '0', 'important');
+                                v.style.setProperty('top', '0', 'important');
+                                v.style.setProperty('left', '0', 'important');
+                                v.style.setProperty('right', '0', 'important');
+                                v.style.setProperty('bottom', '0', 'important');
+                                v.style.setProperty('width', '100%', 'important');
+                                v.style.setProperty('height', '100%', 'important');
+                                v.style.setProperty('min-width', '100%', 'important');
+                                v.style.setProperty('min-height', '100%', 'important');
+                                v.style.setProperty('max-width', 'none', 'important');
+                                v.style.setProperty('max-height', 'none', 'important');
+                                v.style.setProperty('transform', 'none', 'important');
+                                v.style.setProperty('object-fit', fitVal, 'important');
+                                v.style.setProperty('object-position', 'center center', 'important');
+                                v.style.setProperty('background', '#000', 'important');
+                            } catch (e) {}
+                        }
                         function applyInnerVideoFit(isFill) {
                             try {
                                 var f = getFrame();
@@ -209,16 +234,83 @@ object NeliEmbedPlayerHelper {
                                         head.appendChild(st);
                                     }
                                     st.textContent =
-                                        'html,body,#root,#app{margin:0!important;padding:0!important;width:100%!important;height:100%!important;overflow:hidden!important;background:#000!important;}' +
-                                        'video{position:fixed!important;inset:0!important;width:100%!important;height:100%!important;max-width:none!important;max-height:none!important;object-fit:' + fitVal + '!important;background:#000!important;}';
+                                        'html,body,#root,#app{margin:0!important;padding:0!important;width:100%!important;height:100%!important;min-width:100%!important;min-height:100%!important;overflow:hidden!important;background:#000!important;}' +
+                                        'video{position:fixed!important;inset:0!important;top:0!important;left:0!important;right:0!important;bottom:0!important;width:100%!important;height:100%!important;min-width:100%!important;min-height:100%!important;max-width:none!important;max-height:none!important;transform:none!important;object-fit:' + fitVal + '!important;object-position:center center!important;background:#000!important;}';
                                 }
                                 doc.querySelectorAll('video').forEach(function(v) {
-                                    v.style.setProperty('width', '100%', 'important');
-                                    v.style.setProperty('height', '100%', 'important');
-                                    v.style.setProperty('object-fit', fitVal, 'important');
+                                    styleVideoElement(v, fitVal);
                                 });
+                                if (!doc.__neliFitBound) {
+                                    doc.__neliFitBound = true;
+                                    var onVideoEvent = function(ev) {
+                                        if (ev && ev.target && ev.target.tagName === 'VIDEO') {
+                                            styleVideoElement(ev.target, currentFill ? 'cover' : 'contain');
+                                        }
+                                    };
+                                    doc.addEventListener('loadedmetadata', onVideoEvent, true);
+                                    doc.addEventListener('canplay', onVideoEvent, true);
+                                    doc.addEventListener('playing', onVideoEvent, true);
+                                    doc.addEventListener('resize', onVideoEvent, true);
+                                }
                             } catch (e) {}
                         }
+                        function collectAccessibleVideos() {
+                            var list = [];
+                            try {
+                                document.querySelectorAll('video').forEach(function(v) { list.push(v); });
+                            } catch (e) {}
+                            try {
+                                var f = getFrame();
+                                if (f && f.contentDocument) {
+                                    f.contentDocument.querySelectorAll('video').forEach(function(v) { list.push(v); });
+                                }
+                            } catch (e) {}
+                            return list;
+                        }
+                        window.__neliTvTogglePlay = function() {
+                            try {
+                                var vids = collectAccessibleVideos();
+                                if (vids.length > 0) {
+                                    vids.forEach(function(v) {
+                                        if (v.paused) {
+                                            v.muted = false;
+                                            var p = v.play();
+                                            if (p && p.catch) {
+                                                p.catch(function() {
+                                                    v.muted = true;
+                                                    v.play();
+                                                });
+                                            }
+                                        } else {
+                                            v.pause();
+                                        }
+                                    });
+                                    return true;
+                                }
+                                var f = getFrame();
+                                if (f && f.contentWindow) {
+                                    f.contentWindow.postMessage(JSON.stringify({ event: 'command', func: 'playVideo', args: [] }), '*');
+                                    f.contentWindow.postMessage(JSON.stringify({ type: 'togglePlay' }), '*');
+                                    return true;
+                                }
+                            } catch (e) {}
+                            return false;
+                        };
+                        window.__neliTvSeek = function(deltaSeconds) {
+                            try {
+                                var delta = Number(deltaSeconds) || 0;
+                                var vids = collectAccessibleVideos();
+                                if (vids.length > 0) {
+                                    vids.forEach(function(v) {
+                                        var cur = v.currentTime || 0;
+                                        var dur = isFinite(v.duration) ? v.duration : (cur + 600);
+                                        v.currentTime = Math.max(0, Math.min(dur, cur + delta));
+                                    });
+                                    return true;
+                                }
+                            } catch (e) {}
+                            return false;
+                        };
                         window.__neliSetLiveFill = function(isFill) {
                             currentFill = !!isFill;
                             applyInnerVideoFit(currentFill);
@@ -238,6 +330,12 @@ object NeliEmbedPlayerHelper {
                                 setTimeout(function() { applyInnerVideoFit(currentFill); }, 800);
                             });
                         }
+                        window.addEventListener('resize', function() {
+                            applyInnerVideoFit(currentFill);
+                        });
+                        window.addEventListener('orientationchange', function() {
+                            setTimeout(function() { applyInnerVideoFit(currentFill); }, 180);
+                        });
                         window.addEventListener('online', function() {
                             setTimeout(function() { window.__neliReloadLive(); }, 450);
                         });
@@ -324,8 +422,8 @@ object NeliEmbedPlayerHelper {
      * Baynith TV `/embed-video/<VIDEO_ID>` player:
      * - Fills 100% width and height cleanly in portrait, landscape, and fullscreen with full touch/timeline scrubbing.
      * - Attempts clean one-shot autoplay on initial load without ever fighting user pause or seek controls.
-     * - Exposes `window.__neliPauseVideo()`, `window.__neliResumeVideo()`, and `window.__neliLoadVideo(url)`
-     *   for automatic pause when leaving the app and seamless resume at the exact timeline position on return.
+     * - Exposes `window.__neliPauseVideo()`, `window.__neliResumeVideo()`, `window.__neliLoadVideo(url)`,
+     *   `window.__neliTvTogglePlay()`, and `window.__neliTvSeek(deltaSeconds)` for Phone, Tablet & Android TV.
      */
     fun buildFullScreenNeliEmbedHtml(videoIdOrUrl: String): String {
         val videoId = extractYoutubeVideoId(videoIdOrUrl)
@@ -406,13 +504,84 @@ object NeliEmbedPlayerHelper {
                                 }
                             } catch (e) {}
                         }
+                        function collectAccessibleVideos() {
+                            var list = [];
+                            try {
+                                document.querySelectorAll('video').forEach(function(v) { list.push(v); });
+                            } catch (e) {}
+                            try {
+                                var f = getFrame();
+                                if (f && f.contentDocument) {
+                                    f.contentDocument.querySelectorAll('video').forEach(function(v) { list.push(v); });
+                                }
+                            } catch (e) {}
+                            return list;
+                        }
+                        function applyInnerVodFit() {
+                            try {
+                                var f = getFrame();
+                                if (!f || !f.contentDocument) return;
+                                var doc = f.contentDocument;
+                                doc.querySelectorAll('video').forEach(function(v) {
+                                    v.removeAttribute('width');
+                                    v.removeAttribute('height');
+                                    v.setAttribute('playsinline', '');
+                                    v.style.setProperty('width', '100%', 'important');
+                                    v.style.setProperty('height', '100%', 'important');
+                                    v.style.setProperty('min-width', '100%', 'important');
+                                    v.style.setProperty('min-height', '100%', 'important');
+                                    v.style.setProperty('object-fit', 'contain', 'important');
+                                    v.style.setProperty('object-position', 'center center', 'important');
+                                });
+                            } catch (e) {}
+                        }
+                        window.__neliTvTogglePlay = function() {
+                            try {
+                                var vids = collectAccessibleVideos();
+                                if (vids.length > 0) {
+                                    vids.forEach(function(v) {
+                                        if (v.paused) {
+                                            v.muted = false;
+                                            var p = v.play();
+                                            if (p && p.catch) {
+                                                p.catch(function() {
+                                                    v.muted = true;
+                                                    v.play();
+                                                });
+                                            }
+                                        } else {
+                                            v.pause();
+                                        }
+                                    });
+                                    return true;
+                                }
+                            } catch (e) {}
+                            sendFrameCmd('playVideo', 'togglePlay');
+                            return true;
+                        };
+                        window.__neliTvSeek = function(deltaSeconds) {
+                            try {
+                                var delta = Number(deltaSeconds) || 0;
+                                var vids = collectAccessibleVideos();
+                                if (vids.length > 0) {
+                                    vids.forEach(function(v) {
+                                        var cur = v.currentTime || 0;
+                                        var dur = isFinite(v.duration) ? v.duration : (cur + 600);
+                                        v.currentTime = Math.max(0, Math.min(dur, cur + delta));
+                                    });
+                                    return true;
+                                }
+                            } catch (e) {}
+                            return false;
+                        };
                         window.__neliAutoplayOnce = function() {
                             if (didInitialAutoplay) return;
                             didInitialAutoplay = true;
                             try {
                                 var f = getFrame();
                                 if (f) { f.focus(); }
-                                document.querySelectorAll('video').forEach(function(v) {
+                                applyInnerVodFit();
+                                collectAccessibleVideos().forEach(function(v) {
                                     v.muted = false;
                                     var p = v.play();
                                     if (p && p.catch) { p.catch(function() {}); }
@@ -422,7 +591,10 @@ object NeliEmbedPlayerHelper {
                         };
                         window.__neliPauseVideo = function() {
                             try {
-                                document.querySelectorAll('video,audio').forEach(function(m) {
+                                collectAccessibleVideos().forEach(function(m) {
+                                    try { m.pause(); } catch (e) {}
+                                });
+                                document.querySelectorAll('audio').forEach(function(m) {
                                     try { m.pause(); } catch (e) {}
                                 });
                             } catch (e) {}
@@ -446,9 +618,14 @@ object NeliEmbedPlayerHelper {
                         var frame = getFrame();
                         if (frame) {
                             frame.addEventListener('load', function() {
+                                applyInnerVodFit();
                                 setTimeout(function() { window.__neliAutoplayOnce(); }, 350);
                             });
                         }
+                        window.addEventListener('resize', applyInnerVodFit);
+                        window.addEventListener('orientationchange', function() {
+                            setTimeout(applyInnerVodFit, 180);
+                        });
                     })();
                 </script>
             </body>

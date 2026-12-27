@@ -46,6 +46,41 @@ object EmulatorManifestFullScreenHelper {
             .build()
     }
 
+    private val BINARY_SEGMENT_EXTENSIONS = listOf(
+        ".ts", ".m4s", ".mp4", ".m4v", ".m4a", ".aac", ".mp3", ".cmfv", ".cmfa",
+        ".webm", ".key", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".ico",
+        ".css", ".js", ".mjs", ".map", ".woff", ".woff2", ".ttf", ".otf",
+        ".vtt", ".srt", ".json"
+    )
+
+    private fun decodeUrlSafely(raw: String): String {
+        return try {
+            java.net.URLDecoder.decode(raw, "UTF-8")
+        } catch (_: Throwable) {
+            raw
+        }
+    }
+
+    private fun extractProxyTargetUrl(uri: android.net.Uri): String {
+        val candidateKeys = listOf("url", "src", "stream", "target", "link", "u")
+        for (key in candidateKeys) {
+            val value = try {
+                uri.getQueryParameter(key)
+            } catch (_: Throwable) {
+                null
+            }
+            if (!value.isNullOrBlank()) {
+                return decodeUrlSafely(value.trim())
+            }
+        }
+        return ""
+    }
+
+    private fun hasBinaryExtension(pathOrUrl: String): Boolean {
+        val clean = pathOrUrl.substringBefore("?").substringBefore("#").lowercase(Locale.US)
+        return BINARY_SEGMENT_EXTENSIONS.any { clean.endsWith(it) }
+    }
+
     fun interceptManifestIfNeeded(
         request: WebResourceRequest?,
         userAgent: String
@@ -55,14 +90,52 @@ object EmulatorManifestFullScreenHelper {
         val uri = request.url ?: return null
         val urlStr = uri.toString()
         val lowerPath = uri.path.orEmpty().lowercase(Locale.US)
-        val lowerUrl = urlStr.lowercase(Locale.US)
+        if (lowerPath.contains("serverapi") || hasBinaryExtension(lowerPath)) return null
 
-        val isMpd = lowerPath.endsWith(".mpd") || lowerUrl.contains(".mpd?")
-        val isM3u8 = lowerPath.endsWith(".m3u8") || lowerUrl.contains(".m3u8?")
-        if (!isMpd && !isM3u8) return null
+        val proxyTarget = extractProxyTargetUrl(uri)
+        if (proxyTarget.isNotBlank() && hasBinaryExtension(proxyTarget)) return null
 
-        val cacheKey = urlStr.substringBefore("?")
-        if (isM3u8 && nonMasterPlaylistUrls.containsKey(cacheKey)) {
+        val decodedLower = decodeUrlSafely(urlStr).lowercase(Locale.US)
+        val targetLower = proxyTarget.lowercase(Locale.US)
+
+        val isMpd = lowerPath.endsWith(".mpd") ||
+            decodedLower.contains(".mpd?") ||
+            decodedLower.contains(".mpd&") ||
+            decodedLower.endsWith(".mpd") ||
+            targetLower.substringBefore("?").endsWith(".mpd") ||
+            lowerPath.endsWith("/manifest") ||
+            lowerPath.contains("/manifest.")
+
+        val isM3u8 = lowerPath.endsWith(".m3u8") ||
+            decodedLower.contains(".m3u8?") ||
+            decodedLower.contains(".m3u8&") ||
+            decodedLower.endsWith(".m3u8") ||
+            targetLower.substringBefore("?").endsWith(".m3u8") ||
+            lowerPath.endsWith("/playlist") ||
+            lowerPath.endsWith("/master")
+
+        val isStreamProxyManifest = (lowerPath.contains("streamproxy") ||
+            lowerPath.contains("hlsproxy") ||
+            lowerPath.contains("liveproxy") ||
+            lowerPath.contains("/proxy")) && (
+            decodedLower.contains("m3u8") ||
+                decodedLower.contains("mpd") ||
+                decodedLower.contains("manifest") ||
+                decodedLower.contains("playlist") ||
+                decodedLower.contains("master") ||
+                decodedLower.contains("hls") ||
+                decodedLower.contains("dash")
+            )
+
+        if (!isMpd && !isM3u8 && !isStreamProxyManifest) return null
+
+        // Build a collision-free cache key so shared proxy endpoints (?url=...) never poison each other
+        val cacheKey = if (proxyTarget.isNotBlank()) {
+            "${uri.host.orEmpty()}$lowerPath|${proxyTarget.substringBefore("?")}"
+        } else {
+            urlStr.substringBefore("?")
+        }
+        if (nonMasterPlaylistUrls.containsKey(cacheKey)) {
             return null
         }
 
@@ -93,16 +166,32 @@ object EmulatorManifestFullScreenHelper {
 
             manifestClient.newCall(reqBuilder.build()).execute().use { resp ->
                 if (resp.code != 200) return null
+                val rawContentType = resp.header("Content-Type").orEmpty()
+                val lowerContentType = rawContentType.lowercase(Locale.US)
+                if (lowerContentType.startsWith("video/") ||
+                    lowerContentType.startsWith("audio/") ||
+                    lowerContentType.startsWith("image/")
+                ) {
+                    rememberNonMasterPlaylist(cacheKey)
+                    return null
+                }
                 val contentLen = resp.body?.contentLength() ?: -1L
-                if (contentLen > MAX_MANIFEST_BYTES) return null
+                if (contentLen > MAX_MANIFEST_BYTES) {
+                    rememberNonMasterPlaylist(cacheKey)
+                    return null
+                }
                 val rawBody = resp.body?.string() ?: return null
-                if (rawBody.length > MAX_MANIFEST_BYTES || rawBody.isBlank()) return null
+                if (rawBody.length > MAX_MANIFEST_BYTES || rawBody.isBlank()) {
+                    rememberNonMasterPlaylist(cacheKey)
+                    return null
+                }
 
                 val finalUrl = resp.request.url.toString()
                 val wasRedirected = !sameBaseDirectory(urlStr, finalUrl)
+                val trimmedBody = rawBody.trimStart()
 
                 val rewritten: String? = when {
-                    isM3u8 || rawBody.trimStart().startsWith("#EXTM3U") -> {
+                    trimmedBody.startsWith("#EXTM3U") -> {
                         if (!rawBody.contains("#EXT-X-STREAM-INF", ignoreCase = true)) {
                             rememberNonMasterPlaylist(cacheKey)
                             null
@@ -110,16 +199,22 @@ object EmulatorManifestFullScreenHelper {
                             filterMasterHlsToTopResolution(rawBody, finalUrl, wasRedirected)
                         }
                     }
-                    isMpd || rawBody.contains("<MPD", ignoreCase = true) -> {
+                    trimmedBody.contains("<MPD", ignoreCase = true) -> {
                         filterDashMpdToTopResolution(rawBody, finalUrl, wasRedirected)
                     }
-                    else -> null
+                    else -> {
+                        rememberNonMasterPlaylist(cacheKey)
+                        null
+                    }
                 }
 
                 val outputBody = rewritten ?: rawBody
-                val rawContentType = resp.header("Content-Type").orEmpty()
                 val mimeType = rawContentType.substringBefore(";").trim().ifBlank {
-                    if (isMpd) "application/dash+xml" else "application/vnd.apple.mpegurl"
+                    if (trimmedBody.contains("<MPD", ignoreCase = true) || isMpd) {
+                        "application/dash+xml"
+                    } else {
+                        "application/vnd.apple.mpegurl"
+                    }
                 }
 
                 val headersMap = linkedMapOf<String, String>()
@@ -239,9 +334,10 @@ object EmulatorManifestFullScreenHelper {
 
         if (variants.size < 2) return null
 
-        // Prefer the highest rendition <= 720p (1280x720) on emulators so decoded frames match the
-        // surface buffer 1:1 (no corner crop) without exhausting sandboxed WebView renderer RAM (code -1).
-        val maxEmulatorPixels = 1280L * 720L
+        // Select the single highest rendition up to 1080p (1920x1080) on emulators so decoded frames
+        // match Cuttlefish's 1920x1080 adaptive SurfaceTexture buffer 1:1 (preventing the top-left corner crop),
+        // while real phones/tablets/TVs never run this interceptor and keep full 144p..1080p ABR.
+        val maxEmulatorPixels = 1920L * 1080L
         val preferredPool = variants.filter { it.pixels in 1L..maxEmulatorPixels }.ifEmpty { variants }
         val best = preferredPool.maxWithOrNull(
             compareBy<HlsVariant> { it.pixels }.thenBy { it.bandwidth }
@@ -300,7 +396,7 @@ object EmulatorManifestFullScreenHelper {
                     }
                 if (!isVideoSet) continue
 
-                val maxEmulatorPixels = 1280L * 720L
+                val maxEmulatorPixels = 1920L * 1080L
                 val preferredReps = reps.filter { r ->
                     val w = r.getAttribute("width").toLongOrNull() ?: 0L
                     val h = r.getAttribute("height").toLongOrNull() ?: 0L

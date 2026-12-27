@@ -70,21 +70,27 @@ class SafeMedia3RenderersFactory(
                 fingerprint.contains("emulator") ||
                 fingerprint.contains("vbox") ||
                 fingerprint.contains("cutf") ||
+                fingerprint.contains("aosp_cf") ||
                 fingerprint.contains("vsoc") ||
                 (fingerprint.contains("test-keys") && (hardware.contains("ranchu") || hardware.contains("goldfish") || hardware.contains("cutf"))) ||
                 model.contains("emulator") ||
                 model.contains("cuttlefish") ||
                 model.contains("android sdk built for") ||
                 model.contains("sdk_gphone") ||
+                model.contains("gphone") ||
                 manufacturer.contains("genymotion") ||
                 hardware.contains("goldfish") ||
                 hardware.contains("ranchu") ||
                 hardware.contains("cutf") ||
+                hardware.contains("virtio") ||
                 board.contains("cutf") ||
                 board.contains("goldfish") ||
+                board.contains("ranchu") ||
+                board.contains("vsoc") ||
                 device.contains("vsoc") ||
                 device.contains("cutf") ||
                 product.contains("sdk_gphone") ||
+                product.contains("gphone") ||
                 product.contains("cf_x86") ||
                 product.contains("cf_arm") ||
                 product.contains("aosp_cf") ||

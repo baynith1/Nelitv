@@ -1125,18 +1125,24 @@ fun NeliplayMovieHomeTab(
         com.example.data.ChannelRepository.getPrioritizedAllChannels(livePreviewChannelsRaw)
             .filter { com.example.data.ChannelRepository.isChannelAllowedInCurrentRegion(it) }
     }
-    val liveSportsChannels = remember(livePreviewChannels, regionInfo.countryCode, regionInfo.isTanzania) {
+    val liveAzamAndSportsChannels = remember(livePreviewChannels, regionInfo.countryCode, regionInfo.isTanzania) {
         livePreviewChannels.filter { ch ->
             val cat = com.example.model.WorldChannelCategory.fromRawTag(ch.categories.joinToString(" "), ch.name)
-            cat == com.example.model.WorldChannelCategory.SPORTS ||
+            ch.isAzam ||
+                ch.name.contains("azam", true) ||
+                ch.name.contains("sinema zetu", true) ||
+                cat == com.example.model.WorldChannelCategory.SPORTS ||
                 ch.name.contains("sport", true) ||
                 ch.name.contains("epl", true) ||
                 ch.name.contains("football", true) ||
                 ch.name.contains("bein", true)
-        }.sortedByDescending { ch ->
+        }.distinctBy { it.id }.sortedByDescending { ch ->
             when {
-                ch.name.contains("azam sport", true) -> 300
-                ch.name.contains("super sport", true) || ch.name.contains("epl", true) -> 260
+                ch.name.contains("azam sport", true) -> 340
+                ch.name.contains("azam one", true) -> 330
+                ch.name.contains("azam two", true) -> 320
+                ch.name.contains("sinema zetu", true) -> 310
+                ch.name.contains("super sport", true) || ch.name.contains("epl", true) -> 280
                 ch.name.contains("tv3 sport", true) -> 220
                 else -> 100
             }
@@ -1477,37 +1483,15 @@ fun NeliplayMovieHomeTab(
                     }
                 }
 
-                // ── TANZANIA PRIORITY: Put 3 Live TV Category Shelves right at the TOP of Homepage (Azam TV first) ──
-                if (regionInfo.isTanzania && selectedTopTab == "Trending") {
-                    if (liveSportsChannels.isNotEmpty()) {
-                        item(key = "tz_top_live_sports_section", contentType = "live_preview") {
-                            MovieBoxLivePreviewSection(
-                                title = "⚽ Live Sports Channels",
-                                channels = liveSportsChannels.take(16),
-                                onOpenLiveTv = onOpenLiveTv,
-                                onChannelSelected = onChannelSelected
-                            )
-                        }
-                    }
-                    if (liveMovieAndKidsChannels.isNotEmpty()) {
-                        item(key = "tz_top_live_movie_kids_section", contentType = "live_preview") {
-                            MovieBoxLivePreviewSection(
-                                title = "🎬 Movie & Kids Live TV",
-                                channels = liveMovieAndKidsChannels.take(16),
-                                onOpenLiveTv = onOpenLiveTv,
-                                onChannelSelected = onChannelSelected
-                            )
-                        }
-                    }
-                    if (liveNewsAndMusicChannels.isNotEmpty()) {
-                        item(key = "tz_top_live_news_music_section", contentType = "live_preview") {
-                            MovieBoxLivePreviewSection(
-                                title = "📰 News & Music Live TV",
-                                channels = liveNewsAndMusicChannels.take(16),
-                                onOpenLiveTv = onOpenLiveTv,
-                                onChannelSelected = onChannelSelected
-                            )
-                        }
+                // ── 1A. Interleaved Row 1 (Top below slider): Azam TV & Live Sports ──
+                if (selectedTopTab == "Trending" && liveAzamAndSportsChannels.isNotEmpty()) {
+                    item(key = "home_top_azam_live_section", contentType = "live_preview") {
+                        MovieBoxLivePreviewSection(
+                            title = "📺 Azam TV & Live Sports",
+                            channels = liveAzamAndSportsChannels.take(16),
+                            onOpenLiveTv = onOpenLiveTv,
+                            onChannelSelected = onChannelSelected
+                        )
                     }
                 }
 
@@ -1608,6 +1592,18 @@ fun NeliplayMovieHomeTab(
                     }
                 }
 
+                // ── 2B. Interleaved Row 3 (Channel -> Movie -> Channel): Movie & Kids Live TV ──
+                if (selectedTopTab == "Trending" && liveMovieAndKidsChannels.isNotEmpty()) {
+                    item(key = "home_interleaved_live_movie_kids_section", contentType = "live_preview") {
+                        MovieBoxLivePreviewSection(
+                            title = "🎬 Movie & Kids Live TV",
+                            channels = liveMovieAndKidsChannels.take(16),
+                            onOpenLiveTv = onOpenLiveTv,
+                            onChannelSelected = onChannelSelected
+                        )
+                    }
+                }
+
                 // ── 3. Series Rankings with Inline Filter Pills ──
                 if (rankedSeries.isNotEmpty() && (selectedTopTab == "Trending" || isSeriesTab)) {
                     item(key = "series_rankings_section", contentType = "rankings") {
@@ -1679,6 +1675,18 @@ fun NeliplayMovieHomeTab(
                             actionLabel = "All >",
                             onActionClick = { onOpenGenre(if (selectedTopTab == "Trending") "Popular" else selectedTopTab) },
                             onMediaSelected = onMediaSelected
+                        )
+                    }
+                }
+
+                // ── 5B. Interleaved Row 5 (Channel -> Movie -> Channel -> Movie): News & Music Live TV ──
+                if (selectedTopTab == "Trending" && liveNewsAndMusicChannels.isNotEmpty()) {
+                    item(key = "home_interleaved_live_news_music_section", contentType = "live_preview") {
+                        MovieBoxLivePreviewSection(
+                            title = "📰 News & Music Live TV",
+                            channels = liveNewsAndMusicChannels.take(16),
+                            onOpenLiveTv = onOpenLiveTv,
+                            onChannelSelected = onChannelSelected
                         )
                     }
                 }
@@ -1770,39 +1778,7 @@ fun NeliplayMovieHomeTab(
                     }
                 }
 
-                // ── 10. Non-Tanzania Live Channels (3 Horizontal Categories below Movies/Series) ──
-                if (!regionInfo.isTanzania && selectedTopTab == "Trending") {
-                    if (liveSportsChannels.isNotEmpty()) {
-                        item(key = "home_live_sports_section", contentType = "live_preview") {
-                            MovieBoxLivePreviewSection(
-                                title = "⚽ Live Sports Channels",
-                                channels = liveSportsChannels.take(16),
-                                onOpenLiveTv = onOpenLiveTv,
-                                onChannelSelected = onChannelSelected
-                            )
-                        }
-                    }
-                    if (liveMovieAndKidsChannels.isNotEmpty()) {
-                        item(key = "home_live_movie_kids_section", contentType = "live_preview") {
-                            MovieBoxLivePreviewSection(
-                                title = "🎬 Movie & Kids Live TV",
-                                channels = liveMovieAndKidsChannels.take(16),
-                                onOpenLiveTv = onOpenLiveTv,
-                                onChannelSelected = onChannelSelected
-                            )
-                        }
-                    }
-                    if (liveNewsAndMusicChannels.isNotEmpty()) {
-                        item(key = "home_live_news_music_section", contentType = "live_preview") {
-                            MovieBoxLivePreviewSection(
-                                title = "📰 News & Music Live TV",
-                                channels = liveNewsAndMusicChannels.take(16),
-                                onOpenLiveTv = onOpenLiveTv,
-                                onChannelSelected = onChannelSelected
-                            )
-                        }
-                    }
-                }
+                // Live TV categories are cleanly interleaved above (Azam TV -> Movies -> Movie/Kids Live -> Series/New Releases -> News/Music Live -> Movies)
 
                 // ── 11. K-Drama Row (MovieBox Screenshot 4) ──
                 if (kDramaItems.isNotEmpty() && (selectedTopTab == "Trending" || isSeriesTab)) {

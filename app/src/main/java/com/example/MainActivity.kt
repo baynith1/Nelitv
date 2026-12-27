@@ -183,7 +183,9 @@ class MainActivity : FragmentActivity() {
         com.example.data.NeliAppUpdateManager.resumeInstallAfterPermissionGranted(this)
         com.example.data.NeliAppUpdateManager.onAppEnteredForeground(this)
         com.example.celebration.NeliCelebrationEngine.onAppEnteredForeground(this)
-        com.example.data.AzamResolverRepository.syncResolverAsync()
+        if (!com.example.data.ChannelRepository.USE_TEMPORARY_FREE_TZ_SPORTS_STREAMS_FOR_AZAM) {
+            com.example.data.AzamResolverRepository.syncResolverAsync()
+        }
         com.example.data.BaynithLiveChannelsClient.syncAsync()
         com.example.data.NeliSubscriptionManager.expireSubscriptionIfNeeded(this)
         com.example.security.NeliMidnightSecurityManager.checkAndRefreshSession(this)
@@ -230,7 +232,9 @@ class MainActivity : FragmentActivity() {
             com.example.data.NeliTvRepository.preloadOnStartup(this@MainActivity)
             com.example.data.BaynithLiveChannelsClient.initialize(this@MainActivity)
             com.example.data.NeliTmdbCatalogLinker.initialize(this@MainActivity)
-            com.example.data.AzamResolverRepository.init(this@MainActivity)
+            if (!com.example.data.ChannelRepository.USE_TEMPORARY_FREE_TZ_SPORTS_STREAMS_FOR_AZAM) {
+                com.example.data.AzamResolverRepository.init(this@MainActivity)
+            }
             com.example.celebration.NeliCelebrationEngine.initialize(this@MainActivity)
         }
         if (!com.example.ai.NeliAiFeatureFlags.IS_AI_ENABLED) {
@@ -1020,7 +1024,7 @@ fun NeliApp(
     val selectedMediaId by neliViewModel.selectedMediaId.collectAsState()
 
     val startOrSwitchChannel: (LiveChannel) -> Unit = { selected ->
-        val resolvedSelected = if (selected.isLiveBroadcast) {
+        val resolvedSelected = if (selected.isLiveBroadcast && !com.example.data.ChannelRepository.USE_TEMPORARY_FREE_TZ_SPORTS_STREAMS_FOR_AZAM) {
             val overlaid = com.example.data.AzamResolverRepository
                 .overlayManagedAzamChannels(listOf(selected))
                 .firstOrNull() ?: selected
@@ -1070,7 +1074,7 @@ fun NeliApp(
     }
 
     val expandInlineToFullscreen: (LiveChannel) -> Unit = { selected ->
-        val resolvedSelected = if (selected.isLiveBroadcast) {
+        val resolvedSelected = if (selected.isLiveBroadcast && !com.example.data.ChannelRepository.USE_TEMPORARY_FREE_TZ_SPORTS_STREAMS_FOR_AZAM) {
             com.example.data.AzamResolverRepository
                 .overlayManagedAzamChannels(listOf(selected))
                 .firstOrNull() ?: selected

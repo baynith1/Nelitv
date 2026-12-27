@@ -4909,7 +4909,7 @@ private fun createConfiguredEmbedWebView(
                         android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
                         android.view.KeyEvent.KEYCODE_MEDIA_PLAY -> {
                             (view as? android.webkit.WebView)?.evaluateJavascript(
-                                "(function(){try{var vids=document.querySelectorAll('video');if(vids.length>0){vids.forEach(function(v){if(v.paused){v.muted=false;var p=v.play();if(p&&p.catch){p.catch(function(){v.muted=true;v.play();});}}else{v.pause();}});}else{var f=document.getElementById('baynith-player-frame')||document.querySelector('iframe');if(f&&f.contentWindow){f.contentWindow.postMessage('{\"event\":\"command\",\"func\":\"playVideo\",\"args\":[]}','*');}}}catch(e){}})();",
+                                "(function(){try{if(typeof window.__neliTvTogglePlay==='function'&&window.__neliTvTogglePlay()){return;}var vids=document.querySelectorAll('video');if(vids.length>0){vids.forEach(function(v){if(v.paused){v.muted=false;var p=v.play();if(p&&p.catch){p.catch(function(){v.muted=true;v.play();});}}else{v.pause();}});}else{var f=document.getElementById('baynith-live-frame')||document.getElementById('baynith-player-frame')||document.querySelector('iframe');if(f&&f.contentWindow){f.contentWindow.postMessage('{\"event\":\"command\",\"func\":\"playVideo\",\"args\":[]}','*');}}}catch(e){}})();",
                                 null
                             )
                             return@setOnKeyListener true
@@ -4917,7 +4917,7 @@ private fun createConfiguredEmbedWebView(
                         android.view.KeyEvent.KEYCODE_DPAD_LEFT,
                         android.view.KeyEvent.KEYCODE_MEDIA_REWIND -> {
                             (view as? android.webkit.WebView)?.evaluateJavascript(
-                                "(function(){try{document.querySelectorAll('video').forEach(function(v){v.currentTime=Math.max(0,(v.currentTime||0)-10);});}catch(e){}})();",
+                                "(function(){try{if(typeof window.__neliTvSeek==='function'&&window.__neliTvSeek(-10)){return;}document.querySelectorAll('video').forEach(function(v){v.currentTime=Math.max(0,(v.currentTime||0)-10);});}catch(e){}})();",
                                 null
                             )
                             return@setOnKeyListener true
@@ -4925,7 +4925,7 @@ private fun createConfiguredEmbedWebView(
                         android.view.KeyEvent.KEYCODE_DPAD_RIGHT,
                         android.view.KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
                             (view as? android.webkit.WebView)?.evaluateJavascript(
-                                "(function(){try{document.querySelectorAll('video').forEach(function(v){var d=isFinite(v.duration)?v.duration:(v.currentTime+600);v.currentTime=Math.min(d,(v.currentTime||0)+10);});}catch(e){}})();",
+                                "(function(){try{if(typeof window.__neliTvSeek==='function'&&window.__neliTvSeek(10)){return;}document.querySelectorAll('video').forEach(function(v){var d=isFinite(v.duration)?v.duration:(v.currentTime+600);v.currentTime=Math.min(d,(v.currentTime||0)+10);});}catch(e){}})();",
                                 null
                             )
                             return@setOnKeyListener true
@@ -4975,7 +4975,7 @@ private fun createConfiguredEmbedWebView(
                 request: android.webkit.WebResourceRequest?
             ): android.webkit.WebResourceResponse? {
                 if (suppressBrokenWidevineHal) {
-                    if (isBaynithLiveEmbed) {
+                    if (channel.isLiveBroadcast) {
                         val fullScreenManifest = com.example.player.EmulatorManifestFullScreenHelper.interceptManifestIfNeeded(
                             request = request,
                             userAgent = capturedUserAgent
