@@ -125,9 +125,18 @@ object NeliEmbedPlayerHelper {
      * Ultra-fast 100% full-viewport responsive Live TV embed wrapper (Phone, Tablet & TV)
      * with automatic stall/network recovery and clean same-origin `<video>` full-screen fit.
      */
-    fun buildFastLiveTvEmbedHtml(embedUrl: String, title: String = "Live TV"): String {
+    fun buildFastLiveTvEmbedHtml(
+        embedUrl: String,
+        title: String = "Live TV",
+        disableEncryptedMediaForEmulator: Boolean = false
+    ): String {
         val safeSrc = embedUrl.trim()
         val safeTitle = title.replace("\"", "&quot;")
+        val iframeAllow = if (disableEncryptedMediaForEmulator) {
+            "autoplay; fullscreen; picture-in-picture; encrypted-media 'none'"
+        } else {
+            "autoplay; fullscreen; encrypted-media; picture-in-picture"
+        }
         return """
             <!DOCTYPE html>
             <html lang="en">
@@ -182,7 +191,7 @@ object NeliEmbedPlayerHelper {
                         width="100%"
                         height="100%"
                         style="position:fixed;inset:0;width:100%;height:100%;border:0;"
-                        allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
+                        allow="$iframeAllow"
                         allowfullscreen
                         referrerpolicy="no-referrer-when-downgrade">
                     </iframe>
@@ -425,12 +434,20 @@ object NeliEmbedPlayerHelper {
      * - Exposes `window.__neliPauseVideo()`, `window.__neliResumeVideo()`, `window.__neliLoadVideo(url)`,
      *   `window.__neliTvTogglePlay()`, and `window.__neliTvSeek(deltaSeconds)` for Phone, Tablet & Android TV.
      */
-    fun buildFullScreenNeliEmbedHtml(videoIdOrUrl: String): String {
+    fun buildFullScreenNeliEmbedHtml(
+        videoIdOrUrl: String,
+        disableEncryptedMediaForEmulator: Boolean = false
+    ): String {
         val videoId = extractYoutubeVideoId(videoIdOrUrl)
         val embedSrc = if (videoId.isNotBlank()) {
             "$BAYNITH_EMBED_VIDEO_BASE_URL$videoId"
         } else {
             resolveNeliEmbedUrl(streamUrl = videoIdOrUrl)
+        }
+        val iframeAllow = if (disableEncryptedMediaForEmulator) {
+            "autoplay; fullscreen; picture-in-picture; encrypted-media 'none'"
+        } else {
+            "autoplay; fullscreen; encrypted-media; picture-in-picture"
         }
         return """
             <!DOCTYPE html>
@@ -484,7 +501,7 @@ object NeliEmbedPlayerHelper {
                         src="$embedSrc"
                         title="Baynith TV video"
                         frameborder="0"
-                        allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
+                        allow="$iframeAllow"
                         allowfullscreen
                         referrerpolicy="no-referrer-when-downgrade">
                     </iframe>

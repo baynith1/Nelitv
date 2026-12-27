@@ -675,7 +675,7 @@ fun NeliTrailerPreviewDialog(
                                                     if (suppressBrokenWidevineHal && view != null) {
                                                         runCatching {
                                                             view.evaluateJavascript(
-                                                                "(function(){try{if(navigator&&navigator.requestMediaKeySystemAccess&&!navigator.__neliWvGuard){navigator.__neliWvGuard=true;var orig=navigator.requestMediaKeySystemAccess.bind(navigator);navigator.requestMediaKeySystemAccess=function(ks,cfg){var k=(ks||'').toLowerCase();if(k.indexOf('widevine')>=0||k.indexOf('playready')>=0||k.indexOf('fairplay')>=0){return Promise.reject(new DOMException('Unsupported keySystem','NotSupportedError'));}return orig(ks,cfg);};}}catch(e){}})();",
+                                                                com.example.ui.screens.EMULATOR_WIDEVINE_EME_GUARD_JS,
                                                                 null
                                                             )
                                                         }
