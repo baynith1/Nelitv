@@ -165,7 +165,8 @@ data class LiveChannel(
         get() = cleanUrlPath.contains("/live/eds/") && cleanUrlPath.contains("/dash/")
 
     val isDash: Boolean
-        get() = isAzamDashSegmentPath || isWidevine || (
+        get() = isAzamDashSegmentPath || isWidevine ||
+                streamUrl.contains("/api/v1/manifest", ignoreCase = true) || (
                 !cleanUrlPath.endsWith(".m3u8") &&
                 !cleanUrlPath.endsWith(".mp4") &&
                 !cleanUrlPath.endsWith(".ts") &&

@@ -287,6 +287,7 @@ data class PlayerPlaybackInfo(
     val liveAutoFixCount: Int = 0,
     val isLiveAutoFixEnabled: Boolean = true,
     val lastAutoFixReason: String? = null,
+    val isReconnecting: Boolean = false,
     val videoWidth: Int = 0,
     val videoHeight: Int = 0
 ) {
@@ -369,8 +370,9 @@ class LivePlayerController(
          * or stalls for >= 2,000 ms so the user never needs to manually click the bottom
          * "LIVE STREAM • CONTINUOUS REAL-TIME PLAYBACK" button.
          */
-        const val LIVE_STREAM_STALL_AUTO_FIX_THRESHOLD_MS = 8_000L
+        const val LIVE_STREAM_STALL_AUTO_FIX_THRESHOLD_MS = 6_000L
         const val LIVE_STREAM_AUTO_FIX_COOLDOWN_MS = 6_000L
+        private val BASE44_RECOVERY_BACKOFF_MS = longArrayOf(3_000L, 6_000L, 12_000L, 12_000L)
 
         @Volatile
         private var activeControllerRef: java.lang.ref.WeakReference<LivePlayerController>? = null
@@ -547,6 +549,27 @@ class LivePlayerController(
     private var originalLiveStreamUrl: String = initialChannel.streamUrl
     private var originalBackupStreamUrl: String = initialChannel.backupStreamUrl
     private val triedLiveFailoverUrls: MutableSet<String> = mutableSetOf()
+
+    // Base44 Live TV Auto-Renewal, Silent Recovery (&fresh=1) & 10s Fast-Start Rendition Cap
+    @Volatile
+    private var hasRenderedFirstFrameForCurrentChannel: Boolean = false
+    @Volatile
+    private var channelLoadStartedRealtimeMs: Long = 0L
+    @Volatile
+    private var usedChannelsJsonBackupForChannelId: String = ""
+    private var base44RecoveryAttempt: Int = 0
+    @Volatile
+    private var base44TicketResolvedForChannelId: String = ""
+    @Volatile
+    private var activeBase44TicketExpiresAtMs: Long = 0L
+    @Volatile
+    private var pendingRenewedBase44Ticket: com.example.data.BaynithLiveChannelsClient.Base44PlaybackTicket? = null
+    @Volatile
+    private var isReconnectingLive: Boolean = false
+    @Volatile
+    private var lastBase44ErrorHttpCode: Int = 0
+    private var base44PendingRecoveryRunnable: Runnable? = null
+    private var liftFastStartRenditionCapRunnable: Runnable? = null
 
     private val sharedBaseHttpDataSourceFactory: DefaultHttpDataSource.Factory by lazy {
         val factory = DefaultHttpDataSource.Factory()
@@ -1031,6 +1054,9 @@ class LivePlayerController(
                 Player.STATE_READY -> {
                     autoReconnectAttempts = 0
                     liveFailoverStep = 0
+                    base44RecoveryAttempt = 0
+                    isReconnectingLive = false
+                    cancelPendingBase44Recovery()
                     triedLiveFailoverUrls.clear()
                     if (channel.isLiveBroadcast && channel.streamUrl.isNotBlank()) {
                         com.example.data.ChannelHealthGuardian.markStreamHealthy(channel.id, channel.streamUrl)
@@ -1131,6 +1157,14 @@ class LivePlayerController(
                     }
                 }
             }
+        }
+
+        override fun onRenderedFirstFrame() {
+            hasRenderedFirstFrameForCurrentChannel = true
+            base44RecoveryAttempt = 0
+            isReconnectingLive = false
+            cancelPendingBase44Recovery()
+            updatePlaybackInfo()
         }
 
         override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -1296,6 +1330,58 @@ class LivePlayerController(
             }
 
             val httpCode = extractHttpErrorCode(error)
+            if (channel.isLiveBroadcast && com.example.data.BaynithLiveChannelsClient.isManagedNativeBase44Channel(channel)) {
+                if (httpCode != null) {
+                    lastBase44ErrorHttpCode = httpCode
+                }
+                if (!com.example.data.BaynithLiveChannelsClient.BAYNITH_SERVER_ENABLED) {
+                    // channels.json is primary: retry once with fresh probe (avoid infinite 96% reload loops)
+                    if (base44RecoveryAttempt < 1) {
+                        if (scheduleBase44SilentRenewalAndReload(
+                                reason = "channels_json_retry_http_${httpCode ?: error.errorCode}",
+                                forceFreshTicket = true
+                            )
+                        ) {
+                            return
+                        }
+                    }
+                    isReconnectingLive = false
+                    updatePlaybackInfo()
+                    _uiState.value = PlayerUiState.Error(
+                        userFriendlyMessage = "Chaneli hii imeshindwa kufunguka kwa sasa. Bonyeza Jaribu Tena.",
+                        technicalDetail = "${error.errorCodeName}: ${error.message ?: "Stream error"}"
+                    )
+                    return
+                }
+                val isBreakError = httpCode != null && (httpCode in 400..599) ||
+                    isDrmHalOrSchemeError ||
+                    error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
+                    error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
+                    error.errorCode == PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED ||
+                    combinedErrorMsg.contains("clearkey", ignoreCase = true) ||
+                    combinedErrorMsg.contains("drm", ignoreCase = true)
+                if (isBreakError || base44RecoveryAttempt < BASE44_RECOVERY_BACKOFF_MS.size) {
+                    if (scheduleBase44SilentRenewalAndReload(
+                            reason = "error_http_${httpCode ?: error.errorCode}",
+                            forceFreshTicket = base44RecoveryAttempt >= 1 || httpCode in listOf(401, 403, 404, 410, 502)
+                        )
+                    ) {
+                        return
+                    }
+                    if (tryFailoverToChannelsJsonBackup(reason = "error_backup_fallback")) {
+                        return
+                    }
+                    isReconnectingLive = false
+                    updatePlaybackInfo()
+                    _uiState.value = PlayerUiState.Error(
+                        userFriendlyMessage = formatBase44ErrorMessage(lastBase44ErrorHttpCode),
+                        technicalDetail = null
+                    )
+                    return
+                }
+            }
             if (channel.isLiveBroadcast) {
                 // Zero-Death Multi-Tier Channel Keep-Alive Failover:
                 // Preserves originalBackupStreamUrl and walks every untried healthy candidate
@@ -1828,7 +1914,13 @@ class LivePlayerController(
             preferSoftwareVideoProvider = { preferSoftwareVideoDecoder }
         )
 
-        val initialBitrate = detectInitialBitrateEstimate()
+        // For Live TV, start ABR at 950 kbps (360p/480p) so 600kbps+ DASH streams never drop into 240p Low Data
+        // and first frame arrives fast before climbing smoothly to 720p/1080p HD.
+        val initialBitrate = if (channel.isLiveBroadcast) {
+            950_000L
+        } else {
+            detectInitialBitrateEstimate()
+        }
         latestEstimatedBandwidthBps = initialBitrate
         val lowBandoActive = isLowBandoNetworkDetected() && initialBitrate < 350_000L
         val initialBatteryProfile = resolveActiveBatteryPowerProfile(forceRefreshBattery = true)
@@ -1896,37 +1988,21 @@ class LivePlayerController(
         trackSelector = selector
 
         val loadControl = if (channel.isLiveBroadcast) {
-            if (isTvDevice) {
-                // Smart TV Ultra-Fast Start (~0.3s) + Deep Anti-Jitter Cushion (12s-40s)
-                DefaultLoadControl.Builder()
-                    .setBufferDurationsMs(
-                        /* minBufferMs = */ 12_000,
-                        /* maxBufferMs = */ 40_000,
-                        /* bufferForPlaybackMs = */ 300,
-                        /* bufferForPlaybackAfterRebufferMs = */ 1_500
-                    )
-                    .setBackBuffer(
-                        /* backBufferDurationMs = */ 3_000,
-                        /* retainBackBufferFromKeyframe = */ false
-                    )
-                    .setPrioritizeTimeOverSizeThresholds(true)
-                    .build()
-            } else {
-                // Mobile Ultra-Fast Start (~0.3s) + Stable Live Cushion (10s-30s)
-                DefaultLoadControl.Builder()
-                    .setBufferDurationsMs(
-                        /* minBufferMs = */ 10_000,
-                        /* maxBufferMs = */ 30_000,
-                        /* bufferForPlaybackMs = */ 300,
-                        /* bufferForPlaybackAfterRebufferMs = */ 1_200
-                    )
-                    .setBackBuffer(
-                        /* backBufferDurationMs = */ 2_000,
-                        /* retainBackBufferFromKeyframe = */ false
-                    )
-                    .setPrioritizeTimeOverSizeThresholds(true)
-                    .build()
-            }
+            // Sub-1s fast first-frame Live TV LoadControl: 350ms startup buffer, 1.2s rebuffer resume,
+            // tight 4s-12s live buffer so channels start in <1s and stay close to the live edge.
+            DefaultLoadControl.Builder()
+                .setBufferDurationsMs(
+                    /* minBufferMs = */ if (isTvDevice) 5_000 else 4_000,
+                    /* maxBufferMs = */ if (isTvDevice) 14_000 else 12_000,
+                    /* bufferForPlaybackMs = */ 350,
+                    /* bufferForPlaybackAfterRebufferMs = */ 1_200
+                )
+                .setBackBuffer(
+                    /* backBufferDurationMs = */ 3_000,
+                    /* retainBackBufferFromKeyframe = */ false
+                )
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .build()
         } else if (channel.isShortDramaChannel) {
             // Instant Short TV LoadControl: ~150ms start + 30s forward/back cache for zero-buffering scrolling
             DefaultLoadControl.Builder()
@@ -2011,6 +2087,18 @@ class LivePlayerController(
         _currentChannel.value = newChannel
         originalLiveStreamUrl = newChannel.streamUrl
         originalBackupStreamUrl = newChannel.backupStreamUrl
+        cancelPendingBase44Recovery()
+        cancelFastStartRenditionCap()
+        com.example.data.BaynithLiveChannelsClient.stopActiveChannelAutoRenewal()
+        hasRenderedFirstFrameForCurrentChannel = false
+        channelLoadStartedRealtimeMs = 0L
+        usedChannelsJsonBackupForChannelId = ""
+        base44RecoveryAttempt = 0
+        base44TicketResolvedForChannelId = ""
+        activeBase44TicketExpiresAtMs = 0L
+        pendingRenewedBase44Ticket = null
+        isReconnectingLive = false
+        lastBase44ErrorHttpCode = 0
         triedLiveFailoverUrls.clear()
         autoReconnectAttempts = 0
         liveFailoverStep = 0
@@ -2373,8 +2461,12 @@ class LivePlayerController(
             kotlin.math.abs(pos - lastLiveObservedPositionMs)
         }
 
-        // If playback is active in STATE_READY, stream is healthy - NEVER trigger auto-fix or reload!
-        if (playing && state == Player.STATE_READY) {
+        val isManagedBase44 = com.example.data.BaynithLiveChannelsClient.isManagedNativeBase44Channel(channel)
+
+        // If playback is active in STATE_READY AND has rendered its first video frame (for Base44),
+        // stream is truly healthy - NEVER trigger auto-fix or reload!
+        // Note: if STATE_READY is reached WITHOUT rendering a first frame (black screen), do NOT return early!
+        if (playing && state == Player.STATE_READY && (!isManagedBase44 || hasRenderedFirstFrameForCurrentChannel)) {
             lastLiveObservedPositionMs = pos
             lastLivePositionProgressRealtimeMs = elapsedRealtimeMs
             consecutiveLiveStallAutoFixes = 0
@@ -2388,11 +2480,85 @@ class LivePlayerController(
         }
 
         val stalledDurationMs = (elapsedRealtimeMs - lastLivePositionProgressRealtimeMs).coerceAtLeast(0L)
+
+        val baynithEnabled = com.example.data.BaynithLiveChannelsClient.BAYNITH_SERVER_ENABLED
+        // Pre-first-frame black-screen / stuck-startup watchdog:
+        // - When Baynith server is enabled: after 5s with no first frame, test &fresh=1 then fail over to channels.json backup.
+        // - When channels.json is primary (!baynithEnabled): give ExoPlayer a full 14s window to fetch MPD + init + first 4s DASH
+        //   segment without tearing down in-flight downloads every 5s. If STATE_READY is playing for 6s with a black screen, switch
+        //   to software video decoding once; after 2 recovery attempts surface a clean retryable Error instead of hanging at 96%.
+        if (isManagedBase44 && !hasRenderedFirstFrameForCurrentChannel) {
+            val waitedForFirstFrameMs = if (channelLoadStartedRealtimeMs > 0L) {
+                (elapsedRealtimeMs - channelLoadStartedRealtimeMs).coerceAtLeast(0L)
+            } else {
+                stalledDurationMs
+            }
+            if (baynithEnabled) {
+                if (waitedForFirstFrameMs < 5_000L) {
+                    return false
+                }
+                val canRecoverPreFrame = lastLiveAutoFixRealtimeMs == 0L ||
+                    (elapsedRealtimeMs - lastLiveAutoFixRealtimeMs >= 4_500L)
+                if (!canRecoverPreFrame) {
+                    return false
+                }
+                lastLiveAutoFixRealtimeMs = elapsedRealtimeMs
+                lastLivePositionProgressRealtimeMs = elapsedRealtimeMs
+                channelLoadStartedRealtimeMs = elapsedRealtimeMs
+                if (base44RecoveryAttempt == 0) {
+                    return scheduleBase44SilentRenewalAndReload(
+                        reason = "black_screen_no_first_frame_5s",
+                        forceFreshTicket = true
+                    )
+                }
+                if (tryFailoverToChannelsJsonBackup(reason = "black_screen_channels_json_backup")) {
+                    return true
+                }
+                return scheduleBase44SilentRenewalAndReload(
+                    reason = "black_screen_retry",
+                    forceFreshTicket = true
+                )
+            } else {
+                val blackReadyStall = state == Player.STATE_READY && playing && waitedForFirstFrameMs >= 6_000L
+                val bufferingTimeout = waitedForFirstFrameMs >= 14_000L
+                if (!blackReadyStall && !bufferingTimeout) {
+                    return false
+                }
+                val canRecoverPreFrame = lastLiveAutoFixRealtimeMs == 0L ||
+                    (elapsedRealtimeMs - lastLiveAutoFixRealtimeMs >= 10_000L)
+                if (!canRecoverPreFrame) {
+                    return false
+                }
+                lastLiveAutoFixRealtimeMs = elapsedRealtimeMs
+                lastLivePositionProgressRealtimeMs = elapsedRealtimeMs
+                channelLoadStartedRealtimeMs = elapsedRealtimeMs
+                if (blackReadyStall && !preferSoftwareVideoDecoder) {
+                    preferSoftwareVideoDecoder = true
+                    exoPlayer?.let { loadChannelStream(it, preserveVodPosition = false) }
+                    return true
+                }
+                if (base44RecoveryAttempt < 1) {
+                    return scheduleBase44SilentRenewalAndReload(
+                        reason = "channels_json_initial_stall_14s",
+                        forceFreshTicket = true
+                    )
+                }
+                isReconnectingLive = false
+                updatePlaybackInfo()
+                exoPlayer?.stop()
+                _uiState.value = PlayerUiState.Error(
+                    userFriendlyMessage = "Chaneli imechelewa kufunguka. Hakikisha mtandao wako upo sawa kisha bonyeza Jaribu Tena.",
+                    technicalDetail = null
+                )
+                return true
+            }
+        }
+
         val isTvDeviceNow = isSmartTvDevice()
-        val effectiveBufferingThresholdMs = if (hasReachedReadyForCurrentStream) {
-            if (isTvDeviceNow) 14_000L else LIVE_STREAM_STALL_AUTO_FIX_THRESHOLD_MS
-        } else {
-            if (isTvDeviceNow) 16_000L else 10_000L
+        val effectiveBufferingThresholdMs = when {
+            isManagedBase44 && baynithEnabled -> LIVE_STREAM_STALL_AUTO_FIX_THRESHOLD_MS // ~6s post-first-frame stall threshold
+            hasReachedReadyForCurrentStream -> if (isTvDeviceNow) 14_000L else 10_000L
+            else -> if (isTvDeviceNow) 16_000L else 14_000L
         }
         val stallReason = when {
             state == Player.STATE_IDLE || state == Player.STATE_ENDED ->
@@ -2406,6 +2572,12 @@ class LivePlayerController(
             (elapsedRealtimeMs - lastLiveAutoFixRealtimeMs >= LIVE_STREAM_AUTO_FIX_COOLDOWN_MS)
         if (!canRunAutoFixNow) {
             return false
+        }
+
+        if (isManagedBase44 && hasRenderedFirstFrameForCurrentChannel) {
+            lastLiveAutoFixRealtimeMs = elapsedRealtimeMs
+            lastLivePositionProgressRealtimeMs = elapsedRealtimeMs
+            return scheduleBase44SilentRenewalAndReload(reason = stallReason)
         }
 
         return triggerLiveStreamAutoFix(reason = stallReason, elapsedRealtimeMs = elapsedRealtimeMs)
@@ -2580,18 +2752,356 @@ class LivePlayerController(
         mainHandler.postDelayed(streamZoneWidevineRenewalRunnable, playback.renewalDelayMs())
     }
 
+    private fun cancelPendingBase44Recovery() {
+        base44PendingRecoveryRunnable?.let { mainHandler.removeCallbacks(it) }
+        base44PendingRecoveryRunnable = null
+    }
+
+    private fun cancelFastStartRenditionCap() {
+        liftFastStartRenditionCapRunnable?.let { mainHandler.removeCallbacks(it) }
+        liftFastStartRenditionCapRunnable = null
+    }
+
+    /**
+     * Fast start (< 1s first frame): starts Live TV on a low rendition (maxHeight = 480)
+     * for the first ~10 seconds so segment #1 downloads instantaneously, then lifts the height
+     * cap so ExoPlayer ABR climbs seamlessly to full 720p/1080p HD.
+     */
+    private fun applyFastStartLowRenditionCap() {
+        if (!channel.isLiveBroadcast) return
+        if (_playbackInfo.value.networkMode != NetworkQualityMode.AUTO_ADAPTIVE) return
+        val selector = trackSelector ?: return
+        cancelFastStartRenditionCap()
+        runCatching {
+            selector.setParameters(
+                selector.buildUponParameters()
+                    .setMaxVideoSize(854, 480)
+                    .setMaxVideoBitrate(Int.MAX_VALUE)
+                    .setForceLowestBitrate(false)
+                    .setExceedVideoConstraintsIfNecessary(true)
+                    .setExceedRendererCapabilitiesIfNecessary(true)
+            )
+        }
+        val expectedChannelId = channel.id
+        val liftRunnable = Runnable {
+            if (channel.id != expectedChannelId) return@Runnable
+            if (_playbackInfo.value.networkMode == NetworkQualityMode.AUTO_ADAPTIVE) {
+                lastAppliedTrackSelectorKey = ""
+                evaluateAndApplyAdaptiveTrackSelection(forceBufferingState = false)
+            }
+        }
+        liftFastStartRenditionCapRunnable = liftRunnable
+        mainHandler.postDelayed(liftRunnable, 10_000L)
+    }
+
+    private fun formatBase44ErrorMessage(httpCode: Int): String {
+        return when (httpCode) {
+            404 -> "Channel stream not found (404). Tap Retry to fetch a fresh stream."
+            403 -> "Stream access denied (403). Tap Retry to refresh your ticket."
+            502, 503, 504 -> "Streaming server is temporarily unavailable ($httpCode). Tap Retry."
+            else -> "Stream unavailable. Tap Retry to reconnect."
+        }
+    }
+
+    /**
+     * Re-calls `/api/v1/live/play&channel=<ID>` every `renew_after` seconds in the background
+     * ONLY for the currently watched channel.
+     *
+     * CRITICAL: NEVER interrupts active playback — keeps playing smoothly and stores the fresh
+     * ticket in RAM (`pendingRenewedBase44Ticket`). The manifest is ONLY swapped if playback
+     * actually breaks (error, stall > 6s, or HTTP 4xx/5xx).
+     */
+    private fun startBase44ActiveRenewalForCurrentChannel() {
+        val watchedChannel = channel
+        if (!watchedChannel.isLiveBroadcast || !com.example.data.BaynithLiveChannelsClient.isManagedNativeBase44Channel(watchedChannel)) {
+            return
+        }
+        com.example.data.BaynithLiveChannelsClient.startActiveChannelAutoRenewal(watchedChannel) { freshTicket ->
+            mainHandler.post {
+                if (channel.id != watchedChannel.id) return@post
+                pendingRenewedBase44Ticket = freshTicket
+                activeBase44TicketExpiresAtMs = freshTicket.expiresAtMs
+            }
+        }
+    }
+
+    /**
+     * Fails over automatically to the matching entry in bundled `channels.json` if Baynith TV
+     * fails to resolve or fails/stalls with a black screen after testing.
+     */
+    private fun tryFailoverToChannelsJsonBackup(reason: String): Boolean {
+        val activePlayer = exoPlayer ?: return false
+        if (usedChannelsJsonBackupForChannelId == channel.id) {
+            return false
+        }
+        val backupTicket = com.example.data.BaynithLiveChannelsClient.getChannelsJsonBackupTicket(channel)
+            ?: return false
+        usedChannelsJsonBackupForChannelId = channel.id
+        cancelPendingBase44Recovery()
+        pendingRenewedBase44Ticket = null
+        hasRenderedFirstFrameForCurrentChannel = false
+        channelLoadStartedRealtimeMs = android.os.SystemClock.elapsedRealtime()
+        isReconnectingLive = true
+        lastAutoFixReasonLabel = reason
+        _uiState.value = PlayerUiState.Buffering
+        updatePlaybackInfo()
+
+        val applied = backupTicket.applyTo(channel)
+        channel = applied
+        _currentChannel.value = applied
+        activeBase44TicketExpiresAtMs = backupTicket.expiresAtMs
+        base44TicketResolvedForChannelId = applied.id
+        loadChannelStream(activePlayer, preserveVodPosition = false)
+        return true
+    }
+
+    /**
+     * Player-side silent recovery when playback actually breaks (error, stall > 6s, or 4xx/5xx):
+     * - Shows small "Reconnecting…" overlay (`isReconnecting = true`), hides on success.
+     * - Attempt 1: uses any already-renewed background ticket in RAM (0ms swap!) or resolves live.
+     * - On a failed swap, retries with `&fresh=1` appended to force a brand-new server ticket.
+     * - If Baynith TV still fails after testing, automatically fails over to bundled `channels.json` backup!
+     */
+    private fun scheduleBase44SilentRenewalAndReload(
+        reason: String,
+        forceFreshTicket: Boolean = false
+    ): Boolean {
+        // After 2 failed Baynith TV attempts (initial + &fresh=1), fail over immediately to channels.json backup!
+        if (base44RecoveryAttempt >= 2 && usedChannelsJsonBackupForChannelId != channel.id) {
+            if (tryFailoverToChannelsJsonBackup(reason = "${reason}_backup_server")) {
+                return true
+            }
+        }
+        if (base44RecoveryAttempt >= BASE44_RECOVERY_BACKOFF_MS.size) {
+            return tryFailoverToChannelsJsonBackup(reason = "${reason}_backup_exhausted")
+        }
+        val attemptIdx = base44RecoveryAttempt
+        val useFreshParam = forceFreshTicket || attemptIdx >= 1
+        // Attempt 1 with a pre-renewed RAM ticket swaps immediately (0ms); otherwise gentle backoff
+        val preRenewed = pendingRenewedBase44Ticket?.takeIf {
+            !useFreshParam && it.isStillValid() && !it.streamUrl.equals(channel.streamUrl, ignoreCase = false)
+        }
+        val delayMs = if (preRenewed != null) 0L else if (attemptIdx == 0) 350L else BASE44_RECOVERY_BACKOFF_MS[attemptIdx - 1]
+        base44RecoveryAttempt++
+        cancelPendingBase44Recovery()
+        isReconnectingLive = true
+        lastAutoFixReasonLabel = "${reason}_attempt_${base44RecoveryAttempt}"
+        _uiState.value = PlayerUiState.Buffering
+        updatePlaybackInfo()
+
+        val targetChannel = channel
+        val runnable = Runnable {
+            if (exoPlayer == null || channel.id != targetChannel.id) return@Runnable
+
+            // Fast path: swap to already-renewed RAM ticket without waiting on a network round-trip
+            if (preRenewed != null) {
+                pendingRenewedBase44Ticket = null
+                val activePlayer = exoPlayer ?: return@Runnable
+                val updated = preRenewed.applyTo(channel)
+                channel = updated
+                _currentChannel.value = updated
+                activeBase44TicketExpiresAtMs = preRenewed.expiresAtMs
+                base44TicketResolvedForChannelId = updated.id
+                loadChannelStream(activePlayer, preserveVodPosition = false)
+                return@Runnable
+            }
+
+            Thread({
+                val result = runCatching {
+                    kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                        com.example.data.BaynithLiveChannelsClient.resolvePlaybackTicketDetailed(
+                            channel = targetChannel,
+                            forceRefresh = true,
+                            freshTicket = useFreshParam
+                        )
+                    }
+                }.getOrElse {
+                    com.example.data.BaynithLiveChannelsClient.TicketResolveResult(null, 0, it.message)
+                }
+
+                mainHandler.post {
+                    val activePlayer = exoPlayer ?: return@post
+                    if (channel.id != targetChannel.id) return@post
+                    if (result.lastHttpCode > 0) {
+                        lastBase44ErrorHttpCode = result.lastHttpCode
+                    }
+                    val freshTicket = result.ticket
+                    if (freshTicket != null && freshTicket.isStillValid()) {
+                        pendingRenewedBase44Ticket = null
+                        val updated = freshTicket.applyTo(channel)
+                        channel = updated
+                        _currentChannel.value = updated
+                        activeBase44TicketExpiresAtMs = freshTicket.expiresAtMs
+                        base44TicketResolvedForChannelId = updated.id
+                        startBase44ActiveRenewalForCurrentChannel()
+                        loadChannelStream(activePlayer, preserveVodPosition = false)
+                    } else if (tryFailoverToChannelsJsonBackup(reason = "base44_unreachable_backup")) {
+                        // Automatically switched to channels.json backup server
+                    } else if (base44RecoveryAttempt < BASE44_RECOVERY_BACKOFF_MS.size) {
+                        scheduleBase44SilentRenewalAndReload(
+                            reason = "retry_fresh_ticket",
+                            forceFreshTicket = true
+                        )
+                    } else {
+                        isReconnectingLive = false
+                        updatePlaybackInfo()
+                        _uiState.value = PlayerUiState.Error(
+                            userFriendlyMessage = formatBase44ErrorMessage(lastBase44ErrorHttpCode),
+                            technicalDetail = null
+                        )
+                    }
+                }
+            }, "NeliBase44Renew").start()
+        }
+        base44PendingRecoveryRunnable = runnable
+        if (delayMs <= 0L) {
+            mainHandler.post(runnable)
+        } else {
+            mainHandler.postDelayed(runnable, delayMs)
+        }
+        return true
+    }
+
+    private fun isUnresolvedBase44PlayEndpoint(url: String): Boolean {
+        val trimmed = url.trim()
+        if (trimmed.isBlank()) return true
+        return trimmed.contains("/api/v1/live/play", ignoreCase = true) ||
+            trimmed.contains("/api/channels/", ignoreCase = true)
+    }
+
     private fun loadChannelStream(player: ExoPlayer, preserveVodPosition: Boolean = false) {
         try {
             // Cleanly cancel any prior player load before setting the new stream
             player.stop()
             player.clearMediaItems()
 
-            // Embedded WebView players (Baynith TV /embed-video/ & live sports embeds) handle their own playback;
-            // never load embed HTML into ExoPlayer or steal audio focus from WebView.
+            // While Baynith server is blocked, never allow stale baynith-tv.base44.app embed/stream URLs;
+            // immediately resolve through the primary channels.json stream resolver instead.
+            if (channel.isLiveBroadcast && !com.example.data.BaynithLiveChannelsClient.BAYNITH_SERVER_ENABLED) {
+                com.example.data.ChannelsJsonStreamResolver.ensureLoaded(context)
+                val hasBlockedBaynith = channel.streamUrl.contains("baynith-tv.base44.app", ignoreCase = true) ||
+                    channel.embedUrl.contains("baynith-tv.base44.app", ignoreCase = true)
+                val primaryJsonTicket = com.example.data.ChannelsJsonStreamResolver.getInstantTicket(channel)
+                if (primaryJsonTicket != null && (hasBlockedBaynith || base44TicketResolvedForChannelId != channel.id)) {
+                    val applied = primaryJsonTicket.applyTo(channel)
+                    channel = applied
+                    _currentChannel.value = applied
+                    activeBase44TicketExpiresAtMs = primaryJsonTicket.expiresAtMs
+                    base44TicketResolvedForChannelId = applied.id
+                    applyFastStartLowRenditionCap()
+                } else if (hasBlockedBaynith) {
+                    _uiState.value = PlayerUiState.Error(
+                        userFriendlyMessage = "Chaneli hii haipo kwenye channels.json kwa sasa (seva ya Baynith imefungwa).",
+                        technicalDetail = null
+                    )
+                    return
+                }
+            }
+
+            // Embedded WebView players handle ONLY genuinely embed-only third-party channels;
+            // Azam TV & channels.json live channels play natively in this single persistent ExoPlayer.
             if (channel.isEmbedded) {
                 player.playWhenReady = false
                 _uiState.value = PlayerUiState.Ready
                 return
+            }
+
+            // Base44 Live TV Runtime Resolution (always resolved at runtime so source changes need zero app updates)
+            val isManagedBase44Live = channel.isLiveBroadcast &&
+                com.example.data.BaynithLiveChannelsClient.isManagedNativeBase44Channel(channel)
+            if (isManagedBase44Live) {
+                val needsRuntimeResolve = isUnresolvedBase44PlayEndpoint(channel.streamUrl) ||
+                    base44TicketResolvedForChannelId != channel.id
+
+                if (needsRuntimeResolve) {
+                    // 0ms INSTANT LAUNCH: if prewarmPriorityChannelsAsync() already warmed a fresh session
+                    // RAM ticket for this channel, start ExoPlayer immediately in 0ms!
+                    val warmTicket = com.example.data.BaynithLiveChannelsClient.getCachedFreshTicket(channel)
+                    if (warmTicket != null && warmTicket.isFreshAndUsable()) {
+                        pendingRenewedBase44Ticket = null
+                        val applied = warmTicket.applyTo(channel)
+                        channel = applied
+                        _currentChannel.value = applied
+                        activeBase44TicketExpiresAtMs = warmTicket.expiresAtMs
+                        base44TicketResolvedForChannelId = applied.id
+                        startBase44ActiveRenewalForCurrentChannel()
+                        applyFastStartLowRenditionCap()
+                        // If warm ticket is > 60s old, silently refresh a brand-new ticket into RAM in background
+                        if ((System.currentTimeMillis() - warmTicket.fetchedAtMs) > 60_000L) {
+                            val refreshTarget = applied
+                            Thread({
+                                runCatching {
+                                    val fresh = kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                                        com.example.data.BaynithLiveChannelsClient.resolvePlaybackTicket(
+                                            channel = refreshTarget,
+                                            forceRefresh = true,
+                                            freshTicket = false
+                                        )
+                                    }
+                                    if (fresh != null && fresh.isStillValid()) {
+                                        mainHandler.post {
+                                            if (channel.id == refreshTarget.id) {
+                                                pendingRenewedBase44Ticket = fresh
+                                            }
+                                        }
+                                    }
+                                }
+                            }, "NeliBase44BgWarm").start()
+                        }
+                    } else {
+                        val targetChannel = channel
+                        _uiState.value = PlayerUiState.Loading
+                        Thread({
+                            val result = runCatching {
+                                kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                                    com.example.data.BaynithLiveChannelsClient.resolvePlaybackTicketDetailed(
+                                        channel = targetChannel,
+                                        forceRefresh = true,
+                                        freshTicket = false
+                                    )
+                                }
+                            }.getOrElse {
+                                com.example.data.BaynithLiveChannelsClient.TicketResolveResult(null, 0, it.message)
+                            }
+
+                            mainHandler.post {
+                                val activePlayer = exoPlayer ?: return@post
+                                if (channel.id != targetChannel.id) return@post
+                                if (result.lastHttpCode > 0) {
+                                    lastBase44ErrorHttpCode = result.lastHttpCode
+                                }
+                                val fetchedTicket = result.ticket
+                                if (fetchedTicket != null && fetchedTicket.isStillValid()) {
+                                    pendingRenewedBase44Ticket = null
+                                    val applied = fetchedTicket.applyTo(channel)
+                                    channel = applied
+                                    _currentChannel.value = applied
+                                    activeBase44TicketExpiresAtMs = fetchedTicket.expiresAtMs
+                                    base44TicketResolvedForChannelId = applied.id
+                                    startBase44ActiveRenewalForCurrentChannel()
+                                    loadChannelStream(activePlayer, preserveVodPosition = false)
+                                } else if (tryFailoverToChannelsJsonBackup(reason = "initial_resolve_backup")) {
+                                    // Immediately failed over to channels.json backup server
+                                } else if (!scheduleBase44SilentRenewalAndReload(
+                                        reason = "initial_ticket_lookup",
+                                        forceFreshTicket = true
+                                    )
+                                ) {
+                                    isReconnectingLive = false
+                                    updatePlaybackInfo()
+                                    _uiState.value = PlayerUiState.Error(
+                                        userFriendlyMessage = formatBase44ErrorMessage(lastBase44ErrorHttpCode),
+                                        technicalDetail = null
+                                    )
+                                }
+                            }
+                        }, "NeliBase44Resolve").start()
+                        return
+                    }
+                } else {
+                    startBase44ActiveRenewalForCurrentChannel()
+                    applyFastStartLowRenditionCap()
+                }
             }
 
             // StreamZone afrozstream Widevine minting for Azam DASH channels when a StreamZone viewer session is active.
@@ -2683,6 +3193,9 @@ class LivePlayerController(
                 player.setMediaSource(mediaSource, /* resetPosition = */ true)
             }
 
+            if (channel.isLiveBroadcast) {
+                channelLoadStartedRealtimeMs = android.os.SystemClock.elapsedRealtime()
+            }
             player.prepare()
             player.playWhenReady = !isPhoneCallActiveOrRinging() && (channel.isLiveBroadcast || !isUserPaused)
             if (player.playWhenReady) {
@@ -2699,8 +3212,12 @@ class LivePlayerController(
 
     private fun createMediaSource(channel: LiveChannel): MediaSource {
         // 0ms Instant Open: enrich from in-memory NeliTvRepository cache + Managed Azam Resolver without blocking
+        // Skip legacy cache overlay when an authoritative Base44 playback ticket is already active for this channel.
         val isProxyMode = channel.streamUrl.contains("/api/proxy-stream", ignoreCase = true)
-        val liveServerChannel = if (channel.isLiveBroadcast && !channel.id.startsWith("dl_") && !isProxyMode && !channel.isWidevine && liveFailoverStep == 0) {
+        val hasAuthoritativeBase44Ticket = base44TicketResolvedForChannelId == channel.id &&
+            channel.streamUrl.startsWith("http", ignoreCase = true) &&
+            !isUnresolvedBase44PlayEndpoint(channel.streamUrl)
+        val liveServerChannel = if (channel.isLiveBroadcast && !channel.id.startsWith("dl_") && !isProxyMode && !channel.isWidevine && !hasAuthoritativeBase44Ticket && liveFailoverStep == 0) {
             val cachedServer = com.example.data.NeliTvRepository.findCachedChannel(channel)
                 ?: com.example.data.ChannelRepository.getChannelById(channel.id)
             val mergedCacheChannel = if (cachedServer != null && cachedServer.streamUrl.isNotBlank()) {
@@ -2765,13 +3282,18 @@ class LivePlayerController(
                 .setDefaultRequestProperties(mapOf("Accept" to "*/*"))
         } else {
             val targetLower = effectiveStreamUrl.lowercase()
-            val attachNeliHeaders = liveServerChannel.isLiveBroadcast ||
-                targetLower.contains("nelitv.online") ||
-                targetLower.contains("azamtvltd.co.tz") ||
-                targetLower.contains("streamzone.fun") ||
-                targetLower.contains("cdn77.org") ||
-                targetLower.contains("ai.studio") ||
-                targetLower.contains("/api/proxy-stream")
+            val isCleanBase44OrClverStream = hasAuthoritativeBase44Ticket ||
+                targetLower.contains("baynith-tv.base44.app") ||
+                targetLower.contains("clver.store")
+            val attachNeliHeaders = !isCleanBase44OrClverStream && (
+                liveServerChannel.isLiveBroadcast ||
+                    targetLower.contains("nelitv.online") ||
+                    targetLower.contains("azamtvltd.co.tz") ||
+                    targetLower.contains("streamzone.fun") ||
+                    targetLower.contains("cdn77.org") ||
+                    targetLower.contains("ai.studio") ||
+                    targetLower.contains("/api/proxy-stream")
+                )
             val streamHeaders = LinkedHashMap<String, String>().apply {
                 if (attachNeliHeaders) {
                     putAll(TokenManager.buildExoPlayerHeaders(streamUrl = effectiveStreamUrl))
@@ -2780,7 +3302,7 @@ class LivePlayerController(
                     put("User-Agent", TokenManager.USER_AGENT)
                     put("Accept", "*/*")
                 }
-                if (liveServerChannel.isLiveBroadcast) {
+                if (liveServerChannel.isLiveBroadcast && !isCleanBase44OrClverStream) {
                     putAll(
                         com.example.data.AzamResolverRepository.buildPlaybackHeadersForChannel(
                             channel = liveServerChannel,
@@ -2800,12 +3322,13 @@ class LivePlayerController(
             }
         }
 
-        // Merge channel-specific clearKeys with global /baynithalex/api/app clearKeys so multi-KID streams
-        // (such as ZBC) always decrypt reliably.
-        val mergedClearKeys = if (!isLocalOfflineFile) {
-            com.example.data.NeliTvRepository.getMergedClearKeysForChannel(liveServerChannel)
-        } else {
-            emptyMap()
+        // CRITICAL: When an authoritative Base44 or channels.json backup ticket is active, use
+        // EXCLUSIVELY its exact fresh ClearKey pair (never merge stale AzamResolverRepository keys
+        // that would overwrite/corrupt decryption and cause a silent black screen!).
+        val mergedClearKeys = when {
+            isLocalOfflineFile -> emptyMap()
+            hasAuthoritativeBase44Ticket -> liveServerChannel.clearKeys
+            else -> com.example.data.NeliTvRepository.getMergedClearKeysForChannel(liveServerChannel)
         }
 
         val isLocalHlsPlaylist = isLocalOfflineFile &&
@@ -2861,11 +3384,18 @@ class LivePlayerController(
         val extractorsFactory = sharedExtractorsFactory
 
         val isTvDevice = isSmartTvDevice()
-        val targetLiveOffsetMs = if (isTvDevice) 10_000L else 6_000L
+        // For live DASH streams with ~4s segments (e.g., Azam clver.store MPD with PT4S segments & PT1M1S window),
+        // target 8s (2 complete published segments) behind live edge so ExoPlayer immediately downloads an
+        // already-available segment instead of stalling forever waiting on an unpublished live-edge chunk.
+        val targetLiveOffsetMs = when {
+            useDash -> 8_000L
+            isTvDevice -> 4_000L
+            else -> 3_000L
+        }
         val liveConfiguration = MediaItem.LiveConfiguration.Builder()
             .setTargetOffsetMs(targetLiveOffsetMs)
-            .setMinOffsetMs(if (isTvDevice) 4_000L else 2_500L)
-            .setMaxOffsetMs(if (isTvDevice) 25_000L else 18_000L)
+            .setMinOffsetMs(if (useDash) 4_000L else 1_500L)
+            .setMaxOffsetMs(if (useDash) 35_000L else if (isTvDevice) 15_000L else 12_000L)
             .setMinPlaybackSpeed(0.96f)
             .setMaxPlaybackSpeed(1.04f)
             .build()
@@ -2972,12 +3502,71 @@ class LivePlayerController(
     fun retry() {
         autoReconnectAttempts = 0
         liveFailoverStep = 0
+        base44RecoveryAttempt = 0
+        hasRenderedFirstFrameForCurrentChannel = false
+        channelLoadStartedRealtimeMs = 0L
+        usedChannelsJsonBackupForChannelId = ""
+        base44TicketResolvedForChannelId = ""
+        activeBase44TicketExpiresAtMs = 0L
+        pendingRenewedBase44Ticket = null
+        isReconnectingLive = false
+        lastBase44ErrorHttpCode = 0
+        cancelPendingBase44Recovery()
+        cancelFastStartRenditionCap()
         streamZoneMintAttemptedForChannelId = ""
         triedLiveFailoverUrls.clear()
         val player = exoPlayer ?: return initializePlayer().let { }
         _uiState.value = PlayerUiState.Loading
         player.stop()
         player.clearMediaItems()
+        if (channel.isLiveBroadcast && com.example.data.BaynithLiveChannelsClient.isManagedNativeBase44Channel(channel)) {
+            val targetChannel = channel
+            Thread({
+                // Retry button ALWAYS calls the playback endpoint with &fresh=1 to force a brand-new ticket
+                val result = runCatching {
+                    kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                        com.example.data.BaynithLiveChannelsClient.resolvePlaybackTicketDetailed(
+                            channel = targetChannel,
+                            forceRefresh = true,
+                            freshTicket = true
+                        )
+                    }
+                }.getOrElse {
+                    com.example.data.BaynithLiveChannelsClient.TicketResolveResult(null, 0, it.message)
+                }
+                mainHandler.post {
+                    val activePlayer = exoPlayer ?: return@post
+                    if (channel.id != targetChannel.id) return@post
+                    if (result.lastHttpCode > 0) {
+                        lastBase44ErrorHttpCode = result.lastHttpCode
+                    }
+                    val freshTicket = result.ticket
+                    if (freshTicket != null && freshTicket.isStillValid()) {
+                        val applied = freshTicket.applyTo(channel)
+                        channel = applied
+                        _currentChannel.value = applied
+                        activeBase44TicketExpiresAtMs = freshTicket.expiresAtMs
+                        base44TicketResolvedForChannelId = applied.id
+                        startBase44ActiveRenewalForCurrentChannel()
+                        loadChannelStream(activePlayer, preserveVodPosition = false)
+                    } else if (tryFailoverToChannelsJsonBackup(reason = "manual_retry_backup")) {
+                        // Automatically failed over to channels.json backup server
+                    } else if (!scheduleBase44SilentRenewalAndReload(
+                            reason = "manual_retry",
+                            forceFreshTicket = true
+                        )
+                    ) {
+                        isReconnectingLive = false
+                        updatePlaybackInfo()
+                        _uiState.value = PlayerUiState.Error(
+                            userFriendlyMessage = formatBase44ErrorMessage(lastBase44ErrorHttpCode),
+                            technicalDetail = null
+                        )
+                    }
+                }
+            }, "NeliBase44ManualRetry").start()
+            return
+        }
         if (channel.isLiveBroadcast) {
             Thread {
                 try {
@@ -3230,6 +3819,9 @@ class LivePlayerController(
     }
 
     fun release() {
+        cancelPendingBase44Recovery()
+        cancelFastStartRenditionCap()
+        com.example.data.BaynithLiveChannelsClient.stopActiveChannelAutoRenewal()
         mainHandler.removeCallbacksAndMessages(null)
         unregisterPowerBroadcastReceiverIfNeeded()
         unregisterNetworkRecoveryCallbackIfNeeded()
@@ -3303,7 +3895,8 @@ class LivePlayerController(
             connectionLabel = detectConnectionLabel(),
             liveAutoFixCount = totalLiveAutoFixCount,
             isLiveAutoFixEnabled = true,
-            lastAutoFixReason = lastAutoFixReasonLabel
+            lastAutoFixReason = lastAutoFixReasonLabel,
+            isReconnecting = isReconnectingLive
         )
     }
 

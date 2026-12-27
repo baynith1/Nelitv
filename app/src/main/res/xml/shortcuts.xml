@@ -1,0 +1,101 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Static Android App Shortcuts & Inline Capability Bindings -->
+    <shortcut
+        android:shortcutId="live_tv"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_live_tv_short"
+        android:shortcutLongLabel="@string/shortcut_live_tv_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="neliplay://live-tv"
+            android:targetPackage="com.nelitv.app"
+            android:targetClass="com.example.MainActivity" />
+        <capability-binding android:key="actions.intent.OPEN_APP_FEATURE">
+            <parameter-binding
+                android:key="feature"
+                android:value="Live TV" />
+        </capability-binding>
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="movies"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_movies_short"
+        android:shortcutLongLabel="@string/shortcut_movies_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="neliplay://movies"
+            android:targetPackage="com.nelitv.app"
+            android:targetClass="com.example.MainActivity" />
+        <capability-binding android:key="actions.intent.OPEN_APP_FEATURE">
+            <parameter-binding
+                android:key="feature"
+                android:value="Movies" />
+        </capability-binding>
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="search"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_search_short"
+        android:shortcutLongLabel="@string/shortcut_search_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="neliplay://search"
+            android:targetPackage="com.nelitv.app"
+            android:targetClass="com.example.MainActivity" />
+        <capability-binding android:key="actions.intent.OPEN_APP_FEATURE">
+            <parameter-binding
+                android:key="feature"
+                android:value="Search" />
+        </capability-binding>
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="downloads"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_downloads_short"
+        android:shortcutLongLabel="@string/shortcut_downloads_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="neliplay://downloads"
+            android:targetPackage="com.nelitv.app"
+            android:targetClass="com.example.MainActivity" />
+        <capability-binding android:key="actions.intent.OPEN_APP_FEATURE">
+            <parameter-binding
+                android:key="feature"
+                android:value="Downloads" />
+        </capability-binding>
+    </shortcut>
+
+    <!-- Google Assistant App Action: Open any NeliPlay destination (Home, Movies, Series, Short TV, Live TV, Library, Downloads, Watch History, Search) -->
+    <capability android:name="actions.intent.OPEN_APP_FEATURE">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.nelitv.app"
+            android:targetClass="com.example.MainActivity">
+            <parameter
+                android:name="feature"
+                android:key="neliplay_feature" />
+        </intent>
+    </capability>
+
+    <!-- Google Assistant App Action: Universal in-app search ("Search for Spider-Man on NeliPlay", "Find Swahili movies on NeliPlay") -->
+    <capability android:name="actions.intent.GET_THING">
+        <intent
+            android:action="android.intent.action.SEARCH"
+            android:targetPackage="com.nelitv.app"
+            android:targetClass="com.example.MainActivity">
+            <parameter
+                android:name="thing.name"
+                android:key="query" />
+        </intent>
+    </capability>
+
+</shortcuts>

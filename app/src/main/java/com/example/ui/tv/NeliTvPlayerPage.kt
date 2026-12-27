@@ -131,6 +131,8 @@ fun NeliTvPlayerPage(
     onSelectChannelIndex: (Int) -> Unit = {},
     onNavigateChannelDelta: (Int) -> Unit = {},
     onSelectLanguageSource: (Int) -> Unit = {},
+    externalPlaybackCommand: com.example.voice.NeliVoiceNavigationEvent.PlaybackControl? = null,
+    externalPlaybackCommandTick: Int = 0,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -151,14 +153,28 @@ fun NeliTvPlayerPage(
         if (target.isSeries && currentEpisodeEntry != null) currentEpisodeEntry.id else target.id
     }
 
-    // Stream URL failover ordering (includes Hongniu HTTP downgrade + live mirror-recovered URLs)
+    // Stream URL failover ordering + Base44 live auto-renewing ticket state
     var liveRecoveredUrls by remember(target.id, target.streamUrl) { mutableStateOf<List<String>>(emptyList()) }
     var liveRecoveryAttempted by remember(target.id, target.streamUrl) { mutableStateOf(false) }
-    val orderedUrls = remember(target.streamUrl, target.fallbackUrls, liveRecoveredUrls) {
+    var activeRenewedUrl by remember(target.id, target.streamUrl) { mutableStateOf(target.streamUrl) }
+    var activeClearKeys by remember(target.id, target.streamUrl) { mutableStateOf(target.clearKeys) }
+    var activeStreamFormat by remember(target.id, target.streamUrl) { mutableStateOf(target.streamFormat) }
+    var activeWidevineLicenseUrl by remember(target.id, target.streamUrl) { mutableStateOf(target.widevineLicenseUrl) }
+    var base44RecoveryAttempt by remember(target.id, target.streamUrl) { mutableIntStateOf(0) }
+    var hasRenderedFirstFrame by remember(target.id, target.streamUrl) { mutableStateOf(false) }
+    var tvTicketRefreshTrigger by remember(target.id, target.streamUrl) { mutableIntStateOf(0) }
+    // Background renew_after ticket stored silently in RAM (never interrupts healthy playback!)
+    var pendingRenewedTicket by remember(target.id, target.streamUrl) {
+        mutableStateOf<com.example.data.BaynithLiveChannelsClient.Base44PlaybackTicket?>(null)
+    }
+    var forceFreshOnNextRecovery by remember(target.id, target.streamUrl) { mutableStateOf(false) }
+    var usedChannelsJsonBackup by remember(target.id, target.streamUrl) { mutableStateOf(false) }
+
+    val orderedUrls = remember(activeRenewedUrl, target.fallbackUrls, liveRecoveredUrls) {
         val baseList = buildList {
-            add(target.streamUrl)
+            add(activeRenewedUrl)
             addAll(target.fallbackUrls)
-            com.example.data.HongniuApiService.buildHttpDowngradeUrl(target.streamUrl)?.let { add(it) }
+            com.example.data.HongniuApiService.buildHttpDowngradeUrl(activeRenewedUrl)?.let { add(it) }
             addAll(liveRecoveredUrls)
         }
         baseList
@@ -166,9 +182,11 @@ fun NeliTvPlayerPage(
             .filter { it.isNotBlank() }
             .distinct()
     }
-    var activeUrlIndex by remember(target.id, target.streamUrl) { mutableIntStateOf(0) }
-    var retryTick by remember(target.id, target.streamUrl) { mutableIntStateOf(0) }
-    var hasStreamError by remember(target.id, activeUrlIndex, retryTick) { mutableStateOf(false) }
+    var activeUrlIndex by remember(target.id, activeRenewedUrl) { mutableIntStateOf(0) }
+    var retryTick by remember(target.id, activeRenewedUrl) { mutableIntStateOf(0) }
+    var hasStreamError by remember(target.id, activeUrlIndex, retryTick) {
+        mutableStateOf(target.initialErrorMessage.isNotBlank() && activeRenewedUrl.isBlank())
+    }
     var isReconnecting by remember(target.id, activeUrlIndex, retryTick) { mutableStateOf(false) }
 
     val isMidnightTarget = remember(target.id, target.isAdult, target.subtitle) {
@@ -209,11 +227,15 @@ fun NeliTvPlayerPage(
 
     // Playback State
     var isPlaying by remember { mutableStateOf(true) }
-    var isBuffering by remember(target.id, activeStreamUrl, retryTick) { mutableStateOf(true) }
+    var isBuffering by remember(target.id, activeStreamUrl, retryTick) {
+        mutableStateOf(!(target.initialErrorMessage.isNotBlank() && activeRenewedUrl.isBlank()))
+    }
     var currentPosMs by remember(target.id, target.streamUrl) { mutableLongStateOf(0L) }
     var durationMs by remember(target.id, target.streamUrl) { mutableLongStateOf(0L) }
     var bufferedPosMs by remember(target.id, target.streamUrl) { mutableLongStateOf(0L) }
-    var statusBanner by remember(target.id, activeStreamUrl, retryTick) { mutableStateOf("") }
+    var statusBanner by remember(target.id, activeStreamUrl, retryTick) {
+        mutableStateOf(if (target.initialErrorMessage.isNotBlank() && activeRenewedUrl.isBlank()) target.initialErrorMessage else "")
+    }
 
     // Next Episode State
     var showNextEpisodeOverlay by remember(target.id, target.currentEpisodeIndex) { mutableStateOf(false) }
@@ -233,19 +255,42 @@ fun NeliTvPlayerPage(
     }
     var selectedQualityId by remember(target.id, activeStreamUrl) { mutableStateOf("auto") }
 
-    val trackSelector = remember(target.id, activeStreamUrl, retryTick) {
-        DefaultTrackSelector(context).apply {
-            setParameters(
-                buildUponParameters()
-                    .setPreferredAudioLanguages("en", "eng", "sw", "swa")
-                    .setPreferredTextLanguages("en", "sw")
-                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !subtitlesEnabled)
-            )
+    // Fast-start low-rendition cap (maxHeight = 480 for first 10s on Live TV), then lift so ABR climbs to HD
+    var fastStartLowCapActive by remember(target.id, activeStreamUrl, retryTick) {
+        mutableStateOf(target.isLive)
+    }
+    LaunchedEffect(target.id, activeStreamUrl, retryTick, target.isLive) {
+        if (target.isLive) {
+            fastStartLowCapActive = true
+            delay(10_000L)
+            fastStartLowCapActive = false
+        } else {
+            fastStartLowCapActive = false
         }
     }
 
-    // Apply live subtitle / audio / quality changes without reloading stream
-    LaunchedEffect(trackSelector, subtitlesEnabled, selectedAudioTrackId, selectedSubtitleTrackId, selectedQualityId) {
+    val trackSelector = remember(target.id, activeStreamUrl, retryTick) {
+        DefaultTrackSelector(context).apply {
+            val paramsBuilder = buildUponParameters()
+                .setPreferredAudioLanguages("en", "eng", "sw", "swa")
+                .setPreferredTextLanguages("en", "sw")
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !subtitlesEnabled)
+            if (target.isLive) {
+                paramsBuilder.setMaxVideoSize(Int.MAX_VALUE, 480)
+            }
+            setParameters(paramsBuilder)
+        }
+    }
+
+    // Apply live subtitle / audio / quality / fast-start cap changes without reloading stream
+    LaunchedEffect(
+        trackSelector,
+        subtitlesEnabled,
+        selectedAudioTrackId,
+        selectedSubtitleTrackId,
+        selectedQualityId,
+        fastStartLowCapActive
+    ) {
         runCatching {
             val builder = trackSelector.buildUponParameters()
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !subtitlesEnabled)
@@ -263,6 +308,8 @@ fun NeliTvPlayerPage(
             val chosenQual = qualityChoices.firstOrNull { it.id == selectedQualityId }
             if (chosenQual != null && chosenQual.heightPx > 0) {
                 builder.setMaxVideoSize(Int.MAX_VALUE, chosenQual.heightPx)
+            } else if (target.isLive && fastStartLowCapActive) {
+                builder.setMaxVideoSize(Int.MAX_VALUE, 480)
             } else {
                 builder.clearVideoSizeConstraints()
             }
@@ -270,59 +317,282 @@ fun NeliTvPlayerPage(
         }
     }
 
-    // Ultra-fast Android TV Media3 ExoPlayer: pooled HTTP/2 + cached DNS + chunkless HLS prep + 250ms first-frame start
-    val exoPlayer = remember(target.id, activeStreamUrl, retryTick) {
+    // Ultra-fast Android TV Media3 ExoPlayer: pooled HTTP/2 + ClearKey DASH + chunkless HLS + fast first-frame start
+    val exoPlayer = remember(target.id, activeStreamUrl, activeClearKeys, retryTick) {
         val renderersFactory = com.example.player.SafeMedia3RenderersFactory(context)
         val pooledUpstreamFactory = com.example.player.NeliLocalStreamEngine.createPooledHttpDataSourceFactory(
             streamUrl = activeStreamUrl,
             isLive = target.isLive
         )
-        val dataSourceFactory = DefaultDataSource.Factory(context, pooledUpstreamFactory)
+        val isDashStream = activeStreamFormat.equals("dash", ignoreCase = true) ||
+            activeStreamUrl.contains(".mpd", ignoreCase = true) ||
+            activeStreamUrl.contains("/dash/", ignoreCase = true) ||
+            activeStreamUrl.contains("/api/v1/manifest", ignoreCase = true)
+        val allowHwWidevine = activeWidevineLicenseUrl.isNotBlank() &&
+            activeClearKeys.isEmpty() &&
+            !com.example.player.SafeMedia3RenderersFactory.hasBrokenDrmHal()
+        val needsClearKeyWrapper = !allowHwWidevine && (isDashStream || activeClearKeys.isNotEmpty())
+        val effectiveUpstream = if (needsClearKeyWrapper) {
+            val encodedQuery = runCatching { android.net.Uri.parse(activeStreamUrl).encodedQuery }.getOrNull()
+            val decryptor = if (activeClearKeys.isNotEmpty()) {
+                com.example.player.Mp4CencDecryptor(activeClearKeys)
+            } else null
+            com.example.player.ClearKeyDecryptingDataSource.Factory(
+                upstreamFactory = pooledUpstreamFactory,
+                encodedManifestQuery = encodedQuery,
+                decryptor = decryptor
+            )
+        } else {
+            pooledUpstreamFactory
+        }
+        val dataSourceFactory = DefaultDataSource.Factory(context, effectiveUpstream)
         val errorPolicy = androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy(2)
         val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
             .setLoadErrorHandlingPolicy(errorPolicy)
 
-        val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(
-                if (target.isShortTv) 6_000 else 15_000,
-                if (target.isShortTv) 45_000 else 150_000,
-                if (target.isShortTv) 150 else 250,
-                if (target.isShortTv) 450 else 900
-            )
-            .setBackBuffer(
-                if (target.isShortTv) 35_000 else 180_000,
-                true
-            )
-            .setTargetBufferBytes(64 * 1024 * 1024)
-            .setPrioritizeTimeOverSizeThresholds(true)
-            .build()
+        val loadControl = if (target.isLive) {
+            DefaultLoadControl.Builder()
+                .setBufferDurationsMs(4_000, 12_000, 350, 1_200)
+                .setBackBuffer(3_000, false)
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .build()
+        } else {
+            DefaultLoadControl.Builder()
+                .setBufferDurationsMs(
+                    if (target.isShortTv) 6_000 else 15_000,
+                    if (target.isShortTv) 45_000 else 150_000,
+                    if (target.isShortTv) 150 else 250,
+                    if (target.isShortTv) 450 else 900
+                )
+                .setBackBuffer(
+                    if (target.isShortTv) 35_000 else 180_000,
+                    true
+                )
+                .setTargetBufferBytes(64 * 1024 * 1024)
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .build()
+        }
 
-        val isHlsStream = activeStreamUrl.contains(".m3u8", ignoreCase = true) ||
-            activeStreamUrl.contains("m3u8", ignoreCase = true)
+        val isHlsStream = !isDashStream && (
+            activeStreamFormat.equals("hls", ignoreCase = true) ||
+                activeStreamUrl.contains(".m3u8", ignoreCase = true) ||
+                activeStreamUrl.contains("m3u8", ignoreCase = true)
+            )
 
-        ExoPlayer.Builder(context, renderersFactory)
+        val bwMeter = if (target.isLive) {
+            androidx.media3.exoplayer.upstream.DefaultBandwidthMeter.Builder(context)
+                .setInitialBitrateEstimate(500_000L)
+                .setResetOnNetworkTypeChange(true)
+                .build()
+        } else {
+            null
+        }
+
+        val builder = ExoPlayer.Builder(context, renderersFactory)
             .setTrackSelector(trackSelector)
             .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(loadControl)
             .setSeekParameters(androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC)
-            .build()
-            .apply {
-                val mediaItem = MediaItem.fromUri(activeStreamUrl)
-                if (isHlsStream) {
+        if (bwMeter != null) {
+            builder.setBandwidthMeter(bwMeter)
+        }
+        builder.build().apply {
+            val isUnresolvedEndpoint = activeStreamUrl.isBlank() ||
+                activeStreamUrl.contains("/api/v1/live/play", ignoreCase = true) ||
+                activeStreamUrl.contains("/api/channels/", ignoreCase = true)
+            if (!isUnresolvedEndpoint) {
+                val mediaItemBuilder = MediaItem.Builder().setUri(activeStreamUrl)
+                if (target.isLive) {
+                    mediaItemBuilder.setLiveConfiguration(
+                        MediaItem.LiveConfiguration.Builder()
+                            .setTargetOffsetMs(3_000L)
+                            .setMinOffsetMs(1_500L)
+                            .setMaxOffsetMs(12_000L)
+                            .build()
+                    )
+                }
+                if (isDashStream) {
+                    mediaItemBuilder.setMimeType(androidx.media3.common.MimeTypes.APPLICATION_MPD)
+                    if (allowHwWidevine) {
+                        val licHeaders = buildMap {
+                            if (target.widevineAuthToken.isNotBlank()) {
+                                put("Authorization", "Bearer ${target.widevineAuthToken}")
+                                put("nv-authorizations", target.widevineAuthToken)
+                            }
+                        }
+                        mediaItemBuilder.setDrmConfiguration(
+                            MediaItem.DrmConfiguration.Builder(C.WIDEVINE_UUID)
+                                .setLicenseUri(activeWidevineLicenseUrl)
+                                .setLicenseRequestHeaders(licHeaders)
+                                .setForceDefaultLicenseUri(true)
+                                .build()
+                        )
+                    }
+                    val dashSource = androidx.media3.exoplayer.dash.DashMediaSource.Factory(dataSourceFactory)
+                        .setLoadErrorHandlingPolicy(errorPolicy)
+                        .createMediaSource(mediaItemBuilder.build())
+                    setMediaSource(dashSource)
+                } else if (isHlsStream) {
                     val hlsSource = androidx.media3.exoplayer.hls.HlsMediaSource.Factory(dataSourceFactory)
                         .setAllowChunklessPreparation(true)
                         .setLoadErrorHandlingPolicy(errorPolicy)
-                        .createMediaSource(mediaItem)
+                        .createMediaSource(mediaItemBuilder.build())
                     setMediaSource(hlsSource)
                 } else {
-                    setMediaItem(mediaItem)
+                    setMediaItem(mediaItemBuilder.build())
                 }
                 if (!target.isLive) {
                     playbackParameters = PlaybackParameters(playbackSpeed)
                 }
+                volume = 1.0f
                 playWhenReady = true
                 prepare()
             }
+        }
+    }
+
+    // Background silent Base44 renew_after refresh in RAM ONLY — NEVER interrupts healthy active playback!
+    DisposableEffect(target.id, target.base44ChannelId) {
+        val chRef = target.liveChannelRef
+        if (target.isLive && target.base44ChannelId.isNotBlank() && chRef != null) {
+            com.example.data.BaynithLiveChannelsClient.startActiveChannelAutoRenewal(chRef) { freshTicket ->
+                pendingRenewedTicket = freshTicket
+            }
+        }
+        onDispose {
+            if (target.base44ChannelId.isNotBlank()) {
+                com.example.data.BaynithLiveChannelsClient.stopActiveChannelAutoRenewal(target.base44ChannelId)
+            }
+        }
+    }
+
+    // Base44 silent recovery ONLY when playback breaks (error / >6s stall) or user presses Retry (&fresh=1)
+    LaunchedEffect(tvTicketRefreshTrigger, target.id, target.base44ChannelId) {
+        if (tvTicketRefreshTrigger <= 0 || !target.isLive || target.base44ChannelId.isBlank()) return@LaunchedEffect
+        val chRef = target.liveChannelRef ?: return@LaunchedEffect
+
+        // 1. Instant 0ms swap to background-renewed RAM ticket if available and not forcing &fresh=1
+        val staged = pendingRenewedTicket
+        if (!forceFreshOnNextRecovery && staged != null && staged.isStillValid() && staged.streamUrl != activeRenewedUrl) {
+            pendingRenewedTicket = null
+            forceFreshOnNextRecovery = true
+            hasStreamError = false
+            isReconnecting = true
+            isBuffering = true
+            statusBanner = "Reconnecting…"
+            activeRenewedUrl = staged.streamUrl
+            activeClearKeys = staged.clearKeys
+            activeStreamFormat = staged.streamFormat
+            activeWidevineLicenseUrl = staged.licenseUrl.orEmpty()
+            activeUrlIndex = 0
+            retryTick += 1
+            return@LaunchedEffect
+        }
+
+        // After 2 failed Baynith TV attempts, fail over immediately to bundled channels.json backup!
+        if (base44RecoveryAttempt >= 2 && !usedChannelsJsonBackup) {
+            val backup = com.example.data.BaynithLiveChannelsClient.getChannelsJsonBackupTicket(chRef)
+            if (backup != null && backup.streamUrl.isNotBlank()) {
+                usedChannelsJsonBackup = true
+                hasStreamError = false
+                isReconnecting = true
+                isBuffering = true
+                statusBanner = "Switching to backup server…"
+                activeRenewedUrl = backup.streamUrl
+                activeClearKeys = backup.clearKeys
+                activeStreamFormat = backup.streamFormat
+                activeWidevineLicenseUrl = ""
+                activeUrlIndex = 0
+                retryTick += 1
+                return@LaunchedEffect
+            }
+        }
+
+        val backoffs = longArrayOf(0L, 1_200L, 3_000L, 5_000L)
+        if (base44RecoveryAttempt >= backoffs.size) {
+            if (!usedChannelsJsonBackup) {
+                val backup = com.example.data.BaynithLiveChannelsClient.getChannelsJsonBackupTicket(chRef)
+                if (backup != null && backup.streamUrl.isNotBlank()) {
+                    usedChannelsJsonBackup = true
+                    hasStreamError = false
+                    isReconnecting = true
+                    isBuffering = true
+                    statusBanner = "Switching to backup server…"
+                    activeRenewedUrl = backup.streamUrl
+                    activeClearKeys = backup.clearKeys
+                    activeStreamFormat = backup.streamFormat
+                    activeWidevineLicenseUrl = ""
+                    activeUrlIndex = 0
+                    retryTick += 1
+                    return@LaunchedEffect
+                }
+            }
+            hasStreamError = true
+            isBuffering = false
+            isReconnecting = false
+            statusBanner = "Stream unavailable • Press Retry"
+            return@LaunchedEffect
+        }
+        val useFreshParam = forceFreshOnNextRecovery || base44RecoveryAttempt >= 1
+        val waitMs = if (forceFreshOnNextRecovery && base44RecoveryAttempt == 0) 0L else backoffs[base44RecoveryAttempt]
+        base44RecoveryAttempt += 1
+        hasStreamError = false
+        isReconnecting = true
+        isBuffering = true
+        statusBanner = "Reconnecting…"
+        if (waitMs > 0L) delay(waitMs)
+
+        val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                com.example.data.BaynithLiveChannelsClient.resolvePlaybackTicketDetailed(
+                    channel = chRef,
+                    forceRefresh = true,
+                    freshTicket = useFreshParam
+                )
+            }.getOrNull()
+        }
+        val fresh = result?.ticket
+        if (fresh != null && fresh.isStillValid()) {
+            pendingRenewedTicket = null
+            forceFreshOnNextRecovery = true
+            activeRenewedUrl = fresh.streamUrl
+            activeClearKeys = fresh.clearKeys
+            activeStreamFormat = fresh.streamFormat
+            activeWidevineLicenseUrl = fresh.licenseUrl.orEmpty()
+            activeUrlIndex = 0
+            retryTick += 1
+        } else if (!usedChannelsJsonBackup) {
+            val backup = com.example.data.BaynithLiveChannelsClient.getChannelsJsonBackupTicket(chRef)
+            if (backup != null && backup.streamUrl.isNotBlank()) {
+                usedChannelsJsonBackup = true
+                hasStreamError = false
+                isReconnecting = true
+                isBuffering = true
+                statusBanner = "Switching to backup server…"
+                activeRenewedUrl = backup.streamUrl
+                activeClearKeys = backup.clearKeys
+                activeStreamFormat = backup.streamFormat
+                activeWidevineLicenseUrl = ""
+                activeUrlIndex = 0
+                retryTick += 1
+            } else if (base44RecoveryAttempt < backoffs.size) {
+                forceFreshOnNextRecovery = true
+                tvTicketRefreshTrigger += 1
+            } else {
+                hasStreamError = true
+                isBuffering = false
+                isReconnecting = false
+                statusBanner = result?.errorMessage ?: "Stream unavailable • Press Retry"
+            }
+        } else if (base44RecoveryAttempt < backoffs.size) {
+            forceFreshOnNextRecovery = true
+            tvTicketRefreshTrigger += 1
+        } else {
+            hasStreamError = true
+            isBuffering = false
+            isReconnecting = false
+            statusBanner = result?.errorMessage ?: "Stream unavailable • Press Retry"
+        }
     }
 
     // Apply live playback speed updates
@@ -332,9 +602,87 @@ fun NeliTvPlayerPage(
         }
     }
 
-    // Fast 10-second initial buffering watchdog: switches to backup mirror quickly if primary CDN stalls
-    LaunchedEffect(activeStreamUrl, retryTick, isBuffering, hasStreamError, orderedUrls) {
-        if (isBuffering && !hasStreamError && currentPosMs <= 500L && !isOfflineMode) {
+    // Execute external Android TV voice / MediaSession playback commands cleanly on ExoPlayer
+    LaunchedEffect(externalPlaybackCommandTick, exoPlayer) {
+        val cmd = externalPlaybackCommand ?: return@LaunchedEffect
+        if (externalPlaybackCommandTick <= 0) return@LaunchedEffect
+        lastInteractionMs = System.currentTimeMillis()
+        when (cmd.action) {
+            com.example.voice.NeliVoiceAction.PAUSE_PLAYBACK -> {
+                runCatching { exoPlayer.pause() }
+                showControls = true
+            }
+            com.example.voice.NeliVoiceAction.RESUME_PLAYBACK -> {
+                runCatching { exoPlayer.play() }
+            }
+            com.example.voice.NeliVoiceAction.SEEK_FORWARD -> {
+                if (!target.isLive) {
+                    val dur = exoPlayer.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: Long.MAX_VALUE
+                    val targetPos = (cmd.seekPositionMs ?: (exoPlayer.currentPosition + cmd.seekDeltaMs))
+                        .coerceIn(0L, dur)
+                    runCatching { exoPlayer.seekTo(targetPos) }
+                    showControls = true
+                }
+            }
+            com.example.voice.NeliVoiceAction.SEEK_BACKWARD -> {
+                if (!target.isLive) {
+                    val targetPos = (cmd.seekPositionMs ?: (exoPlayer.currentPosition - cmd.seekDeltaMs))
+                        .coerceAtLeast(0L)
+                    runCatching { exoPlayer.seekTo(targetPos) }
+                    showControls = true
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    // Keep Android MediaSession & Media3 MediaLibraryService synced with active Android TV playback
+    LaunchedEffect(target.id, target.title, target.subtitle, isPlaying, isBuffering, currentPosMs, durationMs) {
+        com.example.player.NeliMediaSessionManager.updatePlaybackState(
+            title = target.title,
+            subtitle = target.subtitle.ifBlank { if (target.isLive) "NeliPlay Live TV" else "NeliPlay TV" },
+            isPlaying = isPlaying,
+            isBuffering = isBuffering,
+            positionMs = currentPosMs,
+            durationMs = durationMs,
+            artworkUrl = target.posterUrl,
+            isLive = target.isLive
+        )
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            com.example.player.NeliMediaSessionManager.updateStoppedState()
+        }
+    }
+
+    // Pre-first-frame black-screen watchdog (5s): recovers even if ExoPlayer entered STATE_READY
+    // without rendering a video frame, testing Base44 &fresh=1 first then channels.json backup!
+    LaunchedEffect(activeStreamUrl, retryTick, hasStreamError, hasRenderedFirstFrame, isOfflineMode) {
+        if (!target.isLive || target.base44ChannelId.isBlank() || hasStreamError || hasRenderedFirstFrame || isOfflineMode) {
+            return@LaunchedEffect
+        }
+        delay(5_000L)
+        if (!hasRenderedFirstFrame && !hasStreamError && !isOfflineMode) {
+            forceFreshOnNextRecovery = true
+            isReconnecting = true
+            statusBanner = "Reconnecting…"
+            tvTicketRefreshTrigger += 1
+        }
+    }
+
+    // Post-first-frame stall watchdog (>6s stall on Base44 live channel triggers silent renewal)
+    LaunchedEffect(activeStreamUrl, retryTick, isBuffering, hasStreamError, hasRenderedFirstFrame, orderedUrls) {
+        if (!isBuffering || hasStreamError || isOfflineMode) return@LaunchedEffect
+        if (target.isLive && target.base44ChannelId.isNotBlank()) {
+            if (!hasRenderedFirstFrame) return@LaunchedEffect
+            delay(6_000L)
+            if (isBuffering && !hasStreamError && !exoPlayer.isPlaying) {
+                isReconnecting = true
+                statusBanner = "Reconnecting…"
+                tvTicketRefreshTrigger += 1
+            }
+        } else if (currentPosMs <= 500L) {
             delay(10_000L)
             if (isBuffering && !hasStreamError && exoPlayer.currentPosition <= 500L && !exoPlayer.isPlaying) {
                 if (activeUrlIndex + 1 < orderedUrls.size) {
@@ -522,6 +870,19 @@ fun NeliTvPlayerPage(
                 }
             }
 
+            override fun onRenderedFirstFrame() {
+                hasRenderedFirstFrame = true
+                base44RecoveryAttempt = 0
+                forceFreshOnNextRecovery = false
+                isReconnecting = false
+                isBuffering = false
+                if (statusBanner.contains("Buffering", ignoreCase = true) ||
+                    statusBanner.contains("Reconnect", ignoreCase = true)
+                ) {
+                    statusBanner = ""
+                }
+            }
+
             override fun onIsPlayingChanged(playingNow: Boolean) {
                 isPlaying = playingNow
             }
@@ -576,6 +937,15 @@ fun NeliTvPlayerPage(
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                if (target.isLive && target.base44ChannelId.isNotBlank() && base44RecoveryAttempt < 4) {
+                    // Silent Base44 manifest swap / &fresh=1 recovery — show small Reconnecting… overlay, never token-expired error
+                    hasStreamError = false
+                    isReconnecting = true
+                    isBuffering = true
+                    statusBanner = "Reconnecting…"
+                    tvTicketRefreshTrigger += 1
+                    return
+                }
                 if (activeUrlIndex + 1 < orderedUrls.size) {
                     statusBanner = "Switching backup stream..."
                     if (!target.isLive && currentPosMs > 3_000L) {
@@ -589,7 +959,7 @@ fun NeliTvPlayerPage(
                     statusBanner = if (isOfflineMode) {
                         "No internet • Reconnecting automatically..."
                     } else {
-                        "Stream temporarily unavailable • Press Retry"
+                        "Stream unavailable • Press Retry"
                     }
                 }
             }
@@ -1003,7 +1373,7 @@ fun NeliTvPlayerPage(
                     modifier = Modifier.size(34.dp)
                 )
                 Text(
-                    text = if (isReconnecting) "Reconnecting..." else "Loading stream...",
+                    text = if (isReconnecting) "Reconnecting…" else "Loading stream…",
                     color = Color.White,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold
@@ -1036,9 +1406,20 @@ fun NeliTvPlayerPage(
                         label = "Retry",
                         isPrimary = true,
                         onClick = {
-                            hasStreamError = false
-                            activeUrlIndex = 0
-                            retryTick += 1
+                            if (target.isLive && target.base44ChannelId.isNotBlank()) {
+                                hasStreamError = false
+                                isReconnecting = true
+                                isBuffering = true
+                                statusBanner = "Reconnecting…"
+                                base44RecoveryAttempt = 0
+                                pendingRenewedTicket = null
+                                forceFreshOnNextRecovery = true
+                                tvTicketRefreshTrigger += 1
+                            } else {
+                                hasStreamError = false
+                                activeUrlIndex = 0
+                                retryTick += 1
+                            }
                         },
                         modifier = Modifier.testTag("tv_player_retry_btn")
                     )

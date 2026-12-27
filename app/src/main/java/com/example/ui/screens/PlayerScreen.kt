@@ -1599,6 +1599,50 @@ fun PlayerScreen(
                 }
             }
 
+            // Compact "Tap for sound" chip if playback starts or becomes muted
+            androidx.compose.animation.AnimatedVisibility(
+                visible = !isScreenLocked &&
+                    uiState is PlayerUiState.Ready &&
+                    (playbackInfo.isMuted || playbackInfo.volume <= 0.01f),
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(end = 16.dp, top = 56.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(Color(0xCC120624))
+                        .border(1.dp, NeliMagenta.copy(alpha = 0.65f), RoundedCornerShape(20.dp))
+                        .clickable {
+                            if (playbackInfo.isMuted) {
+                                playerController.toggleMute()
+                            } else {
+                                playerController.setVolume(1.0f)
+                            }
+                        }
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                        .testTag("tap_for_sound_chip"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                        contentDescription = "Tap for sound",
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "Tap for sound",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
             // Overlay Controls (Hidden cleanly while Screen Lock is active)
             androidx.compose.animation.AnimatedVisibility(
                 visible = !isScreenLocked && (areControlsVisible || uiState !is PlayerUiState.Ready),
@@ -2086,16 +2130,20 @@ fun PlayerScreen(
                                                 .clip(RoundedCornerShape(2.dp))
                                         )
                                     }
-                                } else if (showSubtleStallIndicator) {
-                                    // Subtle, non-intrusive pill only if a genuine network drop lasts > 2.2s/2.8s
+                                } else if (playbackInfo.isReconnecting || showSubtleStallIndicator) {
+                                    // Small "Reconnecting…" overlay during silent recovery, or slow-connection buffering pill
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(20.dp))
-                                            .background(Color(0x99120624))
-                                            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(20.dp))
+                                            .background(Color(0xCC120624))
+                                            .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(20.dp))
                                             .padding(horizontal = 14.dp, vertical = 8.dp)
+                                            .testTag(
+                                                if (playbackInfo.isReconnecting) "reconnecting_overlay_pill"
+                                                else "slow_connection_buffering_pill"
+                                            )
                                     ) {
                                         CircularProgressIndicator(
                                             color = NeliMagenta,
@@ -2103,8 +2151,12 @@ fun PlayerScreen(
                                             modifier = Modifier.size(16.dp)
                                         )
                                         Text(
-                                            text = "Inasawazisha mtandao...",
-                                            color = Color.White.copy(alpha = 0.9f),
+                                            text = if (playbackInfo.isReconnecting) {
+                                                "Reconnecting…"
+                                            } else {
+                                                "Buffering — your connection is slow"
+                                            },
+                                            color = Color.White.copy(alpha = 0.95f),
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.SemiBold
                                         )

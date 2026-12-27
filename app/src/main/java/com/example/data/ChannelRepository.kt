@@ -224,62 +224,129 @@ object ChannelRepository {
     }
 
     private fun applyBaynithExactOverridePreservingIdentity(ch: LiveChannel): LiveChannel {
-        val ov = BaynithLiveChannelsClient.findExactOverrideForChannel(ch.name, ch.slug) ?: return ch
+        val ov = BaynithLiveChannelsClient.findExactOverrideForChannel(ch.name, ch.slug)
+        if (!BaynithLiveChannelsClient.BAYNITH_SERVER_ENABLED) {
+            val jsonEntry = ChannelsJsonStreamResolver.findEntryForChannel(ch)
+                ?: ov?.let { ChannelsJsonStreamResolver.findEntryByNameOrSlug(ch.name, it.base44ChannelId) }
+            if (jsonEntry != null && jsonEntry.streamUrl.startsWith("http", ignoreCase = true)) {
+                val updatedLogo = ov?.logoOverride?.takeIf { it.isNotBlank() }
+                    ?: ch.thumbnailUrl.takeIf { it.isNotBlank() }
+                    ?: jsonEntry.logo.takeIf { it.isNotBlank() }
+                    ?: ""
+                return ch.copy(
+                    slug = jsonEntry.id.ifBlank { ov?.base44ChannelId ?: ch.slug },
+                    streamUrl = jsonEntry.streamUrl,
+                    backupStreamUrl = jsonEntry.streamUrl,
+                    backupStreamUrls = listOf(jsonEntry.streamUrl),
+                    embedUrl = "",
+                    embeddedHtml = "",
+                    streamFormat = jsonEntry.streamFormat.ifBlank { ch.streamFormat },
+                    encryptionType = if (jsonEntry.clearKeys.isNotEmpty()) "clearkey" else "none",
+                    clearKeys = jsonEntry.clearKeys,
+                    thumbnailUrl = updatedLogo,
+                    isFromNeliTvServer = true
+                )
+            }
+            // Never emit blocked baynith-tv.base44.app URLs while Baynith server is disabled
+            val hasBlockedBaynithUrl = ch.streamUrl.contains("baynith-tv.base44.app", ignoreCase = true) ||
+                ch.embedUrl.contains("baynith-tv.base44.app", ignoreCase = true)
+            if (hasBlockedBaynithUrl) {
+                return ch.copy(
+                    slug = ov?.base44ChannelId ?: ch.slug,
+                    streamUrl = if (ch.streamUrl.contains("baynith-tv.base44.app", ignoreCase = true)) "" else ch.streamUrl,
+                    backupStreamUrl = if (ch.backupStreamUrl.contains("baynith-tv.base44.app", ignoreCase = true)) "" else ch.backupStreamUrl,
+                    embedUrl = if (ch.embedUrl.contains("baynith-tv.base44.app", ignoreCase = true)) "" else ch.embedUrl,
+                    embeddedHtml = if (ch.embeddedHtml.contains("baynith-tv.base44.app", ignoreCase = true)) "" else ch.embeddedHtml,
+                    streamFormat = ov?.streamFormat ?: ch.streamFormat,
+                    encryptionType = ov?.drmType ?: ch.encryptionType
+                )
+            }
+            return ch
+        }
+        if (ov == null) return ch
         val updatedLogo = ov.logoOverride?.takeIf { it.isNotBlank() } ?: ch.thumbnailUrl
-        val preservedHtml = ch.embeddedHtml.takeIf {
-            it.contains("<iframe", ignoreCase = true) && it.contains(ov.embedUrl, ignoreCase = true)
-        } ?: BaynithLiveChannelsClient.buildStandardEmbedHtml(ov.embedUrl, ch.name)
+        // Always point at Base44 runtime playback endpoint so source changes on the server
+        // take effect immediately with zero app update and zero persisted stream URLs/keys.
         return ch.copy(
-            streamUrl = ov.embedUrl,
-            embedUrl = ov.embedUrl,
-            embeddedHtml = preservedHtml,
-            streamFormat = "embedded",
-            encryptionType = "none",
+            slug = ov.base44ChannelId,
+            streamUrl = ov.playbackEndpointUrl,
+            backupStreamUrl = ov.playbackEndpointUrl,
+            embedUrl = "",
+            embeddedHtml = "",
+            streamFormat = ov.streamFormat,
+            encryptionType = ov.drmType,
             clearKeys = emptyMap(),
-            thumbnailUrl = updatedLogo
+            thumbnailUrl = updatedLogo,
+            isFromNeliTvServer = true
         )
     }
 
     /**
      * Refreshes the Live TV channel feed in-place without restarting the app:
-     * merges built-in channels + Admin channels + all 117+ cached/live Baynith backend channels
+     * merges built-in channels + Admin channels + primary channels.json (or Baynith backend when enabled)
      * without duplicating existing channels and without altering existing names or logos.
      */
     fun refreshLiveChannels(): List<LiveChannel> {
         val adminChannels = NeliAdminManager.customAddedChannels.value
-        val baynithServerChannels = BaynithLiveChannelsClient.serverChannels.value
+        val baynithServerChannels = if (BaynithLiveChannelsClient.BAYNITH_SERVER_ENABLED) {
+            BaynithLiveChannelsClient.serverChannels.value
+        } else {
+            ChannelsJsonStreamResolver.catalogChannels.value
+        }
         val baseExisting = (adminChannels + channels).distinctBy { it.id }
             .map { applyBaynithExactOverridePreservingIdentity(it) }
 
-        // Deduplicate against existing channels by normalized key while keeping existing names & logos
+        fun canonicalDedupeKey(ch: LiveChannel): String {
+            val canonicalId = BaynithLiveChannelsClient.resolveBase44ChannelId(ch)?.trim()?.lowercase()
+            if (!canonicalId.isNullOrBlank()) return "id:$canonicalId"
+            return "name:" + BaynithLiveChannelsClient.normalizeMatchKey(ch.name).ifBlank { ch.id.lowercase() }
+        }
+
+        // Deduplicate against existing channels by canonical ID / normalized name while keeping existing names & logos
         val existingByKey = LinkedHashMap<String, LiveChannel>()
         baseExisting.forEach { ch ->
-            val key = BaynithLiveChannelsClient.normalizeMatchKey(ch.name).ifBlank { ch.id.lowercase() }
+            val key = canonicalDedupeKey(ch)
             if (!existingByKey.containsKey(key)) {
                 existingByKey[key] = ch
             }
         }
 
-        // Overlay embed URLs from Baynith server onto matching existing channels (without changing name/logo!)
-        // and append all new channels (117+ total) from the trusted Baynith backend automatically.
+        // Overlay primary channels.json / Base44 playback metadata onto matching existing channels (without changing name/logo!)
+        // and append only genuinely new channels not already represented in existingByKey.
         val serverExtras = mutableListOf<LiveChannel>()
         baynithServerChannels.forEach { srv ->
-            val key = BaynithLiveChannelsClient.normalizeMatchKey(srv.name).ifBlank { srv.id.lowercase() }
+            val key = canonicalDedupeKey(srv)
             val existing = existingByKey[key]
             if (existing != null) {
                 val hasExplicitOverride = BaynithLiveChannelsClient.findExactOverrideForChannel(existing.name, existing.slug) != null
-                if (!hasExplicitOverride && srv.embedUrl.isNotBlank()) {
-                    existingByKey[key] = existing.copy(
-                        streamUrl = srv.embedUrl,
-                        embedUrl = srv.embedUrl,
-                        embeddedHtml = srv.embeddedHtml.ifBlank {
-                            BaynithLiveChannelsClient.buildStandardEmbedHtml(srv.embedUrl, existing.name)
-                        },
-                        backupStreamUrl = srv.embedUrl,
-                        streamFormat = "embedded",
-                        encryptionType = "none",
-                        clearKeys = emptyMap()
-                    )
+                if (!hasExplicitOverride) {
+                    val base44Id = BaynithLiveChannelsClient.resolveBase44ChannelId(srv)
+                    if (!base44Id.isNullOrBlank()) {
+                        existingByKey[key] = existing.copy(
+                            slug = base44Id,
+                            streamUrl = srv.streamUrl.ifBlank { existing.streamUrl },
+                            backupStreamUrl = srv.backupStreamUrl.ifBlank { existing.backupStreamUrl },
+                            embedUrl = "",
+                            embeddedHtml = "",
+                            streamFormat = srv.streamFormat.ifBlank { existing.streamFormat },
+                            encryptionType = srv.encryptionType.ifBlank { existing.encryptionType },
+                            clearKeys = if (srv.clearKeys.isNotEmpty()) srv.clearKeys else existing.clearKeys,
+                            thumbnailUrl = existing.thumbnailUrl.ifBlank { srv.thumbnailUrl },
+                            isFromNeliTvServer = true
+                        )
+                    } else if (srv.embedUrl.isNotBlank()) {
+                        existingByKey[key] = existing.copy(
+                            streamUrl = srv.embedUrl,
+                            embedUrl = srv.embedUrl,
+                            embeddedHtml = srv.embeddedHtml.ifBlank {
+                                BaynithLiveChannelsClient.buildStandardEmbedHtml(srv.embedUrl, existing.name)
+                            },
+                            backupStreamUrl = srv.embedUrl,
+                            streamFormat = "embedded",
+                            encryptionType = "none",
+                            clearKeys = emptyMap()
+                        )
+                    }
                 }
             } else {
                 val decorated = applyBaynithExactOverridePreservingIdentity(srv)

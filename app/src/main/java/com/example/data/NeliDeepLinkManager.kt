@@ -54,6 +54,10 @@ sealed class NeliDeepLinkRoute {
         val value: String
     ) : NeliDeepLinkRoute()
 
+    data class Section(
+        val sectionSlug: String // "home", "movies", "series", "short-tv", "live-tv", "midnight", "library", "downloads", "watch-history"
+    ) : NeliDeepLinkRoute()
+
     data object Home : NeliDeepLinkRoute()
 }
 
@@ -205,6 +209,40 @@ object NeliDeepLinkManager {
                 } else {
                     NeliDeepLinkRoute.CatalogTab("live")
                 }
+            }
+
+            "home" -> NeliDeepLinkRoute.Home
+
+            "live-tv", "livetv" -> {
+                val token = second.ifBlank {
+                    optQuery(query, "channel", "live", "id").orEmpty()
+                }
+                if (token.isNotBlank()) {
+                    NeliDeepLinkRoute.Live(token = token, shareId = shareId)
+                } else {
+                    NeliDeepLinkRoute.Section("live-tv")
+                }
+            }
+
+            "short-tv", "shorttv" -> {
+                val itemToken = second.ifBlank { watchQueryToken.orEmpty() }
+                if (itemToken.isNotBlank()) {
+                    NeliDeepLinkRoute.Watch(
+                        token = itemToken,
+                        shareId = shareId,
+                        seasonNumber = seasonNum,
+                        episodeNumber = epNum,
+                        resumeSeconds = resumeSeconds,
+                        fallbackTitle = fallbackTitle
+                    )
+                } else {
+                    NeliDeepLinkRoute.Section("short-tv")
+                }
+            }
+
+            "midnight", "library", "downloads", "watch-history", "history" -> {
+                val canonical = if (first == "history") "watch-history" else first
+                NeliDeepLinkRoute.Section(canonical)
             }
 
             "movies", "series", "anime", "short-drama", "short-dramas", "short_dramas", "shorts" -> {

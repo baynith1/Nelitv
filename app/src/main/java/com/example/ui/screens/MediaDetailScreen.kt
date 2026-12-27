@@ -239,6 +239,7 @@ fun MediaDetailScreen(
                 !(instantLinkedInitialMedia.isSeries && instantLinkedInitialEpisodes.any { it.streamUrl.isNotBlank() })
         )
     }
+    var retryResolveTrigger by remember(media.id) { mutableIntStateOf(0) }
 
     LaunchedEffect(media) {
         if (media.id == tmdbEnrichedMedia.id && media.hasPlayableStream && !tmdbEnrichedMedia.hasPlayableStream) {
@@ -247,10 +248,12 @@ fun MediaDetailScreen(
         }
     }
 
-    LaunchedEffect(media.id) {
+    LaunchedEffect(media.id, retryResolveTrigger) {
         try {
+            val isManualRetry = retryResolveTrigger > 0
+            if (isManualRetry) isResolvingStream = true
             val (hydratedMedia, hydratedEpisodes) = kotlinx.coroutines.withTimeoutOrNull(12_000L) {
-                MediaContentRepository.hydrateHongniuDetailIfNeeded(tmdbEnrichedMedia)
+                MediaContentRepository.hydrateHongniuDetailIfNeeded(tmdbEnrichedMedia, forceRefresh = isManualRetry)
             } ?: (tmdbEnrichedMedia to tmdbEnrichedEpisodes)
             if (hydratedMedia != tmdbEnrichedMedia) tmdbEnrichedMedia = hydratedMedia
             if (hydratedEpisodes.isNotEmpty() && hydratedEpisodes != episodes) {
@@ -482,7 +485,9 @@ fun MediaDetailScreen(
     }
 
     val safeRecommended = remember(recommendedMedia) {
-        recommendedMedia.filter { !it.isSportsCategory }
+        val nonSports = recommendedMedia.filter { !it.isSportsCategory }
+        val playable = nonSports.filter { it.hasPlayableStream }
+        if (playable.isNotEmpty()) playable else nonSports
     }
     val gridColumns = when {
         isTvDevice || screenProfile.sizeClass == NeliScreenSizeClass.EXPANDED_TABLET -> 5
@@ -940,15 +945,20 @@ fun MediaDetailScreen(
                                 .align(Alignment.Center)
                                 .clip(RoundedCornerShape(24.dp))
                                 .background(Color(0xD8151520))
-                                .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(24.dp))
+                                .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(24.dp))
+                                .clickable { retryResolveTrigger += 1 }
                                 .padding(horizontal = 16.dp, vertical = 10.dp)
                                 .testTag("detail_unavailable_badge"),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Schedule,
-                                contentDescription = "Upcoming",
+                                imageVector = if (availabilityStatus == AvailabilityStatus.UPCOMING) {
+                                    Icons.Default.Schedule
+                                } else {
+                                    Icons.Default.Refresh
+                                },
+                                contentDescription = if (availabilityStatus == AvailabilityStatus.UPCOMING) "Upcoming" else "Retry stream lookup",
                                 tint = NeliGold,
                                 modifier = Modifier.size(18.dp)
                             )
@@ -956,7 +966,7 @@ fun MediaDetailScreen(
                                 text = if (availabilityStatus == AvailabilityStatus.UPCOMING) {
                                     "Upcoming • Coming Soon"
                                 } else {
-                                    "Stream Unavailable Yet"
+                                    "Stream Unavailable Yet • Tap to Retry"
                                 },
                                 color = Color.White,
                                 fontSize = 13.sp,
@@ -1147,7 +1157,7 @@ fun MediaDetailScreen(
                                     fontWeight = FontWeight.Bold
                                 )
                             }
-                            if (freshness != FreshnessCategory.CATALOG && freshness.badgeLabel.isNotBlank()) {
+                            if (hasPlayableStream && freshness != FreshnessCategory.CATALOG && freshness.badgeLabel.isNotBlank()) {
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(6.dp))
@@ -1397,6 +1407,11 @@ fun MediaDetailScreen(
 
 
                 // ── RESOURCE SECTION (Series Episodes OR Movie Quality Cards) ──
+                val hasAnyResourceSectionContent = (media.isSeries && (filteredEpisodes.isNotEmpty() || availableSeasons.isNotEmpty())) ||
+                    (!media.isSeries && canDownloadNow) ||
+                    media.audioTracks.size > 1 ||
+                    activePlaybackSources.size > 1
+                if (hasAnyResourceSectionContent) {
                 item(key = "detail_resource_section") {
                     Column(
                         modifier = Modifier
@@ -1711,6 +1726,7 @@ fun MediaDetailScreen(
                             }
                         }
                     }
+                }
                 }
 
                 // Ad Banner between Resources and For You (both Movies & Series — 0 ads on TV)

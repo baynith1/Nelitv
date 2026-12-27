@@ -46,6 +46,26 @@ class ClearKeyDecryptingDataSource(
             "https?://[a-zA-Z0-9.-]*azamtvltd\\.co\\.tz(?::\\d+)?",
             RegexOption.IGNORE_CASE
         )
+        private val TRAILING_SEGMENT_NUM_REGEX = Regex("""(?:[-_](?:init|chunk|seg|media|frag|part))?[-_]\d+$""", RegexOption.IGNORE_CASE)
+
+        private fun deriveRepresentationStreamKey(uriString: String, proxiedInnerUrl: String): String {
+            val effective = proxiedInnerUrl.ifBlank {
+                runCatching {
+                    val parsed = Uri.parse(uriString)
+                    parsed.getQueryParameter("url")
+                        ?: parsed.getQueryParameter("src")
+                        ?: parsed.getQueryParameter("target")
+                }.getOrNull().orEmpty().ifBlank { uriString }
+            }
+            val cleanPath = effective.substringBefore("?").lowercase()
+            val dir = cleanPath.substringBeforeLast("/", "")
+            val file = cleanPath.substringAfterLast("/", "")
+                .substringBeforeLast(".")
+                .replace(Regex("^(?:init|chunk|seg|segment|media)[-_]?", RegexOption.IGNORE_CASE), "")
+                .replace(TRAILING_SEGMENT_NUM_REGEX, "")
+                .replace(Regex("""[-_]?init$""", RegexOption.IGNORE_CASE), "")
+            return if (file.isNotBlank()) "$dir/$file" else dir.ifBlank { cleanPath }
+        }
     }
 
     private var currentUri: Uri? = null
@@ -59,7 +79,9 @@ class ClearKeyDecryptingDataSource(
 
         val rawUriCheck = dataSpec.uri.toString()
         val isProxyStream = rawUriCheck.contains("/api/proxy-stream", ignoreCase = true)
-        val isLegacyAzamHost = rawUriCheck.contains("azamtvltd.co.tz", ignoreCase = true)
+        val isBase44Origin = rawUriCheck.contains("baynith-tv.base44.app", ignoreCase = true)
+        val isBase44Cdn = isBase44Origin || rawUriCheck.contains("clver.store", ignoreCase = true)
+        val isLegacyAzamHost = !isBase44Cdn && rawUriCheck.contains("azamtvltd.co.tz", ignoreCase = true)
         if (isLegacyAzamHost && com.example.data.ChannelRepository.isActiveTokenExpired()) {
             try {
                 com.example.data.NeliTvRepository.fetchAppBootstrapBlocking(forceRefresh = false)
@@ -67,24 +89,48 @@ class ClearKeyDecryptingDataSource(
             }
         }
 
-        var effectiveDataSpec = if (isProxyStream || !isLegacyAzamHost) {
-            val extraHeaders = com.example.data.NeliTvRepository.buildStreamPlayerHeaders(rawUriCheck)
-            if (extraHeaders.isNotEmpty()) dataSpec.withAdditionalHeaders(extraHeaders) else dataSpec
-        } else {
-            resolveDataSpecToken(dataSpec, forceLatestRepoToken = true)
+        val isNeliOrStreamZoneHost = rawUriCheck.contains("nelitv.online", ignoreCase = true) ||
+            rawUriCheck.contains("streamzone.fun", ignoreCase = true)
+        var effectiveDataSpec = when {
+            isBase44Cdn -> dataSpec
+            isProxyStream || isNeliOrStreamZoneHost -> {
+                val extraHeaders = com.example.data.NeliTvRepository.buildStreamPlayerHeaders(rawUriCheck)
+                if (extraHeaders.isNotEmpty()) dataSpec.withAdditionalHeaders(extraHeaders) else dataSpec
+            }
+            isLegacyAzamHost -> resolveDataSpecToken(dataSpec, forceLatestRepoToken = true)
+            else -> dataSpec
         }
         val uriString = effectiveDataSpec.uri.toString()
-        val proxiedInnerUrl = if (isProxyStream) {
-            effectiveDataSpec.uri.getQueryParameter("url").orEmpty()
+        val proxiedInnerUrl = if (isProxyStream || isBase44Origin) {
+            effectiveDataSpec.uri.getQueryParameter("url")
+                ?: effectiveDataSpec.uri.getQueryParameter("src")
+                ?: ""
         } else {
             ""
         }
-        val pathPart = (proxiedInnerUrl.ifBlank { uriString }).substringBefore("?").lowercase()
+        val targetForExt = proxiedInnerUrl.ifBlank { uriString }
+        val pathPart = targetForExt.substringBefore("?").lowercase()
+        val fullUriLower = targetForExt.lowercase()
 
-        val isMpd = pathPart.endsWith(".mpd")
-        val isMp4Segment = pathPart.endsWith(".mp4") || pathPart.endsWith(".m4s") || pathPart.endsWith(".cmfv") || pathPart.endsWith(".cmfa")
+        val isBase44Manifest = isBase44Origin &&
+            uriString.contains("/api/v1/manifest", ignoreCase = true)
+        val isMpd = pathPart.endsWith(".mpd") || isBase44Manifest
+        val isKnownNonMp4Text = pathPart.endsWith(".m3u8") || pathPart.endsWith(".ts") ||
+            pathPart.endsWith(".vtt") || pathPart.endsWith(".ttml") ||
+            pathPart.endsWith(".srt") || pathPart.endsWith(".png") || pathPart.endsWith(".jpg")
+        val isExplicitMp4Segment = pathPart.endsWith(".mp4") || pathPart.endsWith(".m4s") ||
+            pathPart.endsWith(".cmfv") || pathPart.endsWith(".cmfa") ||
+            pathPart.endsWith(".m4v") || pathPart.endsWith(".m4a") ||
+            pathPart.endsWith(".dash") || pathPart.endsWith(".fmp4") ||
+            pathPart.endsWith(".m4f") ||
+            fullUriLower.contains(".mp4") || fullUriLower.contains(".m4s") ||
+            fullUriLower.contains(".cmfv") || fullUriLower.contains(".cmfa") ||
+            fullUriLower.contains(".dash")
+        // Also intercept relayed/extensionless segments when a ClearKey decryptor is active so no encrypted fMP4 ever bypasses decryption
+        val shouldInspectForCenc = !isMpd && decryptor != null && !isKnownNonMp4Text &&
+            (isExplicitMp4Segment || isBase44Cdn)
 
-        if (!isMpd && (decryptor == null || !isMp4Segment)) {
+        if (!isMpd && !shouldInspectForCenc) {
             passthroughMode = true
             val (openedSpec, length) = openUpstreamWithTokenFailover(dataSpec, effectiveDataSpec)
             effectiveDataSpec = openedSpec
@@ -95,22 +141,40 @@ class ClearKeyDecryptingDataSource(
 
         passthroughMode = false
 
-        // Normalize path key (strip /tok_<JWT>/ prefix) for local init-segment caching
-        val cachePathKey = if (pathPart.contains("/tok_")) {
-            pathPart.substringBefore("/tok_") + "/" + pathPart.substringAfter("/tok_").substringAfter("/", "")
-        } else {
-            pathPart
+        // Fast-path 0: 0ms RAM hit for pre-fetched MPD manifest (<= 8s TTL, session-only RAM)
+        if (isMpd) {
+            val prefetchedXml = if (isBase44Manifest) {
+                com.example.data.BaynithLiveChannelsClient.consumeFreshPrefetchedManifest(uriString)
+            } else {
+                com.example.data.ChannelsJsonStreamResolver.consumeFreshPrefetchedMpd(uriString)
+            }
+            if (!prefetchedXml.isNullOrBlank()) {
+                currentUri = effectiveDataSpec.uri
+                val stripped = decryptor?.stripMpdContentProtection(prefetchedXml)
+                    ?: Mp4CencDecryptor(emptyMap()).stripMpdContentProtection(prefetchedXml)
+                return serveTransformedBytes(stripped.toByteArray(Charsets.UTF_8), effectiveDataSpec)
+            }
+        }
+
+        val streamKey = deriveRepresentationStreamKey(uriString, proxiedInnerUrl)
+
+        // Normalize path key (strip /tok_<JWT>/ prefix) for local init-segment caching; avoid collisions on query-relayed URLs
+        val cachePathKey = when {
+            isBase44Origin -> uriString
+            pathPart.contains("/tok_") ->
+                pathPart.substringBefore("/tok_") + "/" + pathPart.substringAfter("/tok_").substringAfter("/", "")
+            else -> pathPart
         }
 
         // Fast-path 1: Reuse cached RAW DASH initialization segment bytes (0ms network),
         // ALWAYS running decryptor.processMp4Segment() on a fresh copy so the active
         // Mp4CencDecryptor instance populates its trackConfigs (KID, IV size, sample sizes).
-        val isInitSegment = !isMpd && isMp4Segment && NeliLocalStreamEngine.isDashInitSegmentPath(pathPart)
+        val isInitSegment = !isMpd && isExplicitMp4Segment && NeliLocalStreamEngine.isDashInitSegmentPath(pathPart)
         if (isInitSegment) {
             val cachedRawInit = NeliLocalStreamEngine.getCachedInitSegment(cachePathKey)
             if (cachedRawInit != null) {
                 currentUri = effectiveDataSpec.uri
-                val processedInit = decryptor?.processMp4Segment(cachedRawInit.copyOf()) ?: cachedRawInit
+                val processedInit = decryptor?.processMp4Segment(cachedRawInit.copyOf(), streamKey) ?: cachedRawInit
                 return serveTransformedBytes(processedInit, effectiveDataSpec)
             }
         }
@@ -129,16 +193,23 @@ class ClearKeyDecryptingDataSource(
 
         val processedBytes = if (isMpd) {
             val rawXml = String(rawBytes, Charsets.UTF_8)
-            val xml = AZAM_XML_HOST_REGEX.replace(rawXml, com.example.data.NeliTvRepository.getCurrentCdnHost())
+            // Preserve channels.json / clver.store / Base44 manifest URLs verbatim; only rewrite legacy azamtvltd.co.tz hosts
+            val xml = if (isBase44Manifest || isBase44Cdn) {
+                rawXml
+            } else {
+                AZAM_XML_HOST_REGEX.replace(rawXml, com.example.data.NeliTvRepository.getCurrentCdnHost())
+            }
             val stripped = decryptor?.stripMpdContentProtection(xml)
                 ?: Mp4CencDecryptor(emptyMap()).stripMpdContentProtection(xml)
             stripped.toByteArray(Charsets.UTF_8)
-        } else {
+        } else if (isExplicitMp4Segment || Mp4CencDecryptor.isIsoBmffSegment(rawBytes)) {
             if (isInitSegment && rawBytes.isNotEmpty()) {
                 // Save an unmodified RAW copy BEFORE in-place CENC box stripping mutates rawBytes
                 NeliLocalStreamEngine.putCachedInitSegment(cachePathKey, rawBytes.copyOf())
             }
-            decryptor?.processMp4Segment(rawBytes) ?: rawBytes
+            decryptor?.processMp4Segment(rawBytes, streamKey) ?: rawBytes
+        } else {
+            rawBytes
         }
 
         return serveTransformedBytes(processedBytes, effectiveDataSpec)
@@ -173,6 +244,12 @@ class ClearKeyDecryptingDataSource(
             attemptSpec to len
         } catch (e: HttpDataSource.InvalidResponseCodeException) {
             val attemptUriStr = attemptSpec.uri.toString()
+            // For Base44 manifest/CDN streams, bubble HTTP 4xx/5xx directly to Base44's silent &fresh=1 recovery
+            val isBase44ManagedUrl = attemptUriStr.contains("baynith-tv.base44.app", ignoreCase = true) ||
+                attemptUriStr.contains("clver.store", ignoreCase = true)
+            if (isBase44ManagedUrl) {
+                throw e
+            }
             val isAuthError = TokenManager.isAuthenticationFailure(e.responseCode, e.message)
             val isAzamStream = attemptUriStr.contains("azamtvltd.co.tz", ignoreCase = true) ||
                 attemptUriStr.contains("/live/eds/", ignoreCase = true)

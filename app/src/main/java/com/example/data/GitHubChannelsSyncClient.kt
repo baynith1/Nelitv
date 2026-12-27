@@ -196,7 +196,11 @@ object GitHubChannelsSyncClient {
                     .ifBlank { obj.optString("url", "") }
                     .trim()
                 if (name.isBlank() && id.isBlank()) continue
-                if (streamUrl.isBlank() || !streamUrl.startsWith("http", ignoreCase = true)) continue
+                // Support both metadata-only channels.json (resolved via Base44 /api/channels/:id/playback)
+                // and legacy direct stream URL entries.
+                val hasValidDirectUrl = streamUrl.startsWith("http", ignoreCase = true)
+                val drmType = obj.optString("drmType", obj.optString("drm_type", "")).trim().lowercase()
+                if (!hasValidDirectUrl && id.isBlank()) continue
 
                 val backupUrl = obj.optString("backupStreamUrl", "")
                     .ifBlank { obj.optString("backup_url", "") }
@@ -304,8 +308,11 @@ object GitHubChannelsSyncClient {
                     resolvedFormat == "hls" -> "none"
                     else -> channel.encryptionType
                 }
+                val resolvedStreamUrl = ov.streamUrl.ifBlank { channel.streamUrl }
+                val resolvedSlug = ov.id.ifBlank { ov.slug }.ifBlank { channel.slug }
                 channel.copy(
-                    streamUrl = ov.streamUrl,
+                    slug = resolvedSlug,
+                    streamUrl = resolvedStreamUrl,
                     backupStreamUrl = ov.backupStreamUrl.ifBlank { channel.backupStreamUrl },
                     streamFormat = resolvedFormat,
                     thumbnailUrl = ov.thumbnailUrl.ifBlank { channel.thumbnailUrl },
@@ -332,13 +339,20 @@ object GitHubChannelsSyncClient {
             val resolvedFormat = ov.streamFormat.ifBlank {
                 if (ov.streamUrl.contains(".mpd", ignoreCase = true)) "dash" else "hls"
             }
+            val playbackFallback = ov.backupStreamUrl.ifBlank {
+                if (ov.id.isNotBlank()) {
+                    "${BaynithLiveChannelsClient.BASE44_API_ORIGIN}/api/channels/${ov.id}/playback"
+                } else {
+                    ov.streamUrl
+                }
+            }
             LiveChannel(
                 id = resolvedId,
-                slug = ov.slug.ifBlank { displayName.replace(" ", "") },
+                slug = ov.id.ifBlank { ov.slug.ifBlank { displayName.replace(" ", "") } },
                 name = displayName,
                 description = ov.description.ifBlank { "Live TV HD" },
                 streamUrl = ov.streamUrl,
-                backupStreamUrl = ov.backupStreamUrl.ifBlank { ov.streamUrl },
+                backupStreamUrl = playbackFallback,
                 streamFormat = resolvedFormat,
                 thumbnailUrl = ov.thumbnailUrl,
                 categories = ov.categories.ifEmpty { listOf("entertainment") },

@@ -156,7 +156,7 @@ fun NeliMobileCelebrationPopup(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     NeliDynamicBrandLogo(
-                        size = 76.dp,
+                        size = if (hasDedicatedSeasonalLogoDrawable(state.effectiveLogoId)) 118.dp else 78.dp,
                         themeId = state.effectiveLogoId,
                         contentDescription = "NeliPlay Seasonal Logo"
                     )
@@ -426,7 +426,7 @@ fun NeliTvCelebrationPopup(
                 horizontalArrangement = Arrangement.spacedBy(24.dp)
             ) {
                 NeliDynamicBrandLogo(
-                    size = 96.dp,
+                    size = if (hasDedicatedSeasonalLogoDrawable(state.effectiveLogoId)) 126.dp else 96.dp,
                     themeId = state.effectiveLogoId,
                     contentDescription = "NeliPlay TV Seasonal Logo"
                 )

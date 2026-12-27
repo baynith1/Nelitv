@@ -154,6 +154,10 @@
                 <action android:name="android.intent.action.SEARCH" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="com.google.android.gms.actions.SEARCH_ACTION" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
             <!-- Allow opening any local phone video (including Movies/NeliPlay Movies) directly in NeliPlay Player offline -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -163,13 +167,15 @@
                 <data android:scheme="file" />
                 <data android:mimeType="video/*" />
             </intent-filter>
-            <!-- Custom URI Scheme: neliplay://watch/..., neliplay://live/..., neliplay://movie/..., neliplay://open?watch=..., neliplay://search?q=... -->
+            <!-- Custom URI Scheme: neliplay://home, neliplay://movies, neliplay://series, neliplay://short-tv, neliplay://live-tv, neliplay://midnight, neliplay://search?q=..., neliplay://library, neliplay://downloads, neliplay://watch-history, neliplay://play/{contentId} -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="neliplay" android:host="home" />
                 <data android:scheme="neliplay" android:host="watch" />
                 <data android:scheme="neliplay" android:host="live" />
+                <data android:scheme="neliplay" android:host="live-tv" />
                 <data android:scheme="neliplay" android:host="movie" />
                 <data android:scheme="neliplay" android:host="play" />
                 <data android:scheme="neliplay" android:host="title" />
@@ -180,9 +186,15 @@
                 <data android:scheme="neliplay" android:host="movies" />
                 <data android:scheme="neliplay" android:host="series" />
                 <data android:scheme="neliplay" android:host="anime" />
+                <data android:scheme="neliplay" android:host="short-tv" />
                 <data android:scheme="neliplay" android:host="short-drama" />
                 <data android:scheme="neliplay" android:host="short-dramas" />
+                <data android:scheme="neliplay" android:host="midnight" />
                 <data android:scheme="neliplay" android:host="search" />
+                <data android:scheme="neliplay" android:host="library" />
+                <data android:scheme="neliplay" android:host="downloads" />
+                <data android:scheme="neliplay" android:host="watch-history" />
+                <data android:scheme="neliplay" android:host="history" />
                 <data android:scheme="neliplay" android:host="genre" />
                 <data android:scheme="neliplay" android:host="country" />
                 <data android:scheme="neliplay" android:host="year" />
@@ -201,7 +213,26 @@
                 <data android:host="nelitv.web.app" android:pathPrefix="/" />
                 <data android:host="nelitv.firebaseapp.com" android:pathPrefix="/" />
             </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+            <meta-data
+                android:name="android.app.searchable"
+                android:resource="@xml/searchable" />
         </activity>
+
+        <!-- AndroidX Media3 MediaLibraryService: System MediaSession, Voice Assistant Search/Browsing, Background Playback & Resumption -->
+        <service
+            android:name=".player.NeliPlaybackMediaLibraryService"
+            android:enabled="true"
+            android:exported="true"
+            android:foregroundServiceType="mediaPlayback">
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaLibraryService" />
+                <action android:name="androidx.media3.session.MediaSessionService" />
+                <action android:name="android.media.browse.MediaBrowserService" />
+            </intent-filter>
+        </service>
 
         <service
             android:name=".data.NeliDownloadService"

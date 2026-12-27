@@ -98,6 +98,7 @@ val syncCatalogJsonToAssets by tasks.registering(Copy::class) {
   from(rootProject.file("movie.json"))
   from(rootProject.file("series.json"))
   from(rootProject.file("ads.json"))
+  from(rootProject.file("channels.json"))
   into(layout.buildDirectory.dir("generated/neliplayAssets"))
 }
 
@@ -149,6 +150,7 @@ dependencies {
   implementation(libs.androidx.media3.exoplayer.hls)
   implementation(libs.androidx.media3.ui)
   implementation(libs.androidx.media3.common)
+  implementation(libs.androidx.media3.session)
   // implementation(libs.androidx.media3.exoplayer.ima)
   // implementation("net.java.dev.jna:jna:5.14.0@aar")
   testImplementation(libs.jna)

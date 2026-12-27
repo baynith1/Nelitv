@@ -81,7 +81,7 @@ object NeliLocalStreamEngine {
 
     private val warmupInFlight = AtomicBoolean(false)
 
-    private val sharedConnectionPool = ConnectionPool(16, 5, TimeUnit.MINUTES)
+    internal val sharedConnectionPool = ConnectionPool(16, 5, TimeUnit.MINUTES)
 
     /**
      * Thread-safe DNS cache (5-minute TTL + stale-on-error fallback) so Android Smart TVs on
@@ -129,9 +129,9 @@ object NeliLocalStreamEngine {
         OkHttpClient.Builder()
             .connectionPool(sharedConnectionPool)
             .dns(NeliCachingDns)
-            .protocols(listOf(Protocol.HTTP_1_1))
-            .connectTimeout(7, TimeUnit.SECONDS)
-            .readTimeout(16, TimeUnit.SECONDS)
+            .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(14, TimeUnit.SECONDS)
             .writeTimeout(8, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
@@ -667,12 +667,16 @@ class NeliPooledOkHttpDataSource(
         val effectiveTarget = urlString.ifBlank { defaultStreamUrl.orEmpty() }
         val mergedHeaders = LinkedHashMap<String, String>()
         val targetLower = effectiveTarget.lowercase()
-        val isNeliOrAzamHost = targetLower.contains("nelitv.online") ||
-            targetLower.contains("azamtvltd.co.tz") ||
-            targetLower.contains("streamzone.fun") ||
-            targetLower.contains("cdn77.org") ||
-            targetLower.contains("/live/eds/") ||
-            targetLower.contains("/api/proxy-stream")
+        val isBase44ManagedHost = targetLower.contains("baynith-tv.base44.app") ||
+            targetLower.contains("clver.store")
+        val isNeliOrAzamHost = !isBase44ManagedHost && (
+            targetLower.contains("nelitv.online") ||
+                targetLower.contains("azamtvltd.co.tz") ||
+                targetLower.contains("streamzone.fun") ||
+                targetLower.contains("cdn77.org") ||
+                targetLower.contains("/live/eds/") ||
+                targetLower.contains("/api/proxy-stream")
+            )
         if (isNeliOrAzamHost) {
             mergedHeaders.putAll(com.example.data.NeliTvRepository.buildStreamPlayerHeaders(effectiveTarget))
             mergedHeaders.putAll(TokenManager.buildExoPlayerHeaders(streamUrl = effectiveTarget))

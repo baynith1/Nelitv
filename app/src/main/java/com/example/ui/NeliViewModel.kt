@@ -686,6 +686,28 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
         _homeTopTab.value = tab
     }
 
+    private val _pendingLibrarySection = MutableStateFlow<com.example.ui.screens.LibrarySectionTab?>(null)
+    val pendingLibrarySection: StateFlow<com.example.ui.screens.LibrarySectionTab?> = _pendingLibrarySection.asStateFlow()
+
+    fun requestLibrarySection(section: com.example.ui.screens.LibrarySectionTab) {
+        _pendingLibrarySection.value = section
+    }
+
+    fun consumeLibrarySection() {
+        _pendingLibrarySection.value = null
+    }
+
+    private val _pendingLockedChannelPrompt = MutableStateFlow<LiveChannel?>(null)
+    val pendingLockedChannelPrompt: StateFlow<LiveChannel?> = _pendingLockedChannelPrompt.asStateFlow()
+
+    fun requestLockedChannelPrompt(channel: LiveChannel) {
+        _pendingLockedChannelPrompt.value = channel
+    }
+
+    fun consumeLockedChannelPrompt() {
+        _pendingLockedChannelPrompt.value = null
+    }
+
     private val _selectedLanguageFilter = MutableStateFlow("All Languages")
     val selectedLanguageFilter: StateFlow<String> = _selectedLanguageFilter.asStateFlow()
 

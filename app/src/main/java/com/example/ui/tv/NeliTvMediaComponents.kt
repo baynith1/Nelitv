@@ -760,34 +760,54 @@ fun TvLiveChannelCard(
                         .border(2.5.dp, TvLiveFocusBorderBrush, shape)
                 )
             }
-            if (channel.thumbnailUrl.isNotBlank()) {
+            val resolvedTvLogoUrl = remember(channel.id, channel.thumbnailUrl) {
+                com.example.data.ChannelRepository.resolveGuaranteedChannelLogoUrl(channel)
+            }
+            if (resolvedTvLogoUrl.isNotBlank()) {
                 val logoRetryEpoch by com.example.data.NeliPosterRecoveryBus.posterRetryEpoch.collectAsState()
-                var logoLoaded by remember(channel.id, channel.thumbnailUrl) { mutableStateOf(false) }
-                var logoRetryNonce by remember(channel.id, channel.thumbnailUrl) { mutableIntStateOf(0) }
+                var logoLoaded by remember(channel.id, resolvedTvLogoUrl) { mutableStateOf(false) }
+                var logoErrored by remember(channel.id, resolvedTvLogoUrl) { mutableStateOf(false) }
+                var logoRetryNonce by remember(channel.id, resolvedTvLogoUrl) { mutableIntStateOf(0) }
                 LaunchedEffect(logoRetryEpoch) {
                     if (logoRetryEpoch > 0L && !logoLoaded) {
+                        logoErrored = false
                         logoRetryNonce += 1
                     }
                 }
-                AsyncImage(
-                    model = remember(channel.id, channel.thumbnailUrl, logoRetryNonce) {
-                        ImageRequest.Builder(context)
-                            .data(channel.thumbnailUrl)
-                            .size(240, 135)
-                            .crossfade(false)
-                            .diskCachePolicy(CachePolicy.ENABLED)
-                            .memoryCachePolicy(if (logoRetryNonce > 0) CachePolicy.WRITE_ONLY else CachePolicy.ENABLED)
-                            .setParameter("neli_logo_retry", logoRetryNonce, memoryCacheKey = null)
-                            .build()
-                    },
-                    onSuccess = { logoLoaded = true },
-                    onError = { logoLoaded = false },
-                    contentDescription = channel.name,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(22.dp)
-                )
+                if (!logoErrored) {
+                    AsyncImage(
+                        model = remember(channel.id, resolvedTvLogoUrl, logoRetryNonce) {
+                            ImageRequest.Builder(context)
+                                .data(resolvedTvLogoUrl)
+                                .size(240, 135)
+                                .crossfade(false)
+                                .diskCachePolicy(CachePolicy.ENABLED)
+                                .memoryCachePolicy(if (logoRetryNonce > 0) CachePolicy.WRITE_ONLY else CachePolicy.ENABLED)
+                                .setParameter("neli_logo_retry", logoRetryNonce, memoryCacheKey = null)
+                                .build()
+                        },
+                        onSuccess = {
+                            logoLoaded = true
+                            logoErrored = false
+                        },
+                        onError = {
+                            logoLoaded = false
+                            logoErrored = true
+                        },
+                        contentDescription = channel.name,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(22.dp)
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Default.LiveTv,
+                        contentDescription = channel.name,
+                        tint = Color(0xFF9BB0DA),
+                        modifier = Modifier.size(44.dp)
+                    )
+                }
             } else {
                 Icon(
                     imageVector = Icons.Default.LiveTv,

@@ -102,6 +102,7 @@ class MainActivity : FragmentActivity() {
     private var pendingDownloadMovieId by mutableStateOf<String?>(null)
     private var pendingLaunchTab by mutableStateOf<String?>(null)
     private var pendingDeepLinkUri by mutableStateOf<String?>(null)
+    private var pendingVoiceCommandLaunch by mutableStateOf(false)
     private var pendingExternalLocalVideoUris by mutableStateOf<List<android.net.Uri>>(emptyList())
     private var assistVoiceTriggerTick by mutableStateOf(0)
     private var tvRemoteVoiceSearchTick by mutableStateOf(0)
@@ -186,6 +187,8 @@ class MainActivity : FragmentActivity() {
         if (!com.example.data.ChannelRepository.USE_TEMPORARY_FREE_TZ_SPORTS_STREAMS_FOR_AZAM) {
             com.example.data.AzamResolverRepository.syncResolverAsync()
         }
+        com.example.data.BaynithLiveChannelsClient.preconnectToStreamHosts()
+        com.example.data.BaynithLiveChannelsClient.prewarmPriorityChannelsAsync()
         com.example.data.BaynithLiveChannelsClient.syncAsync()
         com.example.data.NeliSubscriptionManager.expireSubscriptionIfNeeded(this)
         com.example.security.NeliMidnightSecurityManager.checkAndRefreshSession(this)
@@ -227,10 +230,13 @@ class MainActivity : FragmentActivity() {
         // Start NeliTv's built-in local server & preload bootstrap cache strictly off the main thread
         // so MainActivity's initial SurfaceSyncGroup transactions commit well within the 1000ms budget.
         com.example.player.NeliMediaSessionManager.initialize(this)
+        // Immediately warm Base44 HTTP/2 TLS sockets & priority Live TV tickets in parallel (zero wait behind local server)
+        lifecycleScope.launch(Dispatchers.IO) {
+            com.example.data.BaynithLiveChannelsClient.initialize(this@MainActivity)
+        }
         lifecycleScope.launch(Dispatchers.IO) {
             com.example.data.NeliInAppLocalServer.ensureStarted(this@MainActivity)
             com.example.data.NeliTvRepository.preloadOnStartup(this@MainActivity)
-            com.example.data.BaynithLiveChannelsClient.initialize(this@MainActivity)
             com.example.data.NeliTmdbCatalogLinker.initialize(this@MainActivity)
             if (!com.example.data.ChannelRepository.USE_TEMPORARY_FREE_TZ_SPORTS_STREAMS_FOR_AZAM) {
                 com.example.data.AzamResolverRepository.init(this@MainActivity)
@@ -397,7 +403,12 @@ class MainActivity : FragmentActivity() {
                 com.example.ui.tv.LocalTvConfiguration provides tvConfig
             ) {
                 NeliTVTheme {
-                    if (showSplash && pendingExternalLocalVideoUris.isEmpty() && pendingDeepLinkUri.isNullOrBlank()) {
+                    if (showSplash &&
+                        pendingExternalLocalVideoUris.isEmpty() &&
+                        pendingDeepLinkUri.isNullOrBlank() &&
+                        !pendingVoiceCommandLaunch &&
+                        !com.example.voice.NeliVoiceCommandRouter.hasPendingEvents()
+                    ) {
                         com.example.ui.screens.NeliAnimatedSplashScreen(
                             onSplashFinished = { showSplash = false }
                         )
@@ -578,15 +589,21 @@ class MainActivity : FragmentActivity() {
 
     private fun extractDeepLinkFromIntent(intent: Intent?) {
         if (intent == null) return
-        if (intent.action == "android.media.action.MEDIA_PLAY_FROM_SEARCH" ||
-            intent.action == Intent.ACTION_SEARCH
+        val action = intent.action.orEmpty()
+        val hasAppActionFeature = !intent.getStringExtra("neliplay_feature").isNullOrBlank() ||
+            !intent.getStringExtra("feature").isNullOrBlank()
+        if (action == com.example.voice.NeliAndroidVoiceIntentAdapter.ACTION_MEDIA_PLAY_FROM_SEARCH ||
+            action == Intent.ACTION_SEARCH ||
+            action == com.example.voice.NeliAndroidVoiceIntentAdapter.ACTION_GMS_SEARCH ||
+            hasAppActionFeature
         ) {
-            val spokenQuery = intent.getStringExtra(android.app.SearchManager.QUERY)
-                ?.takeIf { it.isNotBlank() }
-                ?: intent.getStringExtra("query")?.takeIf { it.isNotBlank() }
-                ?: ""
-            if (spokenQuery.isNotBlank()) {
-                com.example.player.NeliMediaSessionManager.emitVoiceSearchFromIntent(spokenQuery)
+            val dispatched = com.example.voice.NeliVoiceCommandRouter.dispatchIntent(
+                context = this,
+                intent = intent,
+                isTvDevice = isTvEnvironment
+            )
+            if (dispatched) {
+                pendingVoiceCommandLaunch = true
                 return
             }
         }
@@ -1323,6 +1340,52 @@ fun NeliApp(
                 )
             }
 
+            is NeliDeepLinkRoute.Section -> {
+                if (activeChannel != null) closeAndReleasePlayback()
+                neliViewModel.openGenreFilter(null)
+                when (parsedRoute.sectionSlug) {
+                    "live-tv", "livetv", "live" -> neliViewModel.selectTab(BottomNavTab.LIVE_TV)
+                    "downloads" -> {
+                        neliViewModel.requestLibrarySection(com.example.ui.screens.LibrarySectionTab.DOWNLOADS)
+                        neliViewModel.selectTab(BottomNavTab.LIBRARY)
+                    }
+                    "watch-history", "history" -> {
+                        neliViewModel.requestLibrarySection(com.example.ui.screens.LibrarySectionTab.WATCHED)
+                        neliViewModel.selectTab(BottomNavTab.LIBRARY)
+                    }
+                    "library" -> {
+                        neliViewModel.requestLibrarySection(com.example.ui.screens.LibrarySectionTab.MY_LIST)
+                        neliViewModel.selectTab(BottomNavTab.LIBRARY)
+                    }
+                    "search" -> neliViewModel.selectTab(BottomNavTab.DISCOVERY)
+                    "movies" -> {
+                        neliViewModel.selectTab(BottomNavTab.HOME)
+                        neliViewModel.selectHomeTopTab("Movie")
+                    }
+                    "series" -> {
+                        neliViewModel.selectTab(BottomNavTab.HOME)
+                        neliViewModel.selectHomeTopTab("TV")
+                    }
+                    "short-tv", "shorttv", "short-drama", "short-dramas" -> {
+                        neliViewModel.selectTab(BottomNavTab.HOME)
+                        neliViewModel.selectHomeTopTab("ShortTV")
+                    }
+                    "midnight" -> {
+                        neliViewModel.selectTab(BottomNavTab.HOME)
+                        if (com.example.security.NeliMidnightSecurityManager.isMidnightUnlocked.value) {
+                            neliViewModel.selectHomeTopTab("Midnight")
+                        } else {
+                            Toast.makeText(
+                                context,
+                                "Unlock Midnight (18+) with your PIN or biometric first",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                    else -> neliViewModel.selectTab(BottomNavTab.HOME)
+                }
+            }
+
             NeliDeepLinkRoute.Home, null -> {
                 if (activeChannel != null) closeAndReleasePlayback()
                 neliViewModel.openGenreFilter(null)
@@ -1331,71 +1394,250 @@ fun NeliApp(
         }
     }
 
-    // Standard Android MediaSession voice assistant command receiver (Play, Pause, Stop/Exit, Seek, PlayFromSearch)
-    LaunchedEffect(Unit) {
-        com.example.player.NeliMediaSessionManager.voiceCommands.collect { cmd ->
-            when (cmd) {
-                is com.example.player.VoiceMediaCommand.Play -> {
-                    sharedPlayerController?.play()
-                }
-                is com.example.player.VoiceMediaCommand.Pause -> {
-                    sharedPlayerController?.pause()
-                }
-                is com.example.player.VoiceMediaCommand.StopAndExitPlayer -> {
-                    if (activeChannel != null) {
-                        closeAndReleasePlayback()
-                    }
-                    com.example.player.NeliMediaSessionManager.updateStoppedState()
-                }
-                is com.example.player.VoiceMediaCommand.SeekTo -> {
-                    sharedPlayerController?.seekTo(cmd.positionMs)
-                }
-                is com.example.player.VoiceMediaCommand.Next -> {
-                    advanceShortDramaEpisodeInPip()
-                }
-                is com.example.player.VoiceMediaCommand.Previous -> {
-                    sharedPlayerController?.seekTo(0L)
-                }
-                is com.example.player.VoiceMediaCommand.PlaySearchQuery -> {
-                    val (matchedChannel, matchedMedia) = com.example.player.NeliMediaSessionManager.findDirectVoiceMatch(cmd.query)
-                    if (matchedChannel != null) {
-                        neliViewModel.openGenreFilter(null)
-                        neliViewModel.selectTab(BottomNavTab.LIVE_TV)
-                        val subNow = com.example.data.NeliSubscriptionManager.subscriptionState.value
-                        val locked = com.example.data.NeliAdminManager.isChannelLockedForUser(
-                            channelId = matchedChannel.id,
-                            channelObj = matchedChannel,
-                            isPremiumActive = subNow.isActiveNow,
-                            context = context
-                        )
-                        if (!locked) {
-                            activeChannel = matchedChannel
+    var openPremiumAfterPlayerExit by remember { mutableStateOf(false) }
+
+    val navigateSeriesOrShortEpisode: (Int) -> Unit = { delta ->
+        val ctrl = sharedPlayerController
+        val cur = ctrl?.currentChannel?.value ?: activeChannel
+        if (ctrl != null && cur != null) {
+            val seriesLookupId = cur.seriesId.ifBlank { cur.id.removePrefix("ep_").removePrefix("dl_") }
+            val media = MediaContentRepository.getMediaById(seriesLookupId)
+            val allEps = MediaContentRepository.getEpisodesForSeries(seriesLookupId)
+                .sortedWith(compareBy<com.example.model.EpisodeItem> { it.seasonNumber }.thenBy { it.episodeNumber })
+            val curEpId = cur.episodeId.ifBlank { cur.id.removePrefix("ep_") }
+            val curIdx = allEps.indexOfFirst { it.id == curEpId }
+            val targetIdx = when {
+                curIdx >= 0 -> curIdx + delta
+                delta > 0 && allEps.size > 1 -> 1
+                else -> -1
+            }
+            if (targetIdx in allEps.indices) {
+                val targetEp = allEps[targetIdx]
+                val nextChannel = targetEp.toPlayableChannel(media?.title ?: cur.name.substringBefore(" •"))
+                ctrl.switchChannel(nextChannel)
+                activeChannel = nextChannel
+            } else if (delta > 0 && isCurrentPipVerticalShort) {
+                advanceShortDramaEpisodeInPip()
+            } else if (delta < 0) {
+                ctrl.seekTo(0L)
+            }
+        }
+    }
+
+    val isMobileVoiceCollector = !com.example.ui.tv.NeliTvDetector.isTelevision(context)
+    val voiceRouterScope = androidx.compose.runtime.rememberCoroutineScope()
+
+    DisposableEffect(isMobileVoiceCollector) {
+        if (isMobileVoiceCollector) {
+            com.example.voice.NeliVoiceCommandRouter.setUiCollectorActive(true)
+        }
+        onDispose {
+            if (isMobileVoiceCollector) {
+                com.example.voice.NeliVoiceCommandRouter.setUiCollectorActive(false)
+            }
+        }
+    }
+
+    // Unified External Android Voice Assistant, Media3 MediaSession & App Actions command collector (Mobile/Tablet)
+    LaunchedEffect(isMobileVoiceCollector) {
+        if (!isMobileVoiceCollector) return@LaunchedEffect
+        com.example.voice.NeliVoiceCommandRouter.setUiCollectorActive(true)
+        com.example.voice.NeliVoiceCommandRouter.events.collect { event ->
+            when (event) {
+                is com.example.voice.NeliVoiceNavigationEvent.OpenSection -> {
+                    if (activeChannel != null) closeAndReleasePlayback()
+                    neliViewModel.openGenreFilter(null)
+                    when (event.section) {
+                        com.example.voice.NeliAppSection.HOME -> {
+                            neliViewModel.selectTab(BottomNavTab.HOME)
+                            neliViewModel.selectHomeTopTab("Trending")
                         }
-                    } else if (matchedMedia != null) {
-                        if (activeChannel != null) closeAndReleasePlayback()
-                        neliViewModel.openGenreFilter(null)
-                        neliViewModel.openMediaDetails(matchedMedia.id)
+                        com.example.voice.NeliAppSection.MOVIES -> {
+                            neliViewModel.selectTab(BottomNavTab.HOME)
+                            neliViewModel.selectHomeTopTab("Movie")
+                        }
+                        com.example.voice.NeliAppSection.SERIES -> {
+                            neliViewModel.selectTab(BottomNavTab.HOME)
+                            neliViewModel.selectHomeTopTab("TV")
+                        }
+                        com.example.voice.NeliAppSection.SHORT_TV -> {
+                            neliViewModel.selectTab(BottomNavTab.HOME)
+                            neliViewModel.selectHomeTopTab("ShortTV")
+                        }
+                        com.example.voice.NeliAppSection.LIVE_TV -> {
+                            neliViewModel.selectTab(BottomNavTab.LIVE_TV)
+                        }
+                        com.example.voice.NeliAppSection.MIDNIGHT -> {
+                            neliViewModel.selectTab(BottomNavTab.HOME)
+                            if (com.example.security.NeliMidnightSecurityManager.isMidnightUnlocked.value) {
+                                neliViewModel.selectHomeTopTab("Midnight")
+                            } else {
+                                Toast.makeText(
+                                    context,
+                                    "Unlock Midnight (18+) with your PIN or biometric first",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
+                        com.example.voice.NeliAppSection.SEARCH -> {
+                            neliViewModel.selectTab(BottomNavTab.DISCOVERY)
+                        }
+                        com.example.voice.NeliAppSection.LIBRARY -> {
+                            neliViewModel.requestLibrarySection(com.example.ui.screens.LibrarySectionTab.MY_LIST)
+                            neliViewModel.selectTab(BottomNavTab.LIBRARY)
+                        }
+                        com.example.voice.NeliAppSection.DOWNLOADS -> {
+                            neliViewModel.requestLibrarySection(com.example.ui.screens.LibrarySectionTab.DOWNLOADS)
+                            neliViewModel.selectTab(BottomNavTab.LIBRARY)
+                        }
+                        com.example.voice.NeliAppSection.WATCH_HISTORY -> {
+                            neliViewModel.requestLibrarySection(com.example.ui.screens.LibrarySectionTab.WATCHED)
+                            neliViewModel.selectTab(BottomNavTab.LIBRARY)
+                        }
+                    }
+                }
+
+                is com.example.voice.NeliVoiceNavigationEvent.OpenSearch -> {
+                    if (activeChannel != null) closeAndReleasePlayback()
+                    neliViewModel.openGenreFilter(null)
+                    neliViewModel.selectTab(BottomNavTab.DISCOVERY)
+                    neliViewModel.updateDiscoverySearchQuery(event.query)
+                }
+
+                is com.example.voice.NeliVoiceNavigationEvent.OpenMediaDetails -> {
+                    if (activeChannel != null) closeAndReleasePlayback()
+                    neliViewModel.openGenreFilter(null)
+                    neliViewModel.openMediaDetails(event.mediaId)
+                }
+
+                is com.example.voice.NeliVoiceNavigationEvent.PlayMedia -> {
+                    neliViewModel.openGenreFilter(null)
+                    neliViewModel.openMediaDetails(event.media.id)
+                    val playable = event.episode?.toPlayableChannel(event.media.title)
+                        ?: event.media.toPlayableChannel()
+                    if (playable.streamUrl.isNotBlank()) {
+                        startOrSwitchChannel(playable)
                     } else {
-                        if (activeChannel != null) closeAndReleasePlayback()
-                        neliViewModel.openGenreFilter(null)
-                        neliViewModel.selectTab(BottomNavTab.DISCOVERY)
-                        neliViewModel.updateDiscoverySearchQuery(cmd.query)
+                        Toast.makeText(
+                            context,
+                            "Opened ${event.media.cleanDisplayTitle}",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+
+                is com.example.voice.NeliVoiceNavigationEvent.PlayLiveChannel -> {
+                    neliViewModel.openGenreFilter(null)
+                    neliViewModel.selectTab(BottomNavTab.LIVE_TV)
+                    startOrSwitchChannel(event.channel)
+                }
+
+                is com.example.voice.NeliVoiceNavigationEvent.RequireSubscription -> {
+                    if (activeChannel != null) closeAndReleasePlayback()
+                    neliViewModel.openGenreFilter(null)
+                    if (event.lockedChannel != null) {
+                        neliViewModel.selectTab(BottomNavTab.LIVE_TV)
+                        neliViewModel.requestLockedChannelPrompt(event.lockedChannel)
+                    } else {
+                        openPremiumAfterPlayerExit = true
+                    }
+                    Toast.makeText(
+                        context,
+                        "VIP subscription required to watch ${event.title}",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+
+                is com.example.voice.NeliVoiceNavigationEvent.RequireMidnightAuth -> {
+                    if (activeChannel != null) closeAndReleasePlayback()
+                    neliViewModel.openGenreFilter(null)
+                    neliViewModel.selectTab(BottomNavTab.HOME)
+                    Toast.makeText(
+                        context,
+                        "Unlock Midnight (18+) with your PIN or biometric first",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+
+                is com.example.voice.NeliVoiceNavigationEvent.ShowNotice -> {
+                    Toast.makeText(context, event.message, Toast.LENGTH_SHORT).show()
+                }
+
+                is com.example.voice.NeliVoiceNavigationEvent.DeferredContentCommand -> {
+                    voiceRouterScope.launch {
+                        val deadlineMs = System.currentTimeMillis() + 4_500L
+                        while (
+                            MediaContentRepository.mediaCatalog.value.isEmpty() &&
+                            !com.example.data.NeliStartupSyncManager.isInitialSyncCompleted.value &&
+                            System.currentTimeMillis() < deadlineMs
+                        ) {
+                            kotlinx.coroutines.delay(250L)
+                        }
+                        com.example.voice.NeliVoiceCommandRouter.routeCommand(
+                            context = context,
+                            rawCommand = event.command,
+                            isTvDevice = false
+                        )
+                    }
+                }
+
+                is com.example.voice.NeliVoiceNavigationEvent.PlaybackControl -> {
+                    when (event.action) {
+                        com.example.voice.NeliVoiceAction.RESUME_PLAYBACK -> {
+                            sharedPlayerController?.play()
+                        }
+                        com.example.voice.NeliVoiceAction.PAUSE_PLAYBACK -> {
+                            sharedPlayerController?.pause()
+                        }
+                        com.example.voice.NeliVoiceAction.STOP_PLAYBACK -> {
+                            if (activeChannel != null) {
+                                closeAndReleasePlayback()
+                            }
+                            com.example.player.NeliMediaSessionManager.updateStoppedState()
+                        }
+                        com.example.voice.NeliVoiceAction.NEXT_EPISODE -> {
+                            navigateSeriesOrShortEpisode(+1)
+                        }
+                        com.example.voice.NeliVoiceAction.PREVIOUS_EPISODE -> {
+                            navigateSeriesOrShortEpisode(-1)
+                        }
+                        com.example.voice.NeliVoiceAction.SEEK_FORWARD -> {
+                            val explicitPos = event.seekPositionMs
+                            if (explicitPos != null) {
+                                sharedPlayerController?.seekTo(explicitPos)
+                            } else {
+                                sharedPlayerController?.seekRelative(event.seekDeltaMs)
+                            }
+                        }
+                        com.example.voice.NeliVoiceAction.SEEK_BACKWARD -> {
+                            val explicitPos = event.seekPositionMs
+                            if (explicitPos != null) {
+                                sharedPlayerController?.seekTo(explicitPos)
+                            } else {
+                                sharedPlayerController?.seekRelative(-event.seekDeltaMs)
+                            }
+                        }
+                        else -> Unit
                     }
                 }
             }
         }
     }
 
-    // Keep Android MediaSession metadata & playback state synced with active Live TV / VOD playback
+    // Keep Android MediaSession & Media3 MediaLibraryService metadata synced with active Mobile Live TV / VOD playback
     LaunchedEffect(activeChannel?.id, sharedPlayerController) {
         val ch = activeChannel
         if (ch == null) {
-            com.example.player.NeliMediaSessionManager.updateStoppedState()
+            if (isMobileVoiceCollector) {
+                com.example.player.NeliMediaSessionManager.updateStoppedState()
+            }
         } else {
             com.example.player.NeliMediaSessionManager.updatePlaybackState(
                 title = ch.name,
                 subtitle = if (ch.isLiveBroadcast) "NeliPlay Live TV" else "NeliPlay",
-                isPlaying = true
+                isPlaying = true,
+                artworkUrl = ch.thumbnailUrl,
+                isLive = ch.isLiveBroadcast
             )
             sharedPlayerController?.playbackInfo?.collect { info ->
                 com.example.player.NeliMediaSessionManager.updatePlaybackState(
@@ -1404,7 +1646,9 @@ fun NeliApp(
                     isPlaying = info.isPlaying,
                     isBuffering = false,
                     positionMs = info.currentPosition,
-                    durationMs = info.duration
+                    durationMs = info.duration,
+                    artworkUrl = ch.thumbnailUrl,
+                    isLive = ch.isLiveBroadcast
                 )
             }
         }
@@ -1475,7 +1719,6 @@ fun NeliApp(
             }
         }
 
-        var openPremiumAfterPlayerExit by remember { mutableStateOf(false) }
         var isNeliAiOpen by remember { mutableStateOf(false) }
         var isNeliAiActiveInPlayer by remember { mutableStateOf(false) }
 

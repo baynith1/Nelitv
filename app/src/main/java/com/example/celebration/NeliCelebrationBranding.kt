@@ -38,12 +38,46 @@ import com.example.R
 import kotlin.math.cos
 import kotlin.math.sin
 
+import androidx.annotation.DrawableRes
+import androidx.compose.ui.platform.LocalInspectionMode
+import coil.compose.AsyncImage
+
+/**
+ * Single source of truth mapping each Global Celebration theme to its dedicated bundled
+ * NeliPlay seasonal logo artwork (and falling back to the untouched official N logo for DEFAULT).
+ */
+@DrawableRes
+fun resolveCelebrationLogoDrawableRes(themeId: CelebrationThemeId): Int = when (themeId) {
+    CelebrationThemeId.EASTER -> R.drawable.img_neli_logo_easter
+    CelebrationThemeId.CHRISTMAS -> R.drawable.img_neli_logo_christmas
+    CelebrationThemeId.NEW_YEAR -> R.drawable.img_neli_logo_new_year
+    CelebrationThemeId.EID -> R.drawable.img_neli_logo_eid
+    CelebrationThemeId.MAULID -> R.drawable.img_neli_logo_maulid
+    CelebrationThemeId.TANZANIA_INDEPENDENCE -> R.drawable.img_neli_logo_tanzania
+    CelebrationThemeId.VALENTINE -> R.drawable.img_neli_logo_valentine
+    CelebrationThemeId.DIWALI -> R.drawable.img_neli_logo_diwali
+    else -> R.drawable.neli_brand_logo_official
+}
+
+fun hasDedicatedSeasonalLogoDrawable(themeId: CelebrationThemeId): Boolean = when (themeId) {
+    CelebrationThemeId.EASTER,
+    CelebrationThemeId.CHRISTMAS,
+    CelebrationThemeId.NEW_YEAR,
+    CelebrationThemeId.EID,
+    CelebrationThemeId.MAULID,
+    CelebrationThemeId.TANZANIA_INDEPENDENCE,
+    CelebrationThemeId.VALENTINE,
+    CelebrationThemeId.DIWALI -> true
+    else -> false
+}
+
 /**
  * Dynamic NeliPlay Brand Logo Foundation:
- * - Always renders the EXACT official NeliPlay N logo supplied in `R.drawable.neli_brand_logo_official`.
- * - Preserves original N shape, gradient, and proportions.
- * - Layers holiday-specific seasonal accents only when a celebration is active.
- * - Automatically restores the 100% unmodified original logo when themeId == DEFAULT!
+ * - Automatically displays the matching holiday-specific NeliPlay logo drawable during active celebrations
+ *   (Easter / Pasaka, Christmas, New Year, Eid Mubarak, Maulid Nabi, Tanzania Independence Day, Valentine's Day, Diwali).
+ * - Automatically restores the 100% unmodified official NeliPlay N logo (`R.drawable.neli_brand_logo_official`)
+ *   when `themeId == DEFAULT` or after the celebration ends.
+ * - Uses Coil AsyncImage for fast non-blocking decoding on Mobile & Android TV.
  */
 @Composable
 fun NeliDynamicBrandLogo(
@@ -54,22 +88,27 @@ fun NeliDynamicBrandLogo(
     modifier: Modifier = Modifier
 ) {
     val shape = RoundedCornerShape(cornerRadius)
+    val logoRes = resolveCelebrationLogoDrawableRes(themeId)
+    val hasDedicatedArt = hasDedicatedSeasonalLogoDrawable(themeId)
+    val previewPainter = if (LocalInspectionMode.current) painterResource(id = logoRes) else null
+
     Box(
         modifier = modifier
             .size(size)
             .testTag("neli_dynamic_logo_${themeId.key}"),
         contentAlignment = Alignment.Center
     ) {
-        // Exact official NeliPlay N logo (never redesigned or replaced!)
-        Image(
-            painter = painterResource(id = R.drawable.neli_brand_logo_official),
+        AsyncImage(
+            model = logoRes,
             contentDescription = contentDescription,
+            placeholder = previewPainter,
+            error = previewPainter,
             contentScale = ContentScale.Crop,
             modifier = Modifier
                 .fillMaxSize()
                 .clip(shape)
                 .then(
-                    if (themeId != CelebrationThemeId.DEFAULT) {
+                    if (themeId != CelebrationThemeId.DEFAULT && !hasDedicatedArt) {
                         Modifier.border(
                             width = (size.value * 0.045f).coerceIn(1.2f, 3.dp.value).dp,
                             brush = Brush.linearGradient(
@@ -81,69 +120,12 @@ fun NeliDynamicBrandLogo(
                 )
         )
 
-        // Seasonal holiday decorations cleanly layered over the icon frame (zero overlay when DEFAULT!)
-        if (themeId != CelebrationThemeId.DEFAULT) {
+        // Lightweight fallback ribbon/accent ONLY for regional holidays without dedicated logo artwork yet
+        if (themeId != CelebrationThemeId.DEFAULT && !hasDedicatedArt) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val w = this.size.width
                 val h = this.size.height
                 when (themeId) {
-                    CelebrationThemeId.CHRISTMAS -> {
-                        // Santa hat perched on top-right corner + tiny snow dots
-                        val hat = Path().apply {
-                            moveTo(w * 0.50f, h * 0.16f)
-                            quadraticTo(w * 0.78f, -h * 0.08f, w * 1.02f, h * 0.22f)
-                            lineTo(w * 0.88f, h * 0.26f)
-                            close()
-                        }
-                        drawPath(hat, color = Color(0xFFDC2626))
-                        drawRoundRect(
-                            color = Color.White,
-                            topLeft = Offset(w * 0.46f, h * 0.11f),
-                            size = Size(w * 0.44f, h * 0.12f),
-                            cornerRadius = CornerRadius(h * 0.06f, h * 0.06f)
-                        )
-                        drawCircle(color = Color.White, radius = w * 0.075f, center = Offset(w * 0.96f, h * 0.24f))
-                        // Tiny fairy lights along top-left edge
-                        drawCircle(Color(0xFFFDE047), w * 0.035f, Offset(w * 0.14f, h * 0.12f))
-                        drawCircle(Color(0xFF22C55E), w * 0.035f, Offset(w * 0.26f, h * 0.09f))
-                    }
-                    CelebrationThemeId.NEW_YEAR -> {
-                        // Golden crown + firework starburst accents
-                        val crown = Path().apply {
-                            moveTo(w * 0.12f, h * 0.18f)
-                            lineTo(w * 0.16f, h * 0.02f)
-                            lineTo(w * 0.26f, h * 0.11f)
-                            lineTo(w * 0.34f, -h * 0.01f)
-                            lineTo(w * 0.42f, h * 0.16f)
-                            close()
-                        }
-                        drawPath(crown, color = Color(0xFFFACC15))
-                        drawCircle(Color(0xFFFDE047), w * 0.045f, Offset(w * 0.86f, h * 0.14f))
-                        drawCircle(Color(0xFFF97316), w * 0.03f, Offset(w * 0.91f, h * 0.26f))
-                    }
-                    CelebrationThemeId.EID -> {
-                        // Golden crescent moon + warm lantern glow
-                        drawCircle(Color(0xFFFBBF24), w * 0.11f, Offset(w * 0.20f, h * 0.18f))
-                        drawCircle(Color(0xFF05241C), w * 0.09f, Offset(w * 0.24f, h * 0.16f))
-                        drawCircle(Color(0xFF10B981).copy(alpha = 0.85f), w * 0.055f, Offset(w * 0.84f, h * 0.18f))
-                    }
-                    CelebrationThemeId.EASTER -> {
-                        // Spring blossom accent & warm sunrise halo
-                        drawCircle(Color(0xFFFDE047), w * 0.06f, Offset(w * 0.84f, h * 0.16f))
-                        drawCircle(Color(0xFFF472B6), w * 0.045f, Offset(w * 0.18f, h * 0.84f))
-                        drawCircle(Color(0xFFA855F7), w * 0.04f, Offset(w * 0.26f, h * 0.88f))
-                    }
-                    CelebrationThemeId.VALENTINE -> {
-                        // Subtle ruby heart glow
-                        drawCircle(Color(0xFFEC4899), w * 0.07f, Offset(w * 0.84f, h * 0.16f))
-                        drawCircle(Color(0xFFE11D48), w * 0.05f, Offset(w * 0.16f, h * 0.18f))
-                    }
-                    CelebrationThemeId.TANZANIA_INDEPENDENCE -> {
-                        // Tanzania national colors ribbon strip at bottom + diagonal tint preserving N silhouette
-                        drawRect(Color(0xFF1EB53A), Offset(w * 0.06f, h * 0.87f), Size(w * 0.30f, h * 0.09f))
-                        drawRect(Color(0xFFFCD116), Offset(w * 0.36f, h * 0.87f), Size(w * 0.28f, h * 0.09f))
-                        drawRect(Color(0xFF00A3DD), Offset(w * 0.64f, h * 0.87f), Size(w * 0.30f, h * 0.09f))
-                    }
                     CelebrationThemeId.KENYA_NATIONAL -> {
                         drawRect(Color(0xFF111111), Offset(w * 0.06f, h * 0.87f), Size(w * 0.30f, h * 0.09f))
                         drawRect(Color(0xFFBB0000), Offset(w * 0.36f, h * 0.87f), Size(w * 0.28f, h * 0.09f))
@@ -154,7 +136,7 @@ fun NeliDynamicBrandLogo(
                         drawRect(Color(0xFFFCDC04), Offset(w * 0.36f, h * 0.87f), Size(w * 0.28f, h * 0.09f))
                         drawRect(Color(0xFFD90000), Offset(w * 0.64f, h * 0.87f), Size(w * 0.30f, h * 0.09f))
                     }
-                    CelebrationThemeId.DIWALI, CelebrationThemeId.CHINESE_NEW_YEAR -> {
+                    CelebrationThemeId.CHINESE_NEW_YEAR -> {
                         drawCircle(Color(0xFFFACC15), w * 0.07f, Offset(w * 0.84f, h * 0.16f))
                         drawCircle(Color(0xFFEF4444), w * 0.055f, Offset(w * 0.16f, h * 0.16f))
                     }
@@ -286,7 +268,8 @@ fun NeliFestiveAtmosphereOverlay(
                     drawCircle(col.copy(alpha = 0.42f), radius = 3.5f, center = Offset(x, y))
                 }
             }
-            CelebrationThemeId.EID -> {
+            CelebrationThemeId.EID,
+            CelebrationThemeId.MAULID -> {
                 // Respectful crescent moon + glowing emerald & gold lanterns at top-right
                 val moonCenter = Offset(w * 0.88f, h * 0.09f)
                 drawCircle(Color(0xFFFBBF24).copy(alpha = 0.65f), 26f, moonCenter)

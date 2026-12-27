@@ -5,4 +5,13 @@
     <string name="splash_brand_prefix">Neli</string>
     <string name="splash_brand_suffix">play</string>
     <string name="splash_tagline">Movies • Series • Live TV</string>
+    <string name="voice_search_hint">Search movies, series, or Live TV on Neliplay</string>
+    <string name="shortcut_live_tv_short">Live TV</string>
+    <string name="shortcut_live_tv_long">Open Live TV on Neliplay</string>
+    <string name="shortcut_movies_short">Movies</string>
+    <string name="shortcut_movies_long">Browse Movies on Neliplay</string>
+    <string name="shortcut_search_short">Search</string>
+    <string name="shortcut_search_long">Search Neliplay Catalog</string>
+    <string name="shortcut_downloads_short">Downloads</string>
+    <string name="shortcut_downloads_long">Open Offline Downloads</string>
 </resources>

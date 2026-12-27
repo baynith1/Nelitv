@@ -216,12 +216,19 @@ object NeliCelebrationNotificationManager {
     fun buildSeasonalBrandIconBitmap(context: Context, themeId: CelebrationThemeId, sizePx: Int = 192): Bitmap {
         val out = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
+        val logoRes = resolveCelebrationLogoDrawableRes(themeId)
+        val hasDedicatedArt = hasDedicatedSeasonalLogoDrawable(themeId)
         val rawLogo = runCatching {
-            BitmapFactory.decodeResource(context.resources, R.drawable.neli_brand_logo_official)
+            BitmapFactory.decodeResource(context.resources, logoRes)
+                ?: BitmapFactory.decodeResource(context.resources, R.drawable.neli_brand_logo_official)
                 ?: BitmapFactory.decodeResource(context.resources, R.drawable.neli_logo)
         }.getOrNull()
 
-        val rect = RectF(sizePx * 0.06f, sizePx * 0.08f, sizePx * 0.94f, sizePx * 0.96f)
+        val rect = if (hasDedicatedArt) {
+            RectF(0f, 0f, sizePx.toFloat(), sizePx.toFloat())
+        } else {
+            RectF(sizePx * 0.06f, sizePx * 0.08f, sizePx * 0.94f, sizePx * 0.96f)
+        }
         val clipPath = Path().apply { addRoundRect(rect, sizePx * 0.22f, sizePx * 0.22f, Path.Direction.CW) }
         canvas.save()
         canvas.clipPath(clipPath)
@@ -232,9 +239,9 @@ object NeliCelebrationNotificationManager {
         }
         canvas.restore()
 
-        if (themeId == CelebrationThemeId.DEFAULT) return out
+        if (themeId == CelebrationThemeId.DEFAULT || hasDedicatedArt) return out
 
-        // Seasonal halo ring
+        // Seasonal halo ring for national/regional occasions without dedicated logo artwork yet
         val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = sizePx * 0.045f
@@ -242,50 +249,10 @@ object NeliCelebrationNotificationManager {
         }
         canvas.drawRoundRect(rect, sizePx * 0.22f, sizePx * 0.22f, borderPaint)
 
-        // Holiday-specific lightweight emblem on top corner (preserving the N completely!)
-        val accentPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        when (themeId) {
-            CelebrationThemeId.CHRISTMAS -> {
-                // Festive Santa hat tilted on top-right corner
-                val hatPath = Path().apply {
-                    moveTo(sizePx * 0.56f, sizePx * 0.17f)
-                    quadTo(sizePx * 0.78f, sizePx * 0.0f, sizePx * 0.95f, sizePx * 0.24f)
-                    lineTo(sizePx * 0.84f, sizePx * 0.28f)
-                    close()
-                }
-                accentPaint.color = Color.parseColor("#DC2626")
-                canvas.drawPath(hatPath, accentPaint)
-                accentPaint.color = Color.WHITE
-                canvas.drawRoundRect(RectF(sizePx * 0.52f, sizePx * 0.14f, sizePx * 0.87f, sizePx * 0.25f), 10f, 10f, accentPaint)
-                canvas.drawCircle(sizePx * 0.92f, sizePx * 0.25f, sizePx * 0.065f, accentPaint)
-            }
-            CelebrationThemeId.EID -> {
-                // Golden crescent moon in upper-left corner
-                accentPaint.color = Color.parseColor("#FBBF24")
-                canvas.drawCircle(sizePx * 0.22f, sizePx * 0.20f, sizePx * 0.11f, accentPaint)
-                accentPaint.color = Color.parseColor("#05241C")
-                canvas.drawCircle(sizePx * 0.26f, sizePx * 0.18f, sizePx * 0.09f, accentPaint)
-            }
-            CelebrationThemeId.NEW_YEAR -> {
-                // Golden crown sparkles
-                accentPaint.color = Color.parseColor("#FDE047")
-                canvas.drawCircle(sizePx * 0.82f, sizePx * 0.16f, sizePx * 0.07f, accentPaint)
-                canvas.drawCircle(sizePx * 0.20f, sizePx * 0.18f, sizePx * 0.05f, accentPaint)
-            }
-            CelebrationThemeId.TANZANIA_INDEPENDENCE -> {
-                // Tanzania green-gold-blue corner ribbon
-                accentPaint.color = Color.parseColor("#1EB53A")
-                canvas.drawRect(sizePx * 0.08f, sizePx * 0.86f, sizePx * 0.36f, sizePx * 0.94f, accentPaint)
-                accentPaint.color = Color.parseColor("#FCD116")
-                canvas.drawRect(sizePx * 0.36f, sizePx * 0.86f, sizePx * 0.64f, sizePx * 0.94f, accentPaint)
-                accentPaint.color = Color.parseColor("#00A3DD")
-                canvas.drawRect(sizePx * 0.64f, sizePx * 0.86f, sizePx * 0.92f, sizePx * 0.94f, accentPaint)
-            }
-            else -> {
-                accentPaint.color = themeId.secondaryHex.toInt()
-                canvas.drawCircle(sizePx * 0.84f, sizePx * 0.16f, sizePx * 0.06f, accentPaint)
-            }
+        val accentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = themeId.secondaryHex.toInt()
         }
+        canvas.drawCircle(sizePx * 0.84f, sizePx * 0.16f, sizePx * 0.06f, accentPaint)
         return out
     }
 
@@ -332,7 +299,7 @@ object NeliCelebrationNotificationManager {
         val particlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = when (themeId) {
                 CelebrationThemeId.CHRISTMAS -> Color.WHITE
-                CelebrationThemeId.EID, CelebrationThemeId.NEW_YEAR, CelebrationThemeId.DIWALI -> Color.parseColor("#FDE047")
+                CelebrationThemeId.EID, CelebrationThemeId.MAULID, CelebrationThemeId.NEW_YEAR, CelebrationThemeId.DIWALI -> Color.parseColor("#FDE047")
                 else -> Color.WHITE
             }
             alpha = 110

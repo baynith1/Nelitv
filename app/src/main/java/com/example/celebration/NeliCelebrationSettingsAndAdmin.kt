@@ -239,35 +239,36 @@ fun NeliCelebrationSettingsSection(
             fontWeight = FontWeight.Bold
         )
         LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = PaddingValues(vertical = 2.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(vertical = 4.dp)
         ) {
             val previewList = listOf(
                 CelebrationThemeId.DEFAULT,
+                CelebrationThemeId.EASTER,
                 CelebrationThemeId.CHRISTMAS,
                 CelebrationThemeId.NEW_YEAR,
                 CelebrationThemeId.EID,
-                CelebrationThemeId.EASTER,
+                CelebrationThemeId.MAULID,
                 CelebrationThemeId.TANZANIA_INDEPENDENCE,
+                CelebrationThemeId.VALENTINE,
+                CelebrationThemeId.DIWALI,
                 CelebrationThemeId.KENYA_NATIONAL,
                 CelebrationThemeId.UGANDA_INDEPENDENCE,
-                CelebrationThemeId.DIWALI,
-                CelebrationThemeId.CHINESE_NEW_YEAR,
-                CelebrationThemeId.VALENTINE
+                CelebrationThemeId.CHINESE_NEW_YEAR
             )
             items(previewList) { theme ->
                 val isSelected = state.effectiveThemeId == theme
-                Box(
+                Column(
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(14.dp))
                         .background(
-                            if (isSelected) Color(theme.accentHex).copy(alpha = 0.35f) else Color(0xFF0E1528)
+                            if (isSelected) Color(theme.accentHex).copy(alpha = 0.30f) else Color(0xFF0E1528)
                         )
                         .border(
-                            1.dp,
-                            if (isSelected) Color(theme.secondaryHex) else Color(0xFF283450),
-                            RoundedCornerShape(12.dp)
+                            width = if (isSelected) 1.5.dp else 1.dp,
+                            color = if (isSelected) Color(theme.secondaryHex) else Color(0xFF283450),
+                            shape = RoundedCornerShape(14.dp)
                         )
                         .clickable {
                             if (theme == CelebrationThemeId.DEFAULT) {
@@ -276,14 +277,20 @@ fun NeliCelebrationSettingsSection(
                                 NeliCelebrationEngine.setThemePreview(context, theme)
                             }
                         }
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
                         .testTag("preview_theme_${theme.key}"),
-                    contentAlignment = Alignment.Center
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    NeliDynamicBrandLogo(
+                        size = 44.dp,
+                        themeId = theme,
+                        contentDescription = "${theme.displayName} logo preview"
+                    )
                     Text(
                         text = theme.displayName,
                         color = Color.White,
-                        fontSize = 11.5.sp,
+                        fontSize = 11.sp,
                         fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium
                     )
                 }
@@ -410,15 +417,17 @@ fun NeliAdminCelebrationStudioScreen(
 
     val presets = remember {
         listOf(
+            Triple("Easter / Pasaka (Apr 5)", Triple(2026, 4, 5), "TZ"),
             Triple("Christmas (Dec 25)", Triple(2026, 12, 25), "TZ"),
             Triple("New Year (Jan 1)", Triple(2026, 1, 1), "US"),
-            Triple("Eid al-Fitr (Mar 20)", Triple(2026, 3, 20), "SA"),
+            Triple("Valentine's Day (Feb 14)", Triple(2026, 2, 14), "TZ"),
+            Triple("Eid al-Fitr (Mar 20)", Triple(2026, 3, 20), "TZ"),
             Triple("Eid al-Adha (May 27)", Triple(2026, 5, 27), "TZ"),
-            Triple("Easter (Apr 5)", Triple(2026, 4, 5), "GB"),
+            Triple("Maulid Nabi (Aug 25)", Triple(2026, 8, 25), "TZ"),
             Triple("TZ Independence (Dec 9)", Triple(2026, 12, 9), "TZ"),
+            Triple("Diwali (Nov 8)", Triple(2026, 11, 8), "TZ"),
             Triple("KE Madaraka (Jun 1)", Triple(2026, 6, 1), "KE"),
             Triple("UG Independence (Oct 9)", Triple(2026, 10, 9), "UG"),
-            Triple("Diwali (Nov 8)", Triple(2026, 11, 8), "IN"),
             Triple("Chinese NY (Feb 17)", Triple(2026, 2, 17), "CN"),
             Triple("Thanksgiving (Nov 26)", Triple(2026, 11, 26), "US"),
             Triple("Normal Day (Jul 15)", Triple(2026, 7, 15), "TZ")

@@ -240,6 +240,16 @@ fun HomeScreen(
     val activeGenrePage by neliViewModel.activeGenrePage.collectAsState()
     var activeLibrarySection by rememberSaveable { mutableStateOf(LibrarySectionTab.DOWNLOADS) }
     val pendingGenreFilter by neliViewModel.pendingGenreFilter.collectAsState()
+    val pendingLibrarySection by neliViewModel.pendingLibrarySection.collectAsState()
+    val pendingLockedChannelPrompt by neliViewModel.pendingLockedChannelPrompt.collectAsState()
+
+    LaunchedEffect(pendingLibrarySection) {
+        val target = pendingLibrarySection ?: return@LaunchedEffect
+        activeLibrarySection = target
+        isSearchOpen = false
+        neliViewModel.consumeLibrarySection()
+    }
+
 
     LaunchedEffect(pendingGenreFilter) {
         if (!pendingGenreFilter.isNullOrBlank()) {
@@ -291,6 +301,15 @@ fun HomeScreen(
     var showCastDialog by rememberSaveable { mutableStateOf(false) }
     var lockedChannelToPrompt by remember { mutableStateOf<LiveChannel?>(null) }
     var pendingUnlockedChannelAfterPayment by remember { mutableStateOf<LiveChannel?>(null) }
+
+    LaunchedEffect(pendingLockedChannelPrompt, isTvDevice) {
+        val locked = pendingLockedChannelPrompt ?: return@LaunchedEffect
+        if (!isTvDevice) {
+            isSearchOpen = false
+            lockedChannelToPrompt = locked
+        }
+        neliViewModel.consumeLockedChannelPrompt()
+    }
 
     // Evaluate subscription status & expiry efficiently (sleeps up to 60s instead of waking Main Thread every 1s)
     LaunchedEffect(subState.isVerified, subState.expiresAtMs, lockAllForFree, lockedChannelIds) {

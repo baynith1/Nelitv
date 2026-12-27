@@ -61,6 +61,15 @@ enum class CelebrationThemeId(
         bannerEndHex = 0xFF0C4A38,
         badgeLabel = "Eid Celebration"
     ),
+    MAULID(
+        key = "maulid",
+        displayName = "Maulid Nabi",
+        accentHex = 0xFF16A34A,
+        secondaryHex = 0xFFFACC15,
+        bannerStartHex = 0xFF042619,
+        bannerEndHex = 0xFF0A472E,
+        badgeLabel = "Maulid Mubarak"
+    ),
     EASTER(
         key = "easter",
         displayName = "Easter",
@@ -495,40 +504,59 @@ object NeliGlobalHolidayCatalog {
         "TR" to "Turkey"
     )
 
-    // Verified astronomical/published lunar festival dates (2025–2028)
+    // Verified astronomical/published lunar festival dates (2025–2030)
     private val EID_AL_FITR_DATES = mapOf(
         2025 to (3 to 30),
         2026 to (3 to 20),
         2027 to (3 to 9),
-        2028 to (2 to 26)
+        2028 to (2 to 26),
+        2029 to (2 to 14),
+        2030 to (2 to 4)
     )
 
     private val EID_AL_ADHA_DATES = mapOf(
         2025 to (6 to 6),
         2026 to (5 to 27),
         2027 to (5 to 16),
-        2028 to (5 to 5)
+        2028 to (5 to 5),
+        2029 to (4 to 24),
+        2030 to (4 to 13)
+    )
+
+    private val MAULID_NABI_DATES = mapOf(
+        2025 to (9 to 4),
+        2026 to (8 to 25),
+        2027 to (8 to 14),
+        2028 to (8 to 3),
+        2029 to (7 to 24),
+        2030 to (7 to 13)
     )
 
     private val ISLAMIC_NEW_YEAR_DATES = mapOf(
         2025 to (6 to 26),
         2026 to (6 to 16),
         2027 to (6 to 6),
-        2028 to (5 to 25)
+        2028 to (5 to 25),
+        2029 to (5 to 14),
+        2030 to (5 to 4)
     )
 
     private val CHINESE_NEW_YEAR_DATES = mapOf(
         2025 to (1 to 29),
         2026 to (2 to 17),
         2027 to (2 to 6),
-        2028 to (1 to 26)
+        2028 to (1 to 26),
+        2029 to (2 to 13),
+        2030 to (2 to 3)
     )
 
     private val DIWALI_DATES = mapOf(
         2025 to (10 to 20),
         2026 to (11 to 8),
         2027 to (10 to 29),
-        2028 to (10 to 17)
+        2028 to (10 to 17),
+        2029 to (11 to 5),
+        2030 to (10 to 26)
     )
 
     val builtInEvents: List<CelebrationEvent> = listOf(
@@ -589,6 +617,7 @@ object NeliGlobalHolidayCatalog {
             durationDays = 1,
             priority = 65,
             themeId = CelebrationThemeId.VALENTINE,
+            seasonalLogoId = CelebrationThemeId.DEFAULT,
             greetingTitleTemplate = "Happy Women's Day, {name}!",
             greetingBody = "Celebrating inspiring women, bold stories and unforgettable cinema around the world.",
             recommendationCategory = "drama"
@@ -619,6 +648,7 @@ object NeliGlobalHolidayCatalog {
             durationDays = 1,
             priority = 60,
             themeId = CelebrationThemeId.EASTER,
+            seasonalLogoId = CelebrationThemeId.DEFAULT,
             greetingTitleTemplate = "Happy Children's Day, {name}!",
             greetingBody = "Enjoy heartwarming family adventures and joyful animated favorites together on NeliPlay.",
             recommendationCategory = "family"
@@ -682,6 +712,20 @@ object NeliGlobalHolidayCatalog {
             recommendationCategory = "eid"
         ),
         CelebrationEvent(
+            id = "global_maulid_nabi",
+            name = "Maulid Nabi",
+            countryIso = "GLOBAL",
+            category = CelebrationCategory.ISLAMIC,
+            ruleType = HolidayDateRuleType.LUNAR_TABLE_YYYY_MMDD,
+            lunarDateTable = MAULID_NABI_DATES,
+            durationDays = 1,
+            priority = 92,
+            themeId = CelebrationThemeId.MAULID,
+            greetingTitleTemplate = "Happy Maulid Mubarak, {name}!",
+            greetingBody = "May the blessings of Prophet Muhammad (PBUH) bring peace, guidance and happiness to all.",
+            recommendationCategory = "eid"
+        ),
+        CelebrationEvent(
             id = "global_islamic_new_year",
             name = "Islamic New Year",
             countryIso = "GLOBAL",
@@ -691,6 +735,7 @@ object NeliGlobalHolidayCatalog {
             durationDays = 1,
             priority = 74,
             themeId = CelebrationThemeId.EID,
+            seasonalLogoId = CelebrationThemeId.DEFAULT,
             greetingTitleTemplate = "Happy Islamic New Year, {name}!",
             greetingBody = "May the new Hijri year bring peace, health and blessings to your home.",
             recommendationCategory = "eid"
@@ -723,6 +768,7 @@ object NeliGlobalHolidayCatalog {
             durationDays = 1,
             priority = 90,
             themeId = CelebrationThemeId.TANZANIA_INDEPENDENCE,
+            seasonalLogoId = CelebrationThemeId.DEFAULT,
             greetingTitleTemplate = "Happy Union Day Tanzania, {name}!",
             greetingBody = "Celebrating unity, peace and Swahili culture across Tanzania.",
             recommendationCategory = "tanzania"
@@ -739,6 +785,7 @@ object NeliGlobalHolidayCatalog {
             durationDays = 1,
             priority = 84,
             themeId = CelebrationThemeId.TANZANIA_INDEPENDENCE,
+            seasonalLogoId = CelebrationThemeId.DEFAULT,
             greetingTitleTemplate = "Happy Zanzibar Revolution Day, {name}!",
             greetingBody = "Warm wishes across Zanzibar and Tanzania with Swahili favorites on NeliPlay.",
             recommendationCategory = "tanzania"
@@ -874,6 +921,7 @@ object NeliGlobalHolidayCatalog {
             durationDays = 1,
             priority = 91,
             themeId = CelebrationThemeId.EID,
+            seasonalLogoId = CelebrationThemeId.DEFAULT,
             greetingTitleTemplate = "Happy Saudi National Day, {name}!",
             greetingBody = "Warmest wishes on Saudi National Day from the NeliPlay family.",
             recommendationCategory = "family"
@@ -913,12 +961,12 @@ object NeliGlobalHolidayCatalog {
         CelebrationEvent(
             id = "cultural_diwali",
             name = "Diwali",
-            countryIso = "IN",
+            countryIso = "GLOBAL",
             category = CelebrationCategory.CULTURAL,
             ruleType = HolidayDateRuleType.LUNAR_TABLE_YYYY_MMDD,
             lunarDateTable = DIWALI_DATES,
             durationDays = 2,
-            priority = 93,
+            priority = 86,
             themeId = CelebrationThemeId.DIWALI,
             greetingTitleTemplate = "Happy Diwali, {name}!",
             greetingBody = "May the Festival of Lights brighten your home with joy, prosperity and great cinema.",

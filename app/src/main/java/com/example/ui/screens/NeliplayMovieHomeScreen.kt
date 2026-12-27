@@ -3963,15 +3963,20 @@ private fun MovieBoxLivePreviewSection(
                             ),
                         contentAlignment = Alignment.Center
                     ) {
-                        if (ch.thumbnailUrl.isNotBlank()) {
+                        val resolvedLogoUrl = remember(ch.id, ch.thumbnailUrl) {
+                            com.example.data.ChannelRepository.resolveGuaranteedChannelLogoUrl(ch)
+                        }
+                        var logoFailed by remember(ch.id, resolvedLogoUrl) { mutableStateOf(false) }
+                        if (resolvedLogoUrl.isNotBlank() && !logoFailed) {
                             AsyncImage(
-                                model = remember(ch.id, ch.thumbnailUrl) {
+                                model = remember(ch.id, resolvedLogoUrl) {
                                     ImageRequest.Builder(context)
-                                        .data(ch.thumbnailUrl)
+                                        .data(resolvedLogoUrl)
                                         .size(320, 180)
                                         .crossfade(false)
                                         .build()
                                 },
+                                onError = { logoFailed = true },
                                 contentDescription = ch.name,
                                 contentScale = ContentScale.Fit,
                                 modifier = Modifier
@@ -3979,12 +3984,28 @@ private fun MovieBoxLivePreviewSection(
                                     .padding(14.dp)
                             )
                         } else {
-                            Icon(
-                                imageVector = Icons.Default.Tv,
-                                contentDescription = ch.name,
-                                tint = NeliNeonCyan,
-                                modifier = Modifier.size(32.dp)
-                            )
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Tv,
+                                    contentDescription = ch.name,
+                                    tint = NeliNeonCyan,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                                Text(
+                                    text = ch.name.split(" ")
+                                        .filter { it.isNotBlank() }
+                                        .take(2)
+                                        .joinToString(" ")
+                                        .uppercase(),
+                                    color = Color.White.copy(alpha = 0.85f),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1
+                                )
+                            }
                         }
                         Row(
                             modifier = Modifier
