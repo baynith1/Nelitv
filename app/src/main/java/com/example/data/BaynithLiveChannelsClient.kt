@@ -707,10 +707,13 @@ object BaynithLiveChannelsClient {
 
     fun syncAsync(forceRefresh: Boolean = false) {
         if (!BAYNITH_SERVER_ENABLED) {
-            val fromJson = ChannelsJsonStreamResolver.catalogChannels.value
-            if (fromJson.isNotEmpty()) {
-                _serverChannels.value = fromJson
-                ChannelRepository.refreshLiveChannels()
+            scope.launch {
+                ChannelsJsonStreamResolver.syncFromGitHub(forceRefresh = forceRefresh)
+                val fromJson = ChannelsJsonStreamResolver.catalogChannels.value
+                if (fromJson.isNotEmpty()) {
+                    _serverChannels.value = fromJson
+                    ChannelRepository.refreshLiveChannels()
+                }
             }
             return
         }
@@ -726,6 +729,7 @@ object BaynithLiveChannelsClient {
     suspend fun syncNow(forceRefresh: Boolean = false): List<LiveChannel> = withContext(Dispatchers.IO) {
         if (!BAYNITH_SERVER_ENABLED) {
             ChannelsJsonStreamResolver.ensureLoaded()
+            ChannelsJsonStreamResolver.syncFromGitHub(forceRefresh = forceRefresh)
             val primary = ChannelsJsonStreamResolver.catalogChannels.value
             if (primary.isNotEmpty()) {
                 _serverChannels.value = primary

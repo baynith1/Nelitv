@@ -42,6 +42,12 @@ import java.util.concurrent.atomic.AtomicBoolean
 object ChannelsJsonStreamResolver {
 
     private const val TAG = "ChannelsJsonResolver"
+    const val REMOTE_CHANNELS_JSON_URL =
+        "https://raw.githubusercontent.com/baynith1/Nelitv/refs/heads/main/channels.json"
+    private const val REMOTE_CACHE_PREFS = "neli_remote_channels_json_cache_v1"
+    private const val KEY_REMOTE_RAW_JSON = "remote_raw_json"
+    private const val KEY_REMOTE_SYNCED_AT_MS = "remote_synced_at_ms"
+    private const val REMOTE_MIN_REFRESH_INTERVAL_MS = 20_000L
     private const val PREFETCHED_MPD_TTL_MS = 8_000L
     private const val PROBE_CACHE_TTL_MS = 120_000L
 
@@ -53,7 +59,12 @@ object ChannelsJsonStreamResolver {
         val streamFormat: String,
         val drmType: String,
         val streamUrl: String,
-        val clearKeys: Map<String, String>
+        val clearKeys: Map<String, String>,
+        val description: String = "",
+        val categories: List<String> = emptyList(),
+        val language: String = "",
+        val country: String = "",
+        val enabled: Boolean = true
     )
 
     data class ResolvedStreamResult(
@@ -101,9 +112,31 @@ object ChannelsJsonStreamResolver {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val loaded = AtomicBoolean(false)
+    private val bundledKeysRecorded = AtomicBoolean(false)
+    private val isRemoteSyncInFlight = AtomicBoolean(false)
 
     @Volatile
     private var appContextRef: Context? = null
+
+    @Volatile
+    var lastRemoteSyncAtMs: Long = 0L
+        private set
+
+    @Volatile
+    var hasAuthoritativeRemoteCatalog: Boolean = false
+        private set
+
+    @Volatile
+    var isRemoteReplaceAllMode: Boolean = false
+        private set
+
+    @Volatile
+    private var lastLoadedRawHash: Int = 0
+
+    // Canonical keys shipped in the bundled assets/channels.json so we can detect when
+    // the owner deletes one of those channels from their live GitHub channels.json.
+    private val bundledManagedKeys = ConcurrentHashMap.newKeySet<String>()
+    private val remoteRemovedKeys = ConcurrentHashMap.newKeySet<String>()
 
     private val entriesList = mutableListOf<JsonChannelEntry>()
     private val entriesById = ConcurrentHashMap<String, JsonChannelEntry>()
@@ -141,15 +174,36 @@ object ChannelsJsonStreamResolver {
         ensureLoaded(appCtx)
         preconnectToPrimaryHosts()
         prewarmPriorityChannelsAsync()
+        syncFromGitHubAsync(forceRefresh = false)
     }
 
     fun ensureLoaded(context: Context? = appContextRef) {
         if (loaded.get()) return
         val ctx = context ?: return
         if (!loaded.compareAndSet(false, true)) return
+        recordBundledManagedKeys(ctx)
+
+        // 1. Offline-first instant boot from the last successfully synced GitHub channels.json
+        val cachedRemoteJson = runCatching {
+            ctx.getSharedPreferences(REMOTE_CACHE_PREFS, Context.MODE_PRIVATE)
+                .getString(KEY_REMOTE_RAW_JSON, "")
+                .orEmpty()
+                .trim()
+        }.getOrDefault("")
+        if (cachedRemoteJson.isNotEmpty()) {
+            val ok = runCatching {
+                loadFromRawJson(cachedRemoteJson, isFromRemoteGitHub = true)
+            }.isSuccess
+            if (ok) {
+                Log.i(TAG, "Loaded ${entriesList.size} live channels from cached GitHub channels.json")
+                return
+            }
+        }
+
+        // 2. Fallback to bundled APK assets/channels.json on first launch
         runCatching {
             val rawJson = ctx.assets.open("channels.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
-            loadFromRawJson(rawJson)
+            loadFromRawJson(rawJson, isFromRemoteGitHub = false)
             Log.i(TAG, "Loaded ${entriesList.size} primary live channels from bundled channels.json")
         }.onFailure {
             loaded.set(false)
@@ -157,13 +211,163 @@ object ChannelsJsonStreamResolver {
         }
     }
 
+    private fun recordBundledManagedKeys(ctx: Context) {
+        if (!bundledKeysRecorded.compareAndSet(false, true)) return
+        runCatching {
+            val rawJson = ctx.assets.open("channels.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val root = JSONObject(rawJson)
+            val arr = root.optJSONArray("channels") ?: return@runCatching
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optString("id", "").trim()
+                val name = obj.optString("name", "").trim()
+                if (id.isNotBlank()) bundledManagedKeys.add("id:${id.lowercase(Locale.US)}")
+                val norm = ChannelRepository.normalizeChannelMatchKey(name)
+                if (norm.isNotEmpty()) bundledManagedKeys.add("name:$norm")
+            }
+        }
+    }
+
+    fun syncFromGitHubAsync(forceRefresh: Boolean = false) {
+        scope.launch {
+            syncFromGitHub(forceRefresh = forceRefresh)
+        }
+    }
+
+    /**
+     * Fetches the latest `channels.json` directly from the user's GitHub Raw URL so adding,
+     * editing, or deleting channels on GitHub updates all installed APKs automatically.
+     */
+    suspend fun syncFromGitHub(forceRefresh: Boolean = false): Boolean = withContext(Dispatchers.IO) {
+        appContextRef?.let { ensureLoaded(it) }
+        val now = System.currentTimeMillis()
+        if (!forceRefresh && hasAuthoritativeRemoteCatalog && (now - lastRemoteSyncAtMs) < REMOTE_MIN_REFRESH_INTERVAL_MS) {
+            return@withContext false
+        }
+        if (!isRemoteSyncInFlight.compareAndSet(false, true)) {
+            return@withContext false
+        }
+        try {
+            val cacheBust = if (forceRefresh) now else (now / 30_000L)
+            val req = Request.Builder()
+                .url("$REMOTE_CHANNELS_JSON_URL?t=$cacheBust")
+                .get()
+                .header("User-Agent", "NeliPlay-Android/2.0")
+                .header("Accept", "application/json, text/plain, */*")
+                .header("Cache-Control", "no-cache")
+                .header("Pragma", "no-cache")
+                .build()
+
+            resolverClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    Log.w(TAG, "GitHub channels.json HTTP ${resp.code}")
+                    return@withContext false
+                }
+                val body = resp.body?.string()?.trim().orEmpty()
+                if (body.isBlank() || (!body.startsWith("{") && !body.startsWith("["))) {
+                    return@withContext false
+                }
+                // Validate JSON structure before mutating active state (never break users on a bad commit)
+                val parsedOk = runCatching {
+                    val isValidRoot = if (body.startsWith("[")) {
+                        org.json.JSONArray(body).length() >= 0
+                    } else {
+                        val rootObj = JSONObject(body)
+                        rootObj.has("channels") || rootObj.has("liveChannels") || rootObj.has("items")
+                    }
+                    isValidRoot
+                }.getOrDefault(false)
+                if (!parsedOk) return@withContext false
+
+                lastRemoteSyncAtMs = System.currentTimeMillis()
+                val newHash = body.hashCode()
+                val changed = !hasAuthoritativeRemoteCatalog || newHash != lastLoadedRawHash
+                if (changed) {
+                    loadFromRawJson(body, isFromRemoteGitHub = true)
+                    persistRemoteCache(body, lastRemoteSyncAtMs)
+                    resolvedCache.clear()
+                    prefetchedMpdCache.clear()
+                    ChannelRepository.refreshLiveChannels()
+                    Log.i(TAG, "Synced ${entriesList.size} channels live from GitHub channels.json (replaceAll=$isRemoteReplaceAllMode, removed=${remoteRemovedKeys.size})")
+                }
+                true
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "GitHub channels.json sync skipped: ${t.message}")
+            false
+        } finally {
+            isRemoteSyncInFlight.set(false)
+        }
+    }
+
+    private fun persistRemoteCache(rawJson: String, syncedAtMs: Long) {
+        val ctx = appContextRef ?: return
+        runCatching {
+            ctx.getSharedPreferences(REMOTE_CACHE_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_REMOTE_RAW_JSON, rawJson)
+                .putLong(KEY_REMOTE_SYNCED_AT_MS, syncedAtMs)
+                .apply()
+        }
+    }
+
+    /**
+     * Returns true when the live GitHub `channels.json` deleted, disabled, or explicitly excluded [channel].
+     */
+    fun isRemovedByRemoteCatalog(channel: LiveChannel): Boolean {
+        if (!hasAuthoritativeRemoteCatalog) return false
+        val normName = ChannelRepository.normalizeChannelMatchKey(channel.name)
+        val idLower = channel.id.trim().lowercase(Locale.US)
+        val slugLower = channel.slug.trim().lowercase(Locale.US)
+        val base44Id = BaynithLiveChannelsClient.resolveBase44ChannelId(channel)?.trim()?.lowercase(Locale.US)
+
+        if (normName.isNotEmpty() && "name:$normName" in remoteRemovedKeys) return true
+        if (idLower.isNotEmpty() && "id:$idLower" in remoteRemovedKeys) return true
+        if (slugLower.isNotEmpty() && "id:$slugLower" in remoteRemovedKeys) return true
+        if (!base44Id.isNullOrBlank() && "id:$base44Id" in remoteRemovedKeys) return true
+        return false
+    }
+
     /**
      * Parses raw `channels.json` text into memory (also usable in JVM unit tests without Android assets).
      */
-    fun loadFromRawJson(rawJson: String): List<JsonChannelEntry> {
-        val root = JSONObject(rawJson)
-        val arr = root.optJSONArray("channels") ?: return emptyList()
+    fun loadFromRawJson(rawJson: String, isFromRemoteGitHub: Boolean = false): List<JsonChannelEntry> {
+        val trimmed = rawJson.trim()
+        val root: JSONObject? = if (trimmed.startsWith("{")) JSONObject(trimmed) else null
+        val arr = when {
+            trimmed.startsWith("[") -> org.json.JSONArray(trimmed)
+            root != null -> root.optJSONArray("channels")
+                ?: root.optJSONArray("liveChannels")
+                ?: root.optJSONArray("items")
+            else -> null
+        } ?: return emptyList()
+
+        val replaceAllFlag = root != null && (
+            root.optBoolean("replaceAll", false) ||
+                root.optBoolean("replace_all", false) ||
+                root.optString("mode", "").equals("replace", ignoreCase = true)
+            )
+
+        val explicitRemoved = HashSet<String>()
+        if (root != null) {
+            listOf("deletedChannels", "removedChannels", "hiddenChannels", "deleted_channels", "removed_channels")
+                .forEach { field ->
+                    val delArr = root.optJSONArray(field)
+                    if (delArr != null) {
+                        for (i in 0 until delArr.length()) {
+                            val token = delArr.optString(i, "").trim()
+                            if (token.isNotEmpty()) {
+                                explicitRemoved.add("id:${token.lowercase(Locale.US)}")
+                                val norm = ChannelRepository.normalizeChannelMatchKey(token)
+                                if (norm.isNotEmpty()) explicitRemoved.add("name:$norm")
+                            }
+                        }
+                    }
+                }
+        }
+
         val parsed = ArrayList<JsonChannelEntry>(arr.length())
+        val presentKeys = HashSet<String>(arr.length() * 2)
         entriesById.clear()
         entriesByNormName.clear()
 
@@ -172,10 +376,36 @@ object ChannelsJsonStreamResolver {
             val id = obj.optString("id", "").trim()
             val name = obj.optString("name", "").trim()
             if (name.isBlank()) continue
-            val logo = obj.optString("logo", "").trim()
+
+            val isDisabled = !obj.optBoolean("enabled", true) ||
+                obj.optBoolean("hidden", false) ||
+                obj.optBoolean("deleted", false)
+            if (isDisabled) {
+                if (id.isNotBlank()) explicitRemoved.add("id:${id.lowercase(Locale.US)}")
+                val norm = ChannelRepository.normalizeChannelMatchKey(name)
+                if (norm.isNotEmpty()) explicitRemoved.add("name:$norm")
+                continue
+            }
+
+            val logo = obj.optString("logo", obj.optString("thumbnailUrl", obj.optString("logoUrl", ""))).trim()
             val category = obj.optString("category", "").trim()
-            val streamUrl = obj.optString("streamUrl", obj.optString("stream_url", "")).trim()
-            val format = obj.optString("streamFormat", obj.optString("stream_type", ""))
+            val description = obj.optString("description", "").trim()
+            val language = obj.optString("language", "").trim()
+            val country = obj.optString("country", "").trim()
+            val categories = mutableListOf<String>()
+            val catArr = obj.optJSONArray("categories")
+            if (catArr != null) {
+                for (cIdx in 0 until catArr.length()) {
+                    val c = catArr.optString(cIdx, "").trim()
+                    if (c.isNotEmpty()) categories.add(c)
+                }
+            }
+            if (categories.isEmpty() && category.isNotBlank()) {
+                categories.add(category)
+            }
+
+            val streamUrl = obj.optString("streamUrl", obj.optString("stream_url", obj.optString("url", ""))).trim()
+            val format = obj.optString("streamFormat", obj.optString("stream_type", obj.optString("format", "")))
                 .trim()
                 .lowercase(Locale.US)
                 .ifBlank {
@@ -186,7 +416,7 @@ object ChannelsJsonStreamResolver {
                     }
                 }
             val keysMap = linkedMapOf<String, String>()
-            val ckObj = obj.optJSONObject("clearKeys")
+            val ckObj = obj.optJSONObject("clearKeys") ?: obj.optJSONObject("clear_keys")
             if (ckObj != null) {
                 val it = ckObj.keys()
                 while (it.hasNext()) {
@@ -199,31 +429,43 @@ object ChannelsJsonStreamResolver {
                     }
                 }
             }
-            val drmType = obj.optString("drmType", "").trim().lowercase(Locale.US).ifBlank {
+            val drmType = obj.optString("drmType", obj.optString("drm_type", "")).trim().lowercase(Locale.US).ifBlank {
                 if (keysMap.isNotEmpty()) "clearkey" else "none"
             }
             val entry = JsonChannelEntry(
                 id = id,
                 name = name,
                 logo = logo,
-                category = category,
+                category = category.ifBlank { categories.firstOrNull().orEmpty() },
                 streamFormat = format,
                 drmType = drmType,
                 streamUrl = streamUrl,
-                clearKeys = keysMap
+                clearKeys = keysMap,
+                description = description,
+                categories = categories,
+                language = language,
+                country = country,
+                enabled = true
             )
             parsed.add(entry)
             if (id.isNotBlank()) {
                 entriesById[id.lowercase(Locale.US)] = entry
+                presentKeys.add("id:${id.lowercase(Locale.US)}")
             }
             val normName = BaynithLiveChannelsClient.normalizeMatchKey(name)
             if (normName.isNotBlank()) {
                 entriesByNormName[normName] = entry
             }
+            val canonName = ChannelRepository.normalizeChannelMatchKey(name)
+            if (canonName.isNotEmpty()) {
+                presentKeys.add("name:$canonName")
+            }
             BaynithLiveChannelsClient.findExactOverrideForChannel(name, id)?.let { ov ->
                 entriesById[ov.base44ChannelId.lowercase(Locale.US)] = entry
+                presentKeys.add("id:${ov.base44ChannelId.lowercase(Locale.US)}")
                 ov.alternateBase44ChannelIds.forEach { alt ->
                     entriesById[alt.lowercase(Locale.US)] = entry
+                    presentKeys.add("id:${alt.lowercase(Locale.US)}")
                 }
                 ov.matchKeys.forEach { mk ->
                     entriesByNormName[mk] = entry
@@ -231,10 +473,25 @@ object ChannelsJsonStreamResolver {
             }
         }
 
+        remoteRemovedKeys.clear()
+        if (isFromRemoteGitHub) {
+            remoteRemovedKeys.addAll(explicitRemoved)
+            // Any channel shipped in bundled channels.json that the owner deleted from GitHub
+            // channels.json is automatically marked removed so it disappears on all user APKs.
+            bundledManagedKeys.forEach { bundledKey ->
+                if (bundledKey !in presentKeys) {
+                    remoteRemovedKeys.add(bundledKey)
+                }
+            }
+            hasAuthoritativeRemoteCatalog = true
+            isRemoteReplaceAllMode = replaceAllFlag
+        }
+
         synchronized(entriesList) {
             entriesList.clear()
             entriesList.addAll(parsed)
         }
+        lastLoadedRawHash = trimmed.hashCode()
         _catalogChannels.value = parsed.mapNotNull { toLiveChannel(it) }
         loaded.set(true)
         return parsed
@@ -529,12 +786,16 @@ object ChannelsJsonStreamResolver {
     }
 
     private fun toLiveChannel(entry: JsonChannelEntry): LiveChannel? {
-        if (entry.streamUrl.isBlank()) return null
+        if (!entry.enabled || entry.streamUrl.isBlank()) return null
         val nameLower = entry.name.lowercase(Locale.US)
         val isAzamChannel = nameLower.contains("azam") || nameLower.contains("sinema zetu")
         val resolvedEnc = if (entry.clearKeys.isNotEmpty()) "clearkey" else "none"
         val cats = buildList {
-            if (entry.category.isNotBlank()) add(entry.category.lowercase(Locale.US))
+            entry.categories.forEach { c ->
+                val clean = c.trim().lowercase(Locale.US)
+                if (clean.isNotEmpty()) add(clean)
+            }
+            if (isEmpty() && entry.category.isNotBlank()) add(entry.category.lowercase(Locale.US))
             if (isAzamChannel || nameLower.contains("utv") || nameLower.contains("crown")) add("tanzania")
             if (isEmpty()) add("entertainment")
         }.distinct()
@@ -542,18 +803,22 @@ object ChannelsJsonStreamResolver {
             id = "chjson_${entry.id.ifBlank { BaynithLiveChannelsClient.normalizeMatchKey(entry.name) }}",
             slug = entry.id,
             name = entry.name,
-            description = "${entry.name} Live HD • ${entry.category.ifBlank { "Live TV" }}",
+            description = entry.description.ifBlank { "${entry.name} Live HD • ${entry.category.ifBlank { "Live TV" }}" },
             streamUrl = entry.streamUrl,
             backupStreamUrl = entry.streamUrl,
             backupStreamUrls = listOf(entry.streamUrl),
             streamFormat = entry.streamFormat,
             thumbnailUrl = entry.logo,
             categories = cats,
-            language = if (isAzamChannel || nameLower.contains("utv") || nameLower.contains("crown")) "sw" else "en",
+            language = entry.language.ifBlank {
+                if (isAzamChannel || nameLower.contains("utv") || nameLower.contains("crown")) "sw" else "en"
+            },
             encryptionType = resolvedEnc,
             clearKeys = entry.clearKeys,
-            country = if (isAzamChannel || nameLower.contains("utv") || nameLower.contains("crown")) "Tanzania" else "International",
-            countryCode = if (isAzamChannel || nameLower.contains("utv") || nameLower.contains("crown")) "TZ" else "US",
+            country = entry.country.ifBlank {
+                if (isAzamChannel || nameLower.contains("utv") || nameLower.contains("crown")) "Tanzania" else "International"
+            },
+            countryCode = if (entry.country.equals("Tanzania", true) || isAzamChannel || nameLower.contains("utv") || nameLower.contains("crown")) "TZ" else "US",
             featured = isAzamChannel || entry.category.equals("Sports", true) || entry.category.equals("Movies", true),
             isLiveBroadcast = true,
             isAzam = isAzamChannel,

@@ -229,12 +229,30 @@ object ChannelRepository {
             val jsonEntry = ChannelsJsonStreamResolver.findEntryForChannel(ch)
                 ?: ov?.let { ChannelsJsonStreamResolver.findEntryByNameOrSlug(ch.name, it.base44ChannelId) }
             if (jsonEntry != null && jsonEntry.streamUrl.startsWith("http", ignoreCase = true)) {
-                val updatedLogo = ov?.logoOverride?.takeIf { it.isNotBlank() }
-                    ?: ch.thumbnailUrl.takeIf { it.isNotBlank() }
-                    ?: jsonEntry.logo.takeIf { it.isNotBlank() }
-                    ?: ""
+                val remoteLogoValid = jsonEntry.logo.isNotBlank() &&
+                    !jsonEntry.logo.contains("raw.githubusercontent.com/baynith1/Nelitv/main/logos/", ignoreCase = true)
+                val updatedLogo = if (ChannelsJsonStreamResolver.hasAuthoritativeRemoteCatalog && remoteLogoValid) {
+                    jsonEntry.logo
+                } else {
+                    ov?.logoOverride?.takeIf { it.isNotBlank() }
+                        ?: ch.thumbnailUrl.takeIf { it.isNotBlank() }
+                        ?: jsonEntry.logo.takeIf { it.isNotBlank() }
+                        ?: ""
+                }
+                val updatedName = if (ChannelsJsonStreamResolver.hasAuthoritativeRemoteCatalog && jsonEntry.name.isNotBlank()) {
+                    jsonEntry.name
+                } else {
+                    ch.name
+                }
+                val updatedCategories = if (ChannelsJsonStreamResolver.hasAuthoritativeRemoteCatalog && jsonEntry.categories.isNotEmpty()) {
+                    jsonEntry.categories.map { it.lowercase() }
+                } else {
+                    ch.categories
+                }
                 return ch.copy(
                     slug = jsonEntry.id.ifBlank { ov?.base44ChannelId ?: ch.slug },
+                    name = updatedName,
+                    description = jsonEntry.description.ifBlank { ch.description },
                     streamUrl = jsonEntry.streamUrl,
                     backupStreamUrl = jsonEntry.streamUrl,
                     backupStreamUrls = listOf(jsonEntry.streamUrl),
@@ -244,6 +262,7 @@ object ChannelRepository {
                     encryptionType = if (jsonEntry.clearKeys.isNotEmpty()) "clearkey" else "none",
                     clearKeys = jsonEntry.clearKeys,
                     thumbnailUrl = updatedLogo,
+                    categories = updatedCategories,
                     isFromNeliTvServer = true
                 )
             }
@@ -293,7 +312,32 @@ object ChannelRepository {
         } else {
             ChannelsJsonStreamResolver.catalogChannels.value
         }
+
+        // When GitHub channels.json sets "replaceAll": true, show ONLY the live GitHub catalog (+ Admin channels)
+        // so deleting built-in channels in GitHub immediately removes them on every user's APK.
+        if (!BaynithLiveChannelsClient.BAYNITH_SERVER_ENABLED &&
+            ChannelsJsonStreamResolver.isRemoteReplaceAllMode &&
+            baynithServerChannels.isNotEmpty()
+        ) {
+            val remoteOnly = deduplicateChannelsByIdentity(
+                (adminChannels + baynithServerChannels)
+                    .filter {
+                        !NeliAdminManager.isChannelHidden(it.id) &&
+                            !ChannelsJsonStreamResolver.isRemovedByRemoteCatalog(it) &&
+                            isChannelAllowedInCurrentRegion(it)
+                    }
+                    .map { ch ->
+                        val resolvedLogo = resolveGuaranteedChannelLogoUrl(ch)
+                        if (resolvedLogo != ch.thumbnailUrl) ch.copy(thumbnailUrl = resolvedLogo) else ch
+                    }
+            )
+            _liveChannelsFlow.value = remoteOnly
+            lastRefreshedEpochMs = System.currentTimeMillis()
+            return remoteOnly
+        }
+
         val baseExisting = (adminChannels + channels).distinctBy { it.id }
+            .filter { !ChannelsJsonStreamResolver.isRemovedByRemoteCatalog(it) }
             .map { applyBaynithExactOverridePreservingIdentity(it) }
 
         fun canonicalDedupeKey(ch: LiveChannel): String {
@@ -324,6 +368,7 @@ object ChannelRepository {
                     if (!base44Id.isNullOrBlank()) {
                         existingByKey[key] = existing.copy(
                             slug = base44Id,
+                            name = if (ChannelsJsonStreamResolver.hasAuthoritativeRemoteCatalog && srv.name.isNotBlank()) srv.name else existing.name,
                             streamUrl = srv.streamUrl.ifBlank { existing.streamUrl },
                             backupStreamUrl = srv.backupStreamUrl.ifBlank { existing.backupStreamUrl },
                             embedUrl = "",
@@ -331,7 +376,11 @@ object ChannelRepository {
                             streamFormat = srv.streamFormat.ifBlank { existing.streamFormat },
                             encryptionType = srv.encryptionType.ifBlank { existing.encryptionType },
                             clearKeys = if (srv.clearKeys.isNotEmpty()) srv.clearKeys else existing.clearKeys,
-                            thumbnailUrl = existing.thumbnailUrl.ifBlank { srv.thumbnailUrl },
+                            thumbnailUrl = if (ChannelsJsonStreamResolver.hasAuthoritativeRemoteCatalog && srv.thumbnailUrl.isNotBlank()) {
+                                srv.thumbnailUrl
+                            } else {
+                                existing.thumbnailUrl.ifBlank { srv.thumbnailUrl }
+                            },
                             isFromNeliTvServer = true
                         )
                     } else if (srv.embedUrl.isNotBlank()) {
@@ -359,6 +408,7 @@ object ChannelRepository {
             .filter {
                 !NeliAdminManager.isChannelHidden(it.id) &&
                     !isExcludedChannel(it.name, it.id) &&
+                    !ChannelsJsonStreamResolver.isRemovedByRemoteCatalog(it) &&
                     it.priorityTier >= 0 &&
                     isChannelAllowedInCurrentRegion(it)
             }
@@ -374,19 +424,24 @@ object ChannelRepository {
             cachedBackupApiChannels.filter {
                 !NeliAdminManager.isChannelHidden(it.id) &&
                     !isExcludedChannel(it.name, it.id) &&
+                    !ChannelsJsonStreamResolver.isRemovedByRemoteCatalog(it) &&
                     it.priorityTier >= 0 &&
                     isChannelAllowedInCurrentRegion(it)
             }
         ).filter {
             !NeliAdminManager.isChannelHidden(it.id) &&
                 !isExcludedChannel(it.name, it.id) &&
+                !ChannelsJsonStreamResolver.isRemovedByRemoteCatalog(it) &&
                 it.priorityTier >= 0 &&
                 isChannelAllowedInCurrentRegion(it)
         }.map { applyBaynithExactOverridePreservingIdentity(it) }
 
         val refreshed = deduplicateChannelsByIdentity(
             AzamResolverRepository.overlayManagedAzamChannels(merged)
-                .filter { isChannelAllowedInCurrentRegion(it) }
+                .filter {
+                    !ChannelsJsonStreamResolver.isRemovedByRemoteCatalog(it) &&
+                        isChannelAllowedInCurrentRegion(it)
+                }
         )
         _liveChannelsFlow.value = refreshed
         lastRefreshedEpochMs = System.currentTimeMillis()
@@ -1954,8 +2009,15 @@ object ChannelRepository {
      * 3rd: Featured & Other International channels (tiers 1 & 0)
      */
     fun getPrioritizedAllChannels(source: List<LiveChannel> = _liveChannelsFlow.value): List<LiveChannel> {
+        val effectiveSource = if (ChannelsJsonStreamResolver.isRemoteReplaceAllMode &&
+            ChannelsJsonStreamResolver.catalogChannels.value.isNotEmpty()
+        ) {
+            source.ifEmpty { ChannelsJsonStreamResolver.catalogChannels.value }
+        } else {
+            source.ifEmpty { channels }
+        }
         val combinedSource = deduplicateChannelsByIdentity(
-            (NeliAdminManager.customAddedChannels.value + source.ifEmpty { channels }).distinctBy { it.id }
+            (NeliAdminManager.customAddedChannels.value + effectiveSource).distinctBy { it.id }
         )
         val active = combinedSource
             .filter {
@@ -1963,13 +2025,15 @@ object ChannelRepository {
                     it.published &&
                     !NeliAdminManager.isChannelHidden(it.id) &&
                     !isExcludedChannel(it.name, it.id) &&
+                    !ChannelsJsonStreamResolver.isRemovedByRemoteCatalog(it) &&
                     it.priorityTier >= 0 &&
                     isChannelAllowedInCurrentRegion(it)
             }
             .ifEmpty {
-                channels.filter {
+                effectiveSource.filter {
                     !NeliAdminManager.isChannelHidden(it.id) &&
                         !isExcludedChannel(it.name, it.id) &&
+                        !ChannelsJsonStreamResolver.isRemovedByRemoteCatalog(it) &&
                         it.priorityTier >= 0 &&
                         isChannelAllowedInCurrentRegion(it)
                 }

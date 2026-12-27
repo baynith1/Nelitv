@@ -476,6 +476,9 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
         if (!isSyncCycleRunning.compareAndSet(false, true)) return@withContext
         try {
             lastSyncCompletedAtMs = System.currentTimeMillis()
+            runCatching {
+                com.example.data.ChannelsJsonStreamResolver.syncFromGitHub(forceRefresh = false)
+            }
             try {
                 com.example.data.NeliTvRepository.fetchAppBootstrap(forceRefresh = false)
             } catch (_: Exception) {
@@ -587,7 +590,10 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         regionJob.await()
                         val liveJob = async {
-                            runCatching { ChannelRepository.refreshLiveChannels() }
+                            runCatching {
+                                com.example.data.ChannelsJsonStreamResolver.syncFromGitHub(forceRefresh = true)
+                                ChannelRepository.refreshLiveChannels()
+                            }
                         }
                         cdnSyncedCount = cdnJob.await()
                         localCatalogJob.await()
@@ -1428,8 +1434,11 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
                             }
                         }
                         val channelsJob = async {
-                            withTimeoutOrNull(4_000L) {
-                                runCatching { ChannelRepository.refreshLiveChannels() }
+                            withTimeoutOrNull(4_500L) {
+                                runCatching {
+                                    com.example.data.ChannelsJsonStreamResolver.syncFromGitHub(forceRefresh = true)
+                                    ChannelRepository.refreshLiveChannels()
+                                }
                             }
                         }
                         val cloudConfigJob = async {
@@ -1509,8 +1518,11 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
                             }
                         }
                         val liveJob = async {
-                            withTimeoutOrNull(3_500L) {
-                                runCatching { ChannelRepository.refreshLiveChannels() }
+                            withTimeoutOrNull(4_000L) {
+                                runCatching {
+                                    com.example.data.ChannelsJsonStreamResolver.syncFromGitHub(forceRefresh = true)
+                                    ChannelRepository.refreshLiveChannels()
+                                }
                             }
                         }
                         azamJob.await()
