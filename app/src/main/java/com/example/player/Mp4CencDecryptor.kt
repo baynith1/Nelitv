@@ -47,14 +47,6 @@ class Mp4CencDecryptor(
             Regex("""<(?:[a-zA-Z0-9_]+:)?ContentProtection\b[^>]*/>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
         private val CONTENT_PROTECTION_BLOCK_REGEX =
             Regex("""<(?:[a-zA-Z0-9_]+:)?ContentProtection\b[^>]*(?<!/)>.*?</(?:[a-zA-Z0-9_]+:)?ContentProtection\s*>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-        private val MPD_PUBLISH_TIME_REGEX =
-            Regex("""\bpublishTime\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-        private val UTC_TIMING_SELF_CLOSING_REGEX =
-            Regex("""<(?:[a-zA-Z0-9_]+:)?UTCTiming\b[^>]*/>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-        private val UTC_TIMING_BLOCK_REGEX =
-            Regex("""<(?:[a-zA-Z0-9_]+:)?UTCTiming\b[^>]*(?<!/)>.*?</(?:[a-zA-Z0-9_]+:)?UTCTiming\s*>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-        private val FRACTIONAL_SECONDS_ISO_REGEX =
-            Regex("""(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})\.\d+(Z|[+-]\d{2}:?\d{2})""")
 
         private fun normalizeHex(hex: String): String =
             hex.trim().replace("-", "").replace(" ", "").lowercase()
@@ -119,47 +111,11 @@ class Mp4CencDecryptor(
 
     /**
      * Strips <ContentProtection> elements from a DASH MPD XML string so ExoPlayer
-     * treats the manifest as standard clear DASH, and normalizes external HTTP `<UTCTiming>`
-     * elements (e.g. `time.akamai.com`) to ISO/IEC 23009-1 direct `publishTime` timing so
-     * ExoPlayer never stalls waiting for unpublished future segments or blocked time servers.
+     * treats the manifest as standard clear DASH.
      */
     fun stripMpdContentProtection(mpdXml: String): String {
         val withoutSelfClosing = CONTENT_PROTECTION_SELF_CLOSING_REGEX.replace(mpdXml, "")
-        val clearXml = CONTENT_PROTECTION_BLOCK_REGEX.replace(withoutSelfClosing, "")
-        return normalizeLiveMpdUtcTiming(clearXml)
-    }
-
-    /**
-     * Rewrites external HTTP/NTP `<UTCTiming>` elements to `urn:mpeg:dash:utc:direct:2014`
-     * anchored to the MPD's own `publishTime`. This prevents 5-10s clock-lead skew between
-     * third-party time servers (like Akamai) and CDN segment publication from trapping
-     * ExoPlayer's DashMediaSource past the live edge in endless `STATE_BUFFERING`.
-     */
-    fun normalizeLiveMpdUtcTiming(mpdXml: String): String {
-        val rawPublishTime = MPD_PUBLISH_TIME_REGEX.find(mpdXml)?.groupValues?.getOrNull(1)?.trim()
-        if (rawPublishTime.isNullOrBlank()) return mpdXml
-        val cleanPublishTime = FRACTIONAL_SECONDS_ISO_REGEX.replace(rawPublishTime, "$1$2")
-        val directUtcTag = """<UTCTiming schemeIdUri="urn:mpeg:dash:utc:direct:2014" value="$cleanPublishTime" />"""
-        val hasUtcTag = UTC_TIMING_SELF_CLOSING_REGEX.containsMatchIn(mpdXml) ||
-            UTC_TIMING_BLOCK_REGEX.containsMatchIn(mpdXml)
-        if (!hasUtcTag) return mpdXml
-        var replacedOnce = false
-        val afterSelfClosing = UTC_TIMING_SELF_CLOSING_REGEX.replace(mpdXml) {
-            if (!replacedOnce) {
-                replacedOnce = true
-                directUtcTag
-            } else {
-                ""
-            }
-        }
-        return UTC_TIMING_BLOCK_REGEX.replace(afterSelfClosing) {
-            if (!replacedOnce) {
-                replacedOnce = true
-                directUtcTag
-            } else {
-                ""
-            }
-        }
+        return CONTENT_PROTECTION_BLOCK_REGEX.replace(withoutSelfClosing, "")
     }
 
     /**

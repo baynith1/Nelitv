@@ -1122,21 +1122,25 @@ fun NeliplayMovieHomeTab(
 
     val livePreviewChannelsRaw by com.example.data.ChannelRepository.liveChannelsFlow.collectAsState()
     val livePreviewChannels = remember(livePreviewChannelsRaw, regionInfo.countryCode, regionInfo.isTanzania) {
-        com.example.data.ChannelRepository.getPrioritizedAllChannels(livePreviewChannelsRaw)
-            .filter { com.example.data.ChannelRepository.isChannelAllowedInCurrentRegion(it) }
+        com.example.data.ChannelRepository.deduplicateChannelsByIdentity(
+            com.example.data.ChannelRepository.getPrioritizedAllChannels(livePreviewChannelsRaw)
+                .filter { com.example.data.ChannelRepository.isChannelAllowedInCurrentRegion(it) }
+        )
     }
     val liveAzamAndSportsChannels = remember(livePreviewChannels, regionInfo.countryCode, regionInfo.isTanzania) {
-        livePreviewChannels.filter { ch ->
-            val cat = com.example.model.WorldChannelCategory.fromRawTag(ch.categories.joinToString(" "), ch.name)
-            ch.isAzam ||
-                ch.name.contains("azam", true) ||
-                ch.name.contains("sinema zetu", true) ||
-                cat == com.example.model.WorldChannelCategory.SPORTS ||
-                ch.name.contains("sport", true) ||
-                ch.name.contains("epl", true) ||
-                ch.name.contains("football", true) ||
-                ch.name.contains("bein", true)
-        }.distinctBy { it.id }.sortedByDescending { ch ->
+        com.example.data.ChannelRepository.deduplicateChannelsByIdentity(
+            livePreviewChannels.filter { ch ->
+                val cat = com.example.model.WorldChannelCategory.fromRawTag(ch.categories.joinToString(" "), ch.name)
+                ch.isAzam ||
+                    ch.name.contains("azam", true) ||
+                    ch.name.contains("sinema zetu", true) ||
+                    cat == com.example.model.WorldChannelCategory.SPORTS ||
+                    ch.name.contains("sport", true) ||
+                    ch.name.contains("epl", true) ||
+                    ch.name.contains("football", true) ||
+                    ch.name.contains("bein", true)
+            }
+        ).sortedByDescending { ch ->
             when {
                 ch.name.contains("azam sport", true) -> 340
                 ch.name.contains("azam one", true) -> 330
@@ -3963,25 +3967,47 @@ private fun MovieBoxLivePreviewSection(
                             ),
                         contentAlignment = Alignment.Center
                     ) {
-                        val resolvedLogoUrl = remember(ch.id, ch.thumbnailUrl) {
+                        val primaryLogoUrl = remember(ch.id, ch.thumbnailUrl) {
                             com.example.data.ChannelRepository.resolveGuaranteedChannelLogoUrl(ch)
                         }
-                        var logoFailed by remember(ch.id, resolvedLogoUrl) { mutableStateOf(false) }
-                        if (resolvedLogoUrl.isNotBlank() && !logoFailed) {
+                        val fallbackLogoUrl = remember(ch.id, ch.name) {
+                            com.example.data.ChannelRepository.resolveFallbackChannelLogoUrl(ch)
+                        }
+                        var activeLogoUrl by remember(ch.id, primaryLogoUrl) {
+                            mutableStateOf(primaryLogoUrl.ifBlank { fallbackLogoUrl })
+                        }
+                        var logoFailed by remember(ch.id, activeLogoUrl) {
+                            mutableStateOf(activeLogoUrl.isBlank())
+                        }
+                        if (activeLogoUrl.isNotBlank() && !logoFailed) {
                             AsyncImage(
-                                model = remember(ch.id, resolvedLogoUrl) {
+                                model = remember(ch.id, activeLogoUrl) {
                                     ImageRequest.Builder(context)
-                                        .data(resolvedLogoUrl)
+                                        .data(activeLogoUrl)
+                                        .addHeader(
+                                            "User-Agent",
+                                            "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+                                        )
                                         .size(320, 180)
+                                        .memoryCachePolicy(CachePolicy.ENABLED)
+                                        .diskCachePolicy(CachePolicy.ENABLED)
                                         .crossfade(false)
                                         .build()
                                 },
-                                onError = { logoFailed = true },
+                                onError = {
+                                    if (fallbackLogoUrl.isNotBlank() &&
+                                        !activeLogoUrl.equals(fallbackLogoUrl, ignoreCase = true)
+                                    ) {
+                                        activeLogoUrl = fallbackLogoUrl
+                                    } else {
+                                        logoFailed = true
+                                    }
+                                },
                                 contentDescription = ch.name,
                                 contentScale = ContentScale.Fit,
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .padding(14.dp)
+                                    .padding(12.dp)
                             )
                         } else {
                             Column(

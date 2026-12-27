@@ -235,19 +235,22 @@ fun NeliTvHomePage(
 
     // Prioritized regional Live TV channels (Azam TV always at top)
     val orderedChannels = remember(channels, regionInfo.countryCode, regionInfo.isTanzania) {
-        ChannelRepository.getPrioritizedAllChannels(channels)
-            .filter { ChannelRepository.isChannelAllowedInCurrentRegion(it) }
-            .distinctBy { it.id }
+        ChannelRepository.deduplicateChannelsByIdentity(
+            ChannelRepository.getPrioritizedAllChannels(channels)
+                .filter { ChannelRepository.isChannelAllowedInCurrentRegion(it) }
+        )
     }
     val tvAzamAndSportsChannels = remember(orderedChannels, regionInfo.countryCode, regionInfo.isTanzania) {
-        orderedChannels.filter { ch ->
-            val cat = com.example.model.WorldChannelCategory.fromRawTag(ch.categories.joinToString(" "), ch.name)
-            ch.isAzam ||
-                ch.name.contains("azam", true) ||
-                ch.name.contains("sinema zetu", true) ||
-                cat == com.example.model.WorldChannelCategory.SPORTS ||
-                ch.name.contains("sport", true) || ch.name.contains("epl", true) || ch.name.contains("bein", true)
-        }.distinctBy { it.id }.sortedByDescending { ch ->
+        ChannelRepository.deduplicateChannelsByIdentity(
+            orderedChannels.filter { ch ->
+                val cat = com.example.model.WorldChannelCategory.fromRawTag(ch.categories.joinToString(" "), ch.name)
+                ch.isAzam ||
+                    ch.name.contains("azam", true) ||
+                    ch.name.contains("sinema zetu", true) ||
+                    cat == com.example.model.WorldChannelCategory.SPORTS ||
+                    ch.name.contains("sport", true) || ch.name.contains("epl", true) || ch.name.contains("bein", true)
+            }
+        ).sortedByDescending { ch ->
             when {
                 ch.name.contains("azam sport", true) -> 340
                 ch.name.contains("azam one", true) -> 330

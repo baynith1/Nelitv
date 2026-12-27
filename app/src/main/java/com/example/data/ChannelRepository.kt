@@ -384,12 +384,48 @@ object ChannelRepository {
                 isChannelAllowedInCurrentRegion(it)
         }.map { applyBaynithExactOverridePreservingIdentity(it) }
 
-        val refreshed = AzamResolverRepository.overlayManagedAzamChannels(merged)
-            .filter { isChannelAllowedInCurrentRegion(it) }
-            .distinctBy { it.id }
+        val refreshed = deduplicateChannelsByIdentity(
+            AzamResolverRepository.overlayManagedAzamChannels(merged)
+                .filter { isChannelAllowedInCurrentRegion(it) }
+        )
         _liveChannelsFlow.value = refreshed
         lastRefreshedEpochMs = System.currentTimeMillis()
         return refreshed
+    }
+
+    /**
+     * Computes a canonical deduplication key so equivalent variants like
+     * "Azam Sports 1 HD" and "Azam Sport 1" collapse into a single channel card.
+     */
+    fun canonicalChannelDedupeKey(channel: LiveChannel): String {
+        val normName = normalizeChannelMatchKey(channel.name)
+        if (normName.isNotEmpty()) return "name:$normName"
+        val base44Id = BaynithLiveChannelsClient.resolveBase44ChannelId(channel)?.trim()?.lowercase()
+        if (!base44Id.isNullOrBlank()) return "id:$base44Id"
+        return "id:${channel.id.trim().lowercase()}"
+    }
+
+    /**
+     * Deduplicates channels by canonical identity while keeping the first/highest-priority entry
+     * and preserving a guaranteed working logo URL.
+     */
+    fun deduplicateChannelsByIdentity(list: List<LiveChannel>): List<LiveChannel> {
+        if (list.size <= 1) return list
+        val byKey = LinkedHashMap<String, LiveChannel>(list.size)
+        for (ch in list) {
+            val key = canonicalChannelDedupeKey(ch)
+            val existing = byKey[key]
+            if (existing == null) {
+                byKey[key] = ch
+            } else {
+                val existingLogo = resolveGuaranteedChannelLogoUrl(existing)
+                val incomingLogo = resolveGuaranteedChannelLogoUrl(ch)
+                if (existingLogo.isBlank() && incomingLogo.isNotBlank()) {
+                    byKey[key] = existing.copy(thumbnailUrl = incomingLogo)
+                }
+            }
+        }
+        return byKey.values.toList()
     }
 
     /**
@@ -1918,7 +1954,9 @@ object ChannelRepository {
      * 3rd: Featured & Other International channels (tiers 1 & 0)
      */
     fun getPrioritizedAllChannels(source: List<LiveChannel> = _liveChannelsFlow.value): List<LiveChannel> {
-        val combinedSource = (NeliAdminManager.customAddedChannels.value + source.ifEmpty { channels }).distinctBy { it.id }
+        val combinedSource = deduplicateChannelsByIdentity(
+            (NeliAdminManager.customAddedChannels.value + source.ifEmpty { channels }).distinctBy { it.id }
+        )
         val active = combinedSource
             .filter {
                 it.enabled &&
@@ -1936,7 +1974,7 @@ object ChannelRepository {
                         isChannelAllowedInCurrentRegion(it)
                 }
             }
-        return active
+        return deduplicateChannelsByIdentity(active)
             .map { ch ->
                 val resolvedLogo = resolveGuaranteedChannelLogoUrl(ch)
                 if (resolvedLogo != ch.thumbnailUrl) ch.copy(thumbnailUrl = resolvedLogo) else ch
@@ -2119,17 +2157,20 @@ object ChannelRepository {
             return "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcTe_WqQisMRWGDios7Dg-Y9-cktdA91Ebx_dDJusVORPA&s=10"
         }
         val raw = channel.thumbnailUrl.trim()
-        if (raw.startsWith("android.resource://", ignoreCase = true)) {
-            return raw
-        }
-        if (raw.startsWith("//")) {
-            return "https:$raw"
-        }
-        if (raw.startsWith("http://", ignoreCase = true)) {
-            return "https://" + raw.removePrefix("http://").removePrefix("HTTP://")
-        }
-        if (raw.startsWith("https://", ignoreCase = true) || raw.startsWith("data:image/", ignoreCase = true)) {
-            return raw
+        val isKnownBrokenLogo = raw.contains("raw.githubusercontent.com/baynith1/Nelitv/main/logos/", ignoreCase = true)
+        if (!isKnownBrokenLogo) {
+            if (raw.startsWith("android.resource://", ignoreCase = true)) {
+                return raw
+            }
+            if (raw.startsWith("//")) {
+                return "https:$raw"
+            }
+            if (raw.startsWith("http://", ignoreCase = true)) {
+                return "https://" + raw.removePrefix("http://").removePrefix("HTTP://")
+            }
+            if (raw.startsWith("https://", ignoreCase = true) || raw.startsWith("data:image/", ignoreCase = true)) {
+                return raw
+            }
         }
         return resolveFallbackChannelLogoUrl(channel)
     }
@@ -2180,14 +2221,22 @@ object ChannelRepository {
                 "https://i.ibb.co/2YfLQ545/1000221070.png"
             normalizedKey == "azamsport4" || normalizedKey == "azamsports4" || normalizedKey == "azamsports4hd" ->
                 "https://i.ibb.co/SwtFQNsh/1000221063.jpg"
-            normalizedKey == "azamone" || normalizedKey == "azamxtra" ->
+            normalizedKey == "azamsport5" || normalizedKey == "azamsports5" || normalizedKey == "azamsports5hd" ->
+                "https://i.ibb.co/SwtFQNsh/1000221063.jpg"
+            normalizedKey == "azamone" || normalizedKey == "azamonehd" || normalizedKey == "azamxtra" ->
                 "https://i.ibb.co/8gtr1n42/1000221072.jpg"
-            normalizedKey == "azamtwo" ->
+            normalizedKey == "azamtwo" || normalizedKey == "azamtwohd" ->
                 "https://i.ibb.co/Z6sdp2tg/1000221074.jpg"
-            normalizedKey == "sinemazetu" || normalizedKey == "azammovies" ->
+            normalizedKey == "sinemazetu" || normalizedKey == "sinemazetuhd" || normalizedKey == "azammovies" ->
                 "https://i.ibb.co/twBGTs4s/1000221073.jpg"
-            normalizedKey == "utv" || normalizedKey == "utvtanzania" ->
+            normalizedKey == "utv" || normalizedKey == "utvhd" || normalizedKey == "utvtanzania" ->
                 "https://i.ibb.co/N2nCDLwD/1000221071.png"
+            normalizedKey == "nickelodeon" || normalizedKey == "nickelodeonhd" ->
+                "https://i.scdn.co/image/ab6761610000e5eb48c209065ea0afd328c8d43e"
+            normalizedKey == "supersport" || normalizedKey == "supersporthd" ->
+                "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQRXdkBQjulSPjDIGj-uoSq4M-KtghT3B5s8wHWxPA8uw&s=10"
+            normalizedKey == "eplleague" || normalizedKey == "eplleaguetv" ->
+                "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRCz0sRYKbBB2ulNZ5yIvWFMPp7IRlkD8KcJAmTZDlAwA&s=10"
             normalizedKey == "mutv" ->
                 "https://d2n0069hmnqmmx.cloudfront.net/epgdata/1.0/newchanlogos/512/512/skychb1834.png"
             normalizedKey == "tbc1" ->

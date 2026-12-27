@@ -760,14 +760,20 @@ fun TvLiveChannelCard(
                         .border(2.5.dp, TvLiveFocusBorderBrush, shape)
                 )
             }
-            val resolvedTvLogoUrl = remember(channel.id, channel.thumbnailUrl) {
+            val primaryTvLogoUrl = remember(channel.id, channel.thumbnailUrl) {
                 com.example.data.ChannelRepository.resolveGuaranteedChannelLogoUrl(channel)
             }
-            if (resolvedTvLogoUrl.isNotBlank()) {
+            val fallbackTvLogoUrl = remember(channel.id, channel.name) {
+                com.example.data.ChannelRepository.resolveFallbackChannelLogoUrl(channel)
+            }
+            var activeTvLogoUrl by remember(channel.id, primaryTvLogoUrl) {
+                mutableStateOf(primaryTvLogoUrl.ifBlank { fallbackTvLogoUrl })
+            }
+            if (activeTvLogoUrl.isNotBlank()) {
                 val logoRetryEpoch by com.example.data.NeliPosterRecoveryBus.posterRetryEpoch.collectAsState()
-                var logoLoaded by remember(channel.id, resolvedTvLogoUrl) { mutableStateOf(false) }
-                var logoErrored by remember(channel.id, resolvedTvLogoUrl) { mutableStateOf(false) }
-                var logoRetryNonce by remember(channel.id, resolvedTvLogoUrl) { mutableIntStateOf(0) }
+                var logoLoaded by remember(channel.id, activeTvLogoUrl) { mutableStateOf(false) }
+                var logoErrored by remember(channel.id, activeTvLogoUrl) { mutableStateOf(false) }
+                var logoRetryNonce by remember(channel.id, activeTvLogoUrl) { mutableIntStateOf(0) }
                 LaunchedEffect(logoRetryEpoch) {
                     if (logoRetryEpoch > 0L && !logoLoaded) {
                         logoErrored = false
@@ -776,9 +782,13 @@ fun TvLiveChannelCard(
                 }
                 if (!logoErrored) {
                     AsyncImage(
-                        model = remember(channel.id, resolvedTvLogoUrl, logoRetryNonce) {
+                        model = remember(channel.id, activeTvLogoUrl, logoRetryNonce) {
                             ImageRequest.Builder(context)
-                                .data(resolvedTvLogoUrl)
+                                .data(activeTvLogoUrl)
+                                .addHeader(
+                                    "User-Agent",
+                                    "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+                                )
                                 .size(240, 135)
                                 .crossfade(false)
                                 .diskCachePolicy(CachePolicy.ENABLED)
@@ -792,7 +802,13 @@ fun TvLiveChannelCard(
                         },
                         onError = {
                             logoLoaded = false
-                            logoErrored = true
+                            if (fallbackTvLogoUrl.isNotBlank() &&
+                                !activeTvLogoUrl.equals(fallbackTvLogoUrl, ignoreCase = true)
+                            ) {
+                                activeTvLogoUrl = fallbackTvLogoUrl
+                            } else {
+                                logoErrored = true
+                            }
                         },
                         contentDescription = channel.name,
                         contentScale = ContentScale.Fit,
