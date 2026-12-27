@@ -4523,8 +4523,7 @@ fun EmbeddedChannelWebViewPlayer(
                             try {
                                 val liveIframeHtml = com.example.player.NeliEmbedPlayerHelper.buildFastLiveTvEmbedHtml(
                                     embedUrl = resolvedTargetUrl,
-                                    title = channel.name,
-                                    disableEncryptedMediaForEmulator = com.example.player.SafeMedia3RenderersFactory.hasBrokenDrmHal()
+                                    title = channel.name
                                 )
                                 wv.stopLoading()
                                 wv.loadDataWithBaseURL(
@@ -4621,7 +4620,7 @@ fun EmbeddedChannelWebViewPlayer(
 }
 
 internal const val EMULATOR_WIDEVINE_EME_GUARD_JS =
-    "(function(){try{if(navigator&&navigator.requestMediaKeySystemAccess&&!navigator.__neliWvGuard){navigator.__neliWvGuard=true;navigator.requestMediaKeySystemAccess=function(){return Promise.reject(new DOMException('Unsupported keySystem','NotSupportedError'));};}if(navigator&&navigator.mediaCapabilities&&typeof navigator.mediaCapabilities.decodingInfo==='function'&&!navigator.mediaCapabilities.__neliWvGuard){navigator.mediaCapabilities.__neliWvGuard=true;var origDec=navigator.mediaCapabilities.decodingInfo.bind(navigator.mediaCapabilities);navigator.mediaCapabilities.decodingInfo=function(cfg){if(cfg&&cfg.keySystemConfiguration){var clean={};for(var p in cfg){if(p!=='keySystemConfiguration')clean[p]=cfg[p];}return origDec(clean);}return origDec(cfg);};}}catch(e){}})();"
+    "(function(){try{if(navigator&&navigator.requestMediaKeySystemAccess&&!navigator.__neliWvGuard){navigator.__neliWvGuard=true;var orig=navigator.requestMediaKeySystemAccess.bind(navigator);navigator.requestMediaKeySystemAccess=function(ks,cfg){var k=(ks||'').toLowerCase();if(k.indexOf('widevine')>=0||k.indexOf('playready')>=0||k.indexOf('fairplay')>=0||k.indexOf('apple.fps')>=0){return Promise.reject(new DOMException('Unsupported keySystem','NotSupportedError'));}return orig(ks,cfg);};}}catch(e){}})();"
 
 private val embedHtmlInterceptClient: okhttp3.OkHttpClient by lazy {
     okhttp3.OkHttpClient.Builder()
@@ -4703,14 +4702,12 @@ internal fun interceptHtmlWithEmulatorWidevineGuard(
             for (name in resp.headers.names()) {
                 val lower = name.lowercase(java.util.Locale.US)
                 if (lower == "content-length" || lower == "content-encoding" || lower == "transfer-encoding" ||
-                    lower == "content-security-policy" || lower == "content-security-policy-report-only" ||
-                    lower == "permissions-policy" || lower == "feature-policy"
+                    lower == "content-security-policy" || lower == "content-security-policy-report-only"
                 ) {
                     continue
                 }
                 resp.header(name)?.let { headersMap[name] = it }
             }
-            headersMap["Permissions-Policy"] = "encrypted-media=()"
             android.webkit.WebResourceResponse(
                 "text/html",
                 "UTF-8",
@@ -5141,8 +5138,7 @@ private fun createConfiguredEmbedWebView(
             // using the unified full-screen 16:9 <iframe> embed template with official HTTPS origin base URL.
             val liveIframeHtml = com.example.player.NeliEmbedPlayerHelper.buildFastLiveTvEmbedHtml(
                 embedUrl = resolvedTargetUrl,
-                title = channel.name,
-                disableEncryptedMediaForEmulator = suppressBrokenWidevineHal
+                title = channel.name
             )
             loadDataWithBaseURL(
                 "${com.example.player.NeliEmbedPlayerHelper.NELI_EMBED_ORIGIN}/",
@@ -5154,8 +5150,7 @@ private fun createConfiguredEmbedWebView(
         } else if (isYoutubeEmbed) {
             // Frame inside a full-screen 100% viewport HTML wrapper with HTTPS baseUrl so origin/referer & allow="autoplay" work identically to live websites
             val fullScreenHtml = com.example.player.NeliEmbedPlayerHelper.buildFullScreenNeliEmbedHtml(
-                videoIdOrUrl = resolvedTargetUrl.ifBlank { channel.streamUrl },
-                disableEncryptedMediaForEmulator = suppressBrokenWidevineHal
+                videoIdOrUrl = resolvedTargetUrl.ifBlank { channel.streamUrl }
             )
             loadDataWithBaseURL(
                 "${com.example.player.NeliEmbedPlayerHelper.NELI_EMBED_ORIGIN}/",

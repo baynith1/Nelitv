@@ -127,16 +127,10 @@ object NeliEmbedPlayerHelper {
      */
     fun buildFastLiveTvEmbedHtml(
         embedUrl: String,
-        title: String = "Live TV",
-        disableEncryptedMediaForEmulator: Boolean = false
+        title: String = "Live TV"
     ): String {
         val safeSrc = embedUrl.trim()
         val safeTitle = title.replace("\"", "&quot;")
-        val iframeAllow = if (disableEncryptedMediaForEmulator) {
-            "autoplay; fullscreen; picture-in-picture; encrypted-media 'none'"
-        } else {
-            "autoplay; fullscreen; encrypted-media; picture-in-picture"
-        }
         return """
             <!DOCTYPE html>
             <html lang="en">
@@ -191,7 +185,7 @@ object NeliEmbedPlayerHelper {
                         width="100%"
                         height="100%"
                         style="position:fixed;inset:0;width:100%;height:100%;border:0;"
-                        allow="$iframeAllow"
+                        allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
                         allowfullscreen
                         referrerpolicy="no-referrer-when-downgrade">
                     </iframe>
@@ -435,19 +429,13 @@ object NeliEmbedPlayerHelper {
      *   `window.__neliTvTogglePlay()`, and `window.__neliTvSeek(deltaSeconds)` for Phone, Tablet & Android TV.
      */
     fun buildFullScreenNeliEmbedHtml(
-        videoIdOrUrl: String,
-        disableEncryptedMediaForEmulator: Boolean = false
+        videoIdOrUrl: String
     ): String {
         val videoId = extractYoutubeVideoId(videoIdOrUrl)
         val embedSrc = if (videoId.isNotBlank()) {
             "$BAYNITH_EMBED_VIDEO_BASE_URL$videoId"
         } else {
             resolveNeliEmbedUrl(streamUrl = videoIdOrUrl)
-        }
-        val iframeAllow = if (disableEncryptedMediaForEmulator) {
-            "autoplay; fullscreen; picture-in-picture; encrypted-media 'none'"
-        } else {
-            "autoplay; fullscreen; encrypted-media; picture-in-picture"
         }
         return """
             <!DOCTYPE html>
@@ -501,7 +489,7 @@ object NeliEmbedPlayerHelper {
                         src="$embedSrc"
                         title="Baynith TV video"
                         frameborder="0"
-                        allow="$iframeAllow"
+                        allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
                         allowfullscreen
                         referrerpolicy="no-referrer-when-downgrade">
                     </iframe>
