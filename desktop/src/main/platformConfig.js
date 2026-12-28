@@ -8,7 +8,7 @@ const APP_IDENTITY = Object.freeze({
   appUserModelId: "com.nelitv.neliplay.desktop",
   executableName: "NeliPlay.exe",
   tagline: "Your Home of Swahili Entertainment.",
-  version: "5.9.2",
+  version: "5.9.3",
   adsEnabled: false, // PC app is strictly ad-free
   forceUpdateEnabled: false, // Force update popup is Android TV / Mobile only; PC uses its own updater
   githubOwner: "baynith1",

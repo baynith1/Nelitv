@@ -59,7 +59,7 @@ test("1. Platform identity (Ad-Free, No Force Update) & real app/google-services
   assert.equal(APP_IDENTITY.appName, "NeliPlay");
   assert.equal(APP_IDENTITY.executableName, "NeliPlay.exe");
   assert.equal(APP_IDENTITY.tagline, "Your Home of Swahili Entertainment.");
-  assert.equal(APP_IDENTITY.version, "5.9.2");
+  assert.equal(APP_IDENTITY.version, "5.9.3");
   assert.equal(APP_IDENTITY.adsEnabled, false, "PC app must have no ads");
   assert.equal(APP_IDENTITY.forceUpdateEnabled, false, "PC app must have no force update popup");
   assert.equal(APP_IDENTITY.appUserModelId, "com.nelitv.neliplay.desktop");
@@ -599,8 +599,8 @@ test("7. Strict GitHub Releases separation: Android APK QR vs Windows PC .exe & 
   const winRel = findLatestWindowsRelease(mixedReleases, "x64");
   assert.ok(winRel && winRel.installerUrl.endsWith("NeliPlay-Setup.exe"));
   assert.equal(winRel.hasLatestYml, true);
-  assert.equal(isVersionNewer("5.9.2", "6.0.0"), true);
-  assert.equal(isVersionNewer("5.9.2", "5.9.2"), false);
+  assert.equal(isVersionNewer("5.9.3", "6.0.0"), true);
+  assert.equal(isVersionNewer("5.9.3", "5.9.3"), false);
 
   // Incompatible arm64-only release MUST be rejected on x64
   const arm64Only = [
