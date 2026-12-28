@@ -757,11 +757,11 @@ class NeliSearchCoordinator(
                 val customProvider = remoteSearchProvider
                 val directRemoteJob = scope.launch(ioDispatcher) {
                     val items = if (customProvider != null) {
-                        kotlinx.coroutines.withTimeoutOrNull(1_150L) {
+                        kotlinx.coroutines.withTimeoutOrNull(3_600L) {
                             runCatching { customProvider(clean) }.getOrDefault(emptyList())
                         }.orEmpty()
                     } else {
-                        kotlinx.coroutines.withTimeoutOrNull(1_150L) {
+                        kotlinx.coroutines.withTimeoutOrNull(3_800L) {
                             runCatching {
                                 MediaContentRepository.searchCloudflareEdgeCatalog(
                                     keyword = clean,
@@ -770,14 +770,16 @@ class NeliSearchCoordinator(
                             }.getOrDefault(emptyList())
                         }.orEmpty()
                     }
+                    if (items.isNotEmpty()) {
+                        NeliTmdbCatalogLinker.registerPlayableBatch(items)
+                    }
                     raceChannel.trySend("remote" to items)
                 }
 
                 var activeBridge: TmdbSearchBridgeResult = instantDiskBridge ?: TmdbSearchBridgeResult()
                 var remoteItems: List<MediaContent> = emptyList()
-                val raceDeadlineMs = System.currentTimeMillis() + 1_300L
+                val raceDeadlineMs = System.currentTimeMillis() + 3_900L
                 var receivedSources = 0
-                var hasPlayableRemoteWinner = false
 
                 fun emitSnapshot(isFinal: Boolean) {
                     if (sequenceCounter.get() != requestSeq) return
@@ -820,11 +822,11 @@ class NeliSearchCoordinator(
                     )
                 }
 
-                // Collect whichever remote source finishes FIRST and paint immediately, capping total wait at 1.3s
+                // Paint immediately as soon as EITHER source returns, then silently upgrade cards with
+                // Cloudflare playable streams when the second source finishes (never canceling early!)
                 while (receivedSources < 2) {
                     val remainingMs = (raceDeadlineMs - System.currentTimeMillis()).coerceAtLeast(1L)
-                    val waitMs = if (hasPlayableRemoteWinner) minOf(remainingMs, 220L) else remainingMs
-                    val event = kotlinx.coroutines.withTimeoutOrNull(waitMs) {
+                    val event = kotlinx.coroutines.withTimeoutOrNull(remainingMs) {
                         raceChannel.receive()
                     } ?: break
                     receivedSources++
@@ -844,7 +846,6 @@ class NeliSearchCoordinator(
                             }
                             if (playableOnly.isNotEmpty()) {
                                 remoteItems = playableOnly
-                                hasPlayableRemoteWinner = true
                             }
                         }
                     }
@@ -854,7 +855,7 @@ class NeliSearchCoordinator(
                         raceChannel.close()
                         return@launch
                     }
-                    if (receivedSources == 1 && hasPlayableRemoteWinner) {
+                    if (receivedSources == 1) {
                         emitSnapshot(isFinal = false)
                     }
                 }
@@ -1011,7 +1012,14 @@ class NeliSearchCoordinator(
             if (!merged.containsKey(item.id)) register(NeliPosterExemptions.applyPosterExemption(item))
         }
         for (disc in discoveryItems) {
-            register(NeliPosterExemptions.applyPosterExemption(disc), isDiscoveryStub = true)
+            val instantPlayable = NeliTmdbCatalogLinker.findInstantPlayableMatch(disc)
+            val resolvedDisc = if (instantPlayable != null) {
+                MediaContentRepository.mergeDiscoveryIntoPlayable(instantPlayable, disc)
+            } else disc
+            register(
+                NeliPosterExemptions.applyPosterExemption(resolvedDisc),
+                isDiscoveryStub = !resolvedDisc.hasPlayableStream
+            )
         }
         return scoreAndFilterMedia(query, merged.values.toList(), allowMature, tmdbBridge)
     }

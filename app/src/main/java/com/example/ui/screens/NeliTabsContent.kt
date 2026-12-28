@@ -3840,6 +3840,7 @@ fun AccountTabContent(
     onClearUsernameUpdateMessage: () -> Unit = {},
     onOpenNeliAi: () -> Unit = {},
     onOpenLibrarySection: (LibrarySectionTab) -> Unit = {},
+    onOpenPremium: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var activeInfoPage by rememberSaveable { mutableStateOf<AccountInfoPageType?>(null) }
@@ -4166,13 +4167,31 @@ fun AccountTabContent(
         continueWatchingAll.count { !it.isLiveBroadcast }
     }
     val releaseInfo by com.example.data.NeliAppUpdateManager.releaseInfo.collectAsState()
+    val userRegion by com.example.data.UserLocationManager.regionInfo.collectAsState()
     val meCoroutineScope = rememberCoroutineScope()
     var showHeaderQrDialog by rememberSaveable { mutableStateOf(false) }
     var showShareApkExpanded by rememberSaveable { mutableStateOf(false) }
-    var showLoginPanelExpanded by rememberSaveable { mutableStateOf(false) }
-    var expandEmailSectionSignal by remember { mutableStateOf(0) }
-    var expandEmailSignUpMode by rememberSaveable { mutableStateOf(false) }
+    var showAuthBottomSheet by rememberSaveable { mutableStateOf(false) }
     var isCheckingUpdate by remember { mutableStateOf(false) }
+
+    LaunchedEffect(currentUser?.uid) {
+        if (currentUser != null) {
+            showAuthBottomSheet = false
+        }
+    }
+
+    if (showAuthBottomSheet && currentUser == null) {
+        com.example.ui.components.NeliMeAuthBottomSheet(
+            authError = authError,
+            isAuthLoading = isAuthLoading,
+            onDismiss = { showAuthBottomSheet = false },
+            onContinueWithGoogle = onSignInWithGoogle,
+            onSignInWithEmail = onSignIn,
+            onSignUpWithEmail = onSignUp,
+            onOpenPrivacyTerms = { activeInfoPage = AccountInfoPageType.PRIVACY_TERMS },
+            onClearAuthError = onClearAuthError
+        )
+    }
 
     if (isCelebrationStudioOpen && isCurrentUserAdmin) {
         com.example.celebration.NeliAdminCelebrationStudioScreen(
@@ -4866,41 +4885,34 @@ fun AccountTabContent(
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(NeliLogoButtonBrush)
                                 .clickable {
-                                    showLoginPanelExpanded = !showLoginPanelExpanded
-                                    if (showLoginPanelExpanded) {
-                                        expandEmailSignUpMode = false
-                                        expandEmailSectionSignal++
-                                    }
+                                    onClearAuthError()
+                                    showAuthBottomSheet = true
                                 }
                                 .padding(horizontal = 20.dp, vertical = 12.dp)
                                 .testTag("me_header_login_button"),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = if (showLoginPanelExpanded) "Hide Sign-In Options" else "Log in / Sign up",
+                                text = "Log in / Sign up",
                                 color = Color.White,
                                 fontSize = 14.5.sp,
                                 fontWeight = FontWeight.Black
                             )
                         }
-
-                        androidx.compose.animation.AnimatedVisibility(visible = showLoginPanelExpanded || !authError.isNullOrBlank()) {
-                            NeliGoogleAccountAuthSection(
-                                authError = authError,
-                                isAuthLoading = isAuthLoading,
-                                savedGoogleAccounts = savedGoogleAccounts,
-                                externalEmailExpandSignal = expandEmailSectionSignal,
-                                externalEmailIsSignUp = expandEmailSignUpMode,
-                                onSignInWithGoogle = onSignInWithGoogle,
-                                onChooseGoogleAccount = onChooseGoogleAccount,
-                                onCompleteGoogleSignIn = onCompleteGoogleSignIn,
-                                onSignInByEmail = onSignIn,
-                                onSignUpByEmail = onSignUp,
-                                onOpenPrivacyTerms = { activeInfoPage = AccountInfoPageType.PRIVACY_TERMS },
-                                onClearAuthError = onClearAuthError
-                            )
-                        }
                     }
+                }
+            }
+
+            // ── Tanzania-Only Compact VIP Subscription & Live Countdown Tab ──
+            if (userRegion.isTanzania) {
+                item(key = "me_tz_subscription_tab") {
+                    com.example.ui.components.NeliMeTanzaniaSubscriptionCard(
+                        subState = subState,
+                        currentTimeMs = accountCurrentTimeMs,
+                        isFreeForeverVip = isFreeForeverVipUser,
+                        isSpecialAdFree = isSpecialAdFreeUser,
+                        onOpenSubscription = onOpenPremium
+                    )
                 }
             }
 

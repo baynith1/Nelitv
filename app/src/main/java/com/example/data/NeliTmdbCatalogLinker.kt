@@ -30,6 +30,8 @@ object NeliTmdbCatalogLinker {
     private const val TAG = "NeliTmdbLinker"
     private const val PREFS_NAME = "neli_tmdb_catalog_linker_v2"
     private const val KEY_MEDIA_TO_TMDB_JSON = "media_id_to_tmdb_id_map"
+    private const val KEY_TMDB_STREAM_CACHE_JSON = "tmdb_to_resolved_stream_v1"
+    private const val MAX_CACHED_STREAMS = 500
     private const val MAX_CONCURRENT_TMDB_SYNCS = 3
     private const val MAX_ITEMS_PER_SYNC_WAVE = 45
 
@@ -42,8 +44,22 @@ object NeliTmdbCatalogLinker {
     private var prefs: SharedPreferences? = null
 
     private val mediaIdToTmdbId = ConcurrentHashMap<String, Long>()
-    private val tmdbIdToPlayable = ConcurrentHashMap<Long, MediaContent>()
+    private val tmdbIdToPlayable = ConcurrentHashMap<String, MediaContent>()
     private val titleKeyToPlayable = ConcurrentHashMap<String, MediaContent>()
+    private val persistedStreamCache = ConcurrentHashMap<String, CachedStreamRecord>()
+
+    private data class CachedStreamRecord(
+        val id: String,
+        val streamUrl: String,
+        val format: String,
+        val providerId: String,
+        val providerName: String,
+        val title: String,
+        val releaseYear: String,
+        val isSeries: Boolean,
+        val tmdbId: Long,
+        val savedAtMs: Long
+    )
 
     fun initialize(context: Context) {
         val appCtx = context.applicationContext ?: context
@@ -52,8 +68,8 @@ object NeliTmdbCatalogLinker {
         }
         if (!initialized.compareAndSet(false, true)) return
 
+        loadPersistedLinks()
         scope.launch {
-            loadPersistedLinks()
             MediaContentRepository.mediaCatalog.collectLatest { catalog ->
                 if (catalog.isNotEmpty()) {
                     rebuildFastIndexAndScheduleFirstEntrySync(catalog)
@@ -65,18 +81,104 @@ object NeliTmdbCatalogLinker {
     private fun loadPersistedLinks() {
         val sp = prefs ?: return
         val raw = sp.getString(KEY_MEDIA_TO_TMDB_JSON, "").orEmpty()
-        if (raw.isBlank()) return
-        runCatching {
-            val obj = JSONObject(raw)
-            val keys = obj.keys()
-            while (keys.hasNext()) {
-                val mediaId = keys.next()
-                val tmdbId = obj.optLong(mediaId, 0L)
-                if (mediaId.isNotBlank() && tmdbId > 0L) {
-                    mediaIdToTmdbId[mediaId] = tmdbId
+        if (raw.isNotBlank()) {
+            runCatching {
+                val obj = JSONObject(raw)
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val mediaId = keys.next()
+                    val tmdbId = obj.optLong(mediaId, 0L)
+                    if (mediaId.isNotBlank() && tmdbId > 0L) {
+                        mediaIdToTmdbId[mediaId] = tmdbId
+                    }
                 }
             }
         }
+        val rawStreams = sp.getString(KEY_TMDB_STREAM_CACHE_JSON, "").orEmpty()
+        if (rawStreams.isNotBlank()) {
+            runCatching {
+                val obj = JSONObject(rawStreams)
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val cacheKey = keys.next()
+                    val entry = obj.optJSONObject(cacheKey) ?: continue
+                    val streamUrl = entry.optString("u", "").trim()
+                    if (streamUrl.isBlank()) continue
+                    val rec = CachedStreamRecord(
+                        id = entry.optString("id", "").ifBlank { "cached_$cacheKey" },
+                        streamUrl = streamUrl,
+                        format = entry.optString("f", "hls").ifBlank { "hls" },
+                        providerId = entry.optString("pid", ""),
+                        providerName = entry.optString("pn", HongniuApiService.PROVIDER_NAME),
+                        title = entry.optString("t", ""),
+                        releaseYear = entry.optString("y", ""),
+                        isSeries = entry.optBoolean("s", false),
+                        tmdbId = entry.optLong("tid", 0L),
+                        savedAtMs = entry.optLong("ts", 0L)
+                    )
+                    persistedStreamCache[cacheKey] = rec
+                    val stub = cachedRecordToMediaContent(rec)
+                    if (rec.tmdbId > 0L) {
+                        tmdbIdToPlayable.putIfAbsent(tmdbCompositeKey(rec.isSeries, rec.tmdbId), stub)
+                    }
+                    if (rec.title.length >= 3) {
+                        val canon = MediaContentRepository.canonicalAliasDedupKey(rec.title)
+                        if (canon.length >= 3) {
+                            titleKeyToPlayable.putIfAbsent("${if (rec.isSeries) "s" else "m"}:$canon", stub)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun cachedRecordToMediaContent(rec: CachedStreamRecord): MediaContent {
+        val isHongniu = rec.providerName.equals(HongniuApiService.PROVIDER_NAME, ignoreCase = true) ||
+            rec.id.startsWith("hn_") ||
+            HongniuApiService.isHongniuStreamOrParserUrl(rec.streamUrl)
+        val lower = rec.streamUrl.substringBefore("?").lowercase()
+        val isDirect = lower.endsWith(".m3u8") || lower.endsWith(".mp4") || lower.endsWith(".mpd")
+        val src = com.example.model.PlaybackSourceOption(
+            sourceName = if (isHongniu) "hnm3u8" else "primary",
+            label = if (isDirect) "HD Server 1" else "Server 1 (Cloud)",
+            streamUrl = rec.streamUrl,
+            format = if (isDirect) rec.format else "embed",
+            isDirectPlayable = isDirect,
+            parserUrl = if (isHongniu) HongniuApiService.buildAcceleratedParserUrl(rec.streamUrl, useBackup = false) else "",
+            backupParserUrl = if (isHongniu) HongniuApiService.buildAcceleratedParserUrl(rec.streamUrl, useBackup = true) else "",
+            isAuthorized = true,
+            providerName = rec.providerName,
+            providerRecordId = rec.providerId,
+            audioLanguage = "Original",
+            versionLabel = "HD",
+            availabilityStatus = "available"
+        )
+        return MediaContent(
+            id = rec.id,
+            title = rec.title,
+            type = if (rec.isSeries) "series" else "movie",
+            posterUrl = "",
+            backdropUrl = "",
+            streamUrl = rec.streamUrl,
+            playbackUrl = rec.streamUrl,
+            downloadUrl = rec.streamUrl,
+            streamFormat = rec.format,
+            genre = if (rec.isSeries) "Series" else "Movie",
+            duration = "HD",
+            rating = "",
+            synopsis = "",
+            releaseYear = rec.releaseYear,
+            tmdbId = rec.tmdbId,
+            tmdbMatchStatus = if (rec.tmdbId > 0L) TmdbMatchStatus.MATCHED else TmdbMatchStatus.UNMATCHED,
+            providerId = rec.providerId,
+            providerName = rec.providerName,
+            playbackSources = listOf(src),
+            isTmdbDiscoveryOnly = false,
+            downloadEnabled = true,
+            allowDownload = true,
+            published = true,
+            updatedAtMs = rec.savedAtMs
+        )
     }
 
     private fun persistLinksToDisk() {
@@ -86,7 +188,33 @@ object NeliTmdbCatalogLinker {
             mediaIdToTmdbId.forEach { (k, v) ->
                 if (k.isNotBlank() && v > 0L) obj.put(k, v)
             }
-            sp.edit().putString(KEY_MEDIA_TO_TMDB_JSON, obj.toString()).apply()
+            val streamObj = JSONObject()
+            persistedStreamCache.entries
+                .sortedByDescending { it.value.savedAtMs }
+                .take(MAX_CACHED_STREAMS)
+                .forEach { (k, rec) ->
+                    if (rec.streamUrl.isNotBlank()) {
+                        streamObj.put(
+                            k,
+                            JSONObject().apply {
+                                put("id", rec.id)
+                                put("u", rec.streamUrl)
+                                put("f", rec.format)
+                                if (rec.providerId.isNotBlank()) put("pid", rec.providerId)
+                                if (rec.providerName.isNotBlank()) put("pn", rec.providerName)
+                                if (rec.title.isNotBlank()) put("t", rec.title)
+                                if (rec.releaseYear.isNotBlank()) put("y", rec.releaseYear)
+                                if (rec.isSeries) put("s", true)
+                                if (rec.tmdbId > 0L) put("tid", rec.tmdbId)
+                                put("ts", rec.savedAtMs)
+                            }
+                        )
+                    }
+                }
+            sp.edit()
+                .putString(KEY_MEDIA_TO_TMDB_JSON, obj.toString())
+                .putString(KEY_TMDB_STREAM_CACHE_JSON, streamObj.toString())
+                .apply()
         }
     }
 
@@ -101,7 +229,7 @@ object NeliTmdbCatalogLinker {
     }
 
     private fun buildTitleKeys(media: MediaContent): List<String> {
-        val out = ArrayList<String>(6)
+        val out = ArrayList<String>(8)
         val typePrefix = if (media.isSeries) "s" else "m"
         val canon = MediaContentRepository.canonicalAliasDedupKey(media.title)
         if (canon.length >= 3) out.add("$typePrefix:$canon")
@@ -118,8 +246,25 @@ object NeliTmdbCatalogLinker {
         if (media.originalTitle.isNotBlank()) {
             val origNorm = MediaContentRepository.normalizeDedupTitleKey(media.originalTitle)
             if (origNorm.length >= 2) out.add("$typePrefix:o:$origNorm")
+            val origCanon = MediaContentRepository.canonicalAliasDedupKey(media.originalTitle)
+            if (origCanon.length >= 3) out.add("$typePrefix:$origCanon")
         }
-        return out
+        if (media.alternativeTitle.isNotBlank()) {
+            media.alternativeTitle.split("/", ",").forEach { rawAlt ->
+                val alt = rawAlt.trim()
+                if (alt.length >= 2) {
+                    val altCanon = MediaContentRepository.canonicalAliasDedupKey(alt)
+                    if (altCanon.length >= 3) out.add("$typePrefix:$altCanon")
+                    val altNorm = MediaContentRepository.normalizeDedupTitleKey(alt)
+                    if (altNorm.length >= 3) out.add("$typePrefix:n:$altNorm")
+                }
+            }
+        }
+        return out.distinct()
+    }
+
+    private fun tmdbCompositeKey(isSeries: Boolean, tmdbId: Long): String {
+        return "${if (isSeries) "s" else "m"}:$tmdbId"
     }
 
     private fun indexPlayableItem(item: MediaContent) {
@@ -131,30 +276,99 @@ object NeliTmdbCatalogLinker {
 
         if (resolvedTmdb > 0L) {
             mediaIdToTmdbId[indexed.id] = resolvedTmdb
-            val prev = tmdbIdToPlayable[resolvedTmdb]
+            val tmdbKey = tmdbCompositeKey(indexed.isSeries, resolvedTmdb)
+            val prev = tmdbIdToPlayable[tmdbKey]
             if (prev == null || (!prev.hasPlayableStream && indexed.hasPlayableStream) || indexed.updatedAtMs >= prev.updatedAtMs) {
-                tmdbIdToPlayable[resolvedTmdb] = indexed
+                tmdbIdToPlayable[tmdbKey] = indexed
             }
         }
         buildTitleKeys(indexed).forEach { key ->
             val prev = titleKeyToPlayable[key]
-            if (prev == null || indexed.tmdbId > 0L && prev.tmdbId <= 0L) {
+            if (prev == null || (indexed.tmdbId > 0L && prev.tmdbId <= 0L) || (!prev.hasPlayableStream && indexed.hasPlayableStream)) {
                 titleKeyToPlayable[key] = indexed
             }
         }
     }
 
     /**
-     * Instantly records a verified `mediaId <-> tmdbId` link so future searches and detail screens match in 0ms.
+     * Immediately indexes a batch of playable items returned from Cloudflare `/api/search`
+     * so tapping any card opens with its stream ALREADY attached in 0ms.
+     */
+    fun registerPlayableBatch(items: List<MediaContent>) {
+        if (items.isEmpty()) return
+        var dirty = false
+        val now = System.currentTimeMillis()
+        for (item in items) {
+            if (!item.hasPlayableStream || item.isTmdbDiscoveryOnly) continue
+            indexPlayableItem(item)
+            val stream = item.streamUrl.ifBlank { item.playbackUrl }
+            if (stream.isNotBlank()) {
+                val cacheKey = if (item.tmdbId > 0L) {
+                    tmdbCompositeKey(item.isSeries, item.tmdbId)
+                } else {
+                    val canon = MediaContentRepository.canonicalAliasDedupKey(item.title)
+                    if (canon.length >= 3) "${if (item.isSeries) "s" else "m"}:$canon" else ""
+                }
+                if (cacheKey.isNotBlank() && persistedStreamCache[cacheKey]?.streamUrl != stream) {
+                    persistedStreamCache[cacheKey] = CachedStreamRecord(
+                        id = item.id,
+                        streamUrl = stream,
+                        format = item.streamFormat.ifBlank { "hls" },
+                        providerId = item.providerId,
+                        providerName = item.providerName.ifBlank { HongniuApiService.PROVIDER_NAME },
+                        title = item.title,
+                        releaseYear = item.releaseYear,
+                        isSeries = item.isSeries,
+                        tmdbId = item.tmdbId,
+                        savedAtMs = now
+                    )
+                    dirty = true
+                }
+            }
+        }
+        if (dirty) {
+            scope.launch { persistLinksToDisk() }
+        }
+    }
+
+    /**
+     * Instantly records a verified `mediaId <-> tmdbId` AND `tmdbId -> streamUrl` link so future
+     * searches and detail screens match in 0ms even after app restarts.
      */
     fun recordResolvedTmdbLink(media: MediaContent) {
         if (!media.hasPlayableStream) return
         indexPlayableItem(media)
+        var dirty = false
         if (media.tmdbId > 0L) {
             val prev = mediaIdToTmdbId.put(media.id, media.tmdbId)
-            if (prev != media.tmdbId) {
-                scope.launch { persistLinksToDisk() }
+            if (prev != media.tmdbId) dirty = true
+        }
+        val stream = media.streamUrl.ifBlank { media.playbackUrl }
+        if (stream.isNotBlank()) {
+            val cacheKey = if (media.tmdbId > 0L) {
+                tmdbCompositeKey(media.isSeries, media.tmdbId)
+            } else {
+                val canon = MediaContentRepository.canonicalAliasDedupKey(media.title)
+                if (canon.length >= 3) "${if (media.isSeries) "s" else "m"}:$canon" else ""
             }
+            if (cacheKey.isNotBlank() && persistedStreamCache[cacheKey]?.streamUrl != stream) {
+                persistedStreamCache[cacheKey] = CachedStreamRecord(
+                    id = media.id,
+                    streamUrl = stream,
+                    format = media.streamFormat.ifBlank { "hls" },
+                    providerId = media.providerId,
+                    providerName = media.providerName.ifBlank { HongniuApiService.PROVIDER_NAME },
+                    title = media.title,
+                    releaseYear = media.releaseYear,
+                    isSeries = media.isSeries,
+                    tmdbId = media.tmdbId,
+                    savedAtMs = System.currentTimeMillis()
+                )
+                dirty = true
+            }
+        }
+        if (dirty) {
+            scope.launch { persistLinksToDisk() }
         }
     }
 
@@ -183,7 +397,7 @@ object NeliTmdbCatalogLinker {
 
         // 1. Exact O(1) TMDB ID lookup (fastest & 100% accurate!)
         if (candidate.tmdbId > 0L) {
-            tmdbIdToPlayable[candidate.tmdbId]?.let { match ->
+            tmdbIdToPlayable[tmdbCompositeKey(candidate.isSeries, candidate.tmdbId)]?.let { match ->
                 if (isCompatibleMatch(candidate, match)) {
                     return match
                 }
@@ -197,6 +411,29 @@ object NeliTmdbCatalogLinker {
                 if (isCompatibleMatch(candidate, match)) {
                     return match
                 }
+            }
+        }
+
+        // 3. Direct in-memory catalog fallback (covers items loaded milliseconds ago before async index rebuild finished)
+        val liveCatalog = MediaContentRepository.mediaCatalog.value
+        if (liveCatalog.isNotEmpty()) {
+            val candCanon = MediaContentRepository.canonicalAliasDedupKey(candidate.title)
+            val directHit = liveCatalog.firstOrNull { item ->
+                if (!isCompatibleMatch(candidate, item)) return@firstOrNull false
+                if (candidate.tmdbId > 0L && item.tmdbId == candidate.tmdbId) return@firstOrNull true
+                if (candCanon.length >= 4) {
+                    if (MediaContentRepository.canonicalAliasDedupKey(item.title) == candCanon) return@firstOrNull true
+                    if (item.alternativeTitle.isNotBlank() &&
+                        item.alternativeTitle.split("/", ",").any { alt ->
+                            MediaContentRepository.canonicalAliasDedupKey(alt) == candCanon
+                        }
+                    ) return@firstOrNull true
+                }
+                false
+            }
+            if (directHit != null) {
+                indexPlayableItem(directHit)
+                return directHit
             }
         }
 

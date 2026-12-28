@@ -1020,6 +1020,9 @@ fun HomeScreen(
                         onOpenLibrarySection = { targetSection ->
                             activeLibrarySection = targetSection
                             neliViewModel.selectTab(BottomNavTab.LIBRARY)
+                        },
+                        onOpenPremium = {
+                            showPremiumPage = true
                         }
                     )
                 }

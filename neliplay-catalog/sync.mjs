@@ -54,10 +54,10 @@ const HONGNIU_ENDPOINTS = [
 const TMDB_API_KEY = (process.env.TMDB_API_KEY || "").trim();
 // Crawl 48 pages per run (~960+ titles per 15-min run -> ~90,000+ titles crawled automatically!)
 const PAGES_TO_SYNC = Math.max(4, Math.min(120, Number(process.env.PAGES_TO_SYNC || 48)));
-// Fast home feed kept crisp for <0.5s mobile load; full archive has ZERO item cap!
-const FAST_FEED_ITEMS = Math.max(500, Math.min(6000, Number(process.env.FAST_FEED_ITEMS || process.env.MAX_CATALOG_ITEMS || 3500)));
+// Compact TMDB-first home feed: 5,000 items in ~1.6 MB (<0.3s mobile load); full archive has ZERO cap!
+const FAST_FEED_ITEMS = Math.max(500, Math.min(8000, Number(process.env.FAST_FEED_ITEMS || process.env.MAX_CATALOG_ITEMS || 5000)));
 const SHARD_SIZE = 2500;
-const MAX_TMDB_NEW_LOOKUPS_PER_RUN = Math.max(30, Math.min(600, Number(process.env.MAX_TMDB_NEW_LOOKUPS || 320)));
+const MAX_TMDB_NEW_LOOKUPS_PER_RUN = Math.max(30, Math.min(800, Number(process.env.MAX_TMDB_NEW_LOOKUPS || 500)));
 const MAX_EPISODES_PER_SERIES = 60;
 
 const TMDB_GENRE_MAP = {
@@ -112,9 +112,27 @@ function sanitizeImageUrl(url = "") {
   const clean = String(url || "").trim();
   if (!clean) return "";
   if (clean.endsWith("/null") || clean.endsWith("null")) return "";
+  if (clean.startsWith("/")) return clean; // Preserve compact TMDB path e.g. "/abc123.jpg"
   if (clean.startsWith("//")) return `https:${clean}`;
   if (clean.startsWith("http://") || clean.startsWith("https://")) return clean;
   return "";
+}
+
+function compactPosterPath(url = "") {
+  const clean = sanitizeImageUrl(url);
+  if (!clean) return "";
+  const tmdbMatch = clean.match(/^https?:\/\/image\.tmdb\.org\/t\/p\/[^/]+(\/[^?\s]+)$/i);
+  if (tmdbMatch) return tmdbMatch[1];
+  return clean;
+}
+
+function expandPosterUrl(raw = "") {
+  const clean = sanitizeImageUrl(raw);
+  if (!clean) return "";
+  if (clean.startsWith("/") && !clean.startsWith("//")) {
+    return `https://image.tmdb.org/t/p/w500${clean}`;
+  }
+  return clean;
 }
 
 async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 12000) {
@@ -356,10 +374,127 @@ async function fetchTmdbJson(pathAndQuery) {
   return fetchJsonWithTimeout(req.url, { headers: req.headers }, 8000);
 }
 
+function normalizeCompoundEnglishTitle(raw = "") {
+  return String(raw || "")
+    .replace(/\bspider\s*-?\s*man\b/gi, "Spider-Man")
+    .replace(/\biron\s*-?\s*man\b/gi, "Iron Man")
+    .replace(/\bant\s*-?\s*man\b/gi, "Ant-Man")
+    .replace(/\bsuper\s*-?\s*man\b/gi, "Superman")
+    .replace(/\bbat\s*-?\s*man\b/gi, "Batman")
+    .replace(/\bx\s*-?\s*men\b/gi, "X-Men")
+    .replace(/\bstar\s*-?\s*wars\b/gi, "Star Wars")
+    .replace(/\bjohn\s*-?\s*wick\b/gi, "John Wick")
+    .replace(/\bblack\s*-?\s*panther\b/gi, "Black Panther")
+    .replace(/\bcaptain\s*-?\s*america\b/gi, "Captain America")
+    .replace(/\bdoctor\s*-?\s*strange\b/gi, "Doctor Strange")
+    .replace(/\bfast\s*(?:&|and)?\s*furious\b/gi, "Fast & Furious")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function canonicalTmdbCompareKey(raw = "") {
+  const norm = String(raw || "")
+    .toLowerCase()
+    .replace(/\([^)]*\)|\[[^\]]*\]/g, " ")
+    .replace(/[^a-z0-9\u4e00-\u9fff]+/g, " ")
+    .trim();
+  if (!norm) return "";
+  const aliased = norm
+    .replace(/\bspider\s*man\b/g, "spider")
+    .replace(/\bspiderman\b/g, "spider")
+    .replace(/\biron\s*man\b/g, "ironman")
+    .replace(/\bbat\s*man\b/g, "batman")
+    .replace(/\bant\s*man\b/g, "antman")
+    .replace(/\bsuper\s*man\b/g, "superman")
+    .replace(/\bx\s*men\b/g, "xmen")
+    .replace(/\bbrand\s+new\b/g, "new");
+  const stop = new Set(["the", "a", "an", "of", "and", "in", "to", "for", "movie", "film", "hd", "4k", "cam", "ts", "tc"]);
+  const tokens = aliased.split(/\s+/).filter((t) => t && !stop.has(t));
+  return tokens.length ? tokens.join(" ") : aliased;
+}
+
+function scoreTmdbCandidateForQuery(candidate, rawCleanQ, targetYear, isBroadFallback) {
+  const candTitle = String(candidate.title || candidate.name || "").trim();
+  const candOrig = String(candidate.original_title || candidate.original_name || "").trim();
+  const candYear = normalizeYear(candidate.release_date || candidate.first_air_date || "");
+
+  let yearScore = 0;
+  if (targetYear && candYear) {
+    const diff = Math.abs(Number(candYear) - Number(targetYear));
+    if (diff === 0) yearScore = 40;
+    else if (diff === 1) yearScore = 20;
+    else if (isBroadFallback) return -1;
+    else yearScore = -25;
+  } else if (isBroadFallback && targetYear) {
+    return -1;
+  }
+
+  let titleScore = 0;
+  if (!hasCjk(rawCleanQ)) {
+    const qKey = canonicalTmdbCompareKey(rawCleanQ);
+    const tKey = canonicalTmdbCompareKey(candTitle);
+    const oKey = canonicalTmdbCompareKey(candOrig);
+    if (qKey && (qKey === tKey || qKey === oKey)) {
+      titleScore = 100;
+    } else if (qKey && tKey) {
+      const qToks = qKey.split(" ").filter((t) => t.length >= 2);
+      const tToks = tKey.split(" ").filter((t) => t.length >= 2);
+      const tSet = new Set(tToks);
+      const overlap = qToks.filter((t) => tSet.has(t)).length;
+      if (qToks.length >= 2 && overlap === qToks.length) {
+        titleScore = 85;
+      } else if (qToks.length >= 3 && overlap >= qToks.length - 1) {
+        titleScore = 65;
+      } else if (isBroadFallback) {
+        return -1;
+      } else if (overlap >= 1) {
+        titleScore = overlap * 15;
+      }
+    }
+  } else {
+    titleScore = 35;
+  }
+
+  const posterBonus = candidate.poster_path ? 10 : 0;
+  const popBonus = Math.min(15, Math.log10(Math.max(1, Number(candidate.popularity || 1))) * 5);
+  return titleScore + yearScore + posterBonus + popBonus;
+}
+
+function buildTmdbSearchAttempts(cleanQ, lang, year) {
+  const attempts = [{ q: cleanQ, lang, broad: false }];
+  if (!hasCjk(cleanQ)) {
+    const compoundFixed = normalizeCompoundEnglishTitle(cleanQ);
+    if (compoundFixed && compoundFixed.toLowerCase() !== cleanQ.toLowerCase()) {
+      attempts.push({ q: compoundFixed, lang: "en-US", broad: false });
+    }
+    const words = compoundFixed.split(/\s+/).filter((w) => w.length >= 2);
+    // Broad franchise-root + year fallback (e.g. "Spiderman New Day" (2026) -> query "Spider-Man" with year=2026, then strictly token-verified!)
+    if (year && words.length >= 2) {
+      const firstWord = words[0];
+      if (firstWord.length >= 4) {
+        attempts.push({ q: firstWord, lang: "en-US", broad: true });
+      }
+      if (words.length >= 3) {
+        const tail = words.slice(-2).join(" ");
+        if (tail.length >= 5) {
+          attempts.push({ q: tail, lang: "en-US", broad: true });
+        }
+      }
+    }
+  }
+  const seen = new Set();
+  return attempts.filter((a) => {
+    const k = `${a.q.toLowerCase()}|${a.lang}|${a.broad}`;
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+}
+
 async function enrichWithTmdb(item) {
   if (!TMDB_API_KEY || item.isAdult) return item;
 
-  const tmdbType = item.type === "series" ? "tv" : "movie";
+  let tmdbType = item.type === "series" ? "tv" : "movie";
   const year = normalizeYear(item.releaseYear);
   const queries = [];
 
@@ -378,35 +513,52 @@ async function enrichWithTmdb(item) {
     const cleanQ = q
       .replace(/[\[\(（【][^\]\)）】]*[\]\)）】]/g, " ")
       .replace(/第[0-9一二三四五六七八九十]+季/g, " ")
-      .replace(/HD|TC|TS|BD|1080P|720P|抢先版|国语|中字|粤语/gi, " ")
+      .replace(/(?:更新至|全)\s*\d+\s*集|完结|未删减|蓝光|高清|4K|HD中字|TC抢先版|HD|TC|TS|BD|1080P|720P|抢先版|国语|中字|粤语|双语/gi, " ")
       .replace(/\s+/g, " ")
       .trim();
     if (cleanQ.length < 2) continue;
 
-    const yearParam = year ? (tmdbType === "tv" ? `&first_air_date_year=${year}` : `&year=${year}`) : "";
-    let data = await fetchTmdbJson(
-      `search/${tmdbType}?query=${encodeURIComponent(cleanQ)}&language=${lang}&include_adult=false${yearParam}`
-    );
-    if (!data?.results?.length && yearParam) {
-      data = await fetchTmdbJson(
-        `search/${tmdbType}?query=${encodeURIComponent(cleanQ)}&language=${lang}&include_adult=false`
+    const attempts = buildTmdbSearchAttempts(cleanQ, lang, year);
+    for (const attempt of attempts) {
+      const yearParam = year ? (tmdbType === "tv" ? `&first_air_date_year=${year}` : `&year=${year}`) : "";
+      let data = await fetchTmdbJson(
+        `search/${tmdbType}?query=${encodeURIComponent(attempt.q)}&language=${attempt.lang}&include_adult=false${yearParam}`
       );
+      if (!data?.results?.length && yearParam && !attempt.broad) {
+        data = await fetchTmdbJson(
+          `search/${tmdbType}?query=${encodeURIComponent(attempt.q)}&language=${attempt.lang}&include_adult=false`
+        );
+      }
+      // Fallback to TMDB multi-search in case Hongniu misclassified a movie as series or vice versa
+      if (!data?.results?.length && !attempt.broad) {
+        const multi = await fetchTmdbJson(
+          `search/multi?query=${encodeURIComponent(attempt.q)}&language=${attempt.lang}&include_adult=false`
+        );
+        const multiFiltered = Array.isArray(multi?.results)
+          ? multi.results.filter((r) => r.media_type === "movie" || r.media_type === "tv")
+          : [];
+        if (multiFiltered.length > 0) {
+          data = { results: multiFiltered };
+        }
+      }
+      if (data?.results?.length) {
+        const scored = data.results
+          .map((cand) => ({
+            cand,
+            score: scoreTmdbCandidateForQuery(cand, cleanQ, year, attempt.broad),
+          }))
+          .filter((x) => x.score >= (attempt.broad ? 85 : 20))
+          .sort((a, b) => b.score - a.score);
+        if (scored.length > 0) {
+          bestMatch = scored[0].cand;
+          if (bestMatch.media_type === "tv" || bestMatch.media_type === "movie") {
+            tmdbType = bestMatch.media_type;
+          }
+          break;
+        }
+      }
     }
-    if (data?.results?.length) {
-      const sorted = [...data.results].sort((a, b) => {
-        const aHasPoster = a.poster_path ? 1 : 0;
-        const bHasPoster = b.poster_path ? 1 : 0;
-        if (bHasPoster !== aHasPoster) return bHasPoster - aHasPoster;
-        const aYear = normalizeYear(a.release_date || a.first_air_date || "");
-        const bYear = normalizeYear(b.release_date || b.first_air_date || "");
-        const aYearScore = year && aYear === year ? 2 : year && Math.abs(Number(aYear) - Number(year)) <= 1 ? 1 : 0;
-        const bYearScore = year && bYear === year ? 2 : year && Math.abs(Number(bYear) - Number(year)) <= 1 ? 1 : 0;
-        if (bYearScore !== aYearScore) return bYearScore - aYearScore;
-        return (b.popularity || 0) - (a.popularity || 0);
-      });
-      bestMatch = sorted[0];
-      break;
-    }
+    if (bestMatch) break;
   }
 
   if (!bestMatch?.id) return item;
@@ -422,11 +574,6 @@ async function enrichWithTmdb(item) {
     details.poster_path ||
     bestMatch.poster_path ||
     "";
-  const backdropPath =
-    details.images?.backdrops?.find((b) => b.iso_639_1 === "en" && b.file_path)?.file_path ||
-    details.backdrop_path ||
-    bestMatch.backdrop_path ||
-    "";
 
   const genres = Array.isArray(details.genres)
     ? details.genres.map((g) => g.name).filter(Boolean)
@@ -434,34 +581,28 @@ async function enrichWithTmdb(item) {
       ? bestMatch.genre_ids.map((id) => TMDB_GENRE_MAP[id]).filter(Boolean)
       : [];
 
-  const countries = Array.isArray(details.production_countries)
-    ? details.production_countries.map((c) => c.iso_3166_1 || c.name).filter(Boolean)
-    : Array.isArray(details.origin_country)
-      ? details.origin_country.filter(Boolean)
-      : item.countries;
-
   const releaseDate = String(details.release_date || details.first_air_date || item.releaseDate || "").trim();
   const releaseYear = normalizeYear(releaseDate) || item.releaseYear;
   const ratingVal = Number(details.vote_average || bestMatch.vote_average || 0);
+  const resolvedType = tmdbType === "tv" ? "series" : "movie";
 
   return {
     ...item,
     title: enTitle || item.title,
+    type: item.isAdult ? "adult" : resolvedType,
+    contentTypeTag: item.isAdult
+      ? "mature_romance"
+      : item.contentTypeTag === "shorttv" || item.contentTypeTag === "anime"
+        ? item.contentTypeTag
+        : resolvedType,
     altTitle: [item.altTitle, details.original_title || details.original_name || ""]
       .filter((v, idx, arr) => v && arr.indexOf(v) === idx)
       .join(" / "),
-    posterUrl: posterPath ? `https://image.tmdb.org/t/p/w500${posterPath}` : item.posterUrl,
-    backdropUrl: backdropPath ? `https://image.tmdb.org/t/p/w780${backdropPath}` : item.backdropUrl,
+    poster: posterPath || compactPosterPath(item.poster || item.posterUrl),
     genre: genres[0] || item.genre,
-    subGenres: genres.length ? genres.slice(0, 4) : item.subGenres,
     rating: ratingVal > 0 ? ratingVal.toFixed(1) : item.rating,
-    synopsis: cleanHtml(details.overview || "") || item.synopsis,
-    releaseDate,
     releaseYear,
-    countries: countries.slice(0, 4),
-    production: countries[0] || item.production,
-    originalLanguage: String(details.original_language || item.originalLanguage || "en"),
-    seasons: tmdbType === "tv" ? Math.max(item.seasons || 1, Number(details.number_of_seasons || 1)) : item.seasons,
+    seasons: tmdbType === "tv" ? Math.max(item.seasons || 1, Number(details.number_of_seasons || 1)) : 0,
     tmdbId: Number(details.id),
   };
 }
@@ -652,40 +793,38 @@ async function loadExistingCatalog() {
 }
 
 /**
- * Compact archive projection so each 2,500-item shard stays ~1.1 MB
- * (fast edge scanning & well under Cloudflare's 25 MiB per-file limit).
+ * Ultra-lightweight TMDB-first projection (v3):
+ * Stores ONLY title, tmdbId, type, streamUrl, short poster path ("/xxx.jpg"), year, genre,
+ * and essential backup sources — shrinking catalog.json & shards by ~65-70% while allowing
+ * the Android app to hydrate HD backdrop, cast, synopsis, and seasons on-demand via TMDB ID!
  */
-function toCompactArchiveItem(it) {
-  return {
+function toCompactCatalogItem(it) {
+  const compactPoster = compactPosterPath(it.poster || it.posterUrl || "");
+  const out = {
     id: it.id,
     title: it.title,
-    originalTitle: it.originalTitle || "",
-    altTitle: it.altTitle || "",
-    type: it.type || "movie",
-    contentTypeTag: it.contentTypeTag || it.type || "movie",
-    posterUrl: it.posterUrl || "",
-    backdropUrl: it.backdropUrl || it.posterUrl || "",
-    streamUrl: it.streamUrl || "",
-    streamFormat: it.streamFormat || "hls",
-    genre: it.genre || "Drama",
-    subGenres: Array.isArray(it.subGenres) ? it.subGenres.slice(0, 3) : [],
-    duration: it.duration || "HD",
-    rating: it.rating || "",
-    production: it.production || "",
-    countries: Array.isArray(it.countries) ? it.countries.slice(0, 2) : [],
-    synopsis: (it.synopsis || "").slice(0, 260),
-    releaseYear: it.releaseYear || "",
-    releaseDate: it.releaseDate || "",
-    originalLanguage: it.originalLanguage || "en",
-    isKids: Boolean(it.isKids),
-    isAdult: Boolean(it.isAdult),
-    seasons: Number(it.seasons || 0),
-    episodes: Number(it.episodes || 0),
     tmdbId: Number(it.tmdbId || 0),
-    providerId: it.providerId || "",
-    providerName: it.providerName || "hongniu",
-    sources: Array.isArray(it.sources) ? it.sources.slice(0, 2) : [],
+    type: it.type || "movie",
+    streamUrl: it.streamUrl || "",
   };
+  if (compactPoster) out.poster = compactPoster;
+  if (it.contentTypeTag && it.contentTypeTag !== out.type) out.contentTypeTag = it.contentTypeTag;
+  if (it.streamFormat && it.streamFormat !== "hls") out.streamFormat = it.streamFormat;
+  if (it.releaseYear) out.releaseYear = it.releaseYear;
+  if (it.genre && it.genre !== "Drama") out.genre = it.genre;
+  if (it.rating) out.rating = it.rating;
+  if (it.originalTitle && it.originalTitle !== it.title) out.originalTitle = it.originalTitle;
+  if (it.altTitle && it.altTitle !== it.title) out.altTitle = it.altTitle;
+  if (it.isAdult) out.isAdult = true;
+  if (it.isKids) out.isKids = true;
+  if (Number(it.seasons || 0) > 0) out.seasons = Number(it.seasons);
+  if (Number(it.episodes || 0) > 0) out.episodes = Number(it.episodes);
+  // Keep up to 2 distinct backup stream sources if available
+  const extraSources = Array.isArray(it.sources)
+    ? it.sources.filter((s) => s?.u && s.u !== out.streamUrl).slice(0, 2)
+    : [];
+  if (extraSources.length > 0) out.sources = extraSources;
+  return out;
 }
 
 async function main() {
@@ -733,13 +872,14 @@ async function main() {
     const genreInfo = mapChineseGenreToEnglish(rec.type_name, rec.vod_class, cls.isAnime, cls.isShortTv);
     const releaseYear = normalizeYear(rec.vod_year || rec.vod_pubdate || "");
     const prev = mergedItems.get(id);
+    const prevPoster = compactPosterPath(prev?.poster || prev?.posterUrl || "");
 
     const baseItem = {
       id,
       title: prev?.tmdbId > 0 ? prev.title : rawTitle,
       originalTitle: rawTitle,
-      altTitle: prev?.tmdbId > 0 ? prev.altTitle : cleanHtml(rec.vod_sub || rec.vod_en || ""),
-      type: isAdultItem ? "adult" : isActuallySeries ? "series" : "movie",
+      altTitle: prev?.tmdbId > 0 ? prev.altTitle || "" : cleanHtml(rec.vod_sub || rec.vod_en || ""),
+      type: prev?.tmdbId > 0 && prev.type ? prev.type : isAdultItem ? "adult" : isActuallySeries ? "series" : "movie",
       contentTypeTag: isAdultItem
         ? "mature_romance"
         : cls.isShortTv
@@ -749,31 +889,18 @@ async function main() {
             : isActuallySeries
               ? "series"
               : "movie",
-      posterUrl: prev?.tmdbId > 0 && prev.posterUrl ? prev.posterUrl : sanitizeImageUrl(rec.vod_pic),
-      backdropUrl: prev?.tmdbId > 0 && prev.backdropUrl ? prev.backdropUrl : sanitizeImageUrl(rec.vod_pic),
+      poster: prev?.tmdbId > 0 && prevPoster ? prevPoster : compactPosterPath(rec.vod_pic),
       streamUrl: sources[0].u,
       streamFormat: sources[0].f,
-      genre: prev?.tmdbId > 0 ? prev.genre : isAdultItem ? "Mature Drama" : genreInfo.primary,
-      subGenres: prev?.tmdbId > 0 && prev.subGenres?.length ? prev.subGenres : isAdultItem ? ["Mature Drama", "Romance"] : genreInfo.list,
-      duration: cleanHtml(rec.vod_duration || rec.vod_remarks || "HD") || "HD",
+      genre: prev?.tmdbId > 0 && prev.genre ? prev.genre : isAdultItem ? "Mature Drama" : genreInfo.primary,
       rating: isAdultItem ? "18+" : prev?.tmdbId > 0 && prev.rating ? prev.rating : String(rec.vod_score || "").trim(),
-      production: prev?.tmdbId > 0 && prev.production ? prev.production : cleanHtml(rec.vod_area || ""),
-      countries: prev?.tmdbId > 0 && prev.countries?.length ? prev.countries : [cleanHtml(rec.vod_area || "")].filter(Boolean),
-      synopsis: prev?.tmdbId > 0 && prev.synopsis ? prev.synopsis : cleanHtml(rec.vod_blurb || rec.vod_content || ""),
       releaseYear: prev?.tmdbId > 0 && prev.releaseYear ? prev.releaseYear : releaseYear,
-      releaseDate: prev?.tmdbId > 0 ? prev.releaseDate || "" : cleanHtml(rec.vod_pubdate || ""),
-      originalLanguage: prev?.tmdbId > 0 ? prev.originalLanguage || "en" : "zh",
-      narrated: false,
-      narrationLanguage: "",
-      isComingSoon: false,
       isKids: !isAdultItem && cls.isKids,
       isAdult: isAdultItem,
       seasons: isActuallySeries ? Math.max(prev?.seasons || 1, 1) : 0,
       episodes: Math.max(episodes.length, prev?.episodes || 0),
-      tmdbId: prev?.tmdbId || 0,
-      providerId: vodId,
-      providerName: "hongniu",
-      sources: sources.slice(0, 4),
+      tmdbId: Number(prev?.tmdbId || 0),
+      sources: sources.slice(0, 3),
       _updatedAt: Date.now(),
     };
 
@@ -781,7 +908,7 @@ async function main() {
     if (episodes.length > 0) {
       mergedEpisodes.set(id, episodes);
     }
-    if (TMDB_API_KEY && !baseItem.isAdult && (!prev || prev.tmdbId <= 0)) {
+    if (TMDB_API_KEY && !baseItem.isAdult && (!prev || Number(prev.tmdbId || 0) <= 0)) {
       needsTmdbQueue.push(id);
     }
   }
@@ -791,7 +918,7 @@ async function main() {
     const queuedSet = new Set(needsTmdbQueue);
     for (const [id, item] of mergedItems.entries()) {
       if (needsTmdbQueue.length >= MAX_TMDB_NEW_LOOKUPS_PER_RUN) break;
-      if (!queuedSet.has(id) && !item.isAdult && (!item.tmdbId || item.tmdbId <= 0)) {
+      if (!queuedSet.has(id) && !item.isAdult && Number(item.tmdbId || 0) <= 0) {
         needsTmdbQueue.push(id);
         queuedSet.add(id);
       }
@@ -800,7 +927,7 @@ async function main() {
 
   const toEnrich = needsTmdbQueue.slice(0, MAX_TMDB_NEW_LOOKUPS_PER_RUN);
   if (TMDB_API_KEY && toEnrich.length > 0) {
-    console.log(`[Sync] Enriching ${toEnrich.length} titles with TMDB metadata...`);
+    console.log(`[Sync] Enriching ${toEnrich.length} titles with TMDB IDs & posters...`);
     const BATCH_SIZE = 8;
     for (let i = 0; i < toEnrich.length; i += BATCH_SIZE) {
       const batchIds = toEnrich.slice(i, i + BATCH_SIZE);
@@ -812,26 +939,26 @@ async function main() {
           mergedItems.set(id, enriched);
         })
       );
-      await sleep(160);
+      await sleep(115);
     }
   } else if (!TMDB_API_KEY) {
     console.warn("[Sync] TMDB_API_KEY not set in environment — skipping TMDB enrichment.");
   }
 
-  // Sort ALL archived items (unlimited — ZERO items dropped!)
+  // Sort ALL archived items (unlimited — ZERO items dropped!) and project to compact TMDB-first schema
   const allSorted = [...mergedItems.values()]
     .sort((a, b) => {
-      const aTmdb = a.tmdbId > 0 ? 1 : 0;
-      const bTmdb = b.tmdbId > 0 ? 1 : 0;
+      const aTmdb = Number(a.tmdbId || 0) > 0 ? 1 : 0;
+      const bTmdb = Number(b.tmdbId || 0) > 0 ? 1 : 0;
       if (bTmdb !== aTmdb) return bTmdb - aTmdb;
       const aYear = Number(normalizeYear(a.releaseYear)) || 0;
       const bYear = Number(normalizeYear(b.releaseYear)) || 0;
       if (bYear !== aYear) return bYear - aYear;
       return (b._updatedAt || 0) - (a._updatedAt || 0);
     })
-    .map(({ _updatedAt, ...clean }) => clean);
+    .map(toCompactCatalogItem);
 
-  // 1. Fast Home Feed (`public/catalog.json`): top 3,500 items + episodes (< 8 MB, instant app launch!)
+  // 1. Fast Home Feed (`public/catalog.json`): top 5,000 compact TMDB-first items + episodes (~1.6 MB!)
   const fastFeedItems = allSorted.slice(0, FAST_FEED_ITEMS);
   const fastFeedIds = new Set(fastFeedItems.map((it) => it.id));
   const fastFeedEpisodes = [];
@@ -850,11 +977,11 @@ async function main() {
   const shardManifestEntries = [];
   const totalShards = Math.max(1, Math.ceil(allSorted.length / SHARD_SIZE));
   for (let s = 0; s < totalShards; s++) {
-    const slice = allSorted.slice(s * SHARD_SIZE, (s + 1) * SHARD_SIZE).map(toCompactArchiveItem);
+    const slice = allSorted.slice(s * SHARD_SIZE, (s + 1) * SHARD_SIZE);
     const fileName = `s_${String(s).padStart(3, "0")}.json`;
     await fs.writeFile(
       path.join(SHARDS_DIR, fileName),
-      JSON.stringify({ shard: s, count: slice.length, generatedAt, items: slice }),
+      JSON.stringify({ shard: s, schema: "compact_tmdb_v3", count: slice.length, generatedAt, items: slice }),
       "utf8"
     );
     shardManifestEntries.push({
@@ -878,7 +1005,8 @@ async function main() {
   }
 
   const shardsIndexPayload = {
-    version: 2,
+    version: 3,
+    schema: "compact_tmdb_v3",
     generatedAt,
     shardSize: SHARD_SIZE,
     totalShards: shardManifestEntries.length,
@@ -889,7 +1017,8 @@ async function main() {
   };
 
   const catalogPayload = {
-    version: 2,
+    version: 3,
+    schema: "compact_tmdb_v3",
     generatedAt,
     activeEndpoint: endpoint,
     totalItems: fastFeedItems.length,

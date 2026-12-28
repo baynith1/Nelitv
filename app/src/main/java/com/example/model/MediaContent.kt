@@ -420,7 +420,7 @@ data class MediaContent(
         if (isComingSoon) return AvailabilityStatus.UPCOMING
         val yr = releaseYear.filter { it.isDigit() }.take(4).toIntOrNull()
         val calYear = java.util.Calendar.getInstance().apply { timeInMillis = nowMs }.get(java.util.Calendar.YEAR)
-        if (yr != null && yr > calYear) return AvailabilityStatus.UPCOMING
+        if (yr != null && yr >= calYear) return AvailabilityStatus.UPCOMING
         return AvailabilityStatus.RELEASED_UNAVAILABLE
     }
 

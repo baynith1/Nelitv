@@ -141,9 +141,29 @@ function normalizeYear(raw = "") {
 function sanitizeImageUrl(url = "") {
   const clean = String(url || "").trim();
   if (!clean || clean.endsWith("/null") || clean.endsWith("null")) return "";
+  if (clean.startsWith("/") && !clean.startsWith("//")) return clean;
   if (clean.startsWith("//")) return `https:${clean}`;
   if (clean.startsWith("http://") || clean.startsWith("https://")) return clean;
   return "";
+}
+
+function expandPosterUrl(raw = "") {
+  const clean = sanitizeImageUrl(raw);
+  if (!clean) return "";
+  if (clean.startsWith("/") && !clean.startsWith("//")) {
+    return `https://image.tmdb.org/t/p/w500${clean}`;
+  }
+  return clean;
+}
+
+function normalizeShardItemForClient(item) {
+  if (!item || typeof item !== "object") return item;
+  const expandedPoster = expandPosterUrl(item.posterUrl || item.poster || "");
+  if (item.posterUrl || !expandedPoster) return item;
+  return {
+    ...item,
+    posterUrl: expandedPoster,
+  };
 }
 
 async function fetchJsonSafe(url, timeoutMs = 4500) {
@@ -530,6 +550,61 @@ async function fetchLiveDetailById(vodId) {
   return null;
 }
 
+function canonicalAliasKey(raw = "") {
+  const norm = String(raw || "")
+    .toLowerCase()
+    .replace(/\([^)]*\)|\[[^\]]*\]/g, " ")
+    .replace(/[^a-z0-9\u4e00-\u9fff]+/g, " ")
+    .trim();
+  if (!norm) return "";
+  const aliased = norm
+    .replace(/\bspider\s*man\b/g, "spider")
+    .replace(/\bspiderman\b/g, "spider")
+    .replace(/\biron\s*man\b/g, "ironman")
+    .replace(/\bbat\s*man\b/g, "batman")
+    .replace(/\bant\s*man\b/g, "antman")
+    .replace(/\bsuper\s*man\b/g, "superman")
+    .replace(/\bx\s*men\b/g, "xmen")
+    .replace(/\bbrand\s+new\b/g, "new");
+  const stop = new Set(["the", "a", "an", "of", "and", "movie", "film", "hd", "4k", "cam", "ts", "tc"]);
+  const tokens = aliased.split(/\s+/).filter((t) => t && !stop.has(t));
+  return tokens.length ? tokens.join(" ") : aliased;
+}
+
+function buildShortenedEnglishSearchVariants(q = "") {
+  const clean = String(q || "").trim();
+  if (!clean || hasCjk(clean)) return [];
+  const out = [];
+  const noPunct = clean.replace(/[:：\-]+/g, " ").replace(/\s+/g, " ").trim();
+  // Collapse superhero hyphens + drop "brand" in "brand new" (e.g. "Spider-Man: Brand New Day" -> "Spiderman New Day")
+  const collapsed = noPunct
+    .replace(/\bspider\s+man\b/gi, "Spiderman")
+    .replace(/\biron\s+man\b/gi, "Ironman")
+    .replace(/\bant\s+man\b/gi, "Antman")
+    .replace(/\bsuper\s+man\b/gi, "Superman")
+    .replace(/\bbat\s+man\b/gi, "Batman")
+    .replace(/\bx\s+men\b/gi, "Xmen")
+    .replace(/\bbrand\s+new\b/gi, "New")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (collapsed.length >= 3 && collapsed.toLowerCase() !== clean.toLowerCase()) {
+    out.push(collapsed);
+  }
+  const hyphenKeptShort = clean
+    .replace(/[:：]+/g, " ")
+    .replace(/\bbrand\s+new\b/gi, "New")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (hyphenKeptShort.length >= 3 && hyphenKeptShort.toLowerCase() !== clean.toLowerCase()) {
+    out.push(hyphenKeptShort);
+  }
+  if (clean.includes(":") || clean.includes("：")) {
+    const sub = clean.split(/[:：]/)[1]?.replace(/\bbrand\s+new\b/gi, "New").trim() || "";
+    if (sub.length >= 5) out.push(sub);
+  }
+  return [...new Set(out)];
+}
+
 async function searchShardedAssets(env, requestUrl, terms, tmdbIdNum, limit = 30) {
   if (!env?.ASSETS) return [];
   const matches = [];
@@ -537,6 +612,9 @@ async function searchShardedAssets(env, requestUrl, terms, tmdbIdNum, limit = 30
   const normTerms = terms
     .map((t) => t.toLowerCase().trim())
     .filter((t) => t.length >= 2);
+  const canonicalTerms = terms
+    .map((t) => canonicalAliasKey(t))
+    .filter((t) => t.length >= 4);
   if (normTerms.length === 0 && !(tmdbIdNum > 0)) return [];
 
   try {
@@ -545,7 +623,7 @@ async function searchShardedAssets(env, requestUrl, terms, tmdbIdNum, limit = 30
     const idx = await idxRes.json();
     const shards = Array.isArray(idx?.shards) ? idx.shards : [];
 
-    const shardsToScan = shards.slice(0, 24);
+    const shardsToScan = shards.slice(0, 40);
     for (let i = 0; i < shardsToScan.length && matches.length < limit; i += 4) {
       const batch = shardsToScan.slice(i, i + 4);
       const payloads = await Promise.all(
@@ -565,10 +643,23 @@ async function searchShardedAssets(env, requestUrl, terms, tmdbIdNum, limit = 30
           if (!item?.id || seen.has(item.id)) continue;
           const exactTmdb = tmdbIdNum > 0 && Number(item.tmdbId) === tmdbIdNum;
           const haystack = `${item.title || ""} ${item.originalTitle || ""} ${item.altTitle || ""}`.toLowerCase();
-          const textHit = normTerms.some((t) => haystack.includes(t));
+          let textHit = normTerms.some((t) => haystack.includes(t));
+          if (!textHit && canonicalTerms.length > 0) {
+            const canonFields = [item.title, item.originalTitle, ...(String(item.altTitle || "").split("/"))]
+              .map((f) => canonicalAliasKey(f))
+              .filter((f) => f.length >= 4);
+            textHit = canonicalTerms.some((ct) =>
+              canonFields.some((cf) => cf === ct || cf.includes(ct) || ct.includes(cf))
+            );
+          }
           if (exactTmdb || textHit) {
             seen.add(item.id);
-            matches.push(item);
+            const normalized = normalizeShardItemForClient(item);
+            if (exactTmdb) {
+              matches.unshift(normalized);
+            } else {
+              matches.push(normalized);
+            }
             if (matches.length >= limit) break;
           }
         }
@@ -577,7 +668,7 @@ async function searchShardedAssets(env, requestUrl, terms, tmdbIdNum, limit = 30
   } catch {
     // Ignore asset scan errors and still return live upstream results
   }
-  return matches;
+  return matches.slice(0, limit);
 }
 
 export default {
@@ -602,14 +693,17 @@ export default {
         .slice(0, 3);
 
       if (q.length < 2 && providedZh.length === 0 && !(tmdbIdNum > 0)) {
-        return jsonResponse({ version: 2, query: q, totalItems: 0, items: [], episodes: [] }, 200, 30);
+        return jsonResponse({ version: 3, query: q, totalItems: 0, items: [], episodes: [] }, 200, 30);
       }
 
-      // Automatically translate English queries into Chinese so Hongniu's 120,000+ Chinese-indexed library always matches!
+      // Automatically translate English queries into Chinese + generate shortened server-style English variants (e.g. "Spiderman New Day")
       const zhQueries = await expandEnglishToChineseQueries(q, providedZh, env);
-      const allTermsForShards = [...new Set([...(q.length >= 2 ? [q] : []), ...zhQueries])];
-      // Prioritize Chinese queries for Hongniu live API, plus raw q as fallback
-      const liveQueries = [...new Set([...zhQueries, ...(q.length >= 2 ? [q] : [])])].slice(0, 3);
+      const englishVariants = buildShortenedEnglishSearchVariants(q);
+      const allTermsForShards = [...new Set([...(q.length >= 2 ? [q] : []), ...englishVariants, ...zhQueries])];
+      // Run Chinese + shortened English variants + raw query in parallel against Hongniu live API
+      const liveQueries = [
+        ...new Set([...zhQueries.slice(0, 2), ...englishVariants.slice(0, 2), ...(q.length >= 2 ? [q] : [])]),
+      ].slice(0, 5);
 
       const [shardHits, ...liveResults] = await Promise.all([
         searchShardedAssets(env, url, allTermsForShards, tmdbIdNum, 30),
@@ -633,15 +727,17 @@ export default {
           if (!converted) continue;
           const existing = mergedById.get(converted.item.id);
           if (existing) {
+            const existingPoster = expandPosterUrl(existing.posterUrl || existing.poster || "");
             mergedById.set(converted.item.id, {
               ...converted.item,
               title: existing.tmdbId > 0 ? existing.title : converted.item.title,
               altTitle: existing.altTitle || converted.item.altTitle,
-              posterUrl: existing.tmdbId > 0 && existing.posterUrl ? existing.posterUrl : converted.item.posterUrl,
+              poster: existing.poster || undefined,
+              posterUrl: existing.tmdbId > 0 && existingPoster ? existingPoster : converted.item.posterUrl,
               backdropUrl: existing.tmdbId > 0 && existing.backdropUrl ? existing.backdropUrl : converted.item.backdropUrl,
               synopsis: existing.tmdbId > 0 && existing.synopsis ? existing.synopsis : converted.item.synopsis,
               rating: existing.tmdbId > 0 && existing.rating ? existing.rating : converted.item.rating,
-              tmdbId: existing.tmdbId || 0,
+              tmdbId: Number(existing.tmdbId || 0),
             });
           } else {
             mergedById.set(converted.item.id, converted.item);
@@ -658,7 +754,7 @@ export default {
 
       return jsonResponse(
         {
-          version: 2,
+          version: 3,
           query: q,
           translatedQueries: zhQueries,
           liveServerTotal,
@@ -672,17 +768,44 @@ export default {
       );
     }
 
+    // 1b. Direct TMDB ID lookup across sharded archive (GET /api/tmdb?id=12345&type=movie|tv)
+    if (url.pathname === "/api/tmdb") {
+      const tmdbIdNum = Number(url.searchParams.get("id") || url.searchParams.get("tmdbId") || 0) || 0;
+      const typeFilter = (url.searchParams.get("type") || "").toLowerCase().trim();
+      if (!(tmdbIdNum > 0)) {
+        return jsonResponse({ version: 3, totalItems: 0, items: [] }, 400, 30);
+      }
+      const hits = await searchShardedAssets(env, url, [], tmdbIdNum, 10);
+      const filtered = typeFilter
+        ? hits.filter((it) => {
+            const isTv = typeFilter === "tv" || typeFilter === "series";
+            return isTv ? it.type === "series" : it.type !== "series";
+          })
+        : hits;
+      const finalItems = filtered.length > 0 ? filtered : hits;
+      return jsonResponse(
+        {
+          version: 3,
+          tmdbId: tmdbIdNum,
+          totalItems: finalItems.length,
+          items: finalItems,
+        },
+        200,
+        300
+      );
+    }
+
     // 2. On-demand full episode & source hydration for any provider ID
     if (url.pathname === "/api/detail") {
       const id = (url.searchParams.get("id") || "").trim();
       const resolved = await fetchLiveDetailById(id);
       if (!resolved) {
-        return jsonResponse({ version: 2, items: [], episodes: [] }, 404, 30);
+        return jsonResponse({ version: 3, items: [], episodes: [] }, 404, 30);
       }
       await batchTranslateChineseTitlesToEnglish([resolved.item]);
       return jsonResponse(
         {
-          version: 2,
+          version: 3,
           totalItems: 1,
           totalEpisodes: resolved.episodes.length,
           items: [resolved.item],

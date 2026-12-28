@@ -59,6 +59,8 @@ import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.NotificationsNone
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -465,11 +467,36 @@ fun MediaDetailScreen(
         }
     }
 
+    LaunchedEffect(Unit) {
+        com.example.data.ComingSoonReminderManager.initialize(detailContext)
+    }
+    val remindedMediaIds by com.example.data.ComingSoonReminderManager.remindedMediaIds.collectAsState()
+    val isReminded = media.id in remindedMediaIds
+    val toggleComingSoonReminder: () -> Unit = {
+        val nowReminded = com.example.data.ComingSoonReminderManager.toggleReminder(detailContext, media)
+        android.widget.Toast.makeText(
+            detailContext,
+            if (nowReminded) {
+                "Utakumbushwa ${media.title} ikiwa tayari kutazamwa"
+            } else {
+                "Ukumbusho wa ${media.title} umeondolewa"
+            },
+            android.widget.Toast.LENGTH_SHORT
+        ).show()
+    }
+
     val availabilityStatus = remember(media.id, media.streamUrl, media.playbackSources, media.releaseDate, media.releaseYear, media.isComingSoon, media.isTmdbDiscoveryOnly, episodes) {
         media.resolvedAvailabilityStatus()
     }
     val hasPlayableStream = activePlayableChannel.streamUrl.isNotBlank() ||
         (media.isSeries && episodes.any { it.streamUrl.isNotBlank() })
+    val isComingSoonEntry = !hasPlayableStream && (
+        availabilityStatus == AvailabilityStatus.UPCOMING ||
+            media.isComingSoon ||
+            media.isTmdbDiscoveryOnly ||
+            media.releaseYear.startsWith("2026") ||
+            media.releaseYear.startsWith("2027")
+        )
     val canDownloadNow = hasPlayableStream && media.isDownloadPermitted
     val useInlinePortraitPlayer = !isTvDevice && !media.isVerticalShortDrama && hasPlayableStream && !activePlayableChannel.isEmbedded
 
@@ -484,10 +511,34 @@ fun MediaDetailScreen(
         isDownloaded || downloadedIds.contains(media.id)
     }
 
-    val safeRecommended = remember(recommendedMedia) {
-        val nonSports = recommendedMedia.filter { !it.isSportsCategory }
-        val playable = nonSports.filter { it.hasPlayableStream }
-        if (playable.isNotEmpty()) playable else nonSports
+    val safeRecommended = remember(recommendedMedia, fullMediaCatalog, media.id, media.primaryGenre, media.isSeries) {
+        val nonSports = recommendedMedia.filter { !it.isSportsCategory && it.id != media.id }
+        val playableFromRecs = nonSports.filter { it.hasPlayableStream }
+        if (playableFromRecs.size >= 6) {
+            playableFromRecs
+        } else {
+            val existingIds = playableFromRecs.mapTo(HashSet()) { it.id }
+            val primaryGenreLower = media.primaryGenre.trim().lowercase()
+            val catalogPlayable = fullMediaCatalog.asSequence()
+                .filter {
+                    it.id != media.id &&
+                        it.id !in existingIds &&
+                        it.published &&
+                        !it.isAdult &&
+                        !it.isSportsCategory &&
+                        it.hasPlayableStream
+                }
+                .sortedWith(
+                    compareByDescending<MediaContent> {
+                        primaryGenreLower.isNotBlank() && it.genre.contains(primaryGenreLower, ignoreCase = true)
+                    }.thenByDescending { it.isSeries == media.isSeries }
+                        .thenByDescending { it.rating.toDoubleOrNull() ?: 0.0 }
+                )
+                .take(18 - playableFromRecs.size)
+                .toList()
+            val merged = playableFromRecs + catalogPlayable
+            if (merged.isNotEmpty()) merged else nonSports
+        }
     }
     val gridColumns = when {
         isTvDevice || screenProfile.sizeClass == NeliScreenSizeClass.EXPANDED_TABLET -> 5
@@ -942,36 +993,70 @@ fun MediaDetailScreen(
                     } else {
                         Row(
                             modifier = Modifier
-                                .align(Alignment.Center)
-                                .clip(RoundedCornerShape(24.dp))
-                                .background(Color(0xD8151520))
-                                .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(24.dp))
-                                .clickable { retryResolveTrigger += 1 }
-                                .padding(horizontal = 16.dp, vertical = 10.dp)
-                                .testTag("detail_unavailable_badge"),
+                                .align(Alignment.Center),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Icon(
-                                imageVector = if (availabilityStatus == AvailabilityStatus.UPCOMING) {
-                                    Icons.Default.Schedule
-                                } else {
-                                    Icons.Default.Refresh
-                                },
-                                contentDescription = if (availabilityStatus == AvailabilityStatus.UPCOMING) "Upcoming" else "Retry stream lookup",
-                                tint = NeliGold,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = if (availabilityStatus == AvailabilityStatus.UPCOMING) {
-                                    "Upcoming • Coming Soon"
-                                } else {
-                                    "Stream Unavailable Yet • Tap to Retry"
-                                },
-                                color = Color.White,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(24.dp))
+                                    .background(
+                                        if (isReminded) NeliGold.copy(alpha = 0.24f) else Color(0xE0151520)
+                                    )
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (isReminded) NeliGold else NeliGold.copy(alpha = 0.55f),
+                                        shape = RoundedCornerShape(24.dp)
+                                    )
+                                    .tvGeminiFocusable(
+                                        shape = RoundedCornerShape(24.dp),
+                                        onClick = toggleComingSoonReminder
+                                    )
+                                    .clickable(onClick = toggleComingSoonReminder)
+                                    .padding(horizontal = 18.dp, vertical = 11.dp)
+                                    .testTag("detail_coming_soon_remind_button"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isReminded) {
+                                        Icons.Default.NotificationsActive
+                                    } else {
+                                        Icons.Default.NotificationsNone
+                                    },
+                                    contentDescription = if (isReminded) "Reminder Set" else "Remind Me",
+                                    tint = NeliGold,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = when {
+                                        isReminded -> "Coming Soon • Reminded ✓"
+                                        isComingSoonEntry -> "Coming Soon • Remind Me"
+                                        else -> "Notify Me When Available"
+                                    },
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            if (!isComingSoonEntry) {
+                                IconButton(
+                                    onClick = { retryResolveTrigger += 1 },
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(Color(0xD8151520))
+                                        .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                                        .testTag("detail_retry_stream_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Refresh,
+                                        contentDescription = "Retry stream lookup",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -1136,12 +1221,12 @@ fun MediaDetailScreen(
                         ) {
                             val (statusText, statusBg, statusTextColor) = when {
                                 hasPlayableStream -> Triple("Available Now", NeliNeonCyan.copy(alpha = 0.16f), NeliNeonCyan)
-                                availabilityStatus == AvailabilityStatus.UPCOMING -> Triple(
-                                    if (media.releaseYear.isNotBlank()) "Upcoming • ${media.releaseYear}" else "Upcoming",
+                                isComingSoonEntry -> Triple(
+                                    if (media.releaseYear.isNotBlank()) "Coming Soon • ${media.releaseYear.take(4)}" else "Coming Soon",
                                     NeliGold.copy(alpha = 0.18f),
                                     NeliGold
                                 )
-                                else -> Triple("Unavailable Yet", Color.White.copy(alpha = 0.08f), NeliTextSecondary)
+                                else -> Triple("Coming to Neliplay", Color.White.copy(alpha = 0.10f), NeliTextSecondary)
                             }
                             Box(
                                 modifier = Modifier
@@ -1243,14 +1328,27 @@ fun MediaDetailScreen(
                                 )
                             }
                         }
-                        item(key = "pill_view_downloads") {
-                            MovieBoxActionPill(
-                                icon = Icons.Default.DownloadDone,
-                                label = "View downloads",
-                                isActive = false,
-                                onClick = onOpenDownloadsTab,
-                                tag = "detail_view_downloads_pill"
-                            )
+                        if (!hasPlayableStream) {
+                            item(key = "pill_remind_me") {
+                                MovieBoxActionPill(
+                                    icon = if (isReminded) Icons.Default.NotificationsActive else Icons.Default.NotificationsNone,
+                                    label = if (isReminded) "Reminded" else "Remind me",
+                                    isActive = isReminded,
+                                    onClick = toggleComingSoonReminder,
+                                    tag = "detail_remind_me_pill"
+                                )
+                            }
+                        }
+                        if (hasPlayableStream || isMediaAlreadyDownloaded) {
+                            item(key = "pill_view_downloads") {
+                                MovieBoxActionPill(
+                                    icon = Icons.Default.DownloadDone,
+                                    label = "View downloads",
+                                    isActive = false,
+                                    onClick = onOpenDownloadsTab,
+                                    tag = "detail_view_downloads_pill"
+                                )
+                            }
                         }
                     }
                 }

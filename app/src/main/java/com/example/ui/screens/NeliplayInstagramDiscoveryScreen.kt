@@ -327,9 +327,11 @@ fun NeliplayInstagramDiscoveryScreen(
                 capacity = kotlinx.coroutines.channels.Channel.UNLIMITED
             )
             try {
-                // Job A: Fast Cloudflare Edge `/api/search` (<= 1.4s)
+                // Job A: Cloudflare Edge `/api/search` (real playable streams from shards + live server)
+                // Runs up to 3.8s without being canceled when TMDB finishes first, so cards receive
+                // their real streamUrl in the background before the user even taps a card!
                 val edgeFastJob = launch {
-                    val edgeItems = kotlinx.coroutines.withTimeoutOrNull(1_400L) {
+                    val edgeItems = kotlinx.coroutines.withTimeoutOrNull(3_800L) {
                         runCatching {
                             MediaContentRepository.searchCloudflareEdgeCatalog(
                                 keyword = cleanQuery,
@@ -337,7 +339,11 @@ fun NeliplayInstagramDiscoveryScreen(
                             ).first
                         }.getOrNull()
                     }.orEmpty()
-                    raceChannel.trySend("edge" to filterSafeRemote(edgeItems))
+                    val safeEdge = filterSafeRemote(edgeItems)
+                    if (safeEdge.isNotEmpty()) {
+                        com.example.data.NeliTmdbCatalogLinker.registerPlayableBatch(safeEdge)
+                    }
+                    raceChannel.trySend("edge" to safeEdge)
                 }
 
                 // Job B: Fast TMDB / IMDb discovery & title bridge (<= 1.35s)
@@ -354,13 +360,11 @@ fun NeliplayInstagramDiscoveryScreen(
                     raceChannel.trySend("tmdb" to fetched)
                 }
 
-                val deadlineMs = System.currentTimeMillis() + 1_650L
+                val deadlineMs = System.currentTimeMillis() + 3_900L
                 var received = 0
-                var hasAnyWinner = false
                 while (received < 2) {
                     val remaining = (deadlineMs - System.currentTimeMillis()).coerceAtLeast(1L)
-                    val waitMs = if (hasAnyWinner) minOf(remaining, 350L) else remaining
-                    val ev = kotlinx.coroutines.withTimeoutOrNull(waitMs) {
+                    val ev = kotlinx.coroutines.withTimeoutOrNull(remaining) {
                         raceChannel.receive()
                     } ?: break
                     received++
@@ -373,7 +377,6 @@ fun NeliplayInstagramDiscoveryScreen(
                                 remoteUpdateTick++
                                 completedRemoteQuery = cleanQuery
                                 isSearchingRemote = false
-                                hasAnyWinner = true
                             }
                         }
                         "tmdb" -> {
@@ -382,8 +385,9 @@ fun NeliplayInstagramDiscoveryScreen(
                                 tmdbBridgeState = targetKey to fetched
                                 bridgeUpdateTick++
                                 completedRemoteQuery = cleanQuery
+                                // Stop spinner immediately once TMDB paints results, while keeping edgeFastJob
+                                // alive to attach real playable streams seamlessly as soon as Cloudflare returns!
                                 isSearchingRemote = false
-                                hasAnyWinner = true
                             }
                         }
                     }

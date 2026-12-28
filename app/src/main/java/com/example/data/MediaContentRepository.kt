@@ -715,9 +715,25 @@ object MediaContentRepository {
             val title = o.optString("title", "").trim()
             if (id.isBlank() || title.isBlank()) continue
             val isAdult = o.optBoolean("isAdult", false) || id.startsWith("adult_")
-            val tmdbIdVal = o.optLong("tmdbId", 0L)
-            val rawPoster = o.optString("posterUrl", "").trim()
-            val rawBackdrop = o.optString("backdropUrl", "").trim()
+            val tmdbIdVal = o.optLong("tmdbId", 0L).takeIf { it > 0L } ?: o.optLong("tmdb_id", 0L)
+            val expandTmdbImage: (String, String) -> String = { raw, sizeSegment ->
+                val trimmed = raw.trim()
+                when {
+                    trimmed.isBlank() -> ""
+                    trimmed.startsWith("/") && !trimmed.startsWith("//") ->
+                        "https://image.tmdb.org/t/p/$sizeSegment$trimmed"
+                    trimmed.startsWith("//") -> "https:$trimmed"
+                    else -> trimmed
+                }
+            }
+            val rawPoster = expandTmdbImage(
+                o.optString("posterUrl", "").ifBlank { o.optString("poster", "") },
+                "w500"
+            )
+            val rawBackdrop = expandTmdbImage(
+                o.optString("backdropUrl", "").ifBlank { o.optString("backdrop", "") },
+                "w780"
+            )
             if (id.startsWith("boot_") && rawPoster.isBlank()) continue
             if (id == "mov_2026_shadow_protocol" ||
                 id == "mov_2026_crimson_horizon" ||
@@ -751,13 +767,51 @@ object MediaContentRepository {
             val cleanPoster = if (rejectPosterArt(rawPoster)) "" else rawPoster
             val cleanBackdrop = if (rejectPosterArt(rawBackdrop)) "" else rawBackdrop
 
+            val derivedProviderId = o.optString("providerId", "").trim().ifBlank {
+                if (id.startsWith("hn_")) id.removePrefix("hn_").trim() else ""
+            }
+            val derivedProviderName = o.optString("providerName", "").trim().ifBlank {
+                if (id.startsWith("hn_")) HongniuApiService.PROVIDER_NAME else ""
+            }
+            val directStreamUrl = o.optString("streamUrl", "").trim()
+                .ifBlank { o.optString("url", "").trim() }
+            val declaredStreamFormat = o.optString("streamFormat", "").trim().ifBlank {
+                if (directStreamUrl.contains(".mp4", ignoreCase = true)) "mp4" else "hls"
+            }
+
             val sources = mutableListOf<com.example.model.PlaybackSourceOption>()
+            if (directStreamUrl.isNotBlank()) {
+                val lowerDirect = directStreamUrl.substringBefore("?").lowercase(Locale.US)
+                val isWebDirect = declaredStreamFormat.equals("web", ignoreCase = true) ||
+                    declaredStreamFormat.equals("embed", ignoreCase = true) ||
+                    (!lowerDirect.endsWith(".m3u8") && !lowerDirect.endsWith(".mp4") && !lowerDirect.endsWith(".mpd"))
+                val isHongniuDirect = derivedProviderName.equals(HongniuApiService.PROVIDER_NAME, ignoreCase = true) ||
+                    id.startsWith("hn_") ||
+                    HongniuApiService.isHongniuStreamOrParserUrl(directStreamUrl)
+                sources.add(
+                    com.example.model.PlaybackSourceOption(
+                        sourceName = if (isHongniuDirect) "hnm3u8" else "primary",
+                        label = if (isWebDirect) "Server 1 (Cloud)" else "HD Server 1",
+                        streamUrl = directStreamUrl,
+                        format = if (isWebDirect) "embed" else declaredStreamFormat,
+                        isDirectPlayable = !isWebDirect,
+                        parserUrl = if (isHongniuDirect) HongniuApiService.buildAcceleratedParserUrl(directStreamUrl, useBackup = false) else "",
+                        backupParserUrl = if (isHongniuDirect) HongniuApiService.buildAcceleratedParserUrl(directStreamUrl, useBackup = true) else "",
+                        isAuthorized = true,
+                        providerName = derivedProviderName,
+                        providerRecordId = derivedProviderId,
+                        audioLanguage = "Original",
+                        versionLabel = "HD",
+                        availabilityStatus = "available"
+                    )
+                )
+            }
             val srcArr = o.optJSONArray("sources")
             if (srcArr != null) {
                 for (s in 0 until srcArr.length()) {
                     val so = srcArr.optJSONObject(s) ?: continue
                     val sUrl = so.optString("u", "").trim()
-                    if (sUrl.isBlank()) continue
+                    if (sUrl.isBlank() || sources.any { it.streamUrl.equals(sUrl, ignoreCase = true) }) continue
                     val srcName = so.optString("n", "primary").trim()
                     val rawFmt = so.optString("f", "hls").trim().lowercase(Locale.US)
                     val cleanUrlPath = sUrl.substringBefore("?").lowercase(Locale.US)
@@ -766,7 +820,7 @@ object MediaContentRepository {
                             !so.optBoolean("d", true))
                     val normalizedFmt = if (isWebOrYun) "embed" else rawFmt.ifBlank { "hls" }
                     val isDirect = !isWebOrYun && so.optBoolean("d", true)
-                    val provName = so.optString("p", "").trim()
+                    val provName = so.optString("p", derivedProviderName).trim()
                     val isHongniuSrc = provName.equals(HongniuApiService.PROVIDER_NAME, ignoreCase = true) ||
                         id.startsWith("hn_") ||
                         HongniuApiService.isHongniuStreamOrParserUrl(sUrl)
@@ -781,7 +835,7 @@ object MediaContentRepository {
                             backupParserUrl = if (isHongniuSrc) HongniuApiService.buildAcceleratedParserUrl(sUrl, useBackup = true) else "",
                             isAuthorized = true,
                             providerName = provName,
-                            providerRecordId = so.optString("r", ""),
+                            providerRecordId = so.optString("r", derivedProviderId),
                             audioLanguage = so.optString("a", "Unknown Language"),
                             versionLabel = so.optString("v", ""),
                             availabilityStatus = "available"
@@ -792,7 +846,7 @@ object MediaContentRepository {
             val rankedSources = com.example.model.rankPlaybackSourcesPreferEnglish(sources)
             val primaryUrl = rankedSources.firstOrNull { it.isDirectPlayable }?.streamUrl
                 ?: rankedSources.firstOrNull()?.streamUrl
-                ?: o.optString("streamUrl", "")
+                ?: directStreamUrl
 
             val subGenresList = mutableListOf<String>()
             val sgArr = o.optJSONArray("subGenres")
@@ -819,6 +873,8 @@ object MediaContentRepository {
                 altTitle = rawAltTitle,
                 originalTitle = rawOriginalTitle
             ).ifBlank { title }
+            val resolvedYear = o.optString("releaseYear", "").ifBlank { o.optString("year", "") }
+            val resolvedGenre = o.optString("genre", "").ifBlank { if (isAdult) "Mature Drama" else "Drama" }
             restored.add(
                 MediaContent(
                     id = id,
@@ -832,15 +888,15 @@ object MediaContentRepository {
                     streamUrl = primaryUrl,
                     playbackUrl = primaryUrl,
                     downloadUrl = primaryUrl,
-                    streamFormat = o.optString("streamFormat", "hls"),
-                    genre = o.optString("genre", if (isAdult) "Mature Drama" else "Action"),
-                    subGenres = subGenresList.ifEmpty { listOf(o.optString("genre", if (isAdult) "Mature Drama" else "Action")) },
+                    streamFormat = declaredStreamFormat,
+                    genre = resolvedGenre,
+                    subGenres = subGenresList.ifEmpty { listOf(resolvedGenre) },
                     duration = o.optString("duration", "HD"),
                     rating = if (isAdult && parsedRating.isBlank()) "18+" else parsedRating,
                     production = o.optString("production", ""),
                     productionCountries = prodCountries,
                     synopsis = o.optString("synopsis", ""),
-                    releaseYear = o.optString("releaseYear", ""),
+                    releaseYear = resolvedYear,
                     releaseDate = o.optString("releaseDate", ""),
                     originalLanguage = o.optString("originalLanguage", "en"),
                     narrated = o.optBoolean("narrated", false),
@@ -855,8 +911,8 @@ object MediaContentRepository {
                     } else {
                         com.example.model.TmdbMatchStatus.UNMATCHED
                     },
-                    providerId = o.optString("providerId", ""),
-                    providerName = o.optString("providerName", ""),
+                    providerId = derivedProviderId,
+                    providerName = derivedProviderName,
                     playbackSources = rankedSources,
                     published = true,
                     classification = if (isAdult) ContentClassification.MIDNIGHT else ContentClassification.GENERAL
@@ -1255,6 +1311,7 @@ object MediaContentRepository {
             }
 
             mergeProviderRecordsSafely(items, episodesMap, includeAdult = true)
+            NeliTmdbCatalogLinker.registerPlayableBatch(items)
             hasSyncedInitialCatalog = true
             lastCdnSyncAtMs = System.currentTimeMillis()
             saveDiskCatalogSnapshot(context, force = false)
@@ -2693,7 +2750,12 @@ object MediaContentRepository {
             val cOrig = normalizeDedupTitleKey(cand.originalTitle)
             val cAlt = normalizeDedupTitleKey(cand.alternativeTitle)
             if (normTitle.length >= 4 && (cTitle == normTitle || cOrig == normTitle || cAlt == normTitle)) return 1300
-            if (areTitlesEquivalentAlias(media.title, cand.title)) return 1280
+            val candAliasFields = buildList {
+                if (cand.title.isNotBlank()) add(cand.title)
+                if (cand.originalTitle.isNotBlank()) add(cand.originalTitle)
+                cand.alternativeTitle.split("/", ",").map { it.trim() }.filter { it.length >= 2 }.forEach { add(it) }
+            }
+            if (candAliasFields.any { field -> areTitlesEquivalentAlias(media.title, field) }) return 1280
             if (normOrig.length >= 2 && (cOrig == normOrig || cTitle == normOrig)) return 1250
 
             // Require strict full-title & subtitle token alignment (NEVER match another movie/series just by franchise prefix like "Spider-Man"!)
@@ -2751,6 +2813,34 @@ object MediaContentRepository {
         }
         val cleanTitle = media.title.trim()
 
+        // Generate Chinese-server-style shortened English aliases (e.g., "Spider-Man: Brand New Day" -> "Spiderman New Day")
+        val shortenedEnglishAliases = buildList {
+            if (cleanTitle.length >= 3 && !TitleTranslationService.containsCjk(cleanTitle)) {
+                val collapsed = cleanTitle
+                    .replace(Regex("""[:：\-]+"""), " ")
+                    .replace(Regex("""(?i)\bspider\s+man\b"""), "Spiderman")
+                    .replace(Regex("""(?i)\biron\s+man\b"""), "Ironman")
+                    .replace(Regex("""(?i)\bant\s+man\b"""), "Antman")
+                    .replace(Regex("""(?i)\bsuper\s+man\b"""), "Superman")
+                    .replace(Regex("""(?i)\bbat\s+man\b"""), "Batman")
+                    .replace(Regex("""(?i)\bx\s+men\b"""), "Xmen")
+                    .replace(Regex("""(?i)\bbrand\s+new\b"""), "New")
+                    .replace(Regex("""\s+"""), " ")
+                    .trim()
+                if (collapsed.length >= 3 && !collapsed.equals(cleanTitle, ignoreCase = true)) {
+                    add(collapsed)
+                }
+                val noColonShort = cleanTitle
+                    .replace(Regex("""[:：]+"""), " ")
+                    .replace(Regex("""(?i)\bbrand\s+new\b"""), "New")
+                    .replace(Regex("""\s+"""), " ")
+                    .trim()
+                if (noColonShort.length >= 3 && !noColonShort.equals(cleanTitle, ignoreCase = true) && noColonShort !in this) {
+                    add(noColonShort)
+                }
+            }
+        }
+
         // Start immediate Cloudflare Edge (TMDB ID + exact English title) AND English Hongniu searches AT t=0ms
         val edgeImmediateDeferred = async {
             kotlinx.coroutines.withTimeoutOrNull(2_800L) {
@@ -2774,6 +2864,16 @@ object MediaContentRepository {
                 }
             }
         } else null
+
+        val immediateAliasEnglishDeferred = shortenedEnglishAliases.firstOrNull()?.let { shortAlias ->
+            async {
+                kotlinx.coroutines.withTimeoutOrNull(2_600L) {
+                    runCatching {
+                        HongniuApiService.searchProvider(keyword = shortAlias, page = 1, pageSize = 25)
+                    }.getOrNull()
+                }
+            }
+        }
 
         // Run TMDB Chinese alias lookup + translation concurrently with the fast t=0ms queries above
         val aliasDeferred = if (initialQueries.isEmpty() && cleanTitle.length >= 2) {
@@ -2800,14 +2900,16 @@ object MediaContentRepository {
             }
         } else null
 
-        // Fast-path: check Edge + immediate English Hongniu first (typically completes in 250-700ms!)
+        // Fast-path: check Edge + immediate English & shortened-alias Hongniu first (typically completes in 250-700ms!)
         val (fastEdgeItems, fastEdgeEpisodes) = edgeImmediateDeferred.await()
         val fastEnglishPage = immediateEnglishDeferred?.await()
-        val fastItems = (fastEdgeItems + fastEnglishPage?.items.orEmpty())
+        val fastAliasPage = immediateAliasEnglishDeferred?.await()
+        val fastItems = (fastEdgeItems + fastEnglishPage?.items.orEmpty() + fastAliasPage?.items.orEmpty())
             .distinctBy { it.providerId.ifBlank { it.id } }
         val fastEpisodesById = linkedMapOf<String, List<EpisodeItem>>().apply {
             putAll(fastEdgeEpisodes)
             fastEnglishPage?.episodesBySeriesId?.let { putAll(it) }
+            fastAliasPage?.episodesBySeriesId?.let { putAll(it) }
         }
         val fastBestPair = fastItems
             .map { it to scorePlayableCandidate(it) }
@@ -2847,7 +2949,11 @@ object MediaContentRepository {
                     null
                 }
 
-            val zhPages = zhQueries.take(3).map { qTerm ->
+            val fallbackSearchTerms = linkedSetOf<String>().apply {
+                addAll(zhQueries.take(3))
+                shortenedEnglishAliases.drop(1).forEach { add(it) }
+            }
+            val zhPages = fallbackSearchTerms.take(4).map { qTerm ->
                 async {
                     kotlinx.coroutines.withTimeoutOrNull(2_400L) {
                         runCatching {
@@ -2859,6 +2965,7 @@ object MediaContentRepository {
 
             val pages = buildList {
                 fastEnglishPage?.let { add(it) }
+                fastAliasPage?.let { add(it) }
                 addAll(zhPages)
             }
 
