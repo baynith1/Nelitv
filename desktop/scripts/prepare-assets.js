@@ -82,6 +82,13 @@ async function run() {
     }
   }
 
+  const pngTarget = path.join(buildDir, "icon.png");
+  const logoPngSource = path.join(assetsDir, "neli_logo.png");
+  if (!fs.existsSync(pngTarget) && fs.existsSync(logoPngSource)) {
+    fs.copyFileSync(logoPngSource, pngTarget);
+    console.log(`[prepare-assets] Copied 512x512 PNG icon: ${pngTarget}`);
+  }
+
   const icoTarget = path.join(buildDir, "icon.ico");
   if (isValidIcoFile(icoTarget)) {
     console.log(`[prepare-assets] Using verified multi-size Windows icon: ${icoTarget}`);

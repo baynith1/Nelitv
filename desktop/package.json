@@ -80,7 +80,7 @@
         }
       ],
       "executableName": "NeliPlay",
-      "icon": "build/icon.ico",
+      "icon": "build/icon.png",
       "requestedExecutionLevel": "asInvoker",
       "signAndEditExecutable": false
     },
