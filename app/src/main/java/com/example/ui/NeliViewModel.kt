@@ -115,6 +115,13 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
     private val _selectedMediaId = MutableStateFlow<String?>(null)
     val selectedMediaId: StateFlow<String?> = _selectedMediaId.asStateFlow()
 
+    private val _openedDownloadSeriesFolderKey = MutableStateFlow<String?>(null)
+    val openedDownloadSeriesFolderKey: StateFlow<String?> = _openedDownloadSeriesFolderKey.asStateFlow()
+
+    fun setOpenedDownloadSeriesFolderKey(folderKey: String?) {
+        _openedDownloadSeriesFolderKey.value = folderKey
+    }
+
     private val _isRefreshingLiveTv = MutableStateFlow(false)
     val isRefreshingLiveTv: StateFlow<Boolean> = _isRefreshingLiveTv.asStateFlow()
 
@@ -373,8 +380,19 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
             MediaContentRepository.loadUserInterests(appContext)
             com.example.data.NeliUserTasteEngine.initialize(appContext)
             com.example.data.NeliStartupSyncManager.startSyncIfNeeded(appContext)
+            com.example.data.ComingSoonReminderManager.initialize(appContext)
             NeliAppUpdateManager.initialize(appContext)
             com.example.data.NeliSubscriptionManager.initialize(appContext)
+            viewModelScope.launch(Dispatchers.IO) {
+                MediaContentRepository.mediaCatalog.collect { catalog ->
+                    if (catalog.isNotEmpty()) {
+                        com.example.data.ComingSoonReminderManager.checkAndNotifyReleasedReminders(
+                            context = appContext,
+                            catalog = catalog
+                        )
+                    }
+                }
+            }
             try {
                 com.example.data.NeliSubscriptionManager.restoreFromDatabaseByDeviceIp(appContext, dao)
             } catch (_: Throwable) {
@@ -755,6 +773,15 @@ class NeliViewModel(application: Application) : AndroidViewModel(application) {
         if (watchedChannel.isLiveBroadcast) {
             _selectedMediaId.value = null
             _selectedTab.value = BottomNavTab.LIVE_TV
+            return
+        }
+
+        val isLocalOfflinePlayback = watchedChannel.id.startsWith("dl_") ||
+            watchedChannel.streamUrl.startsWith("file:", ignoreCase = true) ||
+            watchedChannel.streamUrl.startsWith("/")
+        if (isLocalOfflinePlayback && _selectedTab.value == BottomNavTab.LIBRARY) {
+            // Return straight inside the Downloaded Series folder (or Downloads tab) without opening Details
+            _selectedMediaId.value = null
             return
         }
 

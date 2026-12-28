@@ -241,13 +241,22 @@ object NeliFuzzySearchMatcher {
         val compactQ = pq.compactQ
         val queryTokens = pq.queryTokens
 
-        // Zero-allocation fast pre-check on raw title fields before running Regex / Levenshtein
+        // Fast pre-check across title, alternativeTitle, originalTitle, genre, and synopsis
         val titleMightMatch = pq.hasCjk ||
             pq.wordTokens.isEmpty() ||
+            pq.compactQ.length <= 2 ||
             pq.fastTitlePrefixes.any { pref ->
                 item.title.contains(pref, ignoreCase = true) ||
                     item.alternativeTitle.contains(pref, ignoreCase = true) ||
-                    item.originalTitle.contains(pref, ignoreCase = true)
+                    item.originalTitle.contains(pref, ignoreCase = true) ||
+                    item.synopsis.contains(pref, ignoreCase = true)
+            } ||
+            pq.wordTokens.any { tok ->
+                tok.length >= 2 && (
+                    item.title.contains(tok, ignoreCase = true) ||
+                        item.alternativeTitle.contains(tok, ignoreCase = true) ||
+                        item.originalTitle.contains(tok, ignoreCase = true)
+                    )
             }
 
         var score = 0
@@ -1051,11 +1060,14 @@ class NeliSearchCoordinator(
 
         return catalog.asSequence()
             .filter { item ->
-                val hasPlayable = !item.isTmdbDiscoveryOnly && (
+                // Allow all real catalog movies & series (including series whose episodes lazy-load on open)
+                val isCatalogPlayable = !item.isTmdbDiscoveryOnly && (
                     item.hasPlayableStream ||
-                        (item.isSeries && MediaContentRepository.getEpisodesForSeries(item.id).any { it.streamUrl.isNotBlank() })
+                        item.isSeries ||
+                        item.isShortDrama ||
+                        item.isVerticalShortDrama
                     )
-                hasPlayable && !item.isSportsCategory && (allowMature || !MediaContentRepository.isMidnightMedia(item))
+                isCatalogPlayable && !item.isSportsCategory && (allowMature || !MediaContentRepository.isMidnightMedia(item))
             }
             .mapNotNull { item ->
                 val direct = NeliFuzzySearchMatcher.scoreMediaPrepared(item, preparedMain)

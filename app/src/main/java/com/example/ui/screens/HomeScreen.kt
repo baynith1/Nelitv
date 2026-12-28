@@ -818,6 +818,7 @@ fun HomeScreen(
 
             // 4. LIBRARY tab — lazy-mounted & kept alive
             if (BottomNavTab.LIBRARY in mountedTabs) {
+                val openedDownloadSeriesFolderKey by neliViewModel.openedDownloadSeriesFolderKey.collectAsState()
                 PersistentTabSlot(visible = isLibraryTabVisible) {
                     NeliplayLibraryScreen(
                         selectedSection = activeLibrarySection,
@@ -831,6 +832,8 @@ fun HomeScreen(
                         isOfflineMode = isOfflineMode,
                         isTvDevice = isTvDevice,
                         downloadBannerMessage = downloadBannerMessage,
+                        openedSeriesFolderKey = openedDownloadSeriesFolderKey,
+                        onOpenedSeriesFolderKeyChange = { neliViewModel.setOpenedDownloadSeriesFolderKey(it) },
                         onDismissBanner = { neliViewModel.dismissDownloadBanner() },
                         onStartQuickDownload = { media ->
                             if (media.isDownloadPermitted) {

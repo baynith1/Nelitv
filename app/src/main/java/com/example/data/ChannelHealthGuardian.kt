@@ -59,7 +59,10 @@ object ChannelHealthGuardian {
      */
     fun resolvePreferredStreamUrl(channel: LiveChannel): String {
         val verified = verifiedWorkingUrlByChannelId[channel.id]
-        if (!verified.isNullOrBlank() && !isUrlRecentlyFailed(verified)) {
+        if (!verified.isNullOrBlank() &&
+            !isUrlRecentlyFailed(verified) &&
+            ChannelRepository.isCompatibleBackupStreamForChannel(channel, verified)
+        ) {
             return verified
         }
         val primary = ChannelRepository.normalizeDashStreamUrl(channel.streamUrl).trim()
@@ -81,10 +84,11 @@ object ChannelHealthGuardian {
     ): List<String> {
         val candidates = LinkedHashSet<String>()
 
-        fun addIfValid(url: String?) {
+        fun addIfValid(url: String?, enforceCompatibility: Boolean = true) {
             val clean = url?.trim().orEmpty()
             if ((clean.startsWith("http://", ignoreCase = true) || clean.startsWith("https://", ignoreCase = true)) &&
-                !clean.contains("nelitv.online", ignoreCase = true)
+                !clean.contains("nelitv.online", ignoreCase = true) &&
+                (!enforceCompatibility || ChannelRepository.isCompatibleBackupStreamForChannel(channel, clean))
             ) {
                 candidates.add(clean)
             }
@@ -104,7 +108,7 @@ object ChannelHealthGuardian {
         verifiedWorkingUrlByChannelId[channel.id]?.let { addIfValid(it) }
 
         // 2. Primary stream URL
-        addIfValid(normalizedPrimary)
+        addIfValid(normalizedPrimary, enforceCompatibility = false)
 
         // 3. All Distinct Backup stream URLs (Primary backup + up to 3 additional backup URLs)
         if (normalizedBackup.isNotBlank() && normalizedBackup != normalizedPrimary) {

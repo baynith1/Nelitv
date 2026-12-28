@@ -121,6 +121,8 @@ fun LocalOfflineVideoPlayerScreen(
 
     var isVerticalVideo by remember(currentUri) { mutableStateOf(false) }
     var isPlaying by remember { mutableStateOf(true) }
+    var isUserPaused by remember(currentUri) { mutableStateOf(false) }
+    var lastToggleRealtimeMs by remember { mutableStateOf(0L) }
     var showControls by remember { mutableStateOf(true) }
 
     var brightnessLevel by remember {
@@ -246,14 +248,22 @@ fun LocalOfflineVideoPlayerScreen(
         }
     }
     val togglePlayPause: () -> Unit = {
-        if (exoPlayer.isPlaying) {
-            exoPlayer.pause()
-            isPlaying = false
-        } else {
-            exoPlayer.play()
-            isPlaying = true
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastToggleRealtimeMs >= 250L) {
+            lastToggleRealtimeMs = now
+            if (exoPlayer.isPlaying || exoPlayer.playWhenReady) {
+                isUserPaused = true
+                exoPlayer.playWhenReady = false
+                exoPlayer.pause()
+                isPlaying = false
+            } else {
+                isUserPaused = false
+                exoPlayer.playWhenReady = true
+                exoPlayer.play()
+                isPlaying = true
+            }
+            showControls = true
         }
-        showControls = true
     }
 
     BackHandler(enabled = true) {

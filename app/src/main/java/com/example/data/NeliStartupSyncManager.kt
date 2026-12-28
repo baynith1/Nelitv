@@ -57,6 +57,21 @@ object NeliStartupSyncManager {
     private val _isInitialSyncCompleted = MutableStateFlow(false)
     val isInitialSyncCompleted: StateFlow<Boolean> = _isInitialSyncCompleted.asStateFlow()
 
+    /**
+     * Returns true when the device already has a saved catalog snapshot on disk (or in RAM),
+     * allowing instant zero-splash resume with cached movies, series, and Live TV ready immediately.
+     */
+    fun hasWarmDiskCache(context: Context): Boolean {
+        if (MediaContentRepository.mediaCatalog.value.size >= 12) return true
+        return try {
+            val appCtx = context.applicationContext ?: context
+            val diskSnapshotFile = java.io.File(appCtx.filesDir, MediaContentRepository.DISK_CATALOG_SNAPSHOT_FILE)
+            diskSnapshotFile.exists() && diskSnapshotFile.length() > 2_000L
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     fun startSyncIfNeeded(context: Context) {
         if (!hasStarted.compareAndSet(false, true)) return
         val appCtx = context.applicationContext ?: context
@@ -83,12 +98,12 @@ object NeliStartupSyncManager {
                 runCatching { NeliAppUpdateManager.initialize(appCtx) }
                 runCatching { TmdbRepository.initSearchDiskCache(appCtx) }
 
-                // Check if user already has a rich saved disk snapshot from a prior session (or is offline)
+                // Check if user already has a saved disk snapshot from a prior session (or is offline)
                 val diskSnapshotFile = java.io.File(appCtx.filesDir, MediaContentRepository.DISK_CATALOG_SNAPSHOT_FILE)
-                val hasSavedDiskSnapshot = diskSnapshotFile.exists() && diskSnapshotFile.length() > 30_000L
+                val hasSavedDiskSnapshot = diskSnapshotFile.exists() && diskSnapshotFile.length() > 2_000L
                 val isOnline = runCatching { OfflineDownloadManager.isDeviceOnline(appCtx) }.getOrDefault(true)
                 val safePreloadedCount = MediaContentRepository.mediaCatalog.value.count { it.published && !it.isAdult }
-                hadRichDiskCacheOnLaunch = hasSavedDiskSnapshot && safePreloadedCount >= 120
+                hadRichDiskCacheOnLaunch = (hasSavedDiskSnapshot && safePreloadedCount >= 12) || safePreloadedCount >= 40
 
                 // Gently warm ONLY the top few downsampled hero/poster images after a brief yield so
                 // Splash & first Home frame never face Coil memory spikes or GC pauses.
@@ -97,38 +112,17 @@ object NeliStartupSyncManager {
                     prefetchTopPostersIntoAutoCache(appCtx)
                 }
 
-                if (!isOnline && safePreloadedCount >= 20) {
-                    // Offline launch: release Splash immediately with full cached/bundled catalog
+                if ((!isOnline && safePreloadedCount >= 12) || hadRichDiskCacheOnLaunch) {
+                    // Instant cached launch: release Splash immediately with full cached/bundled catalog;
+                    // network refresh continues silently in the background without blocking the user!
                     _syncProgress.value = 1.0f
-                    _syncStatusLabel.value = "Ready (Offline)"
+                    _syncStatusLabel.value = if (isOnline) "Ready" else "Ready (Offline)"
                     _isInitialSyncCompleted.value = true
-                    deferred.complete(true)
-                    return@launch
-                }
-
-                // Phase 2: Auto-pull Cloudflare CDN catalog, authoritative GeoIP (for TZ-only Azam TV),
-                // Live TV channels, TMDB trending, and mandatory update check IN PARALLEL during Splash!
-                _syncStatusLabel.value = if (hadRichDiskCacheOnLaunch) {
-                    "Opening your library..."
+                    if (!deferred.isCompleted) deferred.complete(true)
+                    if (!isOnline) return@launch
                 } else {
-                    "Syncing movies, series & Live TV..."
-                }
-                _syncProgress.value = 0.62f
-
-                // If user already has a rich disk snapshot from prior launch, let Splash release swiftly
-                // once GeoIP/quick check runs (<=550ms) without blocking on full network download!
-                if (hadRichDiskCacheOnLaunch) {
-                    launch {
-                        withTimeoutOrNull(450L) {
-                            runCatching { UserLocationManager.resolveRegionSyncForSplash(appCtx) }
-                        }
-                        if (!deferred.isCompleted) {
-                            _syncProgress.value = 1.0f
-                            _syncStatusLabel.value = "Ready"
-                            _isInitialSyncCompleted.value = true
-                            deferred.complete(true)
-                        }
-                    }
+                    _syncStatusLabel.value = "Syncing movies, series & Live TV..."
+                    _syncProgress.value = 0.62f
                 }
 
                 // Full parallel auto-pull (completes Splash on first cold install once CDN + GeoIP + Live TV finish!)

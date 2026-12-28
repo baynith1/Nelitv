@@ -2545,7 +2545,7 @@ fun SearchTabContent(
     }
 }
 
-private data class ParsedSeriesEpisodeDownload(
+internal data class ParsedSeriesEpisodeDownload(
     val item: DownloadedItemEntity,
     val seriesTitle: String,
     val seasonNumber: Int,
@@ -2576,7 +2576,7 @@ private val SeriesEpisodeOnlyPattern = Regex(
     RegexOption.IGNORE_CASE
 )
 
-private fun parseSeriesEpisodeDownload(item: DownloadedItemEntity): ParsedSeriesEpisodeDownload? {
+internal fun parseSeriesEpisodeDownload(item: DownloadedItemEntity): ParsedSeriesEpisodeDownload? {
     // Standalone movies MUST stay in the flat downloads list (never wrapped in a per-movie folder).
     // Only actual Series / episode items belong inside a Series Folder.
     val cleanTitle = item.title.replace("\n", " ").trim()
@@ -2645,6 +2645,8 @@ fun DownloadTabContent(
     onPlayQuickMediaOffline: (MediaContent) -> Unit = {},
     onDeleteDownload: (String) -> Unit,
     onPickLocalVideos: () -> Unit = {},
+    externalOpenedSeriesFolderKey: String? = null,
+    onOpenedSeriesFolderKeyChange: ((String?) -> Unit)? = null,
     listState: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(),
     modifier: Modifier = Modifier
 ) {
@@ -2652,7 +2654,12 @@ fun DownloadTabContent(
     val screenProfile = rememberNeliScreenProfile()
 
     var selectedOptionsDownloadItem by remember { mutableStateOf<DownloadedItemEntity?>(null) }
-    var openedSeriesFolderKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var localOpenedSeriesFolderKey by rememberSaveable { mutableStateOf(externalOpenedSeriesFolderKey) }
+    val openedSeriesFolderKey = if (onOpenedSeriesFolderKeyChange != null) externalOpenedSeriesFolderKey else localOpenedSeriesFolderKey
+    val setOpenedSeriesFolderKey: (String?) -> Unit = { key ->
+        localOpenedSeriesFolderKey = key
+        onOpenedSeriesFolderKeyChange?.invoke(key)
+    }
     var showDeleteSeriesConfirmDialog by remember { mutableStateOf(false) }
 
     val (seriesFolders, standaloneMovies) = remember(downloads) {
@@ -2695,7 +2702,7 @@ fun DownloadTabContent(
     }
 
     androidx.activity.compose.BackHandler(enabled = activeSeriesFolder != null) {
-        openedSeriesFolderKey = null
+        setOpenedSeriesFolderKey(null)
     }
 
     LaunchedEffect(Unit) {
@@ -2841,9 +2848,8 @@ fun DownloadTabContent(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         IconButton(
-                            onClick = { openedSeriesFolderKey = null },
+                            onClick = { setOpenedSeriesFolderKey(null) },
                             modifier = Modifier
-                                .size(44.dp)
                                 .testTag("download_series_folder_back_btn")
                         ) {
                             Icon(
@@ -3141,7 +3147,7 @@ fun DownloadTabContent(
                                     .fillMaxWidth()
                                     .tvCardGrow(
                                         shape = RoundedCornerShape(16.dp),
-                                        onClick = { openedSeriesFolderKey = folder.folderKey }
+                                        onClick = { setOpenedSeriesFolderKey(folder.folderKey) }
                                     )
                                     .clip(RoundedCornerShape(16.dp))
                                     .background(NeliSurface)
@@ -3150,7 +3156,7 @@ fun DownloadTabContent(
                                         color = if (activeDownloadingCount > 0) NeliGenreCyan.copy(alpha = 0.65f) else NeliMagenta.copy(alpha = 0.55f),
                                         shape = RoundedCornerShape(16.dp)
                                     )
-                                    .clickable { openedSeriesFolderKey = folder.folderKey }
+                                    .clickable { setOpenedSeriesFolderKey(folder.folderKey) }
                                     .padding(horizontal = 10.dp, vertical = 10.dp)
                                     .testTag("download_series_folder_${folder.folderKey}"),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -3440,7 +3446,7 @@ fun DownloadTabContent(
                             onDeleteDownload(ep.item.id)
                         }
                         showDeleteSeriesConfirmDialog = false
-                        openedSeriesFolderKey = null
+                        setOpenedSeriesFolderKey(null)
                         Toast.makeText(context, "Umefuta episode zote $count za $seriesName", Toast.LENGTH_SHORT).show()
                     }
                 ) {
@@ -4795,29 +4801,6 @@ fun AccountTabContent(
                                         maxLines = 1
                                     )
                                 }
-                            }
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(
-                                        Brush.horizontalGradient(
-                                            listOf(Color(0xFF7C3AED), Color(0xFFFF2E7E))
-                                        )
-                                    )
-                                    .clickable { isCelebrationStudioOpen = true }
-                                    .testTag("open_celebration_studio_button"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = "Global Celebration Studio & Simulator",
-                                    color = Color.White,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    maxLines = 1
-                                )
                             }
                         }
                     } else {

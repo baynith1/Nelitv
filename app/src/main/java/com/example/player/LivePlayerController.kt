@@ -377,6 +377,28 @@ class LivePlayerController(
         @Volatile
         private var activeControllerRef: java.lang.ref.WeakReference<LivePlayerController>? = null
 
+        private const val AUDIO_PREFS_NAME = "neli_player_audio_prefs"
+        private const val KEY_USER_MUTED = "user_explicit_muted"
+
+        fun readPersistedMute(context: Context): Boolean {
+            return try {
+                context.getSharedPreferences(AUDIO_PREFS_NAME, Context.MODE_PRIVATE)
+                    .getBoolean(KEY_USER_MUTED, false)
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        fun savePersistedMute(context: Context, muted: Boolean) {
+            try {
+                context.getSharedPreferences(AUDIO_PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putBoolean(KEY_USER_MUTED, muted)
+                    .apply()
+            } catch (_: Exception) {
+            }
+        }
+
         /**
          * Computes the target [BatteryPowerProfile] based on real-time device battery level,
          * charging state, OS Power Save mode, background/PiP loading state, and user optimization policy.
@@ -522,6 +544,7 @@ class LivePlayerController(
     private var pausedSpecificallyByPhoneCall: Boolean = false
     @Volatile
     private var isUserPaused: Boolean = false
+    private var lastTogglePlayPauseRealtimeMs: Long = 0L
     private var lastSystemStatusPollTimeMs = 0L
     private var cachedPhoneCallActive = false
     private var cachedConnectionLabel: String = "Mobile Data / Wi-Fi"
@@ -1203,10 +1226,19 @@ class LivePlayerController(
                         reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY
                     )
             ) {
-                // Auto-stop/pause when user plays music on another app or receives/makes a call
-                pausedByCallOrExternalAudio = true
-                exoPlayer?.pause()
-                updatePlaybackInfo()
+                // On Live TV, only latch external pause when an actual phone call is active/ringing;
+                // transient notification sounds must NOT freeze Live TV until the user double-taps.
+                if (channel.isLiveBroadcast && !isPhoneCallActiveOrRinging()) {
+                    mainHandler.postDelayed({
+                        if (channel.isLiveBroadcast && !isPhoneCallActiveOrRinging() && !adPausedForBreak) {
+                            syncToLiveEdge("live_transient_audio_focus_recovery")
+                        }
+                    }, 900L)
+                } else {
+                    pausedByCallOrExternalAudio = true
+                    exoPlayer?.pause()
+                    updatePlaybackInfo()
+                }
             }
         }
 
@@ -2042,6 +2074,7 @@ class LivePlayerController(
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
             .build()
 
+        val persistedMuted = readPersistedMute(context)
         val player = ExoPlayer.Builder(context, renderersFactory)
             .setTrackSelector(selector)
             .setBandwidthMeter(meter)
@@ -2055,16 +2088,17 @@ class LivePlayerController(
                 val isTv = com.example.ui.tv.NeliTvDetector.isHardwareTelevision(context) ||
                     com.example.ui.tv.NeliTvDetector.isTelevision(context)
                 val isAdActive = !isTv && com.example.ads.NeliAdManager.isAdCurrentlyDisplaying.value
-                volume = if (isAdActive) 0.0f else 1.0f
+                volume = if (isAdActive || persistedMuted) 0.0f else 1.0f
                 playWhenReady = isTv || (!isPhoneCallActiveOrRinging() && !isAdActive)
                 addListener(playerListener)
             }
 
         val isTvNow = com.example.ui.tv.NeliTvDetector.isHardwareTelevision(context) ||
             com.example.ui.tv.NeliTvDetector.isTelevision(context)
+        val effectiveMuted = persistedMuted || (!isTvNow && com.example.ads.NeliAdManager.isAdCurrentlyDisplaying.value)
         _playbackInfo.value = _playbackInfo.value.copy(
-            isMuted = false,
-            volume = if (!isTvNow && com.example.ads.NeliAdManager.isAdCurrentlyDisplaying.value) 0.0f else 1.0f
+            isMuted = persistedMuted,
+            volume = if (effectiveMuted) 0.0f else 1.0f
         )
         exoPlayer = player
         loadChannelStream(player, preserveVodPosition = false)
@@ -2113,8 +2147,11 @@ class LivePlayerController(
         vodRecoveryTier = 0
         useCleanDirectHttpForVod = false
         hasAppliedSwahiliMovieIntroSkip = false
-        lastKnownVodPositionMs = 0L
-        isUserPaused = false
+        val isSameVodRefresh = !newChannel.isLiveBroadcast && newChannel.id == channel.id
+        if (!isSameVodRefresh) {
+            lastKnownVodPositionMs = 0L
+            isUserPaused = false
+        }
         val activePowerProfile = resolveActiveBatteryPowerProfile(forceRefreshBattery = false)
         if (_playbackInfo.value.networkMode == NetworkQualityMode.AUTO_ADAPTIVE) {
             evaluateAndApplyAdaptiveTrackSelection(
@@ -2125,6 +2162,7 @@ class LivePlayerController(
                 batteryProfileOverride = activePowerProfile
             )
         }
+        val persistedMuteNow = readPersistedMute(context)
         _playbackInfo.value = PlayerPlaybackInfo(
             isPlaying = false,
             isLive = newChannel.isLiveBroadcast,
@@ -2132,8 +2170,8 @@ class LivePlayerController(
             currentPosition = lastKnownVodPositionMs,
             bufferedPosition = lastKnownVodPositionMs,
             duration = C.TIME_UNSET,
-            isMuted = _playbackInfo.value.isMuted,
-            volume = _playbackInfo.value.volume,
+            isMuted = persistedMuteNow,
+            volume = if (persistedMuteNow) 0.0f else 1.0f,
             networkMode = _playbackInfo.value.networkMode,
             adaptiveQualityTier = currentAdaptiveTier,
             activeVideoResolutionLabel = activeTrackResolutionLabel,
@@ -2358,6 +2396,7 @@ class LivePlayerController(
     fun resumeVodFromPreRoll() {
         adPausedForBreak = false
         wasCodecSuspendedForBackgroundOrAd = false
+        val keepPaused = !channel.isLiveBroadcast && isUserPaused
         exoPlayer?.let { player ->
             if (!pausedByCallOrExternalAudio) {
                 if (player.playbackState == Player.STATE_IDLE || player.playbackState == Player.STATE_ENDED) {
@@ -2367,8 +2406,13 @@ class LivePlayerController(
                     player.prepare()
                 }
                 player.volume = if (_playbackInfo.value.isMuted) 0f else 1f
-                player.playWhenReady = true
-                player.play()
+                if (keepPaused) {
+                    player.playWhenReady = false
+                    player.pause()
+                } else {
+                    player.playWhenReady = true
+                    player.play()
+                }
             }
         }
     }
@@ -2380,6 +2424,7 @@ class LivePlayerController(
     fun resumeVodAtExactPosition(savedPosMs: Long) {
         adPausedForBreak = false
         wasCodecSuspendedForBackgroundOrAd = false
+        val keepPaused = !channel.isLiveBroadcast && isUserPaused
         if (savedPosMs > 0L) {
             lastKnownVodPositionMs = savedPosMs
         }
@@ -2392,8 +2437,13 @@ class LivePlayerController(
             }
             if (!pausedByCallOrExternalAudio) {
                 player.volume = if (_playbackInfo.value.isMuted) 0f else 1f
-                player.playWhenReady = true
-                player.play()
+                if (keepPaused) {
+                    player.playWhenReady = false
+                    player.pause()
+                } else {
+                    player.playWhenReady = true
+                    player.play()
+                }
             }
         }
     }
@@ -2414,6 +2464,10 @@ class LivePlayerController(
      * and recovers immediately if ExoPlayer was in IDLE, ENDED, or a frozen segment state.
      */
     fun syncToLiveEdge(reason: String = "manual_or_auto_live_edge_sync") {
+        if (!isPhoneCallActiveOrRinging()) {
+            pausedByCallOrExternalAudio = false
+            pausedSpecificallyByPhoneCall = false
+        }
         exoPlayer?.let { player ->
             if (player.playbackState == Player.STATE_IDLE || player.playbackState == Player.STATE_ENDED) {
                 player.prepare()
@@ -2463,10 +2517,13 @@ class LivePlayerController(
 
         val isManagedBase44 = com.example.data.BaynithLiveChannelsClient.isManagedNativeBase44Channel(channel)
 
-        // If playback is active in STATE_READY AND has rendered its first video frame (for Base44),
-        // stream is truly healthy - NEVER trigger auto-fix or reload!
-        // Note: if STATE_READY is reached WITHOUT rendering a first frame (black screen), do NOT return early!
-        if (playing && state == Player.STATE_READY && (!isManagedBase44 || hasRenderedFirstFrameForCurrentChannel)) {
+        // If playback is active in STATE_READY AND the playback position is actually advancing
+        // (and first frame rendered for managed streams), the stream is healthy.
+        if (playing &&
+            state == Player.STATE_READY &&
+            positionDeltaMs > 0L &&
+            (!isManagedBase44 || hasRenderedFirstFrameForCurrentChannel)
+        ) {
             lastLiveObservedPositionMs = pos
             lastLivePositionProgressRealtimeMs = elapsedRealtimeMs
             consecutiveLiveStallAutoFixes = 0
@@ -2560,9 +2617,26 @@ class LivePlayerController(
             hasReachedReadyForCurrentStream -> if (isTvDeviceNow) 14_000L else 10_000L
             else -> if (isTvDeviceNow) 16_000L else 14_000L
         }
+        // Universal Live TV Unexpected-Pause Auto-Resume (applies to ALL live channels: TBC, FTA, HLS, DASH):
+        // If Live TV drops into paused STATE_READY without a phone call, immediately sync to live edge & resume
+        // so the user NEVER has to double-tap to unpause!
+        if (state == Player.STATE_READY && !playing && !isPhoneCallActiveOrRinging() && stalledDurationMs >= 1_800L) {
+            val canResumeNow = lastLiveAutoFixRealtimeMs == 0L ||
+                (elapsedRealtimeMs - lastLiveAutoFixRealtimeMs >= 2_500L)
+            if (canResumeNow) {
+                lastLiveAutoFixRealtimeMs = elapsedRealtimeMs
+                lastLivePositionProgressRealtimeMs = elapsedRealtimeMs
+                syncToLiveEdge(reason = "live_unexpected_pause_autoresume")
+                return true
+            }
+            return false
+        }
+
         val stallReason = when {
             state == Player.STATE_IDLE || state == Player.STATE_ENDED ->
                 "live_state_idle_or_ended"
+            state == Player.STATE_READY && playing && positionDeltaMs == 0L && stalledDurationMs >= 6_500L ->
+                "live_ready_position_frozen_${stalledDurationMs}ms"
             state == Player.STATE_BUFFERING && stalledDurationMs >= effectiveBufferingThresholdMs ->
                 "live_buffering_stall_${stalledDurationMs}ms"
             else -> null
@@ -2627,11 +2701,19 @@ class LivePlayerController(
                 val currentCh = channel
                 val backupMatch = com.example.data.ChannelRepository.findBackupChannelFor(currentCh)
                 val distinctBackup = currentCh.allBackupStreamUrls
-                    .firstOrNull { it != currentCh.streamUrl && it !in triedLiveFailoverUrls }
+                    .firstOrNull {
+                        it != currentCh.streamUrl &&
+                            it !in triedLiveFailoverUrls &&
+                            com.example.data.ChannelRepository.isCompatibleBackupStreamForChannel(currentCh, it)
+                    }
                     ?: currentCh.backupStreamUrl.trim()
                         .ifBlank { backupMatch?.streamUrl.orEmpty().trim() }
                         .ifBlank { backupMatch?.backupStreamUrl.orEmpty().trim() }
-                        .takeIf { it.isNotBlank() && it != currentCh.streamUrl }
+                        .takeIf {
+                            it.isNotBlank() &&
+                                it != currentCh.streamUrl &&
+                                com.example.data.ChannelRepository.isCompatibleBackupStreamForChannel(currentCh, it)
+                        }
                 if (distinctBackup != null) {
                     val oldPrimary = currentCh.streamUrl
                     triedLiveFailoverUrls.add(oldPrimary)
@@ -3617,6 +3699,11 @@ class LivePlayerController(
      * Live TV always continues playing at the live broadcast edge.
      */
     fun togglePlayPause() {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastTogglePlayPauseRealtimeMs < 260L) {
+            return
+        }
+        lastTogglePlayPauseRealtimeMs = now
         exoPlayer?.let { player ->
             if (channel.isLiveBroadcast) {
                 isUserPaused = false
@@ -3651,22 +3738,26 @@ class LivePlayerController(
     fun toggleMute() {
         exoPlayer?.let { player ->
             val currentlyMuted = _playbackInfo.value.isMuted
-            if (currentlyMuted) {
-                player.volume = 1.0f
-                _playbackInfo.value = _playbackInfo.value.copy(isMuted = false, volume = 1.0f)
-            } else {
+            val nextMuted = !currentlyMuted
+            savePersistedMute(context, nextMuted)
+            if (nextMuted) {
                 player.volume = 0.0f
                 _playbackInfo.value = _playbackInfo.value.copy(isMuted = true, volume = 0.0f)
+            } else {
+                player.volume = 1.0f
+                _playbackInfo.value = _playbackInfo.value.copy(isMuted = false, volume = 1.0f)
             }
         }
     }
 
     fun setVolume(volume: Float) {
         val clamped = volume.coerceIn(0f, 1f)
-        exoPlayer?.volume = clamped
+        val isNowMuted = clamped <= 0.01f
+        savePersistedMute(context, isNowMuted)
+        exoPlayer?.volume = if (isNowMuted) 0f else clamped
         _playbackInfo.value = _playbackInfo.value.copy(
-            volume = clamped,
-            isMuted = clamped == 0f
+            volume = if (isNowMuted) 0f else clamped,
+            isMuted = isNowMuted
         )
     }
 

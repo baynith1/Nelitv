@@ -654,10 +654,10 @@ private fun computeHomeSectionsOffMainThread(
     }
 
     val comingSoonItems = if (isLightweightDedicatedTab) emptyList() else {
-        safeCatalog.filter {
-            it.isComingSoon || (!it.hasPlayableStream && it.releaseYear.startsWith("2026"))
-        }.ifEmpty {
-            safeCatalog.filter { it.releaseYear.startsWith("2026") }.take(10)
+        // Strictly upcoming titles that do NOT have a direct playable stream yet
+        safeCatalog.filter { item ->
+            !item.hasPlayableStream &&
+                (item.isComingSoon || item.releaseYear.startsWith("2026") || item.releaseYear.startsWith("2027"))
         }.take(12)
     }
 
@@ -1219,7 +1219,13 @@ fun NeliplayMovieHomeTab(
                 ch.name.contains("cartoon", true)
         }.take(16)
     }
-    var remindedMediaIds by rememberSaveable { mutableStateOf(emptySet<String>()) }
+    LaunchedEffect(Unit) {
+        com.example.data.ComingSoonReminderManager.initialize(movieHomeContext)
+    }
+    val remindedMediaIds by com.example.data.ComingSoonReminderManager.remindedMediaIds.collectAsState()
+    val notificationPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { _ -> }
 
     var isLoadingMoreEndless by remember { mutableStateOf(false) }
     var endlessExhausted by remember(selectedTopTab) { mutableStateOf(false) }
@@ -1836,17 +1842,35 @@ fun NeliplayMovieHomeTab(
                     }
                 }
 
-                // ── 15. Coming Soon with "Remind me" toggle (MovieBox Screenshot 5) ──
+                // ── 15. Coming Soon with REAL persistent "Remind me" notifications ──
                 if (comingSoonItems.isNotEmpty() && selectedTopTab == "Trending") {
                     item(key = "home_coming_soon_section", contentType = "coming_soon") {
                         MovieBoxComingSoonSection(
                             items = comingSoonItems,
                             remindedIds = remindedMediaIds,
                             onToggleRemind = { id ->
-                                remindedMediaIds = if (id in remindedMediaIds) {
-                                    remindedMediaIds - id
-                                } else {
-                                    remindedMediaIds + id
+                                val targetMedia = comingSoonItems.firstOrNull { it.id == id }
+                                    ?: safeCatalog.firstOrNull { it.id == id }
+                                if (targetMedia != null) {
+                                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                                        val granted = androidx.core.content.ContextCompat.checkSelfPermission(
+                                            movieHomeContext,
+                                            android.Manifest.permission.POST_NOTIFICATIONS
+                                        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                                        if (!granted && id !in remindedMediaIds) {
+                                            notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                                        }
+                                    }
+                                    val isNowReminded = com.example.data.ComingSoonReminderManager.toggleReminder(
+                                        context = movieHomeContext,
+                                        media = targetMedia
+                                    )
+                                    val msg = if (isNowReminded) {
+                                        "Ukumbusho umewekwa! Tutakujulisha \"${targetMedia.title}\" itakapoingia."
+                                    } else {
+                                        "Ukumbusho wa \"${targetMedia.title}\" umeondolewa."
+                                    }
+                                    android.widget.Toast.makeText(movieHomeContext, msg, android.widget.Toast.LENGTH_SHORT).show()
                                 }
                             },
                             onMediaSelected = onMediaSelected
@@ -3946,13 +3970,20 @@ private fun MovieBoxLivePreviewSection(
                     context = context
                 )
                 val isMonthlyOnly = com.example.data.NeliAdminManager.isMonthlyOnlyExclusiveChannel(ch)
+                val isTvCardMode = com.example.ui.tv.LocalTvConfiguration.current.isTvDevice
                 Column(
                     modifier = Modifier
                         .width(172.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(Color(0xFF0C1428))
                         .border(0.75.dp, Color(0xFF1F3058), RoundedCornerShape(12.dp))
-                        .tvGeminiFocusable(shape = RoundedCornerShape(12.dp), onClick = { onChannelSelected(ch) })
+                        .then(
+                            if (isTvCardMode) {
+                                Modifier.tvGeminiFocusable(shape = RoundedCornerShape(12.dp), onClick = { onChannelSelected(ch) })
+                            } else {
+                                Modifier
+                            }
+                        )
                         .clickable { onChannelSelected(ch) }
                         .testTag("home_live_card_${ch.id}")
                 ) {

@@ -536,7 +536,9 @@ fun VerticalDramaPlayerOverlay(
                     val isDifferentStream = slot.episode.streamUrl.isNotBlank() &&
                         activeChannel.streamUrl != slot.episode.streamUrl
                     if (isDifferentSlot || isDifferentStream) {
-                        playerController.switchChannel(slot.episode.toPlayableChannel(slotTitle))
+                        val baseCh = slot.episode.toPlayableChannel(slotTitle)
+                        val verticalCats = (baseCh.categories + listOf("Short Drama", "9:16")).distinct()
+                        playerController.switchChannel(baseCh.copy(categories = verticalCats))
                     } else if (!playbackInfo.isPlaying) {
                         playerController.initializePlayer().playWhenReady = true
                     }
@@ -583,7 +585,10 @@ fun VerticalDramaPlayerOverlay(
 
     val startNextSeason: (VerticalDramaSlot.NextSeasonTransitionSlot) -> Unit = { transition ->
         activeSeason = transition.nextSeason
-        playerController.switchChannel(transition.firstNextEpisode.toPlayableChannel(seriesTitle))
+        val baseCh = transition.firstNextEpisode.toPlayableChannel(seriesTitle)
+        playerController.switchChannel(
+            baseCh.copy(categories = (baseCh.categories + listOf("Short Drama", "9:16")).distinct())
+        )
         scope.launch { pagerState.scrollToPage(0) }
         feedbackToast = "Starting Season ${transition.nextSeason} • Episode 1"
     }
@@ -591,7 +596,10 @@ fun VerticalDramaPlayerOverlay(
     val replayCurrentSeason: () -> Unit = {
         val firstEp = slots.filterIsInstance<VerticalDramaSlot.EpisodeSlot>().firstOrNull()
         if (firstEp != null) {
-            playerController.switchChannel(firstEp.episode.toPlayableChannel(seriesTitle))
+            val baseCh = firstEp.episode.toPlayableChannel(seriesTitle)
+            playerController.switchChannel(
+                baseCh.copy(categories = (baseCh.categories + listOf("Short Drama", "9:16")).distinct())
+            )
             scope.launch { pagerState.animateScrollToPage(0) }
         }
     }
@@ -1339,7 +1347,10 @@ fun VerticalDramaPlayerOverlay(
                                     }
                                     pendingAdGateEpisode = null
                                     feedbackToast = "Unlocked! Next 5 episodes are ad-free."
-                                    playerController.switchChannel(gatedEpisode.toPlayableChannel(seriesTitle))
+                                    val baseCh = gatedEpisode.toPlayableChannel(seriesTitle)
+                                    playerController.switchChannel(
+                                        baseCh.copy(categories = (baseCh.categories + listOf("Short Drama", "9:16")).distinct())
+                                    )
                                 },
                                 onAdSkipped = {
                                     isLaunchingShortRewardAd = false

@@ -135,6 +135,8 @@ fun NeliplayLibraryScreen(
     onExploreMovies: () -> Unit,
     onPickLocalVideos: () -> Unit = {},
     onRetryOnline: () -> Unit = {},
+    openedSeriesFolderKey: String? = null,
+    onOpenedSeriesFolderKeyChange: ((String?) -> Unit)? = null,
     downloadsListState: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(),
     modifier: Modifier = Modifier
 ) {
@@ -376,6 +378,8 @@ fun NeliplayLibraryScreen(
                         onPlayQuickMediaOffline = onPlayQuickMediaOffline,
                         onDeleteDownload = onDeleteDownload,
                         onPickLocalVideos = onPickLocalVideos,
+                        externalOpenedSeriesFolderKey = openedSeriesFolderKey,
+                        onOpenedSeriesFolderKeyChange = onOpenedSeriesFolderKeyChange,
                         listState = downloadsListState
                     )
                 }

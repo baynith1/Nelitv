@@ -86,6 +86,11 @@ class MainActivity : FragmentActivity() {
         const val EXTRA_LAUNCH_TAB = "extra_launch_tab"
         const val ACTION_PIP_TOGGLE_PLAY_PAUSE = "com.nelitv.app.ACTION_PIP_TOGGLE_PLAY_PAUSE"
         const val ACTION_PIP_NEXT_EPISODE = "com.nelitv.app.ACTION_PIP_NEXT_EPISODE"
+        @Volatile
+        private var hasShownSplashThisProcess: Boolean = false
+        @Volatile
+        private var lastResumeBackgroundSyncRealtimeMs: Long = 0L
+        private const val RESUME_SYNC_THROTTLE_MS = 90_000L
     }
 
     init {
@@ -182,16 +187,21 @@ class MainActivity : FragmentActivity() {
             com.example.ai.NeliAiSystemOverlayService.stop(this)
         }
         com.example.data.NeliAppUpdateManager.resumeInstallAfterPermissionGranted(this)
-        com.example.data.NeliAppUpdateManager.onAppEnteredForeground(this)
-        com.example.celebration.NeliCelebrationEngine.onAppEnteredForeground(this)
-        if (!com.example.data.ChannelRepository.USE_TEMPORARY_FREE_TZ_SPORTS_STREAMS_FOR_AZAM) {
-            com.example.data.AzamResolverRepository.syncResolverAsync()
+        val nowRealtime = android.os.SystemClock.elapsedRealtime()
+        val shouldRunThrottledResumeSync = lastResumeBackgroundSyncRealtimeMs == 0L ||
+            (nowRealtime - lastResumeBackgroundSyncRealtimeMs >= RESUME_SYNC_THROTTLE_MS)
+        if (shouldRunThrottledResumeSync) {
+            lastResumeBackgroundSyncRealtimeMs = nowRealtime
+            com.example.data.NeliAppUpdateManager.onAppEnteredForeground(this)
+            if (!com.example.data.ChannelRepository.USE_TEMPORARY_FREE_TZ_SPORTS_STREAMS_FOR_AZAM) {
+                com.example.data.AzamResolverRepository.syncResolverAsync()
+            }
+            com.example.data.BaynithLiveChannelsClient.preconnectToStreamHosts()
+            com.example.data.BaynithLiveChannelsClient.prewarmPriorityChannelsAsync()
+            com.example.data.BaynithLiveChannelsClient.syncAsync()
+            com.example.data.NeliSubscriptionManager.expireSubscriptionIfNeeded(this)
+            com.example.security.NeliMidnightSecurityManager.checkAndRefreshSession(this)
         }
-        com.example.data.BaynithLiveChannelsClient.preconnectToStreamHosts()
-        com.example.data.BaynithLiveChannelsClient.prewarmPriorityChannelsAsync()
-        com.example.data.BaynithLiveChannelsClient.syncAsync()
-        com.example.data.NeliSubscriptionManager.expireSubscriptionIfNeeded(this)
-        com.example.security.NeliMidnightSecurityManager.checkAndRefreshSession(this)
         // Expanding PiP back to full screen reaches onResume(); clear any pending PiP-exit timestamp
         lastExitedPipAtRealtimeMs = 0L
         window.decorView.post {
@@ -375,8 +385,14 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
+            val shouldSkipSplashImmediately = hasShownSplashThisProcess ||
+                com.example.data.NeliStartupSyncManager.isInitialSyncCompleted.value ||
+                com.example.data.NeliStartupSyncManager.hasWarmDiskCache(this@MainActivity)
+            if (shouldSkipSplashImmediately) {
+                hasShownSplashThisProcess = true
+            }
             var showSplash by rememberSaveable {
-                mutableStateOf(!com.example.data.NeliStartupSyncManager.isInitialSyncCompleted.value)
+                mutableStateOf(!shouldSkipSplashImmediately)
             }
 
             LaunchedEffect(tvConfig.isTelevision) {
@@ -404,13 +420,17 @@ class MainActivity : FragmentActivity() {
             ) {
                 NeliTVTheme {
                     if (showSplash &&
+                        !hasShownSplashThisProcess &&
                         pendingExternalLocalVideoUris.isEmpty() &&
                         pendingDeepLinkUri.isNullOrBlank() &&
                         !pendingVoiceCommandLaunch &&
                         !com.example.voice.NeliVoiceCommandRouter.hasPendingEvents()
                     ) {
                         com.example.ui.screens.NeliAnimatedSplashScreen(
-                            onSplashFinished = { showSplash = false }
+                            onSplashFinished = {
+                                hasShownSplashThisProcess = true
+                                showSplash = false
+                            }
                         )
                     } else {
                         NeliApp(
@@ -1724,6 +1744,7 @@ fun NeliApp(
 
         val watchlistIds by neliViewModel.watchlistIds.collectAsState()
         val downloadedIds by neliViewModel.downloadedIds.collectAsState()
+        val allDownloads by neliViewModel.downloads.collectAsState()
         if (activeLocalVideoUris.isNotEmpty()) {
             com.example.ui.screens.LocalOfflineVideoPlayerScreen(
                 videoUris = activeLocalVideoUris,
@@ -1819,6 +1840,7 @@ fun NeliApp(
                     },
                     isSavedToWatchLater = isSavedInWatchlist,
                     downloadedIds = downloadedIds,
+                    downloads = allDownloads,
                     onToggleWatchLater = { resolvedMedia ->
                         val fallbackMedia = resolvedMedia ?: com.example.model.MediaContent(
                             id = activeLookupId.ifBlank { activePlayerChan.id },
@@ -2117,38 +2139,7 @@ fun NeliApp(
             )
         }
 
-        // Global Celebration Festive Atmosphere & Mobile Welcome / Super Thanks Popups (never interrupts playback!)
-        if (!isTvMode && !needsMandatorySignIn && !showFirstTimeWelcome && !showFullPlayer && activeChannel == null && activeLocalVideoUris.isEmpty()) {
-            com.example.celebration.NeliFestiveAtmosphereOverlay(
-                state = celebrationState
-            )
-            if (celebrationState.shouldShowWelcomePopup && activeRecommendedOverlayMovie == null) {
-                val recommendedPick = remember(celebrationState.activeWindow?.event?.id, isPhase1CatalogReady) {
-                    com.example.celebration.NeliCelebrationEngine.getOccasionRecommendations(limit = 1).firstOrNull()
-                }
-                com.example.celebration.NeliMobileCelebrationPopup(
-                    state = celebrationState,
-                    recommendedMedia = recommendedPick,
-                    onWatchNow = { chosen ->
-                        com.example.celebration.NeliCelebrationEngine.markWelcomePopupDismissed(context)
-                        neliViewModel.openMediaDetails(chosen.id)
-                    },
-                    onDismiss = {
-                        com.example.celebration.NeliCelebrationEngine.markWelcomePopupDismissed(context)
-                    }
-                )
-            } else if (celebrationState.pendingSuperThanks != null && activeRecommendedOverlayMovie == null) {
-                val thanksMilestone = celebrationState.pendingSuperThanks!!
-                com.example.celebration.NeliSuperThanksPopup(
-                    milestone = thanksMilestone,
-                    userName = celebrationState.personalizedUserName,
-                    logoThemeId = celebrationState.effectiveLogoId,
-                    onDismiss = {
-                        com.example.celebration.NeliCelebrationEngine.markSuperThanksDismissed(context, thanksMilestone)
-                    }
-                )
-            }
-        }
+        // Global Celebration popups & festive overlays removed to keep startup and browsing lightweight & clean.
 
         // Global Hands-Free Neli AI Assistant Host (hidden when IS_AI_ENABLED == false)
         if (com.example.ai.NeliAiFeatureFlags.IS_AI_ENABLED) {

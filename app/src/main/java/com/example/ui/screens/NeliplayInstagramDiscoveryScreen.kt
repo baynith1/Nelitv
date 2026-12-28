@@ -489,7 +489,7 @@ fun NeliplayInstagramDiscoveryScreen(
             fun isPlayableSearchCandidate(media: MediaContent): Boolean {
                 if (media.isTmdbDiscoveryOnly) return false
                 if (media.hasPlayableStream) return true
-                return media.isSeries && MediaContentRepository.getEpisodesForSeries(media.id).any { it.streamUrl.isNotBlank() }
+                return media.isSeries || media.isShortDrama || media.isVerticalShortDrama
             }
 
             fun scoreCandidate(media: MediaContent, isDiscoveryStub: Boolean = false): Int {

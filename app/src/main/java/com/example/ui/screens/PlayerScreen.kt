@@ -205,6 +205,7 @@ fun PlayerScreen(
     onOpenPremium: () -> Unit = {},
     isSavedToWatchLater: Boolean = false,
     downloadedIds: Set<String> = emptySet(),
+    downloads: List<com.example.data.local.DownloadedItemEntity> = emptyList(),
     onToggleWatchLater: (MediaContent?) -> Unit = {},
     onDownloadMedia: (MediaContent?) -> Unit = {},
     onDownloadEpisode: (EpisodeItem) -> Unit = {},
@@ -253,28 +254,85 @@ fun PlayerScreen(
     }
 
     // Resolve Series VOD episode list for In-Player Episode Switcher, Next/Prev buttons, and Auto-Next
+    // Includes offline downloaded series folders so playing any downloaded episode supports Next/Prev & Auto-Next!
     val episodesCatalog by MediaContentRepository.episodesCatalog.collectAsState()
-    val seriesEpisodes = remember(activeChannel.id, activeChannel.seriesId, episodesCatalog) {
-        val candidateBaseId = activeChannel.id
-            .removePrefix("ep_")
-            .removePrefix("vod_")
-            .removePrefix("dl_")
-        val explicitSeriesId = activeChannel.seriesId.ifBlank {
-            val cleanEpId = activeChannel.episodeId.ifBlank { candidateBaseId }
-            episodesCatalog.find { it.id == cleanEpId }?.seriesId
-                ?: candidateBaseId.takeIf { id -> episodesCatalog.any { it.seriesId == id } }
-                ?: ""
+    val offlineDownloadedSeriesEpisodes = remember(activeChannel.id, activeChannel.name, activeChannel.episodeId, downloads, isOfflineSavedPlayback) {
+        if (downloads.isEmpty()) return@remember emptyList<EpisodeItem>()
+        val rawDlId = activeChannel.episodeId.ifBlank {
+            activeChannel.id.removePrefix("dl_").removePrefix("ep_")
         }
-        if (explicitSeriesId.isNotBlank()) {
-            MediaContentRepository.getEpisodesForSeries(explicitSeriesId)
+        val completedDownloads = downloads.filter { it.downloadStatus == "COMPLETED" }
+        val activeDownloadEntity = completedDownloads.firstOrNull {
+            it.id == rawDlId || "dl_${it.id}" == activeChannel.id
+        } ?: completedDownloads.firstOrNull {
+            isOfflineSavedPlayback && it.title.equals(activeChannel.name, ignoreCase = true)
+        }
+        val activeParsed = activeDownloadEntity?.let { parseSeriesEpisodeDownload(it) }
+        val activeFolderKey = activeParsed?.seriesTitle
+            ?.lowercase()
+            ?.replace(Regex("[^a-z0-9]+"), "_")
+            ?.trim('_')
+            ?.ifBlank { activeParsed.seriesTitle.lowercase() }
+            ?: return@remember emptyList<EpisodeItem>()
+
+        val sameFolderEpisodes = completedDownloads
+            .mapNotNull { parseSeriesEpisodeDownload(it) }
+            .filter { parsed ->
+                val key = parsed.seriesTitle.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')
+                    .ifBlank { parsed.seriesTitle.lowercase() }
+                key == activeFolderKey
+            }
+            .sortedWith(compareBy({ it.seasonNumber }, { it.episodeNumber }, { it.item.title }))
+
+        if (sameFolderEpisodes.size <= 1) return@remember emptyList<EpisodeItem>()
+
+        sameFolderEpisodes.map { parsed ->
+            val resolvedUri = com.example.data.OfflineDownloadManager.resolvePlayableUriForDownloadedEntity(
+                context = context,
+                entity = parsed.item
+            )
+            EpisodeItem(
+                id = parsed.item.id,
+                seriesId = "dl_series_$activeFolderKey",
+                seasonNumber = parsed.seasonNumber,
+                episodeNumber = parsed.episodeNumber,
+                name = parsed.episodeTitle,
+                overview = "${parsed.seriesTitle} • ${parsed.episodeCode} • Offline",
+                stillPath = parsed.item.posterUrl.ifBlank { parsed.item.backdropUrl },
+                streamUrl = resolvedUri,
+                playbackType = if (resolvedUri.endsWith(".m3u8", ignoreCase = true)) "m3u8" else "mp4"
+            )
+        }
+    }
+
+    val seriesEpisodes = remember(activeChannel.id, activeChannel.seriesId, episodesCatalog, offlineDownloadedSeriesEpisodes, isOfflineSavedPlayback) {
+        if (isOfflineSavedPlayback && offlineDownloadedSeriesEpisodes.isNotEmpty()) {
+            offlineDownloadedSeriesEpisodes
         } else {
-            emptyList()
+            val candidateBaseId = activeChannel.id
+                .removePrefix("ep_")
+                .removePrefix("vod_")
+                .removePrefix("dl_")
+            val explicitSeriesId = activeChannel.seriesId.ifBlank {
+                val cleanEpId = activeChannel.episodeId.ifBlank { candidateBaseId }
+                episodesCatalog.find { it.id == cleanEpId }?.seriesId
+                    ?: candidateBaseId.takeIf { id -> episodesCatalog.any { it.seriesId == id } }
+                    ?: ""
+            }
+            val onlineList = if (explicitSeriesId.isNotBlank()) {
+                MediaContentRepository.getEpisodesForSeries(explicitSeriesId)
+            } else {
+                emptyList()
+            }
+            onlineList.ifEmpty { offlineDownloadedSeriesEpisodes }
         }
     }
 
     val currentEpisodeIndex = remember(activeChannel.id, activeChannel.episodeId, seriesEpisodes) {
         if (seriesEpisodes.isEmpty()) -1 else {
-            val cleanEpId = activeChannel.episodeId.ifBlank { activeChannel.id.removePrefix("ep_") }
+            val cleanEpId = activeChannel.episodeId.ifBlank {
+                activeChannel.id.removePrefix("ep_").removePrefix("dl_")
+            }
             val idx = seriesEpisodes.indexOfFirst { it.id == cleanEpId }
             if (idx >= 0) idx else 0
         }
@@ -359,16 +417,20 @@ fun PlayerScreen(
         }
     }
 
-    val isVerticalDramaMode = remember(
+    var lockedVerticalShortSession by remember(channel.id) { mutableStateOf(false) }
+    val detectedVerticalNow = remember(
         activeChannel.isLiveBroadcast,
         activeChannel.categories,
         activeSeriesMedia?.isVerticalShortDrama,
+        activeSeriesMedia?.isShortDrama,
         playbackInfo.isPortraitVideo
     ) {
         !activeChannel.isLiveBroadcast && (
             activeSeriesMedia?.isVerticalShortDrama == true ||
+                activeSeriesMedia?.isShortDrama == true ||
                 activeChannel.categories.any { cat ->
                     cat.contains("short drama", ignoreCase = true) ||
+                        cat.contains("shorttv", ignoreCase = true) ||
                         cat.contains("ai drama", ignoreCase = true) ||
                         cat.contains("9:16", ignoreCase = true) ||
                         cat.contains("短剧")
@@ -376,6 +438,12 @@ fun PlayerScreen(
                 playbackInfo.isPortraitVideo
             )
     }
+    if (detectedVerticalNow && !lockedVerticalShortSession) {
+        lockedVerticalShortSession = true
+    }
+    // Once a Shorts 9:16 vertical session begins, keep it strictly locked in 9:16 vertical mode
+    // across all swiped episodes and continuation shorts so it NEVER flips into the 16:9 player!
+    val isVerticalDramaMode = !activeChannel.isLiveBroadcast && (lockedVerticalShortSession || detectedVerticalNow)
 
     var areControlsVisible by remember { mutableStateOf(true) }
     var isEpisodeDrawerOpen by remember { mutableStateOf(false) }
@@ -642,8 +710,10 @@ fun PlayerScreen(
     val applyVolumeGestureLevel: (Float, Boolean) -> Unit = { newLevel, isDragging ->
         val clamped = newLevel.coerceIn(0f, 1f)
         volumeLevel = clamped
-        playerController.setVolume(clamped)
         PlayerGestureHelper.applyDeviceMusicVolume(context, clamped)
+        // Keep ExoPlayer software gain at 1.0f unless explicitly muted (<= 1%) so hardware
+        // volume buttons and switching movies always stay 100% consistent with device volume.
+        playerController.setVolume(if (clamped <= 0.01f) 0f else 1f)
         gestureControlFeedback = GestureControlFeedback(
             type = GestureControlType.VOLUME,
             level = clamped,
@@ -1406,8 +1476,8 @@ fun PlayerScreen(
 
             // Always-On Live Stream Freeze / Stall Auto-Fix Watchdog (NEVER auto-resumes user-paused Movies, Series, or Adult!)
             LaunchedEffect(activeChannel.id) {
-                if (!activeExoPlayer.isPlaying &&
-                    !playerController.isPausedByUser() &&
+                if (activeChannel.isLiveBroadcast &&
+                    !activeExoPlayer.isPlaying &&
                     !playerController.isAdPausedForBreak() &&
                     !com.example.ads.NeliAdManager.isAdCurrentlyDisplaying.value
                 ) {
@@ -2347,7 +2417,13 @@ fun PlayerScreen(
                                             onClick = togglePlayAction,
                                             modifier = Modifier
                                                 .testTag("play_pause_button")
-                                                .tvPlayerControlFocus(shape = CircleShape, focusScale = 1.16f, onClick = togglePlayAction)
+                                                .then(
+                                                    if (isTvDevice) {
+                                                        Modifier.tvPlayerControlFocus(shape = CircleShape, focusScale = 1.16f, onClick = togglePlayAction)
+                                                    } else {
+                                                        Modifier
+                                                    }
+                                                )
                                                 .size(if (isPortraitYoutubeMode) 58.dp else 66.dp)
                                                 .clip(CircleShape)
                                                 .background(Color(0x73000000))

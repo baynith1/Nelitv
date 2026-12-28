@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -159,6 +160,7 @@ fun SearchScreen(
     val focusManager = LocalFocusManager.current
     val isLightMode = NeliThemeManager.isLightMode
     var query by rememberSaveable { mutableStateOf("") }
+    var isQueryCommitted by rememberSaveable { mutableStateOf(false) }
     var selectedFilter by rememberSaveable { mutableStateOf(SearchCategoryFilter.ALL) }
     var selectedSort by rememberSaveable { mutableStateOf(SearchSortOption.RELEVANCE) }
     var recentSearches by remember { mutableStateOf(loadNeliSearchHistory(context)) }
@@ -178,6 +180,7 @@ fun SearchScreen(
     val commitSearchQuery: (String) -> Unit = { chosen ->
         val trimmed = chosen.trim()
         query = trimmed
+        isQueryCommitted = trimmed.isNotEmpty()
         if (trimmed.length >= 2) {
             recentSearches = saveNeliSearchHistory(context, trimmed)
             NeliUserTasteEngine.recordSearchInterest(context, trimmed)
@@ -284,7 +287,10 @@ fun SearchScreen(
         ) {
             OutlinedTextField(
                 value = query,
-                onValueChange = { query = it },
+                onValueChange = {
+                    query = it
+                    isQueryCommitted = false
+                },
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("search_text_input"),
@@ -307,6 +313,7 @@ fun SearchScreen(
                         IconButton(
                             onClick = {
                                 query = ""
+                                isQueryCommitted = false
                                 focusManager.clearFocus()
                             }
                         ) {
@@ -375,51 +382,109 @@ fun SearchScreen(
             }
         }
 
-        // Live Autocomplete Suggestion Pills while typing
-        if (isSearchActive && searchUiState.suggestions.isNotEmpty()) {
-            LazyRow(
+        val liveWordSuggestions = remember(
+            cleanQuery,
+            searchUiState.suggestions,
+            filteredChannels,
+            filteredMedia,
+            recentSearches
+        ) {
+            if (cleanQuery.isEmpty()) emptyList()
+            else buildList {
+                addAll(recentSearches.filter { it.contains(cleanQuery, ignoreCase = true) }.take(3))
+                addAll(searchUiState.suggestions)
+                addAll(filteredChannels.take(4).map { it.name })
+                addAll(filteredMedia.take(8).map { it.title })
+            }
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .distinctBy { it.lowercase() }
+                .take(12)
+        }
+
+        // YouTube-Style Live Word Suggestions FIRST while typing (before committing Search)
+        if (isSearchActive && !isQueryCommitted) {
+            LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 4.dp)
-                    .testTag("search_live_suggestions_row"),
-                contentPadding = PaddingValues(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    .weight(1f)
+                    .testTag("search_youtube_word_suggestions_list"),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
             ) {
-                items(searchUiState.suggestions.take(6), key = { "sug_$it" }) { suggestion ->
-                    Row(
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(if (isLightMode) Color(0xFFEFF6FF) else Color(0xFF101935))
-                            .border(1.dp, NeliGenreCyan.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
-                            .clickable { commitSearchQuery(suggestion) }
-                            .padding(horizontal = 12.dp, vertical = 8.dp)
-                            .testTag("search_suggestion_${suggestion.lowercase().replace(" ", "_")}"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.NorthWest,
-                            contentDescription = null,
-                            tint = NeliGenreCyan,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Text(
-                            text = suggestion,
-                            color = NeliTextPrimary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                if (liveWordSuggestions.isEmpty()) {
+                    item(key = "sug_search_exact") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 50.dp)
+                                .clickable { commitSearchQuery(query) }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = "Search",
+                                tint = NeliGenreCyan,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = "Search \"$query\"",
+                                color = NeliTextPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                } else {
+                    items(liveWordSuggestions, key = { "yt_sug_$it" }) { suggestion ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 50.dp)
+                                .clickable { commitSearchQuery(suggestion) }
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                .testTag("search_suggestion_${suggestion.lowercase().replace(" ", "_")}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = null,
+                                tint = NeliTextSecondary,
+                                modifier = Modifier.size(19.dp)
+                            )
+                            Text(
+                                text = suggestion,
+                                color = NeliTextPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = {
+                                    query = suggestion
+                                    isQueryCommitted = false
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.NorthWest,
+                                    contentDescription = "Fill search",
+                                    tint = NeliGenreCyan,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
-        }
-
-        // Search Results OR Recommendations
-        if (isSearchActive) {
-            // Live Search Results
+        } else if (isSearchActive) {
+            // Committed Live Search Results
             val totalResults = filteredChannels.size + filteredMedia.size
             Row(
                 modifier = Modifier

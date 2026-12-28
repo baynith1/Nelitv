@@ -151,30 +151,30 @@ fun NeliAnimatedSplashScreen(
             )
         }
 
-        // Ironclad Splash exit ceiling: hydrate local/cached catalog immediately and wait at most
-        // 1.8s on cold install (0.65s cached), wrapped in a hard 2.1s wall-clock guard so Splash can NEVER freeze.
+        // Fast Splash exit ceiling: hydrate cached/bundled catalog immediately and wait at most
+        // 1.1s on cold install (0.3s cached), wrapped in a hard 1.4s guard so Splash NEVER slows launch.
         try {
-            kotlinx.coroutines.withTimeoutOrNull(2_100L) {
+            kotlinx.coroutines.withTimeoutOrNull(1_400L) {
                 com.example.data.NeliStartupSyncManager.awaitStartupSyncForSplash(
                     context = context.applicationContext,
-                    minDisplayMs = 450L,
-                    cachedMaxWaitMs = 650L,
-                    coldStartMaxWaitMs = 1_800L
+                    minDisplayMs = 240L,
+                    cachedMaxWaitMs = 320L,
+                    coldStartMaxWaitMs = 1_100L
                 )
             }
         } catch (_: Throwable) {
         }
-        loadingProgress.animateTo(1f, animationSpec = tween(durationMillis = 120))
+        loadingProgress.animateTo(1f, animationSpec = tween(durationMillis = 100))
 
         launch {
             exitScale.animateTo(
                 targetValue = 1.03f,
-                animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing)
+                animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing)
             )
         }
         exitAlpha.animateTo(
             targetValue = 0f,
-            animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing)
+            animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing)
         )
         onSplashFinished()
     }

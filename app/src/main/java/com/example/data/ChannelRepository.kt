@@ -1043,7 +1043,7 @@ object ChannelRepository {
             name = "sk 5 hd",
             description = "Sport Klub 5 Football Live HD",
             streamUrl = "https://jmp2.uk/plu-660c29b5aec9680008f5b4a4.m3u8",
-            backupStreamUrl = "https://bein-xtra-bein.amagi.tv/playlist.m3u8",
+            backupStreamUrl = "",
             streamFormat = "hls",
             thumbnailUrl = "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcTOyWcGSigA2P8pHYAQLfAvlU_aIWWcEidrnwm46ro3Tw&s=10",
             categories = listOf("sport", "europe"),
@@ -1299,7 +1299,7 @@ object ChannelRepository {
             name = "TNT SPORTS 2 HD",
             description = "TNT Sports 2 Live Matches & International Sports HD",
             streamUrl = "https://d2w9q46ikgrcwx.cloudfront.net/v1/master/3722c60a815c199d9c0ef36c5b73da68a62b09d1/cc-of5cbk3sav3w5/v1/sysdata_s_p_a_fifa_7/samsungheadend_us/latest/main/hls/playlist.m3u8",
-            backupStreamUrl = "https://bein-xtra-bein.amagi.tv/playlist.m3u8",
+            backupStreamUrl = "",
             streamFormat = "hls",
             thumbnailUrl = "https://i.ibb.co/R4NBCtMm/4ae6eef1-b7ab-4fcd-bc20-18ac49124d95.jpg",
             categories = listOf("sport"),
@@ -1693,7 +1693,7 @@ object ChannelRepository {
             name = "Sk moments",
             description = "Europe Sports Football Live 24/7",
             streamUrl = "https://africa24.vedge.infomaniak.com/livecast/ik:africa24sport/manifest.m3u8",
-            backupStreamUrl = "https://bein-xtra-bein.amagi.tv/playlist.m3u8",
+            backupStreamUrl = "",
             streamFormat = "hls",
             thumbnailUrl = "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcTx_W8lvvsgWCozWCdQ_4m-QsdrR1MV4C3kZrHEv5m3DQ&s=10",
             categories = listOf("sports", "europe"),
@@ -3561,6 +3561,37 @@ object ChannelRepository {
     }
 
     /**
+     * Guards against cross-channel failover contamination (e.g., Azam Sport 1 shifting to a beIN Sports
+     * stream when a backup or cached URL belongs to a completely different broadcaster).
+     */
+    fun isCompatibleBackupStreamForChannel(channel: LiveChannel, candidateUrl: String): Boolean {
+        val cleanUrl = candidateUrl.trim().lowercase()
+        if (cleanUrl.isBlank()) return false
+        val nameKey = normalizeChannelMatchKey(channel.name)
+        val idLower = channel.id.lowercase()
+
+        // Never route a non-beIN channel to a beIN Sports stream
+        val isBeinUrl = cleanUrl.contains("bein-xtra") || cleanUrl.contains("bein.amagi") || cleanUrl.contains("/bein")
+        val isBeinChannel = nameKey.contains("bein") || idLower.contains("bein")
+        if (isBeinUrl && !isBeinChannel) return false
+
+        // Never route an Azam channel to unrelated third-party FAST/Pluto/Amagi/TNT streams
+        val isAzamChannel = channel.isAzam || nameKey.contains("azam") || nameKey.contains("sinemazetu") || idLower.contains("azam")
+        if (isAzamChannel) {
+            if (cleanUrl.contains("amagi.tv") ||
+                cleanUrl.contains("jmp2.uk") ||
+                cleanUrl.contains("espn") ||
+                cleanUrl.contains("africa24") ||
+                cleanUrl.contains("france24") ||
+                cleanUrl.contains("dwstream")
+            ) {
+                return false
+            }
+        }
+        return true
+    }
+
+    /**
      * Finds a matching backup channel from `https://streamzone.fun/api/channels` (or built-in fallback)
      * when a channel stream encounters an error during playback.
      */
@@ -3568,7 +3599,7 @@ object ChannelRepository {
         val targetKey = normalizeChannelMatchKey(channel.name)
         val targetPath = extractStreamIdentityPath(channel.streamUrl)
 
-        return cachedBackupApiChannels.firstOrNull { candidate ->
+        val candidate = cachedBackupApiChannels.firstOrNull { candidate ->
             candidate.id.equals(channel.id, ignoreCase = true) ||
                 (targetKey.isNotEmpty() && normalizeChannelMatchKey(candidate.name) == targetKey) ||
                 (targetPath.isNotEmpty() && extractStreamIdentityPath(candidate.streamUrl) == targetPath)
@@ -3576,6 +3607,11 @@ object ChannelRepository {
             builtIn.id.equals(channel.id, ignoreCase = true) ||
                 (targetKey.isNotEmpty() && normalizeChannelMatchKey(builtIn.name) == targetKey)
         }
+        if (candidate == null) return null
+        val safeStream = candidate.streamUrl.takeIf { isCompatibleBackupStreamForChannel(channel, it) }.orEmpty()
+        val safeBackup = candidate.backupStreamUrl.takeIf { isCompatibleBackupStreamForChannel(channel, it) }.orEmpty()
+        if (safeStream.isBlank() && safeBackup.isBlank()) return null
+        return candidate.copy(streamUrl = safeStream, backupStreamUrl = safeBackup)
     }
 
     /**

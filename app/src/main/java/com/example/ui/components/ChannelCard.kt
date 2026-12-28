@@ -138,18 +138,7 @@ fun ChannelCard(
         "$primary • HD"
     }
 
-    // GPU-only staggered entrance animation (capped at first 10 tiles so fast scrolling stays instant)
-    val entranceProgress = remember(channel.id) { Animatable(0f) }
-    LaunchedEffect(channel.id) {
-        val staggerMs = (entranceIndex.coerceIn(0, 10)) * 28L
-        if (staggerMs > 0L) delay(staggerMs)
-        entranceProgress.animateTo(
-            targetValue = 1f,
-            animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing)
-        )
-    }
-
-    // Interactive glowing hover / focus / press states
+    // Interactive glowing hover / focus / press states (always immediately visible during fast scrolling)
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
     val isFocused by interactionSource.collectIsFocusedAsState()
@@ -177,12 +166,8 @@ fun ChannelCard(
             .fillMaxWidth()
             .aspectRatio(if (isTvMode) 1.58f else 1.25f)
             .graphicsLayer {
-                val p = entranceProgress.value
-                alpha = p
-                translationY = (1f - p) * 18f
-                val combinedScale = (0.965f + 0.035f * p) * interactiveScale
-                scaleX = combinedScale
-                scaleY = combinedScale
+                scaleX = interactiveScale
+                scaleY = interactiveScale
             }
             .tvGeminiFocusable(
                 shape = tileShape,
