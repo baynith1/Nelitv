@@ -612,7 +612,9 @@ class MainActivity : FragmentActivity() {
         val action = intent.action.orEmpty()
         val hasAppActionFeature = !intent.getStringExtra("neliplay_feature").isNullOrBlank() ||
             !intent.getStringExtra("feature").isNullOrBlank()
-        if (action == com.example.voice.NeliAndroidVoiceIntentAdapter.ACTION_MEDIA_PLAY_FROM_SEARCH ||
+        if (action == com.example.voice.NeliAndroidVoiceIntentAdapter.ACTION_EXTERNAL_AI_COMMAND ||
+            action == Intent.ACTION_VOICE_COMMAND ||
+            action == com.example.voice.NeliAndroidVoiceIntentAdapter.ACTION_MEDIA_PLAY_FROM_SEARCH ||
             action == Intent.ACTION_SEARCH ||
             action == com.example.voice.NeliAndroidVoiceIntentAdapter.ACTION_GMS_SEARCH ||
             hasAppActionFeature
@@ -1373,9 +1375,16 @@ fun NeliApp(
                         neliViewModel.requestLibrarySection(com.example.ui.screens.LibrarySectionTab.WATCHED)
                         neliViewModel.selectTab(BottomNavTab.LIBRARY)
                     }
-                    "library" -> {
+                    "library", "my-list" -> {
                         neliViewModel.requestLibrarySection(com.example.ui.screens.LibrarySectionTab.MY_LIST)
                         neliViewModel.selectTab(BottomNavTab.LIBRARY)
+                    }
+                    "account", "settings" -> {
+                        neliViewModel.selectTab(BottomNavTab.ACCOUNT)
+                    }
+                    "coming-soon" -> {
+                        neliViewModel.selectTab(BottomNavTab.HOME)
+                        neliViewModel.selectHomeTopTab("Trending")
                     }
                     "search" -> neliViewModel.selectTab(BottomNavTab.DISCOVERY)
                     "movies" -> {
@@ -1403,6 +1412,17 @@ fun NeliApp(
                         }
                     }
                     else -> neliViewModel.selectTab(BottomNavTab.HOME)
+                }
+            }
+
+            is NeliDeepLinkRoute.AiAction -> {
+                val cmd = com.example.voice.NeliAndroidVoiceIntentAdapter.translateDeepLinkUri(rawUri)
+                if (cmd != null) {
+                    com.example.voice.NeliVoiceCommandRouter.routeCommand(
+                        context = context,
+                        rawCommand = cmd,
+                        isTvDevice = false
+                    )
                 }
             }
 
@@ -1502,7 +1522,8 @@ fun NeliApp(
                         com.example.voice.NeliAppSection.SEARCH -> {
                             neliViewModel.selectTab(BottomNavTab.DISCOVERY)
                         }
-                        com.example.voice.NeliAppSection.LIBRARY -> {
+                        com.example.voice.NeliAppSection.LIBRARY,
+                        com.example.voice.NeliAppSection.MY_LIST -> {
                             neliViewModel.requestLibrarySection(com.example.ui.screens.LibrarySectionTab.MY_LIST)
                             neliViewModel.selectTab(BottomNavTab.LIBRARY)
                         }
@@ -1513,6 +1534,14 @@ fun NeliApp(
                         com.example.voice.NeliAppSection.WATCH_HISTORY -> {
                             neliViewModel.requestLibrarySection(com.example.ui.screens.LibrarySectionTab.WATCHED)
                             neliViewModel.selectTab(BottomNavTab.LIBRARY)
+                        }
+                        com.example.voice.NeliAppSection.ACCOUNT,
+                        com.example.voice.NeliAppSection.SETTINGS -> {
+                            neliViewModel.selectTab(BottomNavTab.ACCOUNT)
+                        }
+                        com.example.voice.NeliAppSection.COMING_SOON -> {
+                            neliViewModel.selectTab(BottomNavTab.HOME)
+                            neliViewModel.selectHomeTopTab("Trending")
                         }
                     }
                 }
@@ -1581,6 +1610,166 @@ fun NeliApp(
 
                 is com.example.voice.NeliVoiceNavigationEvent.ShowNotice -> {
                     Toast.makeText(context, event.message, Toast.LENGTH_SHORT).show()
+                }
+
+                is com.example.voice.NeliVoiceNavigationEvent.DownloadContent -> {
+                    val catalog = MediaContentRepository.mediaCatalog.value
+                    val q = event.query.trim()
+                    val target = event.contentId.takeIf { it.isNotBlank() }?.let { MediaContentRepository.getMediaById(it) }
+                        ?: catalog.firstOrNull { it.cleanDisplayTitle.equals(q, ignoreCase = true) || it.title.equals(q, ignoreCase = true) }
+                        ?: catalog.firstOrNull { q.isNotBlank() && (it.cleanDisplayTitle.contains(q, ignoreCase = true) || it.title.contains(q, ignoreCase = true)) }
+                    if (target != null) {
+                        neliViewModel.addDownload(target)
+                        neliViewModel.requestLibrarySection(com.example.ui.screens.LibrarySectionTab.DOWNLOADS)
+                        neliViewModel.selectTab(BottomNavTab.LIBRARY)
+                        Toast.makeText(context, "Downloading ${target.cleanDisplayTitle}", Toast.LENGTH_SHORT).show()
+                    } else {
+                        neliViewModel.selectTab(BottomNavTab.DISCOVERY)
+                        if (q.isNotBlank()) neliViewModel.updateDiscoverySearchQuery(q)
+                        Toast.makeText(context, "No downloadable title matched \"$q\"", Toast.LENGTH_SHORT).show()
+                    }
+                }
+
+                is com.example.voice.NeliVoiceNavigationEvent.DeleteDownload -> {
+                    val q = event.query.trim()
+                    val cid = event.contentId.trim()
+                    val currentDownloads = neliViewModel.downloads.value
+                    val matched = currentDownloads.filter { item ->
+                        (cid.isNotBlank() && (item.id.equals(cid, ignoreCase = true) || item.id.contains(cid, ignoreCase = true))) ||
+                            (q.isNotBlank() && (item.title.equals(q, ignoreCase = true) || item.title.contains(q, ignoreCase = true)))
+                    }
+                    neliViewModel.requestLibrarySection(com.example.ui.screens.LibrarySectionTab.DOWNLOADS)
+                    neliViewModel.selectTab(BottomNavTab.LIBRARY)
+                    if (matched.isNotEmpty()) {
+                        matched.forEach { neliViewModel.deleteDownload(it.id) }
+                        val label = if (matched.size == 1) matched.first().title else "${matched.size} downloaded items matching \"${q.ifBlank { cid }}\""
+                        Toast.makeText(context, "Deleted $label from Downloads", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(context, "No downloaded movie or series found for \"${q.ifBlank { cid }}\"", Toast.LENGTH_SHORT).show()
+                    }
+                }
+
+                is com.example.voice.NeliVoiceNavigationEvent.DeleteAllDownloads -> {
+                    neliViewModel.deleteAllDownloads()
+                    neliViewModel.requestLibrarySection(com.example.ui.screens.LibrarySectionTab.DOWNLOADS)
+                    neliViewModel.selectTab(BottomNavTab.LIBRARY)
+                    Toast.makeText(context, "Deleted all downloaded movies and episodes", Toast.LENGTH_SHORT).show()
+                }
+
+                is com.example.voice.NeliVoiceNavigationEvent.PlayDownloaded -> {
+                    val q = event.query.trim()
+                    val cid = event.contentId.trim()
+                    val matched = neliViewModel.downloads.value.firstOrNull { item ->
+                        item.downloadStatus == "COMPLETED" && (
+                            (cid.isNotBlank() && item.id.equals(cid, ignoreCase = true)) ||
+                                (q.isNotBlank() && (item.title.equals(q, ignoreCase = true) || item.title.contains(q, ignoreCase = true)))
+                            )
+                    }
+                    if (matched != null) {
+                        val resolvedUri = com.example.data.OfflineDownloadManager.resolvePlayableUriForDownloadedEntity(context, matched)
+                        val offlineChannel = com.example.model.LiveChannel(
+                            id = "dl_${matched.id}",
+                            name = matched.title,
+                            description = matched.genre.ifBlank { "Offline Download" },
+                            streamUrl = resolvedUri,
+                            streamFormat = if (resolvedUri.endsWith(".m3u8", ignoreCase = true)) "hls" else "mp4",
+                            thumbnailUrl = matched.posterUrl.ifBlank { matched.backdropUrl },
+                            categories = listOf(if (matched.type.equals("series", ignoreCase = true)) "Series" else "Movies"),
+                            isLiveBroadcast = false
+                        )
+                        startOrSwitchChannel(offlineChannel)
+                    } else {
+                        neliViewModel.requestLibrarySection(com.example.ui.screens.LibrarySectionTab.DOWNLOADS)
+                        neliViewModel.selectTab(BottomNavTab.LIBRARY)
+                        Toast.makeText(context, "Downloaded video \"${q.ifBlank { cid }}\" not found", Toast.LENGTH_SHORT).show()
+                    }
+                }
+
+                is com.example.voice.NeliVoiceNavigationEvent.UpdateWatchlist -> {
+                    val catalog = MediaContentRepository.mediaCatalog.value
+                    val q = event.query.trim()
+                    val target = event.contentId.takeIf { it.isNotBlank() }?.let { MediaContentRepository.getMediaById(it) }
+                        ?: catalog.firstOrNull { it.cleanDisplayTitle.equals(q, ignoreCase = true) || it.title.equals(q, ignoreCase = true) }
+                        ?: catalog.firstOrNull { q.isNotBlank() && (it.cleanDisplayTitle.contains(q, ignoreCase = true) || it.title.contains(q, ignoreCase = true)) }
+                    if (target != null) {
+                        val inList = target.id in neliViewModel.watchlistIds.value
+                        if (event.add && !inList) {
+                            neliViewModel.toggleWatchlist(target)
+                        } else if (!event.add && inList) {
+                            neliViewModel.removeWatchlistById(target.id)
+                        }
+                        val msg = if (event.add) "Added ${target.cleanDisplayTitle} to My List" else "Removed ${target.cleanDisplayTitle} from My List"
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(context, "Could not find \"$q\" in catalog", Toast.LENGTH_SHORT).show()
+                    }
+                }
+
+                is com.example.voice.NeliVoiceNavigationEvent.ClearWatchHistory -> {
+                    com.example.data.NeliWatchProgressManager.clearAllWatchHistory(context)
+                    Toast.makeText(context, "Cleared watch history", Toast.LENGTH_SHORT).show()
+                }
+
+                is com.example.voice.NeliVoiceNavigationEvent.SetComingSoonReminder -> {
+                    val catalog = MediaContentRepository.mediaCatalog.value
+                    val q = event.query.trim()
+                    val target = event.contentId.takeIf { it.isNotBlank() }?.let { MediaContentRepository.getMediaById(it) }
+                        ?: catalog.firstOrNull { it.cleanDisplayTitle.equals(q, ignoreCase = true) || it.title.equals(q, ignoreCase = true) }
+                        ?: catalog.firstOrNull { q.isNotBlank() && (it.cleanDisplayTitle.contains(q, ignoreCase = true) || it.title.contains(q, ignoreCase = true)) }
+                    if (target != null) {
+                        val enabled = com.example.data.ComingSoonReminderManager.toggleReminder(context, target)
+                        val msg = if (enabled) "Reminder set for ${target.cleanDisplayTitle}" else "Reminder removed for ${target.cleanDisplayTitle}"
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(context, "Could not find \"$q\" to set reminder", Toast.LENGTH_SHORT).show()
+                    }
+                }
+
+                is com.example.voice.NeliVoiceNavigationEvent.AudioControl -> {
+                    val audioMgr = context.getSystemService(android.content.Context.AUDIO_SERVICE) as? android.media.AudioManager
+                    when (event.action) {
+                        com.example.voice.NeliVoiceAction.MUTE_AUDIO -> {
+                            sharedPlayerController?.setVolume(0f)
+                            com.example.player.LivePlayerController.savePersistedMute(context, true)
+                            audioMgr?.adjustStreamVolume(
+                                android.media.AudioManager.STREAM_MUSIC,
+                                android.media.AudioManager.ADJUST_MUTE,
+                                android.media.AudioManager.FLAG_SHOW_UI
+                            )
+                            Toast.makeText(context, "Audio muted", Toast.LENGTH_SHORT).show()
+                        }
+                        com.example.voice.NeliVoiceAction.UNMUTE_AUDIO -> {
+                            sharedPlayerController?.setVolume(1f)
+                            com.example.player.LivePlayerController.savePersistedMute(context, false)
+                            audioMgr?.adjustStreamVolume(
+                                android.media.AudioManager.STREAM_MUSIC,
+                                android.media.AudioManager.ADJUST_UNMUTE,
+                                android.media.AudioManager.FLAG_SHOW_UI
+                            )
+                            Toast.makeText(context, "Audio unmuted", Toast.LENGTH_SHORT).show()
+                        }
+                        com.example.voice.NeliVoiceAction.VOLUME_UP -> {
+                            audioMgr?.adjustStreamVolume(
+                                android.media.AudioManager.STREAM_MUSIC,
+                                android.media.AudioManager.ADJUST_RAISE,
+                                android.media.AudioManager.FLAG_SHOW_UI
+                            )
+                        }
+                        com.example.voice.NeliVoiceAction.VOLUME_DOWN -> {
+                            audioMgr?.adjustStreamVolume(
+                                android.media.AudioManager.STREAM_MUSIC,
+                                android.media.AudioManager.ADJUST_LOWER,
+                                android.media.AudioManager.FLAG_SHOW_UI
+                            )
+                        }
+                        com.example.voice.NeliVoiceAction.SWITCH_AUDIO_LANGUAGE -> {
+                            val lang = if (event.languageCode.equals("en", ignoreCase = true)) "en" else "sw"
+                            val applied = sharedPlayerController?.switchAzamAudioLanguage(lang) ?: lang
+                            val label = if (applied == "en") "English" else "Kiswahili"
+                            Toast.makeText(context, "Audio language: $label", Toast.LENGTH_SHORT).show()
+                        }
+                        else -> Unit
+                    }
                 }
 
                 is com.example.voice.NeliVoiceNavigationEvent.DeferredContentCommand -> {

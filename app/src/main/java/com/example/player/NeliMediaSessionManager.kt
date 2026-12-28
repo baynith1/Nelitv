@@ -193,6 +193,33 @@ object NeliMediaSessionManager {
                     )
                     routeFromSession(parsed)
                 }
+
+                override fun onCustomAction(action: String, extras: Bundle?) {
+                    Log.d(TAG, "Voice/Media: onCustomAction('$action')")
+                    val query = extras?.getString("query")
+                        ?: extras?.getString("command")
+                        ?: extras?.getString("title")
+                        ?: ""
+                    val contentId = extras?.getString("contentId")
+                        ?: extras?.getString("id")
+                        ?: ""
+                    val section = extras?.getString("section") ?: ""
+                    val structured = NeliVoiceCommand.fromWireMap(
+                        actionName = action.removePrefix("com.nelitv.app.ACTION_").removePrefix("NELI_"),
+                        query = query,
+                        contentId = contentId,
+                        sectionSlug = section,
+                        source = NeliVoiceSource.EXTERNAL_AI_AGENT
+                    )
+                    val resolved = structured ?: NeliAndroidVoiceIntentAdapter.parseNaturalLanguageCommand(
+                        rawUtterance = query.ifBlank { action.replace('_', ' ') },
+                        defaultToPlay = false,
+                        source = NeliVoiceSource.EXTERNAL_AI_AGENT
+                    )
+                    if (resolved != null) {
+                        routeFromSession(resolved)
+                    }
+                }
             })
             session.setPlaybackState(
                 PlaybackState.Builder()

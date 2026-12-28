@@ -26,7 +26,24 @@ enum class NeliVoiceAction {
     OPEN_LIVE_TV,
     OPEN_LIBRARY,
     OPEN_DOWNLOADS,
-    OPEN_WATCH_HISTORY;
+    OPEN_WATCH_HISTORY,
+    OPEN_ACCOUNT,
+    OPEN_SETTINGS,
+    OPEN_MY_LIST,
+    OPEN_COMING_SOON,
+    DOWNLOAD_CONTENT,
+    DELETE_DOWNLOAD,
+    DELETE_ALL_DOWNLOADS,
+    PLAY_DOWNLOADED,
+    ADD_TO_WATCHLIST,
+    REMOVE_FROM_WATCHLIST,
+    CLEAR_WATCH_HISTORY,
+    SET_REMINDER,
+    MUTE_AUDIO,
+    UNMUTE_AUDIO,
+    VOLUME_UP,
+    VOLUME_DOWN,
+    SWITCH_AUDIO_LANGUAGE;
 
     companion object {
         fun fromWireName(raw: String?): NeliVoiceAction? {
@@ -53,7 +70,11 @@ enum class NeliAppSection(val wireSlug: String) {
     SEARCH("search"),
     LIBRARY("library"),
     DOWNLOADS("downloads"),
-    WATCH_HISTORY("watch-history");
+    WATCH_HISTORY("watch-history"),
+    MY_LIST("my-list"),
+    ACCOUNT("account"),
+    SETTINGS("settings"),
+    COMING_SOON("coming-soon");
 
     companion object {
         fun fromSlug(raw: String?): NeliAppSection? {
@@ -62,16 +83,20 @@ enum class NeliAppSection(val wireSlug: String) {
                 ?.replace(' ', '-')
                 .orEmpty()
             return when (clean) {
-                "home", "trending", "main" -> HOME
-                "movie", "movies", "films", "cinema" -> MOVIES
-                "series", "tv-series", "shows", "tv-shows", "dramas" -> SERIES
+                "home", "trending", "main", "nyumbani" -> HOME
+                "movie", "movies", "films", "cinema", "filamu" -> MOVIES
+                "series", "tv-series", "shows", "tv-shows", "dramas", "tamthilia" -> SERIES
                 "short-tv", "short-drama", "short-dramas", "shorts", "shorttv", "reels" -> SHORT_TV
-                "live", "live-tv", "livetv", "channels", "tv" -> LIVE_TV
+                "live", "live-tv", "livetv", "channels", "tv", "vituo" -> LIVE_TV
                 "midnight", "18+", "adult", "late-night" -> MIDNIGHT
-                "search", "discover", "discovery", "explore" -> SEARCH
-                "library", "my-list", "watchlist", "saved" -> LIBRARY
-                "downloads", "download", "offline" -> DOWNLOADS
-                "watch-history", "history", "watched", "continue-watching" -> WATCH_HISTORY
+                "search", "discover", "discovery", "explore", "tafuta" -> SEARCH
+                "library", "maktaba" -> LIBRARY
+                "my-list", "mylist", "watchlist", "saved", "favorites", "favourites" -> MY_LIST
+                "downloads", "download", "offline", "vipakuliwa" -> DOWNLOADS
+                "watch-history", "history", "watched", "continue-watching", "historia" -> WATCH_HISTORY
+                "account", "me", "profile", "akaunti", "wasifu" -> ACCOUNT
+                "settings", "preferences", "mipangilio" -> SETTINGS
+                "coming-soon", "comingsoon", "upcoming", "zinazokuja" -> COMING_SOON
                 else -> null
             }
         }
@@ -92,7 +117,7 @@ enum class NeliVoiceContentType {
 }
 
 /**
- * Origin of a structured [NeliVoiceCommand] for auditability and future multi-assistant routing.
+ * Origin of a structured [NeliVoiceCommand] for auditability and multi-assistant routing.
  */
 enum class NeliVoiceSource(val wireName: String) {
     ANDROID_ASSISTANT("android_assistant"),
@@ -100,6 +125,7 @@ enum class NeliVoiceSource(val wireName: String) {
     DEEP_LINK("deep_link"),
     MEDIA_SESSION("media_session"),
     SYSTEM_SEARCH("system_search"),
+    EXTERNAL_AI_AGENT("external_ai_agent"),
     FUTURE_PROVIDER_ADAPTER("future_provider_adapter")
 }
 
@@ -205,6 +231,10 @@ data class NeliVoiceCommand(
             NeliVoiceAction.OPEN_LIBRARY -> NeliAppSection.LIBRARY
             NeliVoiceAction.OPEN_DOWNLOADS -> NeliAppSection.DOWNLOADS
             NeliVoiceAction.OPEN_WATCH_HISTORY -> NeliAppSection.WATCH_HISTORY
+            NeliVoiceAction.OPEN_ACCOUNT -> NeliAppSection.ACCOUNT
+            NeliVoiceAction.OPEN_SETTINGS -> NeliAppSection.SETTINGS
+            NeliVoiceAction.OPEN_MY_LIST -> NeliAppSection.MY_LIST
+            NeliVoiceAction.OPEN_COMING_SOON -> NeliAppSection.COMING_SOON
             NeliVoiceAction.OPEN_SECTION -> section ?: return null
             else -> section
         }

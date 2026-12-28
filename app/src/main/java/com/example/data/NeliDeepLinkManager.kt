@@ -55,7 +55,14 @@ sealed class NeliDeepLinkRoute {
     ) : NeliDeepLinkRoute()
 
     data class Section(
-        val sectionSlug: String // "home", "movies", "series", "short-tv", "live-tv", "midnight", "library", "downloads", "watch-history"
+        val sectionSlug: String // "home", "movies", "series", "short-tv", "live-tv", "midnight", "library", "downloads", "watch-history", "my-list", "account", "settings", "coming-soon"
+    ) : NeliDeepLinkRoute()
+
+    data class AiAction(
+        val actionName: String,
+        val query: String = "",
+        val contentId: String = "",
+        val section: String = ""
     ) : NeliDeepLinkRoute()
 
     data object Home : NeliDeepLinkRoute()
@@ -240,9 +247,107 @@ object NeliDeepLinkManager {
                 }
             }
 
-            "midnight", "library", "downloads", "watch-history", "history" -> {
-                val canonical = if (first == "history") "watch-history" else first
+            "midnight", "library", "downloads", "watch-history", "history",
+            "my-list", "mylist", "watchlist", "account", "me", "profile",
+            "settings", "coming-soon", "comingsoon" -> {
+                val canonical = when (first) {
+                    "history" -> "watch-history"
+                    "mylist", "watchlist" -> "my-list"
+                    "me", "profile" -> "account"
+                    "comingsoon" -> "coming-soon"
+                    else -> first
+                }
                 NeliDeepLinkRoute.Section(canonical)
+            }
+
+            "action", "ai", "command" -> {
+                val actionName = second.ifBlank {
+                    optQuery(query, "action", "cmd", "command").orEmpty()
+                }
+                val q = optQuery(query, "q", "query", "title", "name", "language").orEmpty()
+                val cid = optQuery(query, "id", "contentId", "movie", "watch").orEmpty()
+                val sec = optQuery(query, "section", "tab", "feature").orEmpty()
+                if (actionName.isNotBlank()) {
+                    NeliDeepLinkRoute.AiAction(
+                        actionName = actionName,
+                        query = q,
+                        contentId = cid,
+                        section = sec
+                    )
+                } else if (q.isNotBlank()) {
+                    NeliDeepLinkRoute.AiAction(
+                        actionName = "NATURAL_COMMAND",
+                        query = q,
+                        contentId = cid,
+                        section = sec
+                    )
+                } else {
+                    NeliDeepLinkRoute.Home
+                }
+            }
+
+            "delete-download", "remove-download", "delete-downloads" -> {
+                val q = optQuery(query, "q", "query", "title", "name") ?: second
+                val cid = optQuery(query, "id", "contentId").orEmpty()
+                NeliDeepLinkRoute.AiAction(
+                    actionName = "DELETE_DOWNLOAD",
+                    query = q.trim(),
+                    contentId = cid
+                )
+            }
+
+            "delete-all-downloads", "clear-downloads" -> {
+                NeliDeepLinkRoute.AiAction(actionName = "DELETE_ALL_DOWNLOADS")
+            }
+
+            "download" -> {
+                val q = optQuery(query, "q", "query", "title", "name") ?: second
+                val cid = optQuery(query, "id", "contentId").orEmpty()
+                if (q.isBlank() && cid.isBlank()) {
+                    NeliDeepLinkRoute.Section("downloads")
+                } else {
+                    NeliDeepLinkRoute.AiAction(
+                        actionName = "DOWNLOAD_CONTENT",
+                        query = q.trim(),
+                        contentId = cid
+                    )
+                }
+            }
+
+            "play-downloaded", "play-offline" -> {
+                val q = optQuery(query, "q", "query", "title", "name") ?: second
+                val cid = optQuery(query, "id", "contentId").orEmpty()
+                NeliDeepLinkRoute.AiAction(
+                    actionName = "PLAY_DOWNLOADED",
+                    query = q.trim(),
+                    contentId = cid
+                )
+            }
+
+            "remind", "reminder" -> {
+                val q = optQuery(query, "q", "query", "title", "name") ?: second
+                val cid = optQuery(query, "id", "contentId").orEmpty()
+                NeliDeepLinkRoute.AiAction(
+                    actionName = "SET_REMINDER",
+                    query = q.trim(),
+                    contentId = cid
+                )
+            }
+
+            "clear-history", "clear-watch-history" -> {
+                NeliDeepLinkRoute.AiAction(actionName = "CLEAR_WATCH_HISTORY")
+            }
+
+            "mute" -> NeliDeepLinkRoute.AiAction(actionName = "MUTE_AUDIO")
+            "unmute" -> NeliDeepLinkRoute.AiAction(actionName = "UNMUTE_AUDIO")
+            "volume" -> {
+                val dir = (optQuery(query, "dir", "direction", "level") ?: second).lowercase(Locale.US)
+                val act = when {
+                    dir.contains("down") || dir == "lower" || dir == "-" -> "VOLUME_DOWN"
+                    dir.contains("mute") -> "MUTE_AUDIO"
+                    else -> "VOLUME_UP"
+                }
+                NeliDeepLinkRoute.AiAction(actionName = act)
             }
 
             "movies", "series", "anime", "short-drama", "short-dramas", "short_dramas", "shorts" -> {

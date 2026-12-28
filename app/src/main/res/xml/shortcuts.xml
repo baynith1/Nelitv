@@ -74,7 +74,7 @@
         </capability-binding>
     </shortcut>
 
-    <!-- Google Assistant App Action: Open any NeliPlay destination (Home, Movies, Series, Short TV, Live TV, Library, Downloads, Watch History, Search) -->
+    <!-- Google Assistant & Gemini App Action: Open any NeliPlay destination (Home, Movies, Series, Short TV, Live TV, Library, My List, Downloads, Watch History, Account, Settings, Coming Soon, Search) -->
     <capability android:name="actions.intent.OPEN_APP_FEATURE">
         <intent
             android:action="android.intent.action.VIEW"
@@ -86,12 +86,42 @@
         </intent>
     </capability>
 
-    <!-- Google Assistant App Action: Universal in-app search ("Search for Spider-Man on NeliPlay", "Find Swahili movies on NeliPlay") -->
+    <!-- Google Assistant & Gemini App Action: Universal in-app search ("Search for Spider-Man on NeliPlay", "Find Swahili movies on NeliPlay") -->
     <capability android:name="actions.intent.GET_THING">
         <intent
             android:action="android.intent.action.SEARCH"
             android:targetPackage="com.nelitv.app"
             android:targetClass="com.example.MainActivity">
+            <parameter
+                android:name="thing.name"
+                android:key="query" />
+        </intent>
+    </capability>
+
+    <!-- External AI Action: Delete downloaded movies/series or clear items -->
+    <capability android:name="actions.intent.DELETE_THING">
+        <intent
+            android:action="com.nelitv.app.ACTION_AI_COMMAND"
+            android:targetPackage="com.nelitv.app"
+            android:targetClass="com.example.MainActivity">
+            <extra
+                android:name="action"
+                android:value="DELETE_DOWNLOAD" />
+            <parameter
+                android:name="thing.name"
+                android:key="query" />
+        </intent>
+    </capability>
+
+    <!-- External AI Action: Download movies/series or save to My List -->
+    <capability android:name="actions.intent.CREATE_THING">
+        <intent
+            android:action="com.nelitv.app.ACTION_AI_COMMAND"
+            android:targetPackage="com.nelitv.app"
+            android:targetClass="com.example.MainActivity">
+            <extra
+                android:name="action"
+                android:value="DOWNLOAD_CONTENT" />
             <parameter
                 android:name="thing.name"
                 android:key="query" />

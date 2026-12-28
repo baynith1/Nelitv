@@ -19,13 +19,14 @@ object NeliAndroidVoiceIntentAdapter : NeliVoiceProviderAdapter<Intent> {
 
     const val ACTION_GMS_SEARCH = "com.google.android.gms.actions.SEARCH_ACTION"
     const val ACTION_MEDIA_PLAY_FROM_SEARCH = MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH
+    const val ACTION_EXTERNAL_AI_COMMAND = "com.nelitv.app.ACTION_AI_COMMAND"
 
     private val WAKE_WORD_PREFIX_REGEX = Regex(
-        """^(?:hey|ok|okay)\s+(?:google|assistant|neli|neliplay)[,\s]+""",
+        """^(?:(?:hey|ok|okay)\s+)?(?:google|assistant|gemini|bixby|alexa|copilot|siri|neli|neliplay)[,\s]+""",
         RegexOption.IGNORE_CASE
     )
     private val APP_SUFFIX_REGEX = Regex(
-        """\s+(?:on|in|with|using|kwenye)\s+(?:neli\s*play|neli\s*tv|neliplay|nelitv)\s*[.!?]*$""",
+        """\s+(?:on|in|with|using|from|kwenye|katika)\s+(?:neli\s*play|neli\s*tv|neliplay|nelitv)\s*[.!?]*$""",
         RegexOption.IGNORE_CASE
     )
     private val OPEN_APP_AND_PREFIX_REGEX = Regex(
@@ -55,6 +56,57 @@ object NeliAndroidVoiceIntentAdapter : NeliVoiceProviderAdapter<Intent> {
         val action = intent.action.orEmpty()
 
         return when (action) {
+            ACTION_EXTERNAL_AI_COMMAND,
+            Intent.ACTION_VOICE_COMMAND -> {
+                val explicitAction = intent.getStringExtra("action")
+                    ?: intent.getStringExtra("neli_action")
+                    ?: intent.getStringExtra("command_action")
+                val query = extractSearchQueryFromIntent(intent)
+                    .ifBlank { intent.getStringExtra("command").orEmpty().trim() }
+                    .ifBlank { intent.getStringExtra("utterance").orEmpty().trim() }
+                    .ifBlank { intent.getStringExtra("thing.name").orEmpty().trim() }
+                    .ifBlank { intent.getStringExtra("name").orEmpty().trim() }
+                val contentId = intent.getStringExtra("contentId")
+                    ?: intent.getStringExtra("content_id")
+                    ?: intent.getStringExtra("id")
+                    ?: ""
+                val sectionSlug = intent.getStringExtra("section")
+                    ?: intent.getStringExtra("neliplay_feature")
+                    ?: intent.getStringExtra("feature")
+                    ?: ""
+                val playFirst = intent.getBooleanExtra("playFirstResult", false)
+
+                if (!explicitAction.isNullOrBlank()) {
+                    NeliVoiceCommand.fromWireMap(
+                        actionName = explicitAction,
+                        query = query,
+                        contentId = contentId,
+                        sectionSlug = sectionSlug,
+                        playFirstResult = playFirst,
+                        source = NeliVoiceSource.EXTERNAL_AI_AGENT
+                    )
+                } else if (query.isNotBlank()) {
+                    parseNaturalLanguageCommand(
+                        rawUtterance = query,
+                        defaultToPlay = false,
+                        source = NeliVoiceSource.EXTERNAL_AI_AGENT
+                    )
+                } else if (sectionSlug.isNotBlank()) {
+                    parseNaturalLanguageCommand(
+                        rawUtterance = "open $sectionSlug",
+                        defaultToPlay = false,
+                        source = NeliVoiceSource.EXTERNAL_AI_AGENT
+                    )
+                } else {
+                    NeliVoiceCommand(
+                        action = NeliVoiceAction.OPEN_APP,
+                        section = NeliAppSection.HOME,
+                        source = NeliVoiceSource.EXTERNAL_AI_AGENT,
+                        rawInput = action
+                    ).validatedOrNull()
+                }
+            }
+
             ACTION_MEDIA_PLAY_FROM_SEARCH -> {
                 val rawQuery = extractSearchQueryFromIntent(intent)
                 val focus = intent.getStringExtra(MediaStore.EXTRA_MEDIA_FOCUS).orEmpty()
@@ -123,20 +175,7 @@ object NeliAndroidVoiceIntentAdapter : NeliVoiceProviderAdapter<Intent> {
                 if (!appActionFeature.isNullOrBlank()) {
                     val mappedSection = NeliAppSection.fromSlug(appActionFeature)
                     if (mappedSection != null) {
-                        val mappedAction = when (mappedSection) {
-                            NeliAppSection.HOME -> NeliVoiceAction.OPEN_HOME
-                            NeliAppSection.LIVE_TV -> NeliVoiceAction.OPEN_LIVE_TV
-                            NeliAppSection.LIBRARY -> NeliVoiceAction.OPEN_LIBRARY
-                            NeliAppSection.DOWNLOADS -> NeliVoiceAction.OPEN_DOWNLOADS
-                            NeliAppSection.WATCH_HISTORY -> NeliVoiceAction.OPEN_WATCH_HISTORY
-                            else -> NeliVoiceAction.OPEN_SECTION
-                        }
-                        return NeliVoiceCommand(
-                            action = mappedAction,
-                            section = mappedSection,
-                            source = source,
-                            rawInput = appActionFeature
-                        ).validatedOrNull()
+                        return buildSectionCommand(mappedSection, source, appActionFeature)
                     }
                     return parseNaturalLanguageCommand(
                         rawUtterance = appActionFeature,
@@ -169,6 +208,31 @@ object NeliAndroidVoiceIntentAdapter : NeliVoiceProviderAdapter<Intent> {
         }
     }
 
+    private fun buildSectionCommand(
+        mappedSection: NeliAppSection,
+        source: NeliVoiceSource,
+        rawInput: String
+    ): NeliVoiceCommand? {
+        val mappedAction = when (mappedSection) {
+            NeliAppSection.HOME -> NeliVoiceAction.OPEN_HOME
+            NeliAppSection.LIVE_TV -> NeliVoiceAction.OPEN_LIVE_TV
+            NeliAppSection.LIBRARY -> NeliVoiceAction.OPEN_LIBRARY
+            NeliAppSection.DOWNLOADS -> NeliVoiceAction.OPEN_DOWNLOADS
+            NeliAppSection.WATCH_HISTORY -> NeliVoiceAction.OPEN_WATCH_HISTORY
+            NeliAppSection.ACCOUNT -> NeliVoiceAction.OPEN_ACCOUNT
+            NeliAppSection.SETTINGS -> NeliVoiceAction.OPEN_SETTINGS
+            NeliAppSection.MY_LIST -> NeliVoiceAction.OPEN_MY_LIST
+            NeliAppSection.COMING_SOON -> NeliVoiceAction.OPEN_COMING_SOON
+            else -> NeliVoiceAction.OPEN_SECTION
+        }
+        return NeliVoiceCommand(
+            action = mappedAction,
+            section = mappedSection,
+            source = source,
+            rawInput = rawInput
+        ).validatedOrNull()
+    }
+
     /**
      * Converts any NeliPlay custom scheme (`neliplay://...`) or App Link (`https://neliplay.ai.studio/...`)
      * into a validated [NeliVoiceCommand].
@@ -194,20 +258,29 @@ object NeliAndroidVoiceIntentAdapter : NeliVoiceProviderAdapter<Intent> {
 
             is NeliDeepLinkRoute.Section -> {
                 val mappedSection = NeliAppSection.fromSlug(route.sectionSlug) ?: NeliAppSection.HOME
-                val action = when (mappedSection) {
-                    NeliAppSection.HOME -> NeliVoiceAction.OPEN_HOME
-                    NeliAppSection.LIVE_TV -> NeliVoiceAction.OPEN_LIVE_TV
-                    NeliAppSection.LIBRARY -> NeliVoiceAction.OPEN_LIBRARY
-                    NeliAppSection.DOWNLOADS -> NeliVoiceAction.OPEN_DOWNLOADS
-                    NeliAppSection.WATCH_HISTORY -> NeliVoiceAction.OPEN_WATCH_HISTORY
-                    else -> NeliVoiceAction.OPEN_SECTION
+                buildSectionCommand(mappedSection, NeliVoiceSource.DEEP_LINK, rawUri.orEmpty())
+            }
+
+            is NeliDeepLinkRoute.AiAction -> {
+                if (route.actionName.equals("NATURAL_COMMAND", ignoreCase = true)) {
+                    parseNaturalLanguageCommand(
+                        rawUtterance = route.query,
+                        defaultToPlay = false,
+                        source = NeliVoiceSource.EXTERNAL_AI_AGENT
+                    )
+                } else {
+                    NeliVoiceCommand.fromWireMap(
+                        actionName = route.actionName,
+                        query = route.query,
+                        contentId = route.contentId,
+                        sectionSlug = route.section,
+                        source = NeliVoiceSource.EXTERNAL_AI_AGENT
+                    ) ?: parseNaturalLanguageCommand(
+                        rawUtterance = "${route.actionName.replace('-', ' ')} ${route.query}".trim(),
+                        defaultToPlay = false,
+                        source = NeliVoiceSource.EXTERNAL_AI_AGENT
+                    )
                 }
-                NeliVoiceCommand(
-                    action = action,
-                    section = mappedSection,
-                    source = NeliVoiceSource.DEEP_LINK,
-                    rawInput = rawUri.orEmpty()
-                ).validatedOrNull()
             }
 
             is NeliDeepLinkRoute.CatalogTab -> {
@@ -366,6 +439,163 @@ object NeliAndroidVoiceIntentAdapter : NeliVoiceProviderAdapter<Intent> {
             ).validatedOrNull()
         }
 
+        // 1b. Audio, volume & language controls
+        if (lower in setOf("mute", "mute audio", "mute sound", "mute volume", "silence", "zima sauti", "nyamazisha")) {
+            return NeliVoiceCommand(action = NeliVoiceAction.MUTE_AUDIO, source = source, rawInput = sanitized).validatedOrNull()
+        }
+        if (lower in setOf("unmute", "unmute audio", "unmute sound", "restore sound", "washa sauti", "rudisha sauti")) {
+            return NeliVoiceCommand(action = NeliVoiceAction.UNMUTE_AUDIO, source = source, rawInput = sanitized).validatedOrNull()
+        }
+        if (lower in setOf("volume up", "turn up volume", "increase volume", "louder", "ongeza sauti", "pandisha sauti")) {
+            return NeliVoiceCommand(action = NeliVoiceAction.VOLUME_UP, source = source, rawInput = sanitized).validatedOrNull()
+        }
+        if (lower in setOf("volume down", "turn down volume", "decrease volume", "quieter", "lower volume", "punguza sauti", "shusha sauti")) {
+            return NeliVoiceCommand(action = NeliVoiceAction.VOLUME_DOWN, source = source, rawInput = sanitized).validatedOrNull()
+        }
+        val audioLangMatch = Regex(
+            """^(?:switch|change|set|badili)\s+(?:audio|language|lugha)(?:\s+(?:to|kwenda))?\s+(swahili|kiswahili|english|kiingereza|sw|en)$""",
+            RegexOption.IGNORE_CASE
+        ).find(text)
+        if (audioLangMatch != null) {
+            val langToken = audioLangMatch.groupValues[1].lowercase(Locale.US)
+            val langCode = if (langToken.startsWith("en") || langToken.startsWith("kiing")) "en" else "sw"
+            return NeliVoiceCommand(
+                action = NeliVoiceAction.SWITCH_AUDIO_LANGUAGE,
+                query = langCode,
+                source = source,
+                rawInput = sanitized
+            ).validatedOrNull()
+        }
+
+        // 1c. Download management (delete all, delete specific downloaded movie/series, download, play offline)
+        if (lower in setOf(
+                "delete all downloads", "remove all downloads", "clear all downloads", "clear downloads",
+                "delete downloaded movies", "delete all downloaded movies",
+                "futa downloads zote", "futa vipakuliwa vyote", "ondoa downloads zote"
+            )
+        ) {
+            return NeliVoiceCommand(
+                action = NeliVoiceAction.DELETE_ALL_DOWNLOADS,
+                source = source,
+                rawInput = sanitized
+            ).validatedOrNull()
+        }
+
+        val deleteDownloadRegex = Regex(
+            """^(?:delete|remove|erase|futa|ondoa)\s+(?:the\s+)?(?:downloaded\s+|offline\s+)?(?:movie\s+|series\s+|episode\s+|video\s+|download\s+|filamu\s+|tamthilia\s+)?(.+?)(?:\s+(?:from\s+)?(?:my\s+)?(?:downloads|offline|vipakuliwa))?$""",
+            RegexOption.IGNORE_CASE
+        )
+        if (lower.startsWith("delete ") || lower.startsWith("remove ") || lower.startsWith("erase ") ||
+            lower.startsWith("futa ") || lower.startsWith("ondoa ")
+        ) {
+            // Clear watch history check first
+            if (lower.contains("history") || lower.contains("historia")) {
+                return NeliVoiceCommand(
+                    action = NeliVoiceAction.CLEAR_WATCH_HISTORY,
+                    source = source,
+                    rawInput = sanitized
+                ).validatedOrNull()
+            }
+            // Remove from watchlist / my list check
+            if (lower.contains("watchlist") || lower.contains("my list") || lower.contains("saved") || lower.contains("orodha")) {
+                val target = text
+                    .replace(Regex("""^(?:delete|remove|futa|ondoa)\s+""", RegexOption.IGNORE_CASE), "")
+                    .replace(Regex("""\s+(?:from\s+|kwenye\s+)?(?:my\s+)?(?:watchlist|my\s+list|saved|orodha).*$""", RegexOption.IGNORE_CASE), "")
+                    .trim()
+                if (target.isNotBlank()) {
+                    return NeliVoiceCommand(
+                        action = NeliVoiceAction.REMOVE_FROM_WATCHLIST,
+                        query = target,
+                        source = source,
+                        rawInput = sanitized
+                    ).validatedOrNull()
+                }
+            }
+            val delMatch = deleteDownloadRegex.find(text)
+            val targetTitle = delMatch?.groupValues?.getOrNull(1)?.trim().orEmpty()
+            if (targetTitle.isNotBlank()) {
+                return NeliVoiceCommand(
+                    action = NeliVoiceAction.DELETE_DOWNLOAD,
+                    query = targetTitle,
+                    source = source,
+                    rawInput = sanitized
+                ).validatedOrNull()
+            }
+        }
+
+        if (lower in setOf("clear watch history", "clear history", "reset watch history", "futa historia", "futa historia ya kuangalia")) {
+            return NeliVoiceCommand(
+                action = NeliVoiceAction.CLEAR_WATCH_HISTORY,
+                source = source,
+                rawInput = sanitized
+            ).validatedOrNull()
+        }
+
+        val downloadMatch = Regex(
+            """^(?:download|pakua)\s+(?:the\s+)?(?:movie\s+|series\s+|episode\s+|filamu\s+|tamthilia\s+)?(.+)$""",
+            RegexOption.IGNORE_CASE
+        ).find(text)
+        if (downloadMatch != null) {
+            val target = downloadMatch.groupValues[1].trim()
+            if (target.isNotBlank()) {
+                return NeliVoiceCommand(
+                    action = NeliVoiceAction.DOWNLOAD_CONTENT,
+                    query = target,
+                    source = source,
+                    rawInput = sanitized
+                ).validatedOrNull()
+            }
+        }
+
+        val playOfflineMatch = Regex(
+            """^(?:play|watch|cheza|angalia)\s+(?:the\s+)?(?:downloaded|offline)\s+(?:movie\s+|series\s+|episode\s+|video\s+|filamu\s+)?(.+)$""",
+            RegexOption.IGNORE_CASE
+        ).find(text)
+        if (playOfflineMatch != null) {
+            val target = playOfflineMatch.groupValues[1].trim()
+            if (target.isNotBlank()) {
+                return NeliVoiceCommand(
+                    action = NeliVoiceAction.PLAY_DOWNLOADED,
+                    query = target,
+                    source = source,
+                    rawInput = sanitized
+                ).validatedOrNull()
+            }
+        }
+
+        // 1d. Watchlist & Coming Soon reminder commands
+        val addWatchlistMatch = Regex(
+            """^(?:add|save|hifadhi|ongeza)\s+(.+?)\s+(?:to|kwenye)\s+(?:my\s+)?(?:watchlist|my\s+list|library|favorites|orodha)$""",
+            RegexOption.IGNORE_CASE
+        ).find(text)
+        if (addWatchlistMatch != null) {
+            val target = addWatchlistMatch.groupValues[1].trim()
+            if (target.isNotBlank()) {
+                return NeliVoiceCommand(
+                    action = NeliVoiceAction.ADD_TO_WATCHLIST,
+                    query = target,
+                    source = source,
+                    rawInput = sanitized
+                ).validatedOrNull()
+            }
+        }
+
+        val remindMatch = Regex(
+            """^(?:remind\s+me(?:\s+(?:about|for|when))?|set\s+(?:a\s+)?reminder(?:\s+for)?|nikumbushe(?:\s+kuhusu)?)\s+(.+)$""",
+            RegexOption.IGNORE_CASE
+        ).find(text)
+        if (remindMatch != null) {
+            val target = remindMatch.groupValues[1].trim()
+            if (target.isNotBlank()) {
+                return NeliVoiceCommand(
+                    action = NeliVoiceAction.SET_REMINDER,
+                    query = target,
+                    source = source,
+                    rawInput = sanitized
+                ).validatedOrNull()
+            }
+        }
+
         // 2. Open app or section commands
         if (lower in setOf("open neliplay", "launch neliplay", "start neliplay", "open neli tv", "fungua neliplay")) {
             return NeliVoiceCommand(
@@ -382,20 +612,7 @@ object NeliAndroidVoiceIntentAdapter : NeliVoiceProviderAdapter<Intent> {
             val target = openPrefixMatch.groupValues[1].trim()
             val mappedSection = NeliAppSection.fromSlug(target)
             if (mappedSection != null) {
-                val mappedAction = when (mappedSection) {
-                    NeliAppSection.HOME -> NeliVoiceAction.OPEN_HOME
-                    NeliAppSection.LIVE_TV -> NeliVoiceAction.OPEN_LIVE_TV
-                    NeliAppSection.LIBRARY -> NeliVoiceAction.OPEN_LIBRARY
-                    NeliAppSection.DOWNLOADS -> NeliVoiceAction.OPEN_DOWNLOADS
-                    NeliAppSection.WATCH_HISTORY -> NeliVoiceAction.OPEN_WATCH_HISTORY
-                    else -> NeliVoiceAction.OPEN_SECTION
-                }
-                return NeliVoiceCommand(
-                    action = mappedAction,
-                    section = mappedSection,
-                    source = source,
-                    rawInput = sanitized
-                ).validatedOrNull()
+                return buildSectionCommand(mappedSection, source, sanitized)
             }
         }
 

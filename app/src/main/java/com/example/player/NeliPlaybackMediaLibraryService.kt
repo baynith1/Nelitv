@@ -118,6 +118,72 @@ class NeliPlaybackMediaLibraryService : MediaLibraryService() {
 
     private val libraryCallback = object : MediaLibrarySession.Callback {
 
+        override fun onConnect(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo
+        ): MediaSession.ConnectionResult {
+            val baseResult = super.onConnect(session, controller)
+            val sessionCommands = baseResult.availableSessionCommands.buildUpon()
+                .add(androidx.media3.session.SessionCommand(NeliAndroidVoiceIntentAdapter.ACTION_EXTERNAL_AI_COMMAND, android.os.Bundle.EMPTY))
+                .apply {
+                    NeliVoiceAction.entries.forEach { act ->
+                        add(androidx.media3.session.SessionCommand(act.name, android.os.Bundle.EMPTY))
+                    }
+                }
+                .build()
+            return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                .setAvailableSessionCommands(sessionCommands)
+                .setAvailablePlayerCommands(baseResult.availablePlayerCommands)
+                .build()
+        }
+
+        override fun onCustomCommand(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            customCommand: androidx.media3.session.SessionCommand,
+            args: android.os.Bundle
+        ): ListenableFuture<androidx.media3.session.SessionResult> {
+            val actionName = if (customCommand.customAction == NeliAndroidVoiceIntentAdapter.ACTION_EXTERNAL_AI_COMMAND) {
+                args.getString("action").orEmpty()
+            } else {
+                customCommand.customAction
+            }
+            val query = args.getString("query")
+                ?: args.getString("command")
+                ?: args.getString("title")
+                ?: ""
+            val contentId = args.getString("contentId") ?: args.getString("id") ?: ""
+            val section = args.getString("section") ?: ""
+
+            val parsed = NeliVoiceCommand.fromWireMap(
+                actionName = actionName,
+                query = query,
+                contentId = contentId,
+                sectionSlug = section,
+                source = NeliVoiceSource.EXTERNAL_AI_AGENT
+            ) ?: NeliAndroidVoiceIntentAdapter.parseNaturalLanguageCommand(
+                rawUtterance = query.ifBlank { actionName.replace('_', ' ') },
+                defaultToPlay = false,
+                source = NeliVoiceSource.EXTERNAL_AI_AGENT
+            )
+
+            return if (parsed != null) {
+                NeliVoiceCommandRouter.routeCommand(
+                    context = applicationContext,
+                    rawCommand = parsed,
+                    isTvDevice = isTelevisionDevice()
+                )
+                bringAppToForegroundIfNeeded()
+                Futures.immediateFuture(
+                    androidx.media3.session.SessionResult(androidx.media3.session.SessionResult.RESULT_SUCCESS)
+                )
+            } else {
+                Futures.immediateFuture(
+                    androidx.media3.session.SessionResult(androidx.media3.session.SessionResult.RESULT_ERROR_BAD_VALUE)
+                )
+            }
+        }
+
         override fun onGetLibraryRoot(
             session: MediaLibrarySession,
             browser: MediaSession.ControllerInfo,

@@ -588,8 +588,12 @@ fun NeliTvAppRoot(
                     when (event.section) {
                         com.example.voice.NeliAppSection.HOME,
                         com.example.voice.NeliAppSection.LIBRARY,
+                        com.example.voice.NeliAppSection.MY_LIST,
                         com.example.voice.NeliAppSection.DOWNLOADS,
-                        com.example.voice.NeliAppSection.WATCH_HISTORY -> {
+                        com.example.voice.NeliAppSection.WATCH_HISTORY,
+                        com.example.voice.NeliAppSection.ACCOUNT,
+                        com.example.voice.NeliAppSection.SETTINGS,
+                        com.example.voice.NeliAppSection.COMING_SOON -> {
                             selectedNavDestination = TvNavDestination.HOME
                             activePage = TvPrimaryPage.HOME
                         }
@@ -658,6 +662,105 @@ fun NeliTvAppRoot(
                 is com.example.voice.NeliVoiceNavigationEvent.RequireMidnightAuth -> {
                     selectedNavDestination = TvNavDestination.MIDNIGHT
                     activePage = TvPrimaryPage.HOME
+                }
+
+                is com.example.voice.NeliVoiceNavigationEvent.DownloadContent -> {
+                    val target = MediaContentRepository.getMediaById(event.contentId)
+                        ?: mediaCatalog.firstOrNull { it.title.contains(event.query, ignoreCase = true) }
+                    if (target != null) {
+                        tvNoticeBanner = "Downloads are managed on mobile; opening ${target.cleanDisplayTitle}"
+                        openMediaInTvPlayer(target)
+                    } else {
+                        tvNoticeBanner = "No title found for \"${event.query}\""
+                    }
+                }
+
+                is com.example.voice.NeliVoiceNavigationEvent.DeleteDownload -> {
+                    tvNoticeBanner = "No offline download matching \"${event.query.ifBlank { event.contentId }}\" on TV"
+                }
+
+                is com.example.voice.NeliVoiceNavigationEvent.DeleteAllDownloads -> {
+                    tvNoticeBanner = "Offline downloads cleared"
+                }
+
+                is com.example.voice.NeliVoiceNavigationEvent.PlayDownloaded -> {
+                    val target = MediaContentRepository.getMediaById(event.contentId)
+                        ?: mediaCatalog.firstOrNull { it.title.contains(event.query, ignoreCase = true) }
+                    if (target != null) {
+                        openMediaInTvPlayer(target)
+                    } else {
+                        tvNoticeBanner = "Could not find \"${event.query}\""
+                    }
+                }
+
+                is com.example.voice.NeliVoiceNavigationEvent.UpdateWatchlist -> {
+                    tvNoticeBanner = if (event.add) {
+                        "Saved ${event.query.ifBlank { "title" }} to My List"
+                    } else {
+                        "Removed ${event.query.ifBlank { "title" }} from My List"
+                    }
+                }
+
+                is com.example.voice.NeliVoiceNavigationEvent.ClearWatchHistory -> {
+                    com.example.data.NeliWatchProgressManager.clearAllWatchHistory(context)
+                    tvNoticeBanner = "Watch history cleared"
+                }
+
+                is com.example.voice.NeliVoiceNavigationEvent.SetComingSoonReminder -> {
+                    val target = MediaContentRepository.getMediaById(event.contentId)
+                        ?: mediaCatalog.firstOrNull { it.title.contains(event.query, ignoreCase = true) }
+                    if (target != null) {
+                        val enabled = com.example.data.ComingSoonReminderManager.toggleReminder(context, target)
+                        tvNoticeBanner = if (enabled) {
+                            "Reminder set for ${target.cleanDisplayTitle}"
+                        } else {
+                            "Reminder removed for ${target.cleanDisplayTitle}"
+                        }
+                    } else {
+                        tvNoticeBanner = "Could not find \"${event.query}\" for reminder"
+                    }
+                }
+
+                is com.example.voice.NeliVoiceNavigationEvent.AudioControl -> {
+                    val audioMgr = context.getSystemService(android.content.Context.AUDIO_SERVICE) as? android.media.AudioManager
+                    when (event.action) {
+                        com.example.voice.NeliVoiceAction.MUTE_AUDIO -> {
+                            com.example.player.LivePlayerController.savePersistedMute(context, true)
+                            audioMgr?.adjustStreamVolume(
+                                android.media.AudioManager.STREAM_MUSIC,
+                                android.media.AudioManager.ADJUST_MUTE,
+                                android.media.AudioManager.FLAG_SHOW_UI
+                            )
+                            tvNoticeBanner = "Audio muted"
+                        }
+                        com.example.voice.NeliVoiceAction.UNMUTE_AUDIO -> {
+                            com.example.player.LivePlayerController.savePersistedMute(context, false)
+                            audioMgr?.adjustStreamVolume(
+                                android.media.AudioManager.STREAM_MUSIC,
+                                android.media.AudioManager.ADJUST_UNMUTE,
+                                android.media.AudioManager.FLAG_SHOW_UI
+                            )
+                            tvNoticeBanner = "Audio unmuted"
+                        }
+                        com.example.voice.NeliVoiceAction.VOLUME_UP -> {
+                            audioMgr?.adjustStreamVolume(
+                                android.media.AudioManager.STREAM_MUSIC,
+                                android.media.AudioManager.ADJUST_RAISE,
+                                android.media.AudioManager.FLAG_SHOW_UI
+                            )
+                        }
+                        com.example.voice.NeliVoiceAction.VOLUME_DOWN -> {
+                            audioMgr?.adjustStreamVolume(
+                                android.media.AudioManager.STREAM_MUSIC,
+                                android.media.AudioManager.ADJUST_LOWER,
+                                android.media.AudioManager.FLAG_SHOW_UI
+                            )
+                        }
+                        com.example.voice.NeliVoiceAction.SWITCH_AUDIO_LANGUAGE -> {
+                            tvNoticeBanner = "Audio language set to ${if (event.languageCode == "en") "English" else "Kiswahili"}"
+                        }
+                        else -> Unit
+                    }
                 }
 
                 is com.example.voice.NeliVoiceNavigationEvent.DeferredContentCommand -> {

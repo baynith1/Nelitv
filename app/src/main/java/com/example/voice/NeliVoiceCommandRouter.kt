@@ -40,6 +40,33 @@ sealed class NeliVoiceNavigationEvent {
         val seekDeltaMs: Long = NeliVoiceCommand.DEFAULT_SEEK_DELTA_MS,
         val seekPositionMs: Long? = null
     ) : NeliVoiceNavigationEvent()
+    data class DownloadContent(
+        val query: String,
+        val contentId: String = ""
+    ) : NeliVoiceNavigationEvent()
+    data class DeleteDownload(
+        val query: String,
+        val contentId: String = ""
+    ) : NeliVoiceNavigationEvent()
+    data object DeleteAllDownloads : NeliVoiceNavigationEvent()
+    data class PlayDownloaded(
+        val query: String,
+        val contentId: String = ""
+    ) : NeliVoiceNavigationEvent()
+    data class UpdateWatchlist(
+        val query: String,
+        val contentId: String = "",
+        val add: Boolean = true
+    ) : NeliVoiceNavigationEvent()
+    data object ClearWatchHistory : NeliVoiceNavigationEvent()
+    data class SetComingSoonReminder(
+        val query: String,
+        val contentId: String = ""
+    ) : NeliVoiceNavigationEvent()
+    data class AudioControl(
+        val action: NeliVoiceAction,
+        val languageCode: String = ""
+    ) : NeliVoiceNavigationEvent()
     data class DeferredContentCommand(
         val command: NeliVoiceCommand,
         val autoStartPlayback: Boolean
@@ -150,6 +177,99 @@ object NeliVoiceCommandRouter {
 
             NeliVoiceAction.OPEN_WATCH_HISTORY -> {
                 dispatchEvent(NeliVoiceNavigationEvent.OpenSection(NeliAppSection.WATCH_HISTORY))
+            }
+
+            NeliVoiceAction.OPEN_ACCOUNT -> {
+                dispatchEvent(NeliVoiceNavigationEvent.OpenSection(NeliAppSection.ACCOUNT))
+            }
+
+            NeliVoiceAction.OPEN_SETTINGS -> {
+                dispatchEvent(NeliVoiceNavigationEvent.OpenSection(NeliAppSection.SETTINGS))
+            }
+
+            NeliVoiceAction.OPEN_MY_LIST -> {
+                dispatchEvent(NeliVoiceNavigationEvent.OpenSection(NeliAppSection.MY_LIST))
+            }
+
+            NeliVoiceAction.OPEN_COMING_SOON -> {
+                dispatchEvent(NeliVoiceNavigationEvent.OpenSection(NeliAppSection.COMING_SOON))
+            }
+
+            NeliVoiceAction.DOWNLOAD_CONTENT -> {
+                dispatchEvent(
+                    NeliVoiceNavigationEvent.DownloadContent(
+                        query = command.query,
+                        contentId = command.contentId
+                    )
+                )
+            }
+
+            NeliVoiceAction.DELETE_DOWNLOAD -> {
+                dispatchEvent(
+                    NeliVoiceNavigationEvent.DeleteDownload(
+                        query = command.query,
+                        contentId = command.contentId
+                    )
+                )
+            }
+
+            NeliVoiceAction.DELETE_ALL_DOWNLOADS -> {
+                dispatchEvent(NeliVoiceNavigationEvent.DeleteAllDownloads)
+            }
+
+            NeliVoiceAction.PLAY_DOWNLOADED -> {
+                dispatchEvent(
+                    NeliVoiceNavigationEvent.PlayDownloaded(
+                        query = command.query,
+                        contentId = command.contentId
+                    )
+                )
+            }
+
+            NeliVoiceAction.ADD_TO_WATCHLIST -> {
+                dispatchEvent(
+                    NeliVoiceNavigationEvent.UpdateWatchlist(
+                        query = command.query,
+                        contentId = command.contentId,
+                        add = true
+                    )
+                )
+            }
+
+            NeliVoiceAction.REMOVE_FROM_WATCHLIST -> {
+                dispatchEvent(
+                    NeliVoiceNavigationEvent.UpdateWatchlist(
+                        query = command.query,
+                        contentId = command.contentId,
+                        add = false
+                    )
+                )
+            }
+
+            NeliVoiceAction.CLEAR_WATCH_HISTORY -> {
+                dispatchEvent(NeliVoiceNavigationEvent.ClearWatchHistory)
+            }
+
+            NeliVoiceAction.SET_REMINDER -> {
+                dispatchEvent(
+                    NeliVoiceNavigationEvent.SetComingSoonReminder(
+                        query = command.query,
+                        contentId = command.contentId
+                    )
+                )
+            }
+
+            NeliVoiceAction.MUTE_AUDIO,
+            NeliVoiceAction.UNMUTE_AUDIO,
+            NeliVoiceAction.VOLUME_UP,
+            NeliVoiceAction.VOLUME_DOWN,
+            NeliVoiceAction.SWITCH_AUDIO_LANGUAGE -> {
+                dispatchEvent(
+                    NeliVoiceNavigationEvent.AudioControl(
+                        action = command.action,
+                        languageCode = command.query.ifBlank { command.metadata["language"].orEmpty() }
+                    )
+                )
             }
 
             NeliVoiceAction.OPEN_SECTION -> {

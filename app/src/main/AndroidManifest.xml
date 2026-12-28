@@ -158,6 +158,11 @@
                 <action android:name="com.google.android.gms.actions.SEARCH_ACTION" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
+            <!-- Universal External AI Assistant Command Entry Point (Gemini, Bixby, Alexa, Copilot, Automation) -->
+            <intent-filter>
+                <action android:name="com.nelitv.app.ACTION_AI_COMMAND" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
             <!-- Allow opening any local phone video (including Movies/NeliPlay Movies) directly in NeliPlay Player offline -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -167,7 +172,7 @@
                 <data android:scheme="file" />
                 <data android:mimeType="video/*" />
             </intent-filter>
-            <!-- Custom URI Scheme: neliplay://home, neliplay://movies, neliplay://series, neliplay://short-tv, neliplay://live-tv, neliplay://midnight, neliplay://search?q=..., neliplay://library, neliplay://downloads, neliplay://watch-history, neliplay://play/{contentId} -->
+            <!-- Custom URI Scheme: Full External AI & Deep Link Access across all sections, search, playback, downloads, delete downloads, watchlist, reminders, and audio -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -192,9 +197,36 @@
                 <data android:scheme="neliplay" android:host="midnight" />
                 <data android:scheme="neliplay" android:host="search" />
                 <data android:scheme="neliplay" android:host="library" />
+                <data android:scheme="neliplay" android:host="my-list" />
+                <data android:scheme="neliplay" android:host="mylist" />
+                <data android:scheme="neliplay" android:host="watchlist" />
                 <data android:scheme="neliplay" android:host="downloads" />
+                <data android:scheme="neliplay" android:host="download" />
+                <data android:scheme="neliplay" android:host="delete-download" />
+                <data android:scheme="neliplay" android:host="remove-download" />
+                <data android:scheme="neliplay" android:host="delete-downloads" />
+                <data android:scheme="neliplay" android:host="delete-all-downloads" />
+                <data android:scheme="neliplay" android:host="clear-downloads" />
+                <data android:scheme="neliplay" android:host="play-downloaded" />
+                <data android:scheme="neliplay" android:host="play-offline" />
                 <data android:scheme="neliplay" android:host="watch-history" />
                 <data android:scheme="neliplay" android:host="history" />
+                <data android:scheme="neliplay" android:host="clear-history" />
+                <data android:scheme="neliplay" android:host="clear-watch-history" />
+                <data android:scheme="neliplay" android:host="account" />
+                <data android:scheme="neliplay" android:host="me" />
+                <data android:scheme="neliplay" android:host="profile" />
+                <data android:scheme="neliplay" android:host="settings" />
+                <data android:scheme="neliplay" android:host="coming-soon" />
+                <data android:scheme="neliplay" android:host="comingsoon" />
+                <data android:scheme="neliplay" android:host="remind" />
+                <data android:scheme="neliplay" android:host="reminder" />
+                <data android:scheme="neliplay" android:host="mute" />
+                <data android:scheme="neliplay" android:host="unmute" />
+                <data android:scheme="neliplay" android:host="volume" />
+                <data android:scheme="neliplay" android:host="action" />
+                <data android:scheme="neliplay" android:host="ai" />
+                <data android:scheme="neliplay" android:host="command" />
                 <data android:scheme="neliplay" android:host="genre" />
                 <data android:scheme="neliplay" android:host="country" />
                 <data android:scheme="neliplay" android:host="year" />
