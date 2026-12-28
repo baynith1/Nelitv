@@ -168,9 +168,12 @@ function resolveExemptPoster(title, originalTitle = "", tmdbId = null) {
 
 function cleanPosterUrl(rawUrl) {
   const clean = String(rawUrl || "").trim();
-  if (!clean) return "";
+  if (!clean || clean.endsWith("/null") || clean.endsWith("null")) return "";
   if (/^\.\.\/\.\.\/assets\/[a-zA-Z0-9._-]+\.(?:png|jpe?g|webp)$/i.test(clean)) return clean;
   if (clean.startsWith("//")) return `https:${clean}`;
+  if (clean.startsWith("/") && !clean.startsWith("//")) {
+    return `https://image.tmdb.org/t/p/w500${clean}`;
+  }
   if (clean.toLowerCase().startsWith("http://image.tmdb.org")) {
     return `https://${clean.slice("http://".length)}`;
   }

@@ -47,11 +47,19 @@ function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
+function safeRmDir(dir) {
+  try {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 80 });
+  } catch {
+    // Ignore transient Windows file handle release delays in temp dir cleanup
+  }
+}
+
 test("1. Platform identity (Ad-Free, No Force Update) & real app/google-services.json", () => {
   assert.equal(APP_IDENTITY.appName, "NeliPlay");
   assert.equal(APP_IDENTITY.executableName, "NeliPlay.exe");
   assert.equal(APP_IDENTITY.tagline, "Your Home of Swahili Entertainment.");
-  assert.equal(APP_IDENTITY.version, "5.7.0");
+  assert.equal(APP_IDENTITY.version, "5.9.2");
   assert.equal(APP_IDENTITY.adsEnabled, false, "PC app must have no ads");
   assert.equal(APP_IDENTITY.forceUpdateEnabled, false, "PC app must have no force update popup");
   assert.equal(APP_IDENTITY.appUserModelId, "com.nelitv.neliplay.desktop");
@@ -124,7 +132,7 @@ test("2. Midnight Business Rule: excluded from Continue Watching ONLY, preserved
   // Watch History entries remain intact
   assert.equal(sanitized.watchHistory.some((x) => x.id === "adult_99"), true);
 
-  fs.rmSync(dir, { recursive: true, force: true });
+  safeRmDir(dir);
 });
 
 test("3. Secure DPAPI session round-trip & logout cleanup", async () => {
@@ -147,7 +155,7 @@ test("3. Secure DPAPI session round-trip & logout cleanup", async () => {
   store.clearSession();
   assert.equal(store.loadSession(), null);
 
-  fs.rmSync(dir, { recursive: true, force: true });
+  safeRmDir(dir);
 });
 
 test("4. Full Desktop Auth (Google OAuth PKCE + Email Login/Register/Reset + Password Toggle + DPAPI persistence)", async () => {
@@ -367,7 +375,7 @@ test("4. Full Desktop Auth (Google OAuth PKCE + Email Login/Register/Reset + Pas
   } finally {
     if (prevClientId === undefined) delete process.env.NELIPLAY_GOOGLE_DESKTOP_CLIENT_ID;
     else process.env.NELIPLAY_GOOGLE_DESKTOP_CLIENT_ID = prevClientId;
-    fs.rmSync(dir, { recursive: true, force: true });
+    safeRmDir(dir);
   }
 });
 
@@ -426,7 +434,7 @@ test("5. Bundled real catalog (movie.json, series.json, channels.json), deduplic
   assert.equal(merged.length, 1);
   assert.equal(merged[0].playbackSources.length, 2);
 
-  fs.rmSync(dir, { recursive: true, force: true });
+  safeRmDir(dir);
 });
 
 test("6. Download Manager: permissions, duplicate prevention, HTTP 416 recovery, path traversal confinement & restart recovery", async () => {
@@ -491,9 +499,13 @@ test("6. Download Manager: permissions, duplicate prevention, HTTP 416 recovery,
     downloadEnabled: true,
   });
   assert.equal(startRes.ok, true);
-  // Wait briefly for microtask queue completion
-  await new Promise((r) => setTimeout(r, 80));
-  const finished = dm.listDownloads().find((d) => d.id === "movie_416_test");
+  // Wait robustly (Windows CI disk flush safe) for download completion
+  let finished = null;
+  for (let i = 0; i < 40; i += 1) {
+    finished = dm.listDownloads().find((d) => d.id === "movie_416_test");
+    if (finished && finished.status === "completed") break;
+    await new Promise((r) => setTimeout(r, 50));
+  }
   assert.equal(finished.status, "completed");
   assert.equal(finished.percent, 100);
   assert.ok(fs.existsSync(finished.filePath));
@@ -508,36 +520,36 @@ test("6. Download Manager: permissions, duplicate prevention, HTTP 416 recovery,
   assert.equal(dupRes.ok, false);
   assert.equal(dupRes.duplicate, true);
 
-  fs.rmSync(dir, { recursive: true, force: true });
+  safeRmDir(dir);
 });
 
 test("7. Strict GitHub Releases separation: Android APK QR vs Windows PC .exe & Arch Compatibility", async () => {
   const mixedReleases = [
     {
-      tag_name: "v5.8.0",
-      name: "NeliPlay v5.8.0 Multi-Platform",
-      html_url: "https://github.com/baynith1/Nelitv/releases/tag/v5.8.0",
+      tag_name: "v6.0.0",
+      name: "NeliPlay v6.0.0 Multi-Platform",
+      html_url: "https://github.com/baynith1/Nelitv/releases/tag/v6.0.0",
       body: "Windows PC + Android release notes",
-      published_at: "2026-12-23T10:00:00Z",
+      published_at: "2026-12-28T10:00:00Z",
       assets: [
         {
           name: "NeliPlay-Portable.exe",
-          browser_download_url: "https://github.com/baynith1/Nelitv/releases/download/v5.8.0/NeliPlay-Portable.exe",
+          browser_download_url: "https://github.com/baynith1/Nelitv/releases/download/v6.0.0/NeliPlay-Portable.exe",
           size: 82000000,
         },
         {
           name: "NeliPlay-Setup.exe",
-          browser_download_url: "https://github.com/baynith1/Nelitv/releases/download/v5.8.0/NeliPlay-Setup.exe",
+          browser_download_url: "https://github.com/baynith1/Nelitv/releases/download/v6.0.0/NeliPlay-Setup.exe",
           size: 85000000,
           digest: "sha256:abcdef123456",
         },
         {
           name: "latest.yml",
-          browser_download_url: "https://github.com/baynith1/Nelitv/releases/download/v5.8.0/latest.yml",
+          browser_download_url: "https://github.com/baynith1/Nelitv/releases/download/v6.0.0/latest.yml",
         },
         {
           name: "Nelitv-release-fresh.apk",
-          browser_download_url: "https://github.com/baynith1/Nelitv/releases/download/v5.8.0/Nelitv-release-fresh.apk",
+          browser_download_url: "https://github.com/baynith1/Nelitv/releases/download/v6.0.0/Nelitv-release-fresh.apk",
           size: 42000000,
         },
       ],
@@ -553,8 +565,8 @@ test("7. Strict GitHub Releases separation: Android APK QR vs Windows PC .exe & 
   const winRel = findLatestWindowsRelease(mixedReleases, "x64");
   assert.ok(winRel && winRel.installerUrl.endsWith("NeliPlay-Setup.exe"));
   assert.equal(winRel.hasLatestYml, true);
-  assert.equal(isVersionNewer("5.7.0", "5.8.0"), true);
-  assert.equal(isVersionNewer("5.7.0", "5.7.0"), false);
+  assert.equal(isVersionNewer("5.9.2", "6.0.0"), true);
+  assert.equal(isVersionNewer("5.9.2", "5.9.2"), false);
 
   // Incompatible arm64-only release MUST be rejected on x64
   const arm64Only = [
@@ -604,7 +616,7 @@ test("7. Strict GitHub Releases separation: Android APK QR vs Windows PC .exe & 
   });
   const winCheck = await svcOnline.checkForWindowsUpdate();
   assert.equal(winCheck.updateAvailable, true);
-  assert.equal(winCheck.latestVersion, "5.8.0");
+  assert.equal(winCheck.latestVersion, "6.0.0");
   assert.equal(svcOnline.getUpdaterState().stage, "available");
 });
 
@@ -684,7 +696,7 @@ test("9. Location Service: Windows Location Services, Denied -> GeoIP fallback, 
   assert.equal(usList.length, 1);
   assert.equal(usList[0].id, "2", "US filters Swahili-only catalog items per UserLocationManager rules");
 
-  fs.rmSync(dir, { recursive: true, force: true });
+  safeRmDir(dir);
 });
 
 test("10. Payment Service: exact NeliPlay plans, strict backend verification, zero hardcoded secrets", async () => {
@@ -781,7 +793,7 @@ test("10. Payment Service: exact NeliPlay plans, strict backend verification, ze
   } finally {
     if (prevProxy === undefined) delete process.env.NELIPLAY_PAYMENT_BACKEND_URL;
     else process.env.NELIPLAY_PAYMENT_BACKEND_URL = prevProxy;
-    fs.rmSync(dir, { recursive: true, force: true });
+    safeRmDir(dir);
   }
 });
 
@@ -864,7 +876,7 @@ test("11. Native Windows Notification Engine: 8 categories, per-category toggle,
   shownNative[shownNative.length - 1].simulateClick();
   assert.equal(clickedRoutes[clickedRoutes.length - 1].action, "open_windows_update");
 
-  fs.rmSync(dir, { recursive: true, force: true });
+  safeRmDir(dir);
 });
 
 test("12. Packaging, NeliPlay-Setup.exe NSIS Installer, NeliPlay-Portable.exe & GitHub Actions Workflow Validation", () => {
@@ -1000,7 +1012,7 @@ test("15. Desktop Redesign: All Android Live TV Channels, Spider-Man Brand New D
   for (const expected of ["azam sports 1 hd", "bbc news", "real madrid tv", "al jazeera", "tom and jerry", "mbc 2", "wwe", "ntv kenya"]) {
     assert.ok(chNames.includes(expected), `Missing Android channel '${expected}' in Desktop Live TV`);
   }
-  fs.rmSync(dir, { recursive: true, force: true });
+  safeRmDir(dir);
 
   // Permanent Spider-Man: Brand New Day integrated poster exemption + asset file exists
   assert.equal(resolveExemptPoster("Spider-Man: Brand New Day"), SPIDERMAN_BRAND_NEW_DAY_POSTER);
@@ -1086,9 +1098,11 @@ test("16. Cross-Platform Discovery, Non-Empty Short TV, Batch Downloads Queue & 
     assert.ok(Array.isArray(searchYear.results), "searchCatalog must return results array");
 
     // 3. Batch season download + pauseAllActive / resumeAllPaused / retryAllFailed / clearCompleted
+    const batchDlDir = path.join(dir, "dl");
+    fs.mkdirSync(batchDlDir, { recursive: true });
+    store.updateSettings({ downloadFolder: batchDlDir });
     const dm = createDownloadManager({
       store,
-      downloadsDir: path.join(dir, "dl"),
       fetchImpl: async () => {
         throw new Error("simulated_network_offline");
       },
@@ -1120,6 +1134,8 @@ test("16. Cross-Platform Discovery, Non-Empty Short TV, Batch Downloads Queue & 
     assert.equal(resumeRes.ok, true);
     const clearRes = dm.clearCompleted();
     assert.equal(clearRes.ok, true);
+    dm.pauseAllActive();
+    await new Promise((r) => setTimeout(r, 40));
 
     // 4. Desktop player contains automatic backup stream failover + startup stall watchdog
     const playerSrc = fs.readFileSync(
@@ -1130,7 +1146,7 @@ test("16. Cross-Platform Discovery, Non-Empty Short TV, Batch Downloads Queue & 
     assert.match(playerSrc, /failedSourceUrls/);
     assert.match(playerSrc, /startupStallTimer/);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    safeRmDir(dir);
   }
 });
 
@@ -1296,7 +1312,7 @@ test("17. Global Celebration Engine: Countries, Occasions, Safe Personalization,
     assert.match(desktopCelebrationUiSrc, /celebration-close-x-btn/, "Windows Desktop popup must have top-right X close button");
     assert.doesNotMatch(desktopCelebrationUiSrc, /\.innerHTML\s*=/, "Desktop celebration UI must never use innerHTML");
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    safeRmDir(dir);
   }
 });
 

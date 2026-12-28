@@ -23,7 +23,7 @@ const state = {
   route: "home", // Launch into Home by default
   appInfo: {
     appName: "NeliPlay",
-    version: "5.7.0",
+    version: "5.9.2",
     tagline: "Your Home of Swahili Entertainment.",
     adsEnabled: false,
     forceUpdateEnabled: false,
@@ -35,6 +35,7 @@ const state = {
   catalogError: "",
   heroIndex: 0,
   selectedGenreByRoute: {},
+  categoryFiltersByRoute: {},
   selectedLiveCategory: "All",
 
   // Search state
@@ -63,11 +64,14 @@ const state = {
 
   // Full Auth (Google + Email Login + Registration + Password Reset) & Settings
   user: null,
-  authMode: "login",
+  authMode: "chooser",
   authConfigStatus: null,
   authBusy: false,
   authError: "",
   authSuccess: "",
+  meAuthModalOpen: false,
+  mePayModalOpen: false,
+  meSettingsOpen: false,
   settings: null,
 
   // Location & Regional Content
@@ -128,11 +132,19 @@ function navigateTo(routeId, { libraryTab = "" } = {}) {
 
 const sidebar = createSidebar(sidebarMount, {
   onNavigate: (routeId) => navigateTo(routeId),
+  onOpenQrPopup: openAndroidInstallQrPopup,
 });
 
 const header = createHeader(headerMount, {
   onLogoClick: () => navigateTo("home"),
   onQuickSearch: () => navigateTo("search"),
+  onSubmitSearch: (q) => {
+    navigateTo("search");
+    if (q) {
+      scheduleSearch(q, state.searchFilter, false);
+    }
+  },
+  onOpenWatchHistory: () => navigateTo("library", { libraryTab: "history" }),
   onOpenQrPopup: openAndroidInstallQrPopup,
   onOpenWindowsUpdate: () => openWindowsUpdateModal(),
   onOpenNotifications: () => {
@@ -809,75 +821,65 @@ function renderCurrentPage() {
     return;
   }
 
-  if (state.route === "movies") {
-    pageMount.appendChild(
-      renderCategoryPage({
+  if (state.route === "movies" || state.route === "series" || state.route === "short_tv" || state.route === "midnight") {
+    const routeKey = state.route;
+    const fState = state.categoryFiltersByRoute[routeKey] || {
+      genre: state.selectedGenreByRoute[routeKey] || "All",
+      year: "All",
+      region: "All",
+      sort: "popularity",
+      collapsed: false,
+    };
+    const metaByRoute = {
+      movies: {
         title: "Movies",
         subtitle: "Swahili narrated cinema and global HD blockbusters.",
         items: state.catalog.filter((i) => i.type === "movie" && !i.isAdult),
-        selectedGenre: state.selectedGenreByRoute.movies || "All",
-        onSelectGenre: (g) => {
-          state.selectedGenreByRoute.movies = g;
-          renderCurrentPage();
-        },
-        onOpenDetails: openDetailsModal,
-        onRefresh: () => loadCatalog(true),
-      })
-    );
-    return;
-  }
-
-  if (state.route === "series") {
-    pageMount.appendChild(
-      renderCategoryPage({
+      },
+      series: {
         title: "Series",
         subtitle: "Full multi-season shows and narrated dramas with TV-style episode switching.",
         items: state.catalog.filter((i) => i.type === "series" && !i.isAdult),
-        selectedGenre: state.selectedGenreByRoute.series || "All",
-        onSelectGenre: (g) => {
-          state.selectedGenreByRoute.series = g;
-          renderCurrentPage();
-        },
-        onOpenDetails: openDetailsModal,
-        onRefresh: () => loadCatalog(true),
-      })
-    );
-    return;
-  }
-
-  if (state.route === "short_tv") {
-    pageMount.appendChild(
-      renderCategoryPage({
+      },
+      short_tv: {
         title: "Short TV",
         subtitle: "Fast-paced mini dramas and vertical-style serialized stories.",
         items: state.catalog.filter((i) => i.type === "short_tv" && !i.isAdult),
-        selectedGenre: state.selectedGenreByRoute.short_tv || "All",
-        onSelectGenre: (g) => {
-          state.selectedGenreByRoute.short_tv = g;
-          renderCurrentPage();
-        },
-        onOpenDetails: openDetailsModal,
-        onRefresh: () => loadCatalog(true),
         isShortTv: true,
-      })
-    );
-    return;
-  }
-
-  if (state.route === "midnight") {
-    pageMount.appendChild(
-      renderCategoryPage({
+      },
+      midnight: {
         title: "Midnight",
         subtitle: "18+ Mature entertainment. Excluded from Continue Watching only.",
         items: state.catalog.filter((i) => i.isAdult),
-        selectedGenre: state.selectedGenreByRoute.midnight || "All",
+        isMidnight: true,
+      },
+    };
+    const cfg = metaByRoute[routeKey];
+    pageMount.appendChild(
+      renderCategoryPage({
+        title: cfg.title,
+        subtitle: cfg.subtitle,
+        items: cfg.items,
+        selectedGenre: fState.genre,
+        selectedYear: fState.year,
+        selectedRegion: fState.region,
+        selectedSort: fState.sort,
+        filtersCollapsed: Boolean(fState.collapsed),
         onSelectGenre: (g) => {
-          state.selectedGenreByRoute.midnight = g;
+          state.selectedGenreByRoute[routeKey] = g;
+          state.categoryFiltersByRoute[routeKey] = { ...fState, genre: g };
+          renderCurrentPage();
+        },
+        onUpdateFilters: (patch) => {
+          const next = { ...fState, ...patch };
+          if (patch.genre !== undefined) state.selectedGenreByRoute[routeKey] = patch.genre;
+          state.categoryFiltersByRoute[routeKey] = next;
           renderCurrentPage();
         },
         onOpenDetails: openDetailsModal,
         onRefresh: () => loadCatalog(true),
-        isMidnight: true,
+        isShortTv: Boolean(cfg.isShortTv),
+        isMidnight: Boolean(cfg.isMidnight),
       })
     );
     return;
@@ -1004,11 +1006,16 @@ function renderCurrentPage() {
       renderMeAndSettingsPage({
         appInfo: state.appInfo,
         user: state.user,
+        library: state.library,
+        downloads: state.downloads,
         authMode: state.authMode,
         authBusy: state.authBusy,
         authError: state.authError,
         authSuccess: state.authSuccess,
         authConfigStatus: state.authConfigStatus,
+        meAuthModalOpen: state.meAuthModalOpen,
+        mePayModalOpen: state.mePayModalOpen,
+        meSettingsOpen: state.meSettingsOpen,
         settings: state.settings,
         region: state.region,
         supportedCountries: state.supportedCountries,
@@ -1024,6 +1031,40 @@ function renderCurrentPage() {
         windowsUpdate: state.windowsUpdate,
         updaterState: state.updaterState,
         checkingUpdate: state.checkingWindowsUpdate,
+        onOpenAuthModal: (mode = "chooser") => {
+          state.authMode = mode;
+          state.authError = "";
+          state.authSuccess = "";
+          state.meAuthModalOpen = true;
+          renderCurrentPage();
+        },
+        onCloseAuthModal: () => {
+          if (state.authBusy) return;
+          state.meAuthModalOpen = false;
+          state.authError = "";
+          renderCurrentPage();
+        },
+        onOpenPayModal: () => {
+          state.paymentError = "";
+          state.paymentSuccess = "";
+          state.mePayModalOpen = true;
+          renderCurrentPage();
+        },
+        onClosePayModal: () => {
+          if (state.paymentBusy) return;
+          state.mePayModalOpen = false;
+          renderCurrentPage();
+        },
+        onOpenSettingsModal: () => {
+          state.meSettingsOpen = true;
+          renderCurrentPage();
+        },
+        onCloseSettingsModal: () => {
+          state.meSettingsOpen = false;
+          renderCurrentPage();
+        },
+        onOpenLibraryTab: (tabId) => navigateTo("library", { libraryTab: tabId }),
+        onOpenQrPopup: openAndroidInstallQrPopup,
         onSetAuthMode: (mode) => {
           state.authMode = mode;
           state.authError = "";
@@ -1039,6 +1080,7 @@ function renderCurrentPage() {
           state.authBusy = false;
           if (res.ok && res.user) {
             state.user = res.user;
+            state.meAuthModalOpen = false;
             state.subscription = await api.getSubscription();
             syncHeader();
             showToast(`Welcome back, ${res.user.displayName}!`, "success");
@@ -1056,6 +1098,7 @@ function renderCurrentPage() {
           state.authBusy = false;
           if (res.ok && res.user) {
             state.user = res.user;
+            state.meAuthModalOpen = false;
             state.authSuccess = res.message || "Account created successfully!";
             state.subscription = await api.getSubscription();
             syncHeader();
@@ -1089,6 +1132,7 @@ function renderCurrentPage() {
           state.authBusy = false;
           if (res.ok) {
             state.user = res.user;
+            state.meAuthModalOpen = false;
             state.subscription = await api.getSubscription();
             syncHeader();
             showToast(`Welcome back, ${res.user.displayName}!`, "success");

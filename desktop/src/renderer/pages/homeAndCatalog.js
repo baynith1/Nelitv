@@ -178,8 +178,8 @@ function buildHorizontalShelf(title, items, renderCard, { badgeText = "", onSeeA
         onSeeAll
           ? el("button", {
               type: "button",
-              className: "btn btn-secondary btn-sm",
-              text: "See All",
+              className: "shelf-more-link",
+              text: "More ›",
               onClick: onSeeAll,
             })
           : null,
@@ -440,39 +440,103 @@ export function renderCategoryPage({
   subtitle,
   items,
   selectedGenre,
+  selectedYear = "All",
+  selectedRegion = "All",
+  selectedSort = "popularity",
+  filtersCollapsed = false,
   onSelectGenre,
+  onUpdateFilters,
   onOpenDetails,
   onRefresh,
   isMidnight = false,
   isShortTv = false,
 }) {
   const wrapper = el("div");
-  const genres = [
-    "All",
-    ...Array.from(
-      new Set(
-        (items || [])
-          .map((i) => String(i.genre || "").trim())
-          .filter(Boolean)
-      )
-    ).slice(0, 14),
+  const baseItems = items || [];
+
+  const genreSet = new Set();
+  for (const item of baseItems) {
+    const raw = String(item.genre || "").trim();
+    if (!raw) continue;
+    raw.split(/[,/|•]/).forEach((part) => {
+      const clean = part.trim();
+      if (clean && clean.length <= 22) genreSet.add(clean);
+    });
+  }
+  const genres = ["All", ...Array.from(genreSet).slice(0, 14)];
+  const years = ["All", "2026", "2025", "2024", "2023", "2022", "2021", "2020", "2010s", "Classic"];
+  const regions = ["All", "Swahili", "America", "Korea", "China", "Africa", "Europe"];
+  const sorts = [
+    { id: "popularity", label: "Popularity" },
+    { id: "latest", label: "Latest" },
+    { id: "rating", label: "Top Rated" },
   ];
 
-  const filtered =
-    !selectedGenre || selectedGenre === "All"
-      ? items || []
-      : (items || []).filter(
-          (i) => String(i.genre || "").toLowerCase() === selectedGenre.toLowerCase()
-        );
+  const updateFilter = (patch) => {
+    if (onUpdateFilters) {
+      onUpdateFilters(patch);
+    } else if (patch.genre && onSelectGenre) {
+      onSelectGenre(patch.genre);
+    }
+  };
+
+  let filtered = baseItems.filter((item) => {
+    if (selectedGenre && selectedGenre !== "All") {
+      const g = String(item.genre || "").toLowerCase();
+      if (!g.includes(selectedGenre.toLowerCase())) return false;
+    }
+    if (selectedYear && selectedYear !== "All") {
+      const yr = Number(String(item.releaseYear || "").slice(0, 4)) || 0;
+      if (selectedYear === "2010s") {
+        if (yr < 2010 || yr > 2019) return false;
+      } else if (selectedYear === "Classic") {
+        if (yr === 0 || yr >= 2010) return false;
+      } else if (yr !== Number(selectedYear)) {
+        return false;
+      }
+    }
+    if (selectedRegion && selectedRegion !== "All") {
+      const r = selectedRegion.toLowerCase();
+      const country = String(item.country || "").toLowerCase();
+      const lang = String(item.language || "").toLowerCase();
+      const titleAndGenre = `${item.title || ""} ${item.genre || ""}`.toLowerCase();
+      if (r === "swahili") {
+        if (!item.narrated && !lang.includes("swahili") && !country.includes("tanzania")) return false;
+      } else if (r === "america") {
+        if (!country.includes("united states") && !country.includes("usa") && !country.includes("america") && !lang.includes("english")) return false;
+      } else if (r === "korea") {
+        if (!country.includes("korea") && !lang.includes("korean") && !titleAndGenre.includes("k-drama")) return false;
+      } else if (r === "china") {
+        if (!country.includes("china") && !lang.includes("chinese") && !lang.includes("mandarin") && !titleAndGenre.includes("c-drama")) return false;
+      } else if (r === "africa") {
+        if (!item.narrated && !country.includes("tanzania") && !country.includes("nigeria") && !country.includes("kenya") && !country.includes("south africa") && !country.includes("africa")) return false;
+      } else if (r === "europe") {
+        if (!country.includes("united kingdom") && !country.includes("uk") && !country.includes("france") && !country.includes("spain") && !country.includes("germany") && !country.includes("italy")) return false;
+      }
+    }
+    return true;
+  });
+
+  if (selectedSort === "latest") {
+    filtered = [...filtered].sort((a, b) => (Number(b.releaseYear) || 0) - (Number(a.releaseYear) || 0));
+  } else if (selectedSort === "rating") {
+    filtered = [...filtered].sort((a, b) => (parseFloat(b.rating) || 0) - (parseFloat(a.rating) || 0));
+  }
 
   wrapper.appendChild(
-    el("div", { className: "page-header" }, [
+    el("div", { className: "page-header compact-header" }, [
       el("div", {}, [
         el("h1", { className: "page-title", text: title }),
         el("p", { className: "page-subtitle", text: subtitle }),
       ]),
       el("div", { style: "display:flex;align-items:center;gap:10px;" }, [
         el("span", { className: "badge muted", text: `${filtered.length} titles` }),
+        el("button", {
+          type: "button",
+          className: "mb-filter-toggle-btn",
+          text: filtersCollapsed ? "Expand options ▾" : "Collapse options ▴",
+          onClick: () => updateFilter({ collapsed: !filtersCollapsed }),
+        }),
         onRefresh
           ? el(
               "button",
@@ -497,41 +561,65 @@ export function renderCategoryPage({
     );
   }
 
-  if (genres.length > 2) {
-    wrapper.appendChild(
-      el(
-        "div",
-        { className: "chip-bar" },
-        genres.map((g) =>
-          el("button", {
-            type: "button",
-            className: `chip${(selectedGenre || "All") === g ? " active" : ""}`,
-            text: g,
-            onClick: () => onSelectGenre(g),
+  // MovieBox-Style Multi-Row Inline Filter Matrix
+  if (!filtersCollapsed) {
+    const buildFilterRow = (label, options, activeVal, onPick) =>
+      el("div", { className: "mb-filter-row" }, [
+        el("span", { className: "mb-filter-row-label", text: label }),
+        el(
+          "div",
+          { className: "mb-filter-row-items" },
+          options.map((opt) => {
+            const val = typeof opt === "string" ? opt : opt.id;
+            const text = typeof opt === "string" ? opt : opt.label;
+            return el("button", {
+              type: "button",
+              className: `mb-filter-chip${activeVal === val ? " active" : ""}`,
+              text,
+              onClick: () => onPick(val),
+            });
           })
-        )
-      )
+        ),
+      ]);
+
+    wrapper.appendChild(
+      el("section", { className: "mb-filter-matrix", "aria-label": `${title} filters` }, [
+        genres.length > 2
+          ? buildFilterRow("Genre", genres, selectedGenre || "All", (val) => updateFilter({ genre: val }))
+          : null,
+        buildFilterRow("Year", years, selectedYear || "All", (val) => updateFilter({ year: val })),
+        buildFilterRow("Region", regions, selectedRegion || "All", (val) => updateFilter({ region: val })),
+        buildFilterRow("Sort", sorts, selectedSort || "popularity", (val) => updateFilter({ sort: val })),
+      ])
     );
   }
 
   if (filtered.length === 0) {
     wrapper.appendChild(
       el("div", { className: "state-card" }, [
-        el("h3", { text: `No ${title} titles available right now` }),
+        el("h3", { text: `No ${title} titles match these filters` }),
         el("p", {
-          text: "Ensure your internet connection is active and click Refresh to sync the latest NeliPlay catalog.",
+          text: "Reset your Genre, Year, or Region filters or click Refresh to sync the latest NeliPlay catalog.",
         }),
-        onRefresh
-          ? el(
-              "button",
-              {
-                type: "button",
-                className: "btn btn-primary btn-sm",
-                onClick: onRefresh,
-              },
-              [svgIcon("refresh", 14), "Sync Latest Catalog"]
-            )
-          : null,
+        el("div", { style: "display:flex;gap:10px;justify-content:center;flex-wrap:wrap;" }, [
+          el("button", {
+            type: "button",
+            className: "btn btn-secondary btn-sm",
+            text: "Reset Filters",
+            onClick: () => updateFilter({ genre: "All", year: "All", region: "All", sort: "popularity" }),
+          }),
+          onRefresh
+            ? el(
+                "button",
+                {
+                  type: "button",
+                  className: "btn btn-primary btn-sm",
+                  onClick: onRefresh,
+                },
+                [svgIcon("refresh", 14), "Sync Latest Catalog"]
+              )
+            : null,
+        ]),
       ])
     );
   } else {

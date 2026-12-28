@@ -1527,6 +1527,17 @@ fun NeliplayMovieHomeTab(
 
                 val isSeriesTab = selectedTopTab == "Series" || selectedTopTab == "TV"
 
+                // ── 1A-2. MovieBox-Style Collapsible 4-Row Filter Matrix on Mobile Movie & Series Tabs ──
+                if (!isTvDevice && (selectedTopTab == "Movie" || isSeriesTab) && activeTabCatalog.isNotEmpty()) {
+                    item(key = "mb_multi_filter_matrix_$selectedTopTab", contentType = "filter_matrix") {
+                        com.example.ui.components.NeliMovieBoxMultiFilterMatrix(
+                            tabTitle = selectedTopTab,
+                            items = activeTabCatalog,
+                            onMediaSelected = onMediaSelected
+                        )
+                    }
+                }
+
                 // ── 1B. Continue Watching Rail (Android TV ONLY — on Mobile, Continue Watching lives inside Library -> Watched) ──
                 if (isTvDevice && continueMovies.isNotEmpty() && (selectedTopTab == "Trending" || selectedTopTab == "Movie" || isSeriesTab)) {
                     item(key = "home_continue_watching_section", contentType = "continue_watching") {
@@ -1583,6 +1594,27 @@ fun NeliplayMovieHomeTab(
                             countryName = regionInfo.countryName,
                             isTvMode = isTvDevice,
                             onMediaSelected = onMediaSelected
+                        )
+                    }
+                }
+
+                // ── 1E. MovieBox-Style Atmospheric Spotlight Cards Deck (Mobile Trending Home ONLY) ──
+                if (!isTvDevice && selectedTopTab == "Trending" && (rankedMovies.isNotEmpty() || rankedSeries.isNotEmpty())) {
+                    item(key = "mb_top_pick_spotlight_deck", contentType = "spotlight_deck") {
+                        val spotlightSeries = kDramaItems.ifEmpty { rankedSeries }
+                        val spotlightThird = swahiliItems.ifEmpty { actionMovieItems }
+                        val spotlightThirdTitle = if (swahiliItems.isNotEmpty()) {
+                            "Swahili Narrated Hits"
+                        } else {
+                            "Action Spotlight"
+                        }
+                        com.example.ui.components.NeliMovieBoxTopPickSpotlightDeck(
+                            topMovies = rankedMovies,
+                            trendingSeries = spotlightSeries,
+                            thirdCollection = spotlightThird,
+                            thirdCardTitle = spotlightThirdTitle,
+                            onMediaSelected = onMediaSelected,
+                            onPlayMedia = onPlayMedia
                         )
                     }
                 }

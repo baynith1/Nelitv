@@ -51,6 +51,25 @@ async function run() {
       );
     }
   }
+
+  const installerNshTarget = path.join(buildDir, "installer.nsh");
+  if (!fs.existsSync(installerNshTarget)) {
+    const nshContent = [
+      "; NeliPlay Windows NSIS Installer Customization",
+      "; Ensures clean Desktop & Start Menu shortcuts and registers AppUserModelID cleanly.",
+      "",
+      "!macro customInstall",
+      '  DetailPrint "Installing NeliPlay for Windows..."',
+      "!macroend",
+      "",
+      "!macro customUnInstall",
+      '  DetailPrint "Removing NeliPlay application files..."',
+      "!macroend",
+      "",
+    ].join("\n");
+    fs.writeFileSync(installerNshTarget, nshContent, "utf8");
+    console.log(`[prepare-assets] Generated NSIS script: ${installerNshTarget}`);
+  }
 }
 
 run().catch((err) => {

@@ -243,6 +243,22 @@ export function svgIcon(name, size = 20) {
       "M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z",
       "M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16z",
     ],
+    mail: [
+      "M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z",
+      "M22 6l-10 7L2 6",
+    ],
+    bookmark: [
+      "M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z",
+    ],
+    history: [
+      "M3 12a9 9 0 1 0 3-6.7L3 8",
+      "M3 3v5h5",
+      "M12 7v5l3 2",
+    ],
+    crown: [
+      "M2 18h20l-2-11-5 4-3-6-3 6-5-4-2 11z",
+      "M4 21h16",
+    ],
   };
 
   const svg = document.createElementNS(SVG_NS, "svg");

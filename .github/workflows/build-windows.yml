@@ -33,11 +33,11 @@ jobs:
       - name: Install desktop dependencies
         run: npm install
 
-      - name: Run NeliPlay Desktop core unit tests
-        run: npm test
-
       - name: Prepare official NeliPlay brand assets & Windows icon.ico
         run: npm run prepare-assets
+
+      - name: Run NeliPlay Desktop core unit tests
+        run: npm test
 
       - name: Build NeliPlay-Setup.exe (NSIS x64) and NeliPlay-Portable.exe (Portable x64)
         env:

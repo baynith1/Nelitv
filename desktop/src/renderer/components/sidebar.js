@@ -17,13 +17,12 @@ export const SIDEBAR_DESTINATIONS = Object.freeze([
   { id: "me", label: "Me", icon: "me" },
 ]);
 
-export function createSidebar(mountEl, { onNavigate }) {
+export function createSidebar(mountEl, { onNavigate, onOpenQrPopup }) {
   let activeRoute = "home";
   let downloadActiveCount = 0;
   let brandLogoUrl = "";
   let logoThemeId = "default";
-  // Expanded by default on spacious desktop viewports; user can toggle collapse at any time
-  let isCollapsed = window.innerWidth < 1180;
+  let isCollapsed = window.innerWidth < 1120;
 
   function syncSidebarWidth() {
     mountEl.classList.toggle("collapsed", isCollapsed);
@@ -45,10 +44,10 @@ export function createSidebar(mountEl, { onNavigate }) {
           onClick: () => onNavigate("home"),
         },
         [
-          createDynamicLogoNode({ logoUrl: brandLogoUrl, themeId: logoThemeId, sizePx: 38 }),
+          createDynamicLogoNode({ logoUrl: brandLogoUrl, themeId: logoThemeId, sizePx: 34 }),
           el("div", { className: "sidebar-brand-copy" }, [
             el("div", { className: "sidebar-brand-text", text: "NeliPlay" }),
-            el("div", { className: "sidebar-brand-sub", text: "Windows Edition" }),
+            el("div", { className: "sidebar-brand-sub", text: "PC Cinema" }),
           ]),
         ]
       ),
@@ -65,12 +64,12 @@ export function createSidebar(mountEl, { onNavigate }) {
             render();
           },
         },
-        [svgIcon("sidebar_toggle", 17)]
+        [svgIcon("sidebar_toggle", 16)]
       ),
     ]);
 
-    const mainSectionLabel = el("div", { className: "sidebar-section-label", text: "DISCOVER" });
-    const personalSectionLabel = el("div", { className: "sidebar-section-label", text: "YOUR SPACE" });
+    const mainSectionLabel = el("div", { className: "sidebar-section-label", text: "BROWSE" });
+    const personalSectionLabel = el("div", { className: "sidebar-section-label", text: "MY SPACE" });
 
     const navNodes = [];
     SIDEBAR_DESTINATIONS.forEach((dest, idx) => {
@@ -100,7 +99,7 @@ export function createSidebar(mountEl, { onNavigate }) {
             onClick: () => onNavigate(dest.id),
           },
           [
-            el("span", { className: "nav-icon" }, [svgIcon(dest.icon, 19)]),
+            el("span", { className: "nav-icon" }, [svgIcon(dest.icon, 18)]),
             el("span", { className: "nav-label", text: dest.label }),
             badgeText ? el("span", { className: badgeClass, text: badgeText }) : null,
           ]
@@ -114,10 +113,27 @@ export function createSidebar(mountEl, { onNavigate }) {
       navNodes
     );
 
+    // MovieBox-inspired Sidebar Bottom Mobile App QR Card
+    const qrPromoCard = el(
+      "button",
+      {
+        type: "button",
+        className: "sidebar-qr-card",
+        title: "Scan QR code to install NeliPlay Android App",
+        onClick: () => (onOpenQrPopup ? onOpenQrPopup() : null),
+      },
+      [
+        el("div", { className: "sidebar-qr-icon-frame" }, [svgIcon("qr", 24)]),
+        el("div", { className: "sidebar-qr-title", text: "Get NeliPlay App" }),
+        el("span", { className: "sidebar-qr-pill", text: "Android APK" }),
+      ]
+    );
+
     const footerPill = el("div", { className: "sidebar-footer" }, [
+      qrPromoCard,
       el("div", { className: "sidebar-footer-badge" }, [
         el("span", { className: "sidebar-live-dot" }),
-        el("span", { className: "sidebar-footer-text", text: "Ad-Free Desktop" }),
+        el("span", { className: "sidebar-footer-text", text: "Ad-Free PC" }),
       ]),
     ]);
 

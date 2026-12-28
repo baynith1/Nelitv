@@ -13,6 +13,8 @@ export function createHeader(
   {
     onLogoClick,
     onQuickSearch,
+    onSubmitSearch,
+    onOpenWatchHistory,
     onOpenQrPopup,
     onOpenWindowsUpdate,
     onOpenNotifications,
@@ -26,6 +28,7 @@ export function createHeader(
     unreadNotifications: 0,
     windowsUpdate: null,
     celebrationState: null,
+    searchQuery: "",
   };
 
   function render() {
@@ -46,7 +49,7 @@ export function createHeader(
             ? createDynamicLogoNode({
                 logoUrl: state.appInfo.brandLogoDataUrl,
                 themeId: state.celebrationState?.effectiveLogoId || "default",
-                sizePx: 30,
+                sizePx: 26,
               })
             : null,
           logoSrc
@@ -58,28 +61,31 @@ export function createHeader(
             : el("span", { className: "header-wordmark-fallback", text: "NeliPlay" }),
         ]
       ),
-      el("span", {
-        className: "header-tagline",
-        text: state.celebrationState?.activeWindow
-          ? `${state.celebrationState.activeWindow.event.name} • Every Country. Every Celebration. One NeliPlay.`
-          : state.appInfo?.tagline || "Your Home of Swahili Entertainment.",
-      }),
     ]);
 
-    const centerSearch = el(
-      "button",
+    // MovieBox-style live inline search bar
+    const searchInput = el("input", {
+      type: "search",
+      className: "header-search-input",
+      placeholder: "Search movies, TV shows, Live TV...",
+      value: state.searchQuery || "",
+      "aria-label": "Search movies, series, and Live TV",
+    });
+
+    const searchForm = el(
+      "form",
       {
-        type: "button",
-        className: "header-search-trigger",
-        title: "Search movies, series, Short TV & Live TV (Ctrl+K)",
-        onClick: () => (onQuickSearch ? onQuickSearch() : null),
+        className: "header-search-form",
+        onSubmit: (e) => {
+          e.preventDefault();
+          const q = searchInput.value.trim();
+          if (onSubmitSearch) onSubmitSearch(q);
+          else if (onQuickSearch) onQuickSearch();
+        },
       },
       [
-        svgIcon("search", 15),
-        el("span", {
-          className: "header-search-placeholder",
-          text: "Search movies, series, Live TV...",
-        }),
+        el("span", { className: "header-search-icon", "aria-hidden": "true" }, [svgIcon("search", 15)]),
+        searchInput,
         el("kbd", { className: "kbd-hint", text: "Ctrl K" }),
       ]
     );
@@ -104,24 +110,39 @@ export function createHeader(
               onClick: onOpenWindowsUpdate,
             },
             [
-              svgIcon("update", 15),
+              svgIcon("update", 14),
               el("span", { text: `Update v${state.windowsUpdate.latestVersion}` }),
             ]
           )
         : null,
 
-      // Required Header Button: Install Mobile App (strictly for Android APK download)
+      // MovieBox-style vibrant Download Mobile App button
+      el(
+        "button",
+        {
+          type: "button",
+          className: "header-pill-btn download-cta",
+          title: "Scan QR code to download the NeliPlay Android Mobile App",
+          onClick: onOpenQrPopup,
+        },
+        [
+          svgIcon("qr", 15),
+          el("span", { text: "Download App" }),
+        ]
+      ),
+
+      // MovieBox-style Watch History quick button
       el(
         "button",
         {
           type: "button",
           className: "header-pill-btn",
-          title: "Scan QR code to download the NeliPlay Android Mobile App",
-          onClick: onOpenQrPopup,
+          title: "Open Watch History",
+          onClick: () => (onOpenWatchHistory ? onOpenWatchHistory() : null),
         },
         [
-          svgIcon("qr", 16),
-          el("span", { text: "Install Mobile App" }),
+          svgIcon("history", 15),
+          el("span", { text: "Watch history" }),
         ]
       ),
 
@@ -135,7 +156,7 @@ export function createHeader(
           onClick: onOpenNotifications,
         },
         [
-          svgIcon("bell", 17),
+          svgIcon("bell", 16),
           state.unreadNotifications > 0
             ? el("span", {
                 className: "notif-count",
@@ -168,7 +189,7 @@ export function createHeader(
     ]);
 
     mountEl.appendChild(leftGroup);
-    mountEl.appendChild(centerSearch);
+    mountEl.appendChild(searchForm);
     mountEl.appendChild(rightGroup);
   }
 
