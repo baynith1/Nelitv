@@ -24,6 +24,54 @@ const brandSources = [
   },
 ];
 
+function isValidIcoFile(filePath) {
+  try {
+    if (!fs.existsSync(filePath)) return false;
+    const stat = fs.statSync(filePath);
+    if (stat.size < 512) return false;
+    const fd = fs.openSync(filePath, "r");
+    const header = Buffer.alloc(6);
+    fs.readSync(fd, header, 0, 6, 0);
+    fs.closeSync(fd);
+    // Valid Windows ICO header: reserved=0x0000, type=0x0001, count>=1
+    return header.readUInt16LE(0) === 0 && header.readUInt16LE(2) === 1 && header.readUInt16LE(4) >= 1;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Zero-dependency fallback: wraps a PNG buffer inside a valid Windows Vista+ ICO container.
+ * Used only if the pre-built multi-size desktop/build/icon.ico is missing.
+ */
+function buildPngWrappedIco(pngBuffer) {
+  let width = 0;
+  let height = 0;
+  if (pngBuffer.length >= 24 && pngBuffer.toString("ascii", 1, 4) === "PNG") {
+    const rawW = pngBuffer.readUInt32BE(16);
+    const rawH = pngBuffer.readUInt32BE(20);
+    // ICO directory entry uses 0 to denote 256px (or larger PNG frame)
+    width = rawW >= 256 ? 0 : rawW;
+    height = rawH >= 256 ? 0 : rawH;
+  }
+  const header = Buffer.alloc(6);
+  header.writeUInt16LE(0, 0); // Reserved
+  header.writeUInt16LE(1, 2); // Icon type
+  header.writeUInt16LE(1, 4); // Image count
+
+  const dirEntry = Buffer.alloc(16);
+  dirEntry.writeUInt8(width, 0);
+  dirEntry.writeUInt8(height, 1);
+  dirEntry.writeUInt8(0, 2); // Color palette
+  dirEntry.writeUInt8(0, 3); // Reserved
+  dirEntry.writeUInt16LE(1, 4); // Color planes
+  dirEntry.writeUInt16LE(32, 6); // Bits per pixel
+  dirEntry.writeUInt32LE(pngBuffer.length, 8); // Image size
+  dirEntry.writeUInt32LE(22, 12); // Offset (6 + 16)
+
+  return Buffer.concat([header, dirEntry, pngBuffer]);
+}
+
 async function run() {
   for (const entry of brandSources) {
     if (fs.existsSync(entry.src)) {
@@ -34,21 +82,19 @@ async function run() {
     }
   }
 
-  const iconSourcePng = fs.existsSync(path.join(assetsDir, "neli_logo.png"))
-    ? path.join(assetsDir, "neli_logo.png")
-    : path.join(assetsDir, "ic_launcher.png");
-
   const icoTarget = path.join(buildDir, "icon.ico");
-  if (fs.existsSync(iconSourcePng)) {
-    try {
-      const pngToIco = require("png-to-ico");
-      const icoBuffer = await pngToIco(iconSourcePng);
-      fs.writeFileSync(icoTarget, icoBuffer);
-      console.log(`[prepare-assets] Generated native Windows icon: ${icoTarget}`);
-    } catch (err) {
-      console.warn(
-        `[prepare-assets] png-to-ico unavailable (${err.message}). Run 'npm ci' inside desktop/ before building Windows installer.`
-      );
+  if (isValidIcoFile(icoTarget)) {
+    console.log(`[prepare-assets] Using verified multi-size Windows icon: ${icoTarget}`);
+  } else {
+    const iconSourcePng = fs.existsSync(path.join(assetsDir, "ic_launcher.png"))
+      ? path.join(assetsDir, "ic_launcher.png")
+      : path.join(assetsDir, "neli_logo.png");
+    if (fs.existsSync(iconSourcePng)) {
+      const pngBytes = fs.readFileSync(iconSourcePng);
+      fs.writeFileSync(icoTarget, buildPngWrappedIco(pngBytes));
+      console.log(`[prepare-assets] Generated fallback Windows icon: ${icoTarget}`);
+    } else {
+      throw new Error("Unable to locate source PNG to generate desktop/build/icon.ico");
     }
   }
 

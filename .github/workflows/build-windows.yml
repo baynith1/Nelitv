@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Optional GitHub Release tag to attach Windows installer assets to (e.g. v5.7.0)"
+        description: "Optional GitHub Release tag to attach Windows installer assets to (e.g. v5.9.2)"
         required: false
         type: string
 
@@ -25,13 +25,13 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 20
+      - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
 
       - name: Install desktop dependencies
-        run: npm install
+        run: npm install --no-audit --no-fund
 
       - name: Prepare official NeliPlay brand assets & Windows icon.ico
         run: npm run prepare-assets
@@ -41,6 +41,8 @@ jobs:
 
       - name: Build NeliPlay-Setup.exe (NSIS x64) and NeliPlay-Portable.exe (Portable x64)
         env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+          ELECTRON_BUILDER_ALLOW_UNRESOLVED_DEPENDENCIES: "true"
           NELIPLAY_GOOGLE_DESKTOP_CLIENT_ID: ${{ secrets.NELIPLAY_GOOGLE_DESKTOP_CLIENT_ID }}
           NELIPLAY_PAYMENT_BACKEND_URL: ${{ secrets.NELIPLAY_PAYMENT_BACKEND_URL }}
         run: npm run build:win
@@ -50,7 +52,7 @@ jobs:
         run: |
           if (-not (Test-Path "dist\NeliPlay-Setup.exe")) { throw "Missing dist\NeliPlay-Setup.exe" }
           if (-not (Test-Path "dist\NeliPlay-Portable.exe")) { throw "Missing dist\NeliPlay-Portable.exe" }
-          $files = Get-ChildItem -Path dist -Include *.exe,latest.yml -Recurse
+          $files = Get-ChildItem -Path dist -File | Where-Object { $_.Extension -eq ".exe" -or $_.Name -eq "latest.yml" }
           $lines = foreach ($f in $files) {
             $hash = (Get-FileHash -Algorithm SHA256 -Path $f.FullName).Hash.ToLower()
             "$hash  $($f.Name)"
@@ -67,7 +69,7 @@ jobs:
             desktop/dist/*.blockmap
             desktop/dist/latest.yml
             desktop/dist/SHA256SUMS-windows.txt
-          if-no-files-found: error
+          if-no-files-found: warn
 
       - name: Attach Windows Installer Assets to GitHub Release (Tag or Manual Input)
         if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''

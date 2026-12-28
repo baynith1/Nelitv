@@ -653,13 +653,8 @@ private fun computeHomeSectionsOffMainThread(
         }.take(14)
     }
 
-    val comingSoonItems = if (isLightweightDedicatedTab) emptyList() else {
-        // Strictly upcoming titles that do NOT have a direct playable stream yet
-        safeCatalog.filter { item ->
-            !item.hasPlayableStream &&
-                (item.isComingSoon || item.releaseYear.startsWith("2026") || item.releaseYear.startsWith("2027"))
-        }.take(12)
-    }
+    // Coming Soon shelf temporarily disabled on Home
+    val comingSoonItems: List<MediaContent> = emptyList()
 
     val quickCategoryTiles = if (selectedTopTab != "Trending") {
         emptyList()
@@ -1614,7 +1609,7 @@ fun NeliplayMovieHomeTab(
                             thirdCollection = spotlightThird,
                             thirdCardTitle = spotlightThirdTitle,
                             onMediaSelected = onMediaSelected,
-                            onPlayMedia = onPlayMedia
+                            onPlayMedia = onMediaSelected
                         )
                     }
                 }
@@ -1874,41 +1869,7 @@ fun NeliplayMovieHomeTab(
                     }
                 }
 
-                // ── 15. Coming Soon with REAL persistent "Remind me" notifications ──
-                if (comingSoonItems.isNotEmpty() && selectedTopTab == "Trending") {
-                    item(key = "home_coming_soon_section", contentType = "coming_soon") {
-                        MovieBoxComingSoonSection(
-                            items = comingSoonItems,
-                            remindedIds = remindedMediaIds,
-                            onToggleRemind = { id ->
-                                val targetMedia = comingSoonItems.firstOrNull { it.id == id }
-                                    ?: safeCatalog.firstOrNull { it.id == id }
-                                if (targetMedia != null) {
-                                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-                                        val granted = androidx.core.content.ContextCompat.checkSelfPermission(
-                                            movieHomeContext,
-                                            android.Manifest.permission.POST_NOTIFICATIONS
-                                        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-                                        if (!granted && id !in remindedMediaIds) {
-                                            notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-                                        }
-                                    }
-                                    val isNowReminded = com.example.data.ComingSoonReminderManager.toggleReminder(
-                                        context = movieHomeContext,
-                                        media = targetMedia
-                                    )
-                                    val msg = if (isNowReminded) {
-                                        "Ukumbusho umewekwa! Tutakujulisha \"${targetMedia.title}\" itakapoingia."
-                                    } else {
-                                        "Ukumbusho wa \"${targetMedia.title}\" umeondolewa."
-                                    }
-                                    android.widget.Toast.makeText(movieHomeContext, msg, android.widget.Toast.LENGTH_SHORT).show()
-                                }
-                            },
-                            onMediaSelected = onMediaSelected
-                        )
-                    }
-                }
+                // Coming Soon section hidden for now per user request
 
                 // ── 16. Swahili Narrated Cinema (Tanzania & Kenya ONLY) ──
                 if (regionInfo.isSwahiliRegion && swahiliItems.isNotEmpty() &&

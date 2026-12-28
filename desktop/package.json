@@ -12,9 +12,9 @@
     "prepare-assets": "node scripts/prepare-assets.js",
     "start": "npm run prepare-assets && electron .",
     "test": "node --test tests/core.test.js",
-    "build:win": "npm run prepare-assets && electron-builder --win nsis portable --x64",
-    "build:win:installer": "npm run prepare-assets && electron-builder --win nsis --x64",
-    "build:win:portable": "npm run prepare-assets && electron-builder --win portable --x64",
+    "build:win": "npm run prepare-assets && electron-builder --win nsis portable --x64 --publish never",
+    "build:win:installer": "npm run prepare-assets && electron-builder --win nsis --x64 --publish never",
+    "build:win:portable": "npm run prepare-assets && electron-builder --win portable --x64 --publish never",
     "build:win:dir": "npm run prepare-assets && electron-builder --win dir --x64"
   },
   "dependencies": {
@@ -25,8 +25,7 @@
   },
   "devDependencies": {
     "electron": "^34.2.0",
-    "electron-builder": "^25.1.8",
-    "png-to-ico": "^2.1.8"
+    "electron-builder": "^25.1.8"
   },
   "build": {
     "appId": "com.nelitv.neliplay.desktop",
@@ -83,7 +82,7 @@
       "executableName": "NeliPlay",
       "icon": "build/icon.ico",
       "requestedExecutionLevel": "asInvoker",
-      "signAndEditExecutable": true
+      "signAndEditExecutable": false
     },
     "nsis": {
       "artifactName": "NeliPlay-Setup.exe",
