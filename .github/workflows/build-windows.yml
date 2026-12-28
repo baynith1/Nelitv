@@ -34,15 +34,22 @@ jobs:
         run: npm install --no-audit --no-fund
 
       - name: Prepare official NeliPlay brand assets & Windows icon.ico
+        env:
+          FIREBASE_API_KEY: ${{ secrets.FIREBASE_API_KEY }}
+          GOOGLE_SERVICES_JSON_B64: ${{ secrets.GOOGLE_SERVICES_JSON_B64 }}
         run: npm run prepare-assets
 
       - name: Run NeliPlay Desktop core unit tests
+        env:
+          FIREBASE_API_KEY: ${{ secrets.FIREBASE_API_KEY }}
         run: npm test
 
       - name: Build NeliPlay-Setup.exe (NSIS x64) and NeliPlay-Portable.exe (Portable x64)
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
           ELECTRON_BUILDER_ALLOW_UNRESOLVED_DEPENDENCIES: "true"
+          FIREBASE_API_KEY: ${{ secrets.FIREBASE_API_KEY }}
+          GOOGLE_SERVICES_JSON_B64: ${{ secrets.GOOGLE_SERVICES_JSON_B64 }}
           NELIPLAY_GOOGLE_DESKTOP_CLIENT_ID: ${{ secrets.NELIPLAY_GOOGLE_DESKTOP_CLIENT_ID }}
           NELIPLAY_PAYMENT_BACKEND_URL: ${{ secrets.NELIPLAY_PAYMENT_BACKEND_URL }}
         run: npm run build:win

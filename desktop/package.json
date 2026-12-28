@@ -60,7 +60,7 @@
         "to": "catalog/cdn-token.json"
       },
       {
-        "from": "../app/google-services.json",
+        "from": "build/google-services.json",
         "to": "config/google-services.json"
       }
     ],

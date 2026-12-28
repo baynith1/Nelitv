@@ -68,8 +68,35 @@ test("1. Platform identity (Ad-Free, No Force Update) & real app/google-services
 
   const fb = loadFirebaseClientConfig();
   assert.equal(fb.projectId, "neliplay");
-  assert.ok(fb.apiKey && fb.apiKey.length > 10, "Firebase API key loaded dynamically from google-services.json");
   assert.ok(fb.databaseUrl.includes("neliplay"), "RTDB URL loaded from google-services.json");
+
+  const gsFilePath = path.join(__dirname, "..", "..", "app", "google-services.json");
+  const hasRealGsKey =
+    fs.existsSync(gsFilePath) &&
+    Boolean(
+      (() => {
+        try {
+          const parsed = JSON.parse(fs.readFileSync(gsFilePath, "utf8"));
+          return parsed?.client?.[0]?.api_key?.[0]?.current_key;
+        } catch {
+          return "";
+        }
+      })()
+    );
+  if (hasRealGsKey || process.env.FIREBASE_API_KEY) {
+    assert.ok(fb.apiKey && fb.apiKey.length > 10, "Firebase API key loaded dynamically from google-services.json");
+  } else {
+    // On clean CI checkouts where app/google-services.json is excluded, verify dynamic env key loading
+    const prevKey = process.env.FIREBASE_API_KEY;
+    process.env.FIREBASE_API_KEY = "ci_dynamic_test_firebase_key_12345";
+    try {
+      const fbFromEnv = loadFirebaseClientConfig();
+      assert.equal(fbFromEnv.apiKey, "ci_dynamic_test_firebase_key_12345");
+    } finally {
+      if (prevKey === undefined) delete process.env.FIREBASE_API_KEY;
+      else process.env.FIREBASE_API_KEY = prevKey;
+    }
+  }
 });
 
 test("2. Midnight Business Rule: excluded from Continue Watching ONLY, preserved in Watch History", () => {
@@ -190,6 +217,11 @@ test("4. Full Desktop Auth (Google OAuth PKCE + Email Login/Register/Reset + Pas
     decryptString: (buf) => buf.toString("utf8").replace(/^DPAPI:/, ""),
   };
   const store = createSecureStore({ userDataDir: dir, safeStorage: mockSafeStorage });
+
+  const prevFirebaseKey = process.env.FIREBASE_API_KEY;
+  if (!loadFirebaseClientConfig().apiKey) {
+    process.env.FIREBASE_API_KEY = "ci_mock_firebase_api_key_for_auth_test";
+  }
 
   let openedBrowserUrl = "";
   const auth = createAuthService({
@@ -375,6 +407,8 @@ test("4. Full Desktop Auth (Google OAuth PKCE + Email Login/Register/Reset + Pas
   } finally {
     if (prevClientId === undefined) delete process.env.NELIPLAY_GOOGLE_DESKTOP_CLIENT_ID;
     else process.env.NELIPLAY_GOOGLE_DESKTOP_CLIENT_ID = prevClientId;
+    if (prevFirebaseKey === undefined) delete process.env.FIREBASE_API_KEY;
+    else process.env.FIREBASE_API_KEY = prevFirebaseKey;
     safeRmDir(dir);
   }
 });

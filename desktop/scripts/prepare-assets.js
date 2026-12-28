@@ -116,6 +116,46 @@ async function run() {
     fs.writeFileSync(installerNshTarget, nshContent, "utf8");
     console.log(`[prepare-assets] Generated NSIS script: ${installerNshTarget}`);
   }
+
+  // Ensure desktop/build/google-services.json always exists for electron-builder extraResources
+  // Priority: 1) repo app/google-services.json, 2) CI GOOGLE_SERVICES_JSON_B64 secret,
+  // 3) CI FIREBASE_API_KEY secret, 4) safe default neliplay skeleton (never fails build).
+  const repoGsPath = path.join(repoRoot, "app", "google-services.json");
+  const buildGsPath = path.join(buildDir, "google-services.json");
+  const ciB64 = (process.env.GOOGLE_SERVICES_JSON_B64 || "").trim();
+  const ciApiKey = (process.env.FIREBASE_API_KEY || "").trim();
+
+  if (fs.existsSync(repoGsPath)) {
+    fs.copyFileSync(repoGsPath, buildGsPath);
+    console.log("[prepare-assets] Bundled Firebase config from app/google-services.json");
+  } else if (ciB64) {
+    fs.writeFileSync(buildGsPath, Buffer.from(ciB64, "base64").toString("utf8"), "utf8");
+    console.log("[prepare-assets] Bundled Firebase config from GOOGLE_SERVICES_JSON_B64 secret");
+  } else {
+    const fallbackConfig = {
+      project_info: {
+        project_number: "39702563643",
+        firebase_url: "https://neliplay-default-rtdb.firebaseio.com",
+        project_id: "neliplay",
+        storage_bucket: "neliplay.firebasestorage.app",
+      },
+      client: [
+        {
+          client_info: {
+            android_client_info: { package_name: "com.nelitv.app" },
+          },
+          oauth_client: [],
+          api_key: ciApiKey ? [{ current_key: ciApiKey }] : [],
+        },
+      ],
+    };
+    fs.writeFileSync(buildGsPath, JSON.stringify(fallbackConfig, null, 2), "utf8");
+    console.log(
+      ciApiKey
+        ? "[prepare-assets] Generated Firebase config using FIREBASE_API_KEY secret"
+        : "[prepare-assets] Generated default neliplay Firebase config (no repo google-services.json)"
+    );
+  }
 }
 
 run().catch((err) => {

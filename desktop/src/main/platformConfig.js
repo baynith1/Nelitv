@@ -70,10 +70,15 @@ function readJsonFileSafe(filePath) {
  * and TV authenticate against the exact same account database with zero hardcoded credentials.
  */
 function loadFirebaseClientConfig() {
-  const gsPath = resolveResourceFile(
-    path.join("app", "google-services.json"),
-    path.join("config", "google-services.json")
-  );
+  const gsPath =
+    resolveResourceFile(
+      path.join("app", "google-services.json"),
+      path.join("config", "google-services.json")
+    ) ||
+    resolveResourceFile(
+      path.join("desktop", "build", "google-services.json"),
+      path.join("config", "google-services.json")
+    );
   const parsed = readJsonFileSafe(gsPath);
   const projectInfo = parsed?.project_info || {};
   const clients = Array.isArray(parsed?.client) ? parsed.client : [];
