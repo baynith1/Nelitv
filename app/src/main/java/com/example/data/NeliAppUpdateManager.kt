@@ -32,6 +32,81 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
+data class UpdateManifest(
+    val versionCode: Long,
+    val versionName: String,
+    val downloadUrl: String,
+    val apkSize: Long = 0L,
+    val sha256: String = "",
+    val releaseNotes: String = "",
+    val mandatory: Boolean = false,
+    val minSupportedVersion: Long = 0L
+)
+
+data class ManifestUpdateEvaluation(
+    val isUpdateAvailable: Boolean,
+    val isMandatory: Boolean,
+    val reason: String
+)
+
+/**
+ * Clean abstraction over Android APK installation.
+ * Default [StandardAndroidApkInstallerBridge] uses official Android FileProvider + ACTION_VIEW /
+ * PackageInstaller (respecting Android's user-confirmed install security boundary). Managed
+ * enterprise/Device Owner deployments can plug in a custom bridge without touching update logic.
+ */
+interface NeliApkInstallerBridge {
+    fun launchInstall(context: Context, apkFile: File, versionTag: String): Result<Unit>
+}
+
+class StandardAndroidApkInstallerBridge : NeliApkInstallerBridge {
+    override fun launchInstall(context: Context, apkFile: File, versionTag: String): Result<Unit> = runCatching {
+        val appCtx = context.applicationContext ?: context
+        val apkUri = FileProvider.getUriForFile(
+            appCtx,
+            "${appCtx.packageName}.fileprovider",
+            apkFile
+        )
+        val installIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(apkUri, "application/vnd.android.package-archive")
+            clipData = ClipData.newRawUri("NeliPlay Update APK", apkUri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
+            if (context !is android.app.Activity) {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+        @Suppress("DEPRECATION")
+        val resolvedHandlers = runCatching {
+            appCtx.packageManager.queryIntentActivities(installIntent, PackageManager.MATCH_DEFAULT_ONLY)
+        }.getOrDefault(emptyList())
+        resolvedHandlers.forEach { info ->
+            runCatching {
+                appCtx.grantUriPermission(
+                    info.activityInfo.packageName,
+                    apkUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+        }
+        try {
+            context.startActivity(installIntent)
+        } catch (_: Exception) {
+            @Suppress("DEPRECATION")
+            val fallbackInstall = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+                data = apkUri
+                clipData = ClipData.newRawUri("NeliPlay Update APK", apkUri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
+                if (context !is android.app.Activity) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            context.startActivity(fallbackInstall)
+        }
+    }
+}
+
 data class AppUpdateReleaseInfo(
     val versionTag: String = NeliAppUpdateManager.CURRENT_APP_VERSION_TAG,
     val releaseTitle: String = "NeliPlay ${NeliAppUpdateManager.CURRENT_APP_VERSION_TAG} Official Release",
@@ -48,14 +123,33 @@ data class AppUpdateReleaseInfo(
 
 object NeliAppUpdateManager {
 
-    const val CURRENT_APP_VERSION_TAG = "v5.9.0"
-    const val CURRENT_APP_VERSION_NAME = "5.9.0"
+    val CURRENT_APP_VERSION_NAME: String = try {
+        com.example.BuildConfig.VERSION_NAME.trim().ifBlank { "5.9.3" }
+    } catch (_: Throwable) {
+        "5.9.3"
+    }
+
+    val CURRENT_APP_VERSION_TAG: String =
+        if (CURRENT_APP_VERSION_NAME.startsWith("v", ignoreCase = true)) {
+            CURRENT_APP_VERSION_NAME
+        } else {
+            "v$CURRENT_APP_VERSION_NAME"
+        }
+
+    val CURRENT_APP_VERSION_CODE: Long = try {
+        com.example.BuildConfig.VERSION_CODE.toLong()
+    } catch (_: Throwable) {
+        593L
+    }
+
+    @Volatile
+    var installerBridge: NeliApkInstallerBridge = StandardAndroidApkInstallerBridge()
 
     const val DEFAULT_APK_DOWNLOAD_URL =
-        "https://github.com/baynith1/Nelitv/releases/download/v5.7.0/Nelitv-release-fresh.apk"
+        "https://github.com/baynith1/Nelitv/releases/download/v5.9.3/Nelitv-release-fresh.apk"
 
     const val DEFAULT_GITHUB_RELEASE_TAG_URL =
-        "https://github.com/baynith1/Nelitv/releases/tag/v5.7.0"
+        "https://github.com/baynith1/Nelitv/releases/tag/v5.9.3"
 
     const val GITHUB_LATEST_RELEASE_API_URL =
         "https://api.github.com/repos/baynith1/Nelitv/releases/latest"
@@ -204,6 +298,94 @@ object NeliAppUpdateManager {
         } catch (_: Throwable) {
             ""
         }
+    }
+
+    fun parseUpdateManifestJson(rawJson: String): UpdateManifest? {
+        val clean = rawJson.trim()
+        if (clean.isBlank()) return null
+        return runCatching {
+            val obj = JSONObject(clean)
+            val versionCode = obj.optLong("versionCode", obj.optLong("version_code", 0L))
+            val versionName = obj.optString("versionName", obj.optString("version_name", "")).trim()
+            val downloadUrl = obj.optString("downloadUrl", obj.optString("download_url", "")).trim()
+            val apkSize = obj.optLong("apkSize", obj.optLong("apk_size", 0L)).coerceAtLeast(0L)
+            val sha256 = obj.optString("sha256", obj.optString("digest", ""))
+                .trim()
+                .removePrefix("sha256:")
+                .removePrefix("SHA256:")
+                .trim()
+            val releaseNotes = obj.optString("releaseNotes", obj.optString("release_notes", "")).trim()
+            val mandatory = obj.optBoolean("mandatory", false)
+            val minSupportedVersion = obj.optLong(
+                "minSupportedVersion",
+                obj.optLong("min_supported_version", 0L)
+            ).coerceAtLeast(0L)
+            if (downloadUrl.isBlank() || (versionCode <= 0L && versionName.isBlank())) {
+                return null
+            }
+            UpdateManifest(
+                versionCode = versionCode,
+                versionName = versionName.ifBlank { "v$versionCode" },
+                downloadUrl = downloadUrl,
+                apkSize = apkSize,
+                sha256 = sha256,
+                releaseNotes = releaseNotes,
+                mandatory = mandatory,
+                minSupportedVersion = minSupportedVersion
+            )
+        }.getOrNull()
+    }
+
+    fun evaluateManifestUpdate(
+        manifest: UpdateManifest,
+        installedVersionCode: Long = CURRENT_APP_VERSION_CODE,
+        installedVersionName: String = CURRENT_APP_VERSION_NAME
+    ): ManifestUpdateEvaluation {
+        val newerByCode = manifest.versionCode > 0L && manifest.versionCode > installedVersionCode
+        val newerByName = manifest.versionCode <= 0L && isRemoteVersionNewer(installedVersionName, manifest.versionName)
+        val isAvailable = newerByCode || newerByName
+        if (!isAvailable) {
+            return ManifestUpdateEvaluation(
+                isUpdateAvailable = false,
+                isMandatory = false,
+                reason = "Installed build ($installedVersionName / $installedVersionCode) is already up to date"
+            )
+        }
+        val belowMinSupported = manifest.minSupportedVersion > 0L &&
+            installedVersionCode < manifest.minSupportedVersion
+        val mandatory = manifest.mandatory || belowMinSupported
+        val reason = when {
+            belowMinSupported -> "Mandatory update: installed versionCode $installedVersionCode < minSupportedVersion ${manifest.minSupportedVersion}"
+            manifest.mandatory -> "Mandatory release ${manifest.versionName} (${manifest.versionCode})"
+            else -> "Optional update available: ${manifest.versionName} (${manifest.versionCode})"
+        }
+        return ManifestUpdateEvaluation(
+            isUpdateAvailable = true,
+            isMandatory = mandatory,
+            reason = reason
+        )
+    }
+
+    fun verifyApkFileIntegrity(
+        file: File,
+        expectedSha256: String = "",
+        expectedSizeBytes: Long = 0L,
+        minBytes: Long = 4L
+    ): Boolean {
+        if (!isValidApkZipFile(file, minBytes = minBytes)) return false
+        if (expectedSizeBytes > 0L && file.length() != expectedSizeBytes) return false
+        val cleanExpectedSha = expectedSha256
+            .trim()
+            .removePrefix("sha256:")
+            .removePrefix("SHA256:")
+            .trim()
+        if (cleanExpectedSha.isNotBlank()) {
+            val actualSha = computeFileSha256Hex(file)
+            if (actualSha.isBlank() || !actualSha.equals(cleanExpectedSha, ignoreCase = true)) {
+                return false
+            }
+        }
+        return true
     }
 
     /**
@@ -1576,109 +1758,149 @@ object NeliAppUpdateManager {
                 var downloadedSuccessfully = false
                 var lastErrorMsg = "Failed to download the update file."
 
+                val expectedRemoteSha = _releaseInfo.value.remoteAssetSha256
+                    .trim()
+                    .removePrefix("sha256:")
+                    .removePrefix("SHA256:")
+                    .trim()
+
                 for (candidateUrl in candidateUrls) {
-                    try {
-                        if (partFile.exists()) partFile.delete()
-                        _inAppDownloadStageLabel.value = "Downloading update inside the app..."
-                        val request = Request.Builder()
-                            .url(candidateUrl)
-                            .header("User-Agent", "NeliTV-Android-Updater/2.5")
-                            .header("Accept", "application/vnd.android.package-archive, application/octet-stream, */*")
-                            .get()
-                            .build()
-
-                        apkDownloadClient.newCall(request).execute().use { response ->
-                            if (!response.isSuccessful) {
-                                lastErrorMsg = "GitHub release APK returned HTTP ${response.code}."
-                                return@use
+                    val maxAttempts = 3
+                    for (attempt in 1..maxAttempts) {
+                        try {
+                            val existingBytes = if (partFile.exists() && partFile.length() > 0L) partFile.length() else 0L
+                            _inAppDownloadStageLabel.value = if (existingBytes > 0L && attempt > 1) {
+                                "Resuming update download (attempt $attempt/$maxAttempts)..."
+                            } else {
+                                "Downloading update inside the app..."
                             }
-                            val body = response.body ?: run {
-                                lastErrorMsg = "Update file could not be found."
-                                return@use
-                            }
-                            val contentType = response.header("Content-Type").orEmpty().lowercase()
-                            if (contentType.contains("text/html")) {
-                                lastErrorMsg = "Download link returned a webpage instead of an APK file."
-                                return@use
+                            val reqBuilder = Request.Builder()
+                                .url(candidateUrl)
+                                .header("User-Agent", "NeliTV-Android-Updater/2.6")
+                                .header("Accept", "application/vnd.android.package-archive, application/octet-stream, */*")
+                            if (existingBytes > 0L) {
+                                reqBuilder.header("Range", "bytes=$existingBytes-")
                             }
 
-                            val totalBytes = body.contentLength()
-                            var downloadedBytes = 0L
-                            var lastUiUpdateMs = 0L
+                            apkDownloadClient.newCall(reqBuilder.build()).execute().use { response ->
+                                if (response.code == 416) {
+                                    // Stale partial size larger than remote asset — reset partial file and retry
+                                    partFile.delete()
+                                    lastErrorMsg = "Restarting partial APK download..."
+                                    return@use
+                                }
+                                if (!response.isSuccessful) {
+                                    lastErrorMsg = "GitHub release APK returned HTTP ${response.code}."
+                                    return@use
+                                }
+                                val body = response.body ?: run {
+                                    lastErrorMsg = "Update file could not be found."
+                                    return@use
+                                }
+                                val contentType = response.header("Content-Type").orEmpty().lowercase()
+                                if (contentType.contains("text/html")) {
+                                    lastErrorMsg = "Download link returned a webpage instead of an APK file."
+                                    return@use
+                                }
 
-                            body.byteStream().use { input ->
-                                FileOutputStream(partFile).use { output ->
-                                    val buffer = ByteArray(16 * 1024)
-                                    while (true) {
-                                        val read = input.read(buffer)
-                                        if (read == -1) break
-                                        output.write(buffer, 0, read)
-                                        downloadedBytes += read
+                                val isResumedPartial = response.code == 206 && existingBytes > 0L
+                                val contentLength = body.contentLength()
+                                val totalBytes = if (contentLength > 0L) {
+                                    if (isResumedPartial) existingBytes + contentLength else contentLength
+                                } else {
+                                    -1L
+                                }
+                                var downloadedBytes = if (isResumedPartial) existingBytes else 0L
+                                var lastUiUpdateMs = 0L
 
-                                        val now = System.currentTimeMillis()
-                                        if (now - lastUiUpdateMs >= 300L) {
-                                            lastUiUpdateMs = now
-                                            if (totalBytes > 0L) {
-                                                val fraction = (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0.03f, 0.96f)
-                                                _inAppDownloadProgress.value = fraction
-                                                _inAppDownloadBytesInfo.value = "${formatMegabytes(downloadedBytes)} / ${formatMegabytes(totalBytes)}"
-                                            } else {
-                                                val synthetic = (0.15f + (downloadedBytes.toFloat() / (45f * 1024f * 1024f))).coerceIn(0.15f, 0.92f)
-                                                _inAppDownloadProgress.value = synthetic
-                                                _inAppDownloadBytesInfo.value = formatMegabytes(downloadedBytes)
+                                body.byteStream().use { input ->
+                                    FileOutputStream(partFile, /* append = */ isResumedPartial).use { output ->
+                                        val buffer = ByteArray(16 * 1024)
+                                        while (true) {
+                                            val read = input.read(buffer)
+                                            if (read == -1) break
+                                            output.write(buffer, 0, read)
+                                            downloadedBytes += read
+
+                                            val now = System.currentTimeMillis()
+                                            if (now - lastUiUpdateMs >= 300L) {
+                                                lastUiUpdateMs = now
+                                                if (totalBytes > 0L) {
+                                                    val fraction = (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0.03f, 0.96f)
+                                                    _inAppDownloadProgress.value = fraction
+                                                    _inAppDownloadBytesInfo.value = "${formatMegabytes(downloadedBytes)} / ${formatMegabytes(totalBytes)}"
+                                                } else {
+                                                    val synthetic = (0.15f + (downloadedBytes.toFloat() / (45f * 1024f * 1024f))).coerceIn(0.15f, 0.92f)
+                                                    _inAppDownloadProgress.value = synthetic
+                                                    _inAppDownloadBytesInfo.value = formatMegabytes(downloadedBytes)
+                                                }
                                             }
                                         }
+                                        output.flush()
                                     }
-                                    output.flush()
                                 }
-                            }
 
-                            _inAppDownloadStageLabel.value = "Verifying APK package..."
-                            _inAppDownloadProgress.value = 0.98f
+                                _inAppDownloadStageLabel.value = "Verifying APK integrity & SHA-256..."
+                                _inAppDownloadProgress.value = 0.98f
 
-                            if (isValidApkZipFile(partFile, minBytes = 100 * 1024L)) {
-                                // Strictly verify that the downloaded APK matches this app's package, signing key,
-                                // and actually has a newer versionCode before proceeding to installation.
-                                val conflict = runCatching { inspectApkPackageConflict(appContext, partFile, cleanTag) }.getOrNull()
-                                val installedSha = getInstalledApkSha256(appContext)
-                                val downloadedSha = computeFileSha256Hex(partFile)
-                                val sameBinary = installedSha.isNotBlank() &&
-                                    downloadedSha.isNotBlank() &&
-                                    installedSha.equals(downloadedSha, ignoreCase = true)
-                                val realInstalledTag = getPackageVersionTag(appContext)
+                                if (verifyApkFileIntegrity(
+                                        file = partFile,
+                                        expectedSha256 = expectedRemoteSha,
+                                        minBytes = 100 * 1024L
+                                    )
+                                ) {
+                                    // Strictly verify that the downloaded APK matches this app's package, signing key,
+                                    // and actually has a newer versionCode before proceeding to installation.
+                                    val conflict = runCatching { inspectApkPackageConflict(appContext, partFile, cleanTag) }.getOrNull()
+                                    val installedSha = getInstalledApkSha256(appContext)
+                                    val downloadedSha = computeFileSha256Hex(partFile)
+                                    val sameBinary = installedSha.isNotBlank() &&
+                                        downloadedSha.isNotBlank() &&
+                                        installedSha.equals(downloadedSha, ignoreCase = true)
+                                    val realInstalledTag = getPackageVersionTag(appContext)
 
-                                when {
-                                    conflict == null || !conflict.archivePackageName.equals(appContext.packageName, ignoreCase = true) -> {
-                                        partFile.delete()
-                                        lastErrorMsg = "Downloaded APK belongs to a different package and cannot be installed."
-                                    }
-                                    sameBinary || (conflict.installedVersionCode > 0L && conflict.archiveVersionCode > 0L && conflict.archiveVersionCode <= conflict.installedVersionCode) -> {
-                                        partFile.delete()
-                                        lastErrorMsg = "Release $cleanTag APK is not newer than your installed version ($realInstalledTag)."
-                                    }
-                                    conflict.hasSignatureConflict -> {
-                                        partFile.delete()
-                                        lastErrorMsg = "Update APK signing certificate does not match this installed build. Please install the official signed APK."
-                                    }
-                                    else -> {
-                                        if (targetApkFile.exists()) targetApkFile.delete()
-                                        if (!partFile.renameTo(targetApkFile)) {
-                                            partFile.copyTo(targetApkFile, overwrite = true)
+                                    when {
+                                        conflict == null || !conflict.archivePackageName.equals(appContext.packageName, ignoreCase = true) -> {
                                             partFile.delete()
+                                            lastErrorMsg = "Downloaded APK belongs to a different package and cannot be installed."
                                         }
-                                        downloadedApkFile = targetApkFile
-                                        downloadedSuccessfully = true
+                                        sameBinary || (conflict.installedVersionCode > 0L && conflict.archiveVersionCode > 0L && conflict.archiveVersionCode <= conflict.installedVersionCode) -> {
+                                            partFile.delete()
+                                            lastErrorMsg = "Release $cleanTag APK is not newer than your installed version ($realInstalledTag)."
+                                        }
+                                        conflict.hasSignatureConflict -> {
+                                            partFile.delete()
+                                            lastErrorMsg = "Update APK signing certificate does not match this installed build. Please install the official signed APK."
+                                        }
+                                        else -> {
+                                            if (targetApkFile.exists()) targetApkFile.delete()
+                                            if (!partFile.renameTo(targetApkFile)) {
+                                                partFile.copyTo(targetApkFile, overwrite = true)
+                                                partFile.delete()
+                                            }
+                                            downloadedApkFile = targetApkFile
+                                            downloadedSuccessfully = true
+                                        }
+                                    }
+                                } else {
+                                    partFile.delete()
+                                    lastErrorMsg = if (expectedRemoteSha.isNotBlank()) {
+                                        "Downloaded APK failed SHA-256 integrity verification."
+                                    } else {
+                                        "Downloaded file is corrupted or not a valid Android APK."
                                     }
                                 }
-                            } else {
-                                partFile.delete()
-                                lastErrorMsg = "Downloaded file is corrupted or not a valid Android APK."
                             }
+                            if (downloadedSuccessfully) break
+                        } catch (e: Exception) {
+                            // Preserve valid partial bytes across transient disconnects so next retry resumes via HTTP Range
+                            lastErrorMsg = "Network error while downloading (attempt $attempt/$maxAttempts): ${e.message ?: "Please try again"}"
                         }
-                        if (downloadedSuccessfully) break
-                    } catch (e: Exception) {
-                        lastErrorMsg = "Network error while downloading: ${e.message ?: "Please try again"}"
+                        if (!downloadedSuccessfully && attempt < maxAttempts) {
+                            kotlinx.coroutines.delay(1_000L shl (attempt - 1))
+                        }
                     }
+                    if (downloadedSuccessfully) break
                 }
 
                 if (downloadedSuccessfully && targetApkFile.exists()) {
@@ -1878,51 +2100,9 @@ object NeliAppUpdateManager {
                 }
 
                 waitingForInstallPermission = false
-                try {
-                    val apkUri = FileProvider.getUriForFile(
-                        appCtx,
-                        "${appCtx.packageName}.fileprovider",
-                        candidateApk
-                    )
-                    val installIntent = Intent(Intent.ACTION_VIEW).apply {
-                        setDataAndType(apkUri, "application/vnd.android.package-archive")
-                        clipData = ClipData.newRawUri("NeliPlay Update APK", apkUri)
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
-                        if (context !is android.app.Activity) {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                    }
-                    @Suppress("DEPRECATION")
-                    val resolvedHandlers = runCatching {
-                        appCtx.packageManager.queryIntentActivities(installIntent, PackageManager.MATCH_DEFAULT_ONLY)
-                    }.getOrDefault(emptyList())
-                    resolvedHandlers.forEach { info ->
-                        runCatching {
-                            appCtx.grantUriPermission(
-                                info.activityInfo.packageName,
-                                apkUri,
-                                Intent.FLAG_GRANT_READ_URI_PERMISSION
-                            )
-                        }
-                    }
-                    _apkDownloadStatusMessage.value = "Installing NeliPlay $cleanTag..."
-                    try {
-                        context.startActivity(installIntent)
-                    } catch (_: Exception) {
-                        @Suppress("DEPRECATION")
-                        val fallbackInstall = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
-                            data = apkUri
-                            clipData = ClipData.newRawUri("NeliPlay Update APK", apkUri)
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
-                            if (context !is android.app.Activity) {
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            }
-                        }
-                        context.startActivity(fallbackInstall)
-                    }
-                } catch (e: Exception) {
+                _apkDownloadStatusMessage.value = "Installing NeliPlay $cleanTag..."
+                val installResult = installerBridge.launchInstall(context, candidateApk, cleanTag)
+                installResult.onFailure { e ->
                     android.util.Log.e("NeliAppUpdateManager", "PackageInstaller launch failed: ${e.message}", e)
                     _apkDownloadStatusMessage.value =
                         "Could not open Android installer: ${e.message}. Tap Install Update to retry."

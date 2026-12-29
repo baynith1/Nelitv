@@ -56,6 +56,15 @@ data class TmdbEnrichmentResult(
     val matchStatus: TmdbMatchStatus = TmdbMatchStatus.MATCHED
 )
 
+data class TmdbSearchDiagnostic(
+    val query: String,
+    val sourceUsed: String,
+    val httpStatus: Int? = null,
+    val errorReason: String? = null,
+    val resultCount: Int = 0,
+    val timestampMs: Long = System.currentTimeMillis()
+)
+
 data class TmdbSearchBridgeResult(
     val tmdbIds: Set<Long> = emptySet(),
     val chineseTitles: List<String> = emptyList(),
@@ -63,7 +72,11 @@ data class TmdbSearchBridgeResult(
     val discoveryItems: List<MediaContent> = emptyList(),
     val zhTitleToTmdbItem: Map<String, MediaContent> = emptyMap(),
     val enTitleToTmdbItem: Map<String, MediaContent> = emptyMap(),
-    val tmdbIdToItem: Map<Long, MediaContent> = emptyMap()
+    val tmdbIdToItem: Map<Long, MediaContent> = emptyMap(),
+    val page: Int = 1,
+    val totalPages: Int = 1,
+    val sourceUsed: String = "",
+    val errorMessage: String? = null
 )
 
 data class CastFilmographyCredit(
@@ -106,14 +119,22 @@ data class TmdbSeasonEpisodeMeta(
  */
 object TmdbRepository {
 
-    // Empty by default: TMDB runs 100% directly inside the app via api.themoviedb.org/3 (when TMDB_API_KEY is set)
-    // with automatic 0ms-overhead fallback to zero-key IMDb public suggestion CDN (no backend server required).
+    // Optional backend TMDB proxy URL (left empty by default so the app communicates directly with
+    // https://api.themoviedb.org/3 using BuildConfig.TMDB_API_KEY injected from AI Studio Secrets / .env).
     const val DEFAULT_TMDB_PROXY_BASE_URL = ""
 
     const val TMDB_IMAGE_W500 = "https://image.tmdb.org/t/p/w500"
     const val TMDB_IMAGE_W780 = "https://image.tmdb.org/t/p/w780"
     const val TMDB_IMAGE_ORIGINAL = "https://image.tmdb.org/t/p/original"
     const val TMDB_IMAGE_W185 = "https://image.tmdb.org/t/p/w185"
+
+    private const val SEARCH_FAST_TIMEOUT_MS = 4_500L
+    private const val SEARCH_RACE_DEADLINE_MS = 4_800L
+    private const val IMDB_FALLBACK_TIMEOUT_MS = 4_200L
+
+    @Volatile
+    var lastSearchDiagnostic: TmdbSearchDiagnostic? = null
+        private set
 
     private val enrichmentCache = ConcurrentHashMap<String, TmdbEnrichmentResult>()
     private val seasonEpisodesCache = ConcurrentHashMap<String, Map<Int, TmdbSeasonEpisodeMeta>>()
@@ -132,6 +153,29 @@ object TmdbRepository {
         }
         searchBridgeCache.entries.removeIf { (_, pair) ->
             pair.second.discoveryItems.isEmpty() && pair.second.tmdbIds.isEmpty()
+        }
+        fastEnSearchCache.entries.removeIf { (_, pair) ->
+            pair.second.discoveryItems.isEmpty() && pair.second.tmdbIds.isEmpty()
+        }
+    }
+
+    /**
+     * Trims in-memory lookup caches under OS memory pressure (`onTrimMemory`) while preserving
+     * disk-backed caches so app resume stays instantaneous.
+     */
+    fun trimMemoryCaches(aggressive: Boolean = false) {
+        if (aggressive) {
+            fastEnSearchCache.clear()
+            searchBridgeCache.clear()
+            personAvatarCache.clear()
+            if (enrichmentCache.size > 80) {
+                enrichmentCache.keys.take(enrichmentCache.size - 80).forEach { enrichmentCache.remove(it) }
+            }
+        } else {
+            clearFailedLookupCaches()
+            if (fastEnSearchCache.size > 30) {
+                fastEnSearchCache.keys.take(fastEnSearchCache.size - 30).forEach { fastEnSearchCache.remove(it) }
+            }
         }
     }
 
@@ -368,20 +412,25 @@ object TmdbRepository {
      * Resolves the in-app TMDB v3 API key / v4 read token from `BuildConfig.TMDB_API_KEY`
      * (injected from the AI Studio Secrets panel).
      */
-    fun resolveTmdbApiKey(): String {
-        val fromBuildConfig = try {
-            BuildConfig.TMDB_API_KEY.trim()
-        } catch (_: Exception) {
-            ""
-        }
-        return if (fromBuildConfig.isNotBlank() &&
-            !fromBuildConfig.equals("YOUR_TMDB_API_KEY", ignoreCase = true) &&
-            !fromBuildConfig.equals("null", ignoreCase = true)
+    fun normalizeTmdbApiKey(rawKey: String): String {
+        val cleaned = rawKey.trim().trim('"', '\'').trim()
+        return if (cleaned.isNotBlank() &&
+            !cleaned.equals("YOUR_TMDB_API_KEY", ignoreCase = true) &&
+            !cleaned.equals("null", ignoreCase = true)
         ) {
-            fromBuildConfig
+            cleaned
         } else {
             ""
         }
+    }
+
+    fun resolveTmdbApiKey(): String {
+        val fromBuildConfig = try {
+            BuildConfig.TMDB_API_KEY
+        } catch (_: Exception) {
+            ""
+        }
+        return normalizeTmdbApiKey(fromBuildConfig)
     }
 
     /**
@@ -925,28 +974,36 @@ object TmdbRepository {
      * 2. FALLBACK 1: Custom backend proxy if `NELIPLAY_CATALOG_API_BASE` is configured.
      * 3. FALLBACK 2: Production NeliTV backend proxy (`https://nelitv.online/api/v1/tmdb/{path}`).
      */
+    internal fun buildDirectTmdbRequest(pathAndQuery: String, rawApiKey: String): Request? {
+        val cleanPath = pathAndQuery.trim().trimStart('/')
+        val apiKey = normalizeTmdbApiKey(rawApiKey)
+        if (cleanPath.isBlank() || apiKey.isBlank()) return null
+
+        val isBearerV4 = apiKey.length > 45 && apiKey.contains(".")
+        val baseUrl = "https://api.themoviedb.org/3/$cleanPath"
+        val finalUrl = if (isBearerV4) {
+            baseUrl
+        } else {
+            val sep = if (baseUrl.contains("?")) "&" else "?"
+            "$baseUrl${sep}api_key=$apiKey"
+        }
+        val builder = Request.Builder()
+            .url(finalUrl)
+            .header("Accept", "application/json")
+            .get()
+        if (isBearerV4) {
+            builder.header("Authorization", "Bearer $apiKey")
+        }
+        return builder.build()
+    }
+
     internal fun buildTmdbProxyRequest(pathAndQuery: String): Request? {
         val cleanPath = pathAndQuery.trim().trimStart('/')
         if (cleanPath.isBlank()) return null
 
         val apiKey = resolveTmdbApiKey()
         if (apiKey.isNotBlank()) {
-            val isBearerV4 = apiKey.length > 45 && apiKey.contains(".")
-            val baseUrl = "https://api.themoviedb.org/3/$cleanPath"
-            val finalUrl = if (isBearerV4) {
-                baseUrl
-            } else {
-                val sep = if (baseUrl.contains("?")) "&" else "?"
-                "$baseUrl${sep}api_key=$apiKey"
-            }
-            val builder = Request.Builder()
-                .url(finalUrl)
-                .header("Accept", "application/json")
-                .get()
-            if (isBearerV4) {
-                builder.header("Authorization", "Bearer $apiKey")
-            }
-            return builder.build()
+            return buildDirectTmdbRequest(cleanPath, apiKey)
         }
 
         val customProxyBase = resolveCustomTmdbProxyBaseUrl()
@@ -1334,6 +1391,8 @@ object TmdbRepository {
                 }
             }
         }
+        val parsedPage = enJson?.optInt("page", 1)?.coerceAtLeast(1) ?: 1
+        val parsedTotalPages = enJson?.optInt("total_pages", 1)?.coerceAtLeast(1) ?: 1
         return TmdbSearchBridgeResult(
             tmdbIds = ids,
             chineseTitles = emptyList(),
@@ -1341,65 +1400,111 @@ object TmdbRepository {
             discoveryItems = discoveryList,
             zhTitleToTmdbItem = emptyMap(),
             enTitleToTmdbItem = enMap,
-            tmdbIdToItem = idMap
+            tmdbIdToItem = idMap,
+            page = parsedPage,
+            totalPages = parsedTotalPages,
+            sourceUsed = if (enJson != null) "tmdb" else ""
         )
     }
 
+    private fun isRetryableTmdbHttpCode(code: Int): Boolean =
+        code == 429 || code == 408 || code in 500..599
+
     /**
-     * Ultra-fast single-request TMDB `en-US` search (~150-250ms on warm socket, 0ms on cache hit)
-     * used by Search UI to render official TMDB titles, posters, ratings, and release years immediately
-     * (matching NeliPlay Web speed), before background Hongniu streaming link resolution runs.
+     * Production-grade TMDB `en-US` search with:
+     * - 0ms in-memory & disk cache hit for repeat queries.
+     * - Realistic 4.5s mobile-network timeout + automatic transient retry (429/5xx/timeout).
+     * - Automatic production fallback from `BuildConfig.TMDB_API_KEY` -> Cloudflare Edge `/api/tmdb/v3` proxy -> IMDb suggestion CDN.
+     * - Page support (`page >= 1`) and explicit diagnostic/error reporting (never silently fails).
      */
     suspend fun searchTmdbFastEn(
-        rawQuery: String
+        rawQuery: String,
+        page: Int = 1
     ): TmdbSearchBridgeResult = withContext(Dispatchers.IO) {
         val clean = rawQuery.trim()
         if (clean.length < 2) return@withContext TmdbSearchBridgeResult()
-        val cacheKey = clean.lowercase(Locale.US)
-        getCachedFastSearchSync(clean)?.let { return@withContext it }
-
-        val normalizedQuery = normalizeUserSearchQueryForTmdb(clean)
-        suspend fun fetchEndpoint(endpoint: String, q: String, timeoutMs: Long): JSONObject? {
-            if (!isTmdbProxyConfigured()) return null
-            return withTimeoutOrNull(timeoutMs) {
-                val enc = URLEncoder.encode(q, "UTF-8")
-                val req = buildTmdbProxyRequest("$endpoint?language=en-US&query=$enc&include_adult=false&page=1")
-                    ?: return@withTimeoutOrNull null
-                try {
-                    searchHttpClient.executeCancellable(req).use { resp ->
-                        if (resp.isSuccessful) {
-                            resp.body?.string().orEmpty().takeIf { it.isNotBlank() }?.let(::JSONObject)
-                        } else null
-                    }
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (_: Exception) {
-                    null
-                }
-            }
+        val safePage = page.coerceIn(1, 20)
+        val cacheKey = if (safePage == 1) clean.lowercase(Locale.US) else "${clean.lowercase(Locale.US)}#p$safePage"
+        if (safePage == 1) {
+            getCachedFastSearchSync(clean)?.let { return@withContext it }
+        } else {
+            val now = System.currentTimeMillis()
+            fastEnSearchCache[cacheKey]?.takeIf { (now - it.first) < 600_000L }?.let { return@withContext it.second }
         }
 
-        val hasDirectKeyOrCustomProxy = isTmdbAvailable()
+        val normalizedQuery = normalizeUserSearchQueryForTmdb(clean)
+        var lastTmdbHttpCode: Int? = null
+        var lastTmdbError: String? = null
+
+        suspend fun fetchEndpointWithRetry(endpoint: String, q: String, timeoutMs: Long): JSONObject? {
+            if (!isTmdbProxyConfigured()) {
+                lastTmdbError = "TMDB key and proxy endpoint are not configured."
+                return null
+            }
+            val enc = URLEncoder.encode(q, "UTF-8").replace("+", "%20")
+            val req = buildTmdbProxyRequest("$endpoint?language=en-US&query=$enc&include_adult=false&page=$safePage")
+                ?: run {
+                    lastTmdbError = "Could not build TMDB search request."
+                    return null
+                }
+            for (attempt in 0..1) {
+                val fetched = withTimeoutOrNull(timeoutMs) {
+                    try {
+                        searchHttpClient.executeCancellable(req).use { resp ->
+                            lastTmdbHttpCode = resp.code
+                            if (resp.isSuccessful) {
+                                val body = resp.body?.string().orEmpty()
+                                if (body.isNotBlank()) {
+                                    JSONObject(body)
+                                } else {
+                                    lastTmdbError = "TMDB returned an empty response."
+                                    null
+                                }
+                            } else {
+                                lastTmdbError = "TMDB HTTP ${resp.code}"
+                                Log.w("TmdbRepository", "TMDB search HTTP ${resp.code} for '$q' (attempt ${attempt + 1})")
+                                null
+                            }
+                        }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (e: Exception) {
+                        lastTmdbError = e.message ?: e.javaClass.simpleName
+                        Log.w("TmdbRepository", "TMDB search error for '$q' (attempt ${attempt + 1}): ${lastTmdbError}")
+                        null
+                    }
+                }
+                if (fetched != null) return fetched
+                val code = lastTmdbHttpCode
+                val shouldRetry = attempt == 0 && (code == null || isRetryableTmdbHttpCode(code))
+                if (!shouldRetry) break
+                kotlinx.coroutines.delay(320L)
+            }
+            return null
+        }
+
+        val hasTmdbRoute = isTmdbAvailable()
         var enJson: JSONObject? = null
         var imdbFallback = TmdbSearchBridgeResult()
 
-        // True parallel race: fire TMDB and IMDb CDN together and return the FIRST non-empty winner
-        // immediately (strictly <= 1.05s total, zero slow sequential fallback waterfall!).
+        // Race TMDB (direct key OR Cloudflare Edge proxy) against zero-key IMDb CDN on page 1.
+        // Realistic 4.5s mobile budget prevents premature silent timeouts on 3G/4G networks.
         coroutineScope {
-            if (hasDirectKeyOrCustomProxy) {
+            if (hasTmdbRoute && safePage == 1) {
                 val raceCh = kotlinx.coroutines.channels.Channel<Pair<String, Any?>>(
                     capacity = kotlinx.coroutines.channels.Channel.UNLIMITED
                 )
                 val tmdbJob = launch {
-                    val j = fetchEndpoint("search/multi", normalizedQuery, 1_000L)
+                    val j = fetchEndpointWithRetry("search/multi", normalizedQuery, SEARCH_FAST_TIMEOUT_MS)
                     raceCh.trySend("tmdb" to j)
                 }
                 val imdbJob = launch {
-                    val b = withTimeoutOrNull(1_000L) { fetchImdbSuggestionFallbackBridge(normalizedQuery) }
-                        ?: TmdbSearchBridgeResult()
+                    val b = withTimeoutOrNull(IMDB_FALLBACK_TIMEOUT_MS) {
+                        fetchImdbSuggestionFallbackBridge(normalizedQuery)
+                    } ?: TmdbSearchBridgeResult()
                     raceCh.trySend("imdb" to b)
                 }
-                val deadline = System.currentTimeMillis() + 1_050L
+                val deadline = System.currentTimeMillis() + SEARCH_RACE_DEADLINE_MS
                 var received = 0
                 while (received < 2) {
                     val rem = (deadline - System.currentTimeMillis()).coerceAtLeast(1L)
@@ -1415,9 +1520,9 @@ object TmdbRepository {
                         val b = ev.second as? TmdbSearchBridgeResult
                         if (b != null && b.discoveryItems.isNotEmpty()) {
                             imdbFallback = b
-                            // Give TMDB at most 150ms grace to arrive with richer metadata, then return immediately
+                            // Allow TMDB up to 550ms extra grace to deliver richer official metadata & ratings
                             if (received < 2) {
-                                val quickTmdb = withTimeoutOrNull(150L) { raceCh.receive() }
+                                val quickTmdb = withTimeoutOrNull(550L) { raceCh.receive() }
                                 if (quickTmdb?.first == "tmdb") {
                                     val j = quickTmdb.second as? JSONObject
                                     if ((j?.optJSONArray("results")?.length() ?: 0) > 0) enJson = j
@@ -1430,8 +1535,10 @@ object TmdbRepository {
                 tmdbJob.cancel()
                 imdbJob.cancel()
                 raceCh.close()
-            } else {
-                imdbFallback = withTimeoutOrNull(1_050L) {
+            } else if (hasTmdbRoute) {
+                enJson = fetchEndpointWithRetry("search/multi", normalizedQuery, SEARCH_FAST_TIMEOUT_MS)
+            } else if (safePage == 1) {
+                imdbFallback = withTimeoutOrNull(IMDB_FALLBACK_TIMEOUT_MS) {
                     fetchImdbSuggestionFallbackBridge(normalizedQuery)
                 } ?: TmdbSearchBridgeResult()
             }
@@ -1439,15 +1546,40 @@ object TmdbRepository {
 
         var result = parseFastEnJsonToBridge(enJson)
         if (result.discoveryItems.isEmpty() && imdbFallback.discoveryItems.isNotEmpty()) {
-            result = imdbFallback
+            result = imdbFallback.copy(sourceUsed = "imdb_fallback")
         }
 
         if (result.tmdbIds.isNotEmpty() || result.discoveryItems.isNotEmpty()) {
-            if (fastEnSearchCache.size > 60) fastEnSearchCache.clear()
+            if (fastEnSearchCache.size > 80) fastEnSearchCache.clear()
             fastEnSearchCache[cacheKey] = System.currentTimeMillis() to result
-            if (enJson != null) saveFastSearchJsonToDisk(cacheKey, enJson)
+            if (safePage == 1 && enJson != null) saveFastSearchJsonToDisk(cacheKey, enJson)
+            lastSearchDiagnostic = TmdbSearchDiagnostic(
+                query = clean,
+                sourceUsed = result.sourceUsed.ifBlank { "tmdb" },
+                httpStatus = lastTmdbHttpCode,
+                errorReason = null,
+                resultCount = result.discoveryItems.size
+            )
+            return@withContext result
         }
-        result
+
+        val failureReason = lastTmdbError ?: if (!hasTmdbRoute) {
+            "TMDB search is unavailable because no API key or proxy is configured."
+        } else {
+            null
+        }
+        lastSearchDiagnostic = TmdbSearchDiagnostic(
+            query = clean,
+            sourceUsed = "none",
+            httpStatus = lastTmdbHttpCode,
+            errorReason = failureReason,
+            resultCount = 0
+        )
+        result.copy(
+            page = safePage,
+            sourceUsed = "none",
+            errorMessage = failureReason
+        )
     }
 
     /**
@@ -1466,7 +1598,7 @@ object TmdbRepository {
             return@withContext TmdbSearchBridgeResult()
         }
         val url = "https://v3.sg.media-imdb.com/suggestion/x/$encoded.json"
-        val json = withTimeoutOrNull(1_200L) {
+        val json = withTimeoutOrNull(IMDB_FALLBACK_TIMEOUT_MS) {
             try {
                 val req = Request.Builder()
                     .url(url)

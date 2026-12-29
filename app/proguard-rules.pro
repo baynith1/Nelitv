@@ -64,5 +64,33 @@
     <init>(...);
 }
 
+# Keep Kotlinx Serialization & JSON response models for production R8 release APKs
+-keepattributes *Annotation*, InnerClasses
+-dontnote kotlinx.serialization.AnnotationsKt
+-keepclassmembers class kotlinx.serialization.json.** {
+    *** Companion;
+}
+-keepclasseswithmembers class kotlinx.serialization.json.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-keep,includedescriptorclasses class com.example.**$$serializer { *; }
+-keepclassmembers class com.example.** {
+    *** Companion;
+}
+-keepclasseswithmembers class com.example.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+
+# Keep TMDB, Search, Auto-Update manifest & ABR data classes in Release R8 builds
+-keep class com.example.data.TmdbEnrichmentResult { *; }
+-keep class com.example.data.TmdbSearchBridgeResult { *; }
+-keep class com.example.data.TmdbSearchDiagnostic { *; }
+-keep class com.example.data.NeliSearchUiState { *; }
+-keep class com.example.data.UpdateManifest { *; }
+-keep class com.example.data.AppUpdateReleaseInfo { *; }
+-keep class com.example.player.AdaptiveAbrPolicyController { *; }
+-keep class com.example.player.AdaptiveAbrPolicyController$** { *; }
+-keep class org.json.** { *; }
+
 
 

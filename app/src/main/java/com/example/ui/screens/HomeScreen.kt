@@ -375,8 +375,12 @@ fun HomeScreen(
         }
     }
 
+    var pendingLockedMidnightMedia by remember { mutableStateOf<MediaContent?>(null) }
+    var midnightPinInput by remember { mutableStateOf("") }
+    var midnightPinError by remember { mutableStateOf<String?>(null) }
+
     val tvDirectPlayScope = rememberCoroutineScope()
-    val openMediaSafely: (MediaContent) -> Unit = { rawMedia ->
+    val openMediaUnchecked: (MediaContent) -> Unit = { rawMedia ->
         // O(1) lookup first so tapping a movie/search item NEVER freezes the main thread scanning the full catalog.
         // Only insert into catalog when missing, or merge off-main when already playable.
         val existingInCatalog = MediaContentRepository.getMediaById(rawMedia.id)
@@ -483,6 +487,145 @@ fun HomeScreen(
             // Pre-Update #4: Movies & Series on mobile always open MediaDetailScreen first
             neliViewModel.openMediaDetails(media.id)
         }
+    }
+
+    val openMediaSafely: (MediaContent) -> Unit = { rawMedia ->
+        val isMidnightItem = MediaContentRepository.isMidnightMedia(rawMedia)
+        val isUnlocked = com.example.security.NeliMidnightSecurityManager.checkAndRefreshSession(context)
+        if (!isTvDevice && isMidnightItem && !isUnlocked) {
+            if (NeliThemeManager.isFamilyModeEnabled) {
+                android.widget.Toast.makeText(
+                    context,
+                    "Family Mode is ON. Disable Family Mode in Settings to access 18+ Midnight titles.",
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
+            } else if (com.example.security.NeliMidnightSecurityManager.prefersSystemDeviceAuth(context)) {
+                val hostActivity = com.example.data.AuthenticationRepository.findActivity(context)
+                    as? androidx.fragment.app.FragmentActivity
+                if (hostActivity != null) {
+                    com.example.security.NeliBiometricAuthManager.authenticate(
+                        activity = hostActivity,
+                        title = "Unlock Midnight (18+)",
+                        subtitle = "Verify identity to open ${rawMedia.title}",
+                        callback = object : com.example.security.NeliBiometricAuthManager.BiometricCallback {
+                            override fun onAuthenticationSuccess() {
+                                com.example.security.NeliMidnightSecurityManager.unlockMidnight(context)
+                                openMediaUnchecked(rawMedia)
+                            }
+                            override fun onAuthenticationError(errorCode: Int, errString: String) {
+                                android.widget.Toast.makeText(context, errString, android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                            override fun onAuthenticationFailed() {}
+                        }
+                    )
+                } else {
+                    pendingLockedMidnightMedia = rawMedia
+                    midnightPinInput = ""
+                    midnightPinError = null
+                }
+            } else {
+                pendingLockedMidnightMedia = rawMedia
+                midnightPinInput = ""
+                midnightPinError = null
+            }
+        } else {
+            if (isMidnightItem) {
+                com.example.security.NeliMidnightSecurityManager.recordMidnightActivity(context)
+            }
+            openMediaUnchecked(rawMedia)
+        }
+    }
+
+    val lockedMidnightCandidate = pendingLockedMidnightMedia
+    if (lockedMidnightCandidate != null) {
+        val hasPin = remember(lockedMidnightCandidate.id) {
+            com.example.security.NeliMidnightSecurityManager.hasCustomPinConfigured(context)
+        }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { pendingLockedMidnightMedia = null },
+            containerColor = Color(0xFF0E162C),
+            titleContentColor = Color.White,
+            textContentColor = Color(0xFFCBD5E1),
+            shape = RoundedCornerShape(20.dp),
+            title = {
+                Text(
+                    text = if (hasPin) "Midnight 18+ Verification" else "Confirm 18+ Midnight Access",
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color.White
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = if (hasPin) {
+                            "Enter your Midnight PIN to open \"${lockedMidnightCandidate.title}\"."
+                        } else {
+                            "\"${lockedMidnightCandidate.title}\" is 18+ Midnight content. Confirm you are 18+ or set a Midnight PIN in Me > Settings."
+                        },
+                        fontSize = 13.sp,
+                        color = Color(0xFFCBD5E1)
+                    )
+                    if (hasPin) {
+                        androidx.compose.material3.OutlinedTextField(
+                            value = midnightPinInput,
+                            onValueChange = { raw ->
+                                midnightPinInput = raw.filter { it.isDigit() }.take(8)
+                                midnightPinError = null
+                            },
+                            label = { Text("Midnight PIN") },
+                            singleLine = true,
+                            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("search_midnight_pin_input")
+                        )
+                    }
+                    midnightPinError?.let { err ->
+                        Text(
+                            text = err,
+                            color = Color(0xFFFB7185),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                androidx.compose.material3.Button(
+                    onClick = {
+                        if (hasPin) {
+                            val res = com.example.security.NeliMidnightSecurityManager.verifyCustomPinWithLockout(
+                                context = context,
+                                pin = midnightPinInput
+                            )
+                            if (res.success) {
+                                val target = lockedMidnightCandidate
+                                pendingLockedMidnightMedia = null
+                                openMediaUnchecked(target)
+                            } else {
+                                midnightPinError = res.message
+                            }
+                        } else {
+                            com.example.security.NeliMidnightSecurityManager.setAgeVerified(context, true)
+                            com.example.security.NeliMidnightSecurityManager.unlockMidnight(context)
+                            val target = lockedMidnightCandidate
+                            pendingLockedMidnightMedia = null
+                            openMediaUnchecked(target)
+                        }
+                    },
+                    modifier = Modifier.testTag("search_midnight_unlock_confirm_btn")
+                ) {
+                    Text(if (hasPin) "Unlock" else "I am 18+ • Open", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = { pendingLockedMidnightMedia = null }
+                ) {
+                    Text("Cancel", color = Color(0xFF94A3B8))
+                }
+            }
+        )
     }
 
     // Offline → ALWAYS open Downloads immediately, and poll every 2s while offline so turning Wi-Fi/Data ON is detected immediately on all devices

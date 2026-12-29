@@ -222,7 +222,120 @@ object OfflineDownloadManager {
     }
 
     /**
-     * Verifies whether a [DownloadedItemEntity] has a real, non-empty video file or HLS bundle on storage.
+     * Fast O(boxes) on-disk container verification for progressive downloads (MP4/MOV/MKV/TS).
+     * Walks MP4 box headers via [java.io.RandomAccessFile] without loading the video into RAM so
+     * truncated MP4 files missing their `moov` seek table (the #1 cause of seeking stalls on local MP4s)
+     * are detected and rejected rather than marked COMPLETED.
+     */
+    fun verifyMp4SeekableStructure(file: File): Boolean {
+        if (!file.exists() || !file.isFile) return false
+        val fileLen = file.length()
+        if (fileLen <= 32L) return false
+        return try {
+            java.io.RandomAccessFile(file, "r").use { raf ->
+                val header = ByteArray(12)
+                if (raf.read(header) < 12) return false
+                // Accept MPEG-TS sync byte (0x47) or Matroska/WebM EBML magic (0x1A 0x45 0xDF 0xA3)
+                if (header[0] == 0x47.toByte()) return true
+                if (header[0] == 0x1A.toByte() && header[1] == 0x45.toByte() &&
+                    header[2] == 0xDF.toByte() && header[3] == 0xA3.toByte()
+                ) {
+                    return true
+                }
+                // Walk ISOBMFF / MP4 top-level atoms and require BOTH `ftyp` and `moov`
+                raf.seek(0L)
+                var pos = 0L
+                var sawFtyp = false
+                var sawMoov = false
+                var boxesChecked = 0
+                val boxHeader = ByteArray(8)
+                val extSizeBuf = ByteArray(8)
+                while (pos + 8L <= fileLen && boxesChecked < 64) {
+                    raf.seek(pos)
+                    if (raf.read(boxHeader) < 8) break
+                    val size32 = ((boxHeader[0].toLong() and 0xFF) shl 24) or
+                        ((boxHeader[1].toLong() and 0xFF) shl 16) or
+                        ((boxHeader[2].toLong() and 0xFF) shl 8) or
+                        (boxHeader[3].toLong() and 0xFF)
+                    val boxType = String(boxHeader, 4, 4, Charsets.US_ASCII)
+                    val boxSize = when (size32) {
+                        0L -> fileLen - pos
+                        1L -> {
+                            if (pos + 16L > fileLen || raf.read(extSizeBuf) < 8) return false
+                            var s64 = 0L
+                            for (b in extSizeBuf) s64 = (s64 shl 8) or (b.toLong() and 0xFF)
+                            s64
+                        }
+                        else -> size32
+                    }
+                    if (boxSize < 8L || pos + boxSize > fileLen) {
+                        // Box extends past EOF -> file is truncated/incomplete!
+                        return false
+                    }
+                    if (boxType == "ftyp") sawFtyp = true
+                    if (boxType == "moov") sawMoov = true
+                    pos += boxSize
+                    boxesChecked++
+                }
+                sawFtyp && sawMoov && pos == fileLen
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Strictly verifies that a downloaded local `.m3u8` playlist is 100% self-contained on disk:
+     * - Starts with `#EXTM3U` and ends with `#EXT-X-ENDLIST` (VOD seek index ready).
+     * - Contains ZERO remote `http://` or `https://` segment/key/map URIs (zero network calls on seek).
+     * - Every referenced local media segment, `#EXT-X-MAP`, and `#EXT-X-KEY` file exists and is non-empty.
+     */
+    fun verifyLocalHlsPlaylistComplete(playlistFile: File): Boolean {
+        if (!playlistFile.exists() || !playlistFile.isFile || playlistFile.length() <= 32L) return false
+        val parentDir = playlistFile.parentFile ?: return false
+        return try {
+            val lines = playlistFile.readLines(Charsets.UTF_8).map { it.trim() }.filter { it.isNotEmpty() }
+            if (lines.none { it.startsWith("#EXTM3U", ignoreCase = true) }) return false
+            if (lines.none { it.startsWith("#EXT-X-ENDLIST", ignoreCase = true) }) return false
+
+            var segmentCount = 0
+            fun resolveLocalRef(rawUri: String): File? {
+                val clean = rawUri.trim()
+                if (clean.startsWith("http://", ignoreCase = true) || clean.startsWith("https://", ignoreCase = true)) {
+                    return null
+                }
+                return if (clean.startsWith("file://", ignoreCase = true)) {
+                    val path = runCatching { Uri.parse(clean).path }.getOrNull() ?: clean.removePrefix("file://")
+                    File(path)
+                } else {
+                    File(parentDir, clean)
+                }
+            }
+
+            for (line in lines) {
+                if (line.startsWith("#EXT-X-MAP:", ignoreCase = true) ||
+                    line.startsWith("#EXT-X-KEY:", ignoreCase = true)
+                ) {
+                    val uriVal = line.substringAfter("URI=\"", "").substringBefore("\"", "")
+                    if (uriVal.isNotBlank()) {
+                        val refFile = resolveLocalRef(uriVal) ?: return false
+                        if (!refFile.exists() || refFile.length() <= 0L) return false
+                    }
+                    continue
+                }
+                if (line.startsWith("#")) continue
+                val segFile = resolveLocalRef(line) ?: return false
+                if (!segFile.exists() || segFile.length() <= 0L) return false
+                segmentCount++
+            }
+            segmentCount > 0
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Verifies whether a [DownloadedItemEntity] has a real, complete, seekable video file or HLS bundle on storage.
      */
     fun isDownloadFileValidOnDisk(entity: DownloadedItemEntity): Boolean {
         if (entity.downloadStatus != "COMPLETED" || entity.localFilePath.isBlank()) {
@@ -231,13 +344,19 @@ object OfflineDownloadManager {
         val file = File(entity.localFilePath)
         if (!file.exists()) return false
 
-        // If it's a local HLS playlist (.m3u8), verify that the folder has downloaded segment files
+        // If it's a local HLS playlist (.m3u8), verify VOD completeness & every local segment exists on disk
         if (file.name.endsWith(".m3u8", ignoreCase = true)) {
-            return file.length() > 32L && hasEnoughBytesInDirectory(file.parentFile, MIN_VALID_VIDEO_BYTES)
+            return verifyLocalHlsPlaylistComplete(file) &&
+                hasEnoughBytesInDirectory(file.parentFile, MIN_VALID_VIDEO_BYTES)
         }
 
-        // Otherwise it's a direct .mp4 / .ts video file
-        return file.length() > MIN_VALID_VIDEO_BYTES
+        // Direct MP4 / TS / MKV file: verify minimum size AND valid seekable container structure (ftyp + moov)
+        if (file.length() <= MIN_VALID_VIDEO_BYTES) return false
+        return if (file.name.endsWith(".mp4", ignoreCase = true)) {
+            verifyMp4SeekableStructure(file)
+        } else {
+            true
+        }
     }
 
     /**
@@ -1100,7 +1219,7 @@ object OfflineDownloadManager {
                     downloadedBytes > MIN_VALID_VIDEO_BYTES
                 }
 
-                if (isFullyDownloaded && downloadedBytes > MIN_VALID_VIDEO_BYTES) {
+                if (isFullyDownloaded && downloadedBytes > MIN_VALID_VIDEO_BYTES && verifyMp4SeekableStructure(partFile)) {
                     if (targetFile.exists()) targetFile.delete()
                     val renamed = partFile.renameTo(targetFile)
                     if (!renamed) {
@@ -1395,12 +1514,26 @@ object OfflineDownloadManager {
                 )
             }
 
-            // Write local_playlist.m3u8 with explicit file:// URIs for every segment
+            // Write local_playlist.m3u8 with explicit VOD timeline + file:// URIs for every segment
+            // so Media3 builds an instant seek index and NEVER performs network I/O during seeking!
             val rewrittenPlaylistLines = mutableListOf<String>()
+            var insertedVodType = false
             for (entry in parsedEntries) {
                 when (entry) {
                     is HlsPlaylistEntry.RawDirective -> {
-                        rewrittenPlaylistLines.add(entry.line)
+                        val trimmed = entry.line.trim()
+                        if (trimmed.startsWith("#EXT-X-PLAYLIST-TYPE:", ignoreCase = true)) {
+                            if (!insertedVodType) {
+                                rewrittenPlaylistLines.add("#EXT-X-PLAYLIST-TYPE:VOD")
+                                insertedVodType = true
+                            }
+                        } else {
+                            rewrittenPlaylistLines.add(trimmed)
+                            if (trimmed.startsWith("#EXTM3U", ignoreCase = true) && !insertedVodType) {
+                                rewrittenPlaylistLines.add("#EXT-X-PLAYLIST-TYPE:VOD")
+                                insertedVodType = true
+                            }
+                        }
                     }
                     is HlsPlaylistEntry.MediaSegmentTask -> {
                         if (succeededSegmentIndices.contains(entry.segmentIndex)) {
@@ -1417,6 +1550,12 @@ object OfflineDownloadManager {
             }
 
             localPlaylistFile.writeText(rewrittenPlaylistLines.joinToString("\n"), Charsets.UTF_8)
+            if (!verifyLocalHlsPlaylistComplete(localPlaylistFile)) {
+                return StreamDownloadAttemptResult.InterruptedResumable(
+                    partialBytes = finalTotalBytes,
+                    lastPct = maxOf(lastReportedPct, 95)
+                )
+            }
 
             StreamDownloadAttemptResult.Completed(localPlaylistFile, finalTotalBytes)
         } catch (e: CancellationException) {
@@ -1889,8 +2028,16 @@ object OfflineDownloadManager {
             itemId = matchedDownload?.id ?: rawId
         )
         return if (resolvedUrl != channel.streamUrl) {
+            val isLocalOffline = resolvedUrl.startsWith("file://", ignoreCase = true) ||
+                resolvedUrl.startsWith("content://", ignoreCase = true) ||
+                resolvedUrl.startsWith("/")
             channel.copy(
                 streamUrl = resolvedUrl,
+                // Strip online fallback URLs when playing a verified local download so seeking NEVER triggers network failover!
+                backupStreamUrl = if (isLocalOffline) "" else channel.backupStreamUrl,
+                audioStreamUrl = if (isLocalOffline) "" else channel.audioStreamUrl,
+                encryptionType = if (isLocalOffline) "none" else channel.encryptionType,
+                clearKeys = if (isLocalOffline) emptyMap() else channel.clearKeys,
                 streamFormat = if (resolvedUrl.endsWith(".m3u8", ignoreCase = true)) "hls" else "mp4"
             )
         } else {

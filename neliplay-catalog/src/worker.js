@@ -795,6 +795,62 @@ export default {
       );
     }
 
+    // 1c. Secure read-only TMDB v3 proxy (GET /api/tmdb/v3/{path}) — keeps TMDB_API_KEY server-side
+    if (url.pathname.startsWith("/api/tmdb/v3/")) {
+      const tmdbPath = url.pathname.slice("/api/tmdb/v3/".length).replace(/^\/+/, "");
+      const allowedPath =
+        /^(search\/(multi|movie|tv)|movie\/\d+(\/(credits|videos|images))?|tv\/\d+(\/(credits|aggregate_credits|videos|images|season\/\d+))?|trending\/(all|movie|tv)\/(day|week)|person\/\d+(\/combined_credits)?)$/.test(
+          tmdbPath
+        );
+      if (!allowedPath) {
+        return jsonResponse({ error: "Unsupported TMDB proxy route" }, 400, 30);
+      }
+      const apiKey = String(env?.TMDB_API_KEY || "").trim();
+      if (!apiKey) {
+        return jsonResponse({ error: "TMDB proxy key not configured on worker" }, 503, 15);
+      }
+      const forwardParams = new URLSearchParams(url.searchParams);
+      forwardParams.delete("api_key");
+      const isBearerV4 = apiKey.length > 45 && apiKey.includes(".");
+      if (!isBearerV4) {
+        forwardParams.set("api_key", apiKey);
+      }
+      const upstreamUrl = `https://api.themoviedb.org/3/${tmdbPath}?${forwardParams.toString()}`;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5500);
+      try {
+        const headers = {
+          Accept: "application/json",
+          "User-Agent": BROWSER_UA,
+        };
+        if (isBearerV4) {
+          headers.Authorization = `Bearer ${apiKey}`;
+        }
+        const upstream = await fetch(upstreamUrl, {
+          method: "GET",
+          headers,
+          signal: controller.signal,
+        });
+        const bodyText = await upstream.text();
+        return new Response(bodyText, {
+          status: upstream.status,
+          headers: {
+            "Content-Type": "application/json; charset=utf-8",
+            "Cache-Control": upstream.ok ? "public, max-age=300, s-maxage=300" : "no-store",
+            ...CORS_HEADERS,
+          },
+        });
+      } catch (err) {
+        return jsonResponse(
+          { error: "TMDB upstream request failed", detail: String(err?.message || err) },
+          502,
+          10
+        );
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
     // 2. On-demand full episode & source hydration for any provider ID
     if (url.pathname === "/api/detail") {
       const id = (url.searchParams.get("id") || "").trim();

@@ -4903,19 +4903,6 @@ fun AccountTabContent(
                 }
             }
 
-            // ── Tanzania-Only Compact VIP Subscription & Live Countdown Tab ──
-            if (userRegion.isTanzania) {
-                item(key = "me_tz_subscription_tab") {
-                    com.example.ui.components.NeliMeTanzaniaSubscriptionCard(
-                        subState = subState,
-                        currentTimeMs = accountCurrentTimeMs,
-                        isFreeForeverVip = isFreeForeverVipUser,
-                        isSpecialAdFree = isSpecialAdFreeUser,
-                        onOpenSubscription = onOpenPremium
-                    )
-                }
-            }
-
             // ── 3-Tile Quick Stats Bento Row: Watched • My List • Downloads ──
             item(key = "me_group_library") {
                 Row(
@@ -5042,6 +5029,22 @@ fun AccountTabContent(
                                     }
                                 }
                             }
+                        )
+                    }
+                }
+            }
+
+            // ── Repositioned Lower: Tanzania VIP Subscription & Live Countdown Card ──
+            if (userRegion.isTanzania) {
+                item(key = "me_tz_subscription_tab") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MeSectionTitleLabel(title = "PREMIUM & MEMBERSHIP")
+                        com.example.ui.components.NeliMeTanzaniaSubscriptionCard(
+                            subState = subState,
+                            currentTimeMs = accountCurrentTimeMs,
+                            isFreeForeverVip = isFreeForeverVipUser,
+                            isSpecialAdFree = isSpecialAdFreeUser,
+                            onOpenSubscription = onOpenPremium
                         )
                     }
                 }

@@ -31,6 +31,7 @@ import androidx.media3.common.util.Clock
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.FileDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -339,22 +340,22 @@ class LivePlayerController(
          * - Retains 12s of already-buffered video during adaptation so playback never flashes loading.
          * - 0.72f bandwidth fraction leaves 28% stability margin against sudden throughput fluctuations.
          */
-        const val ADAPTIVE_MIN_DURATION_FOR_QUALITY_INCREASE_MS = 18_000
-        const val ADAPTIVE_MAX_DURATION_FOR_QUALITY_DECREASE_MS = 10_000
+        const val ADAPTIVE_MIN_DURATION_FOR_QUALITY_INCREASE_MS = 10_000
+        const val ADAPTIVE_MAX_DURATION_FOR_QUALITY_DECREASE_MS = 25_000
         const val ADAPTIVE_MIN_DURATION_TO_RETAIN_AFTER_DISCARD_MS = 12_000
-        const val ADAPTIVE_BANDWIDTH_FRACTION = 0.72f
+        const val ADAPTIVE_BANDWIDTH_FRACTION = 0.70f
         const val ADAPTIVE_BUFFERED_FRACTION_TO_LIVE_EDGE = 0.75f
 
         /**
          * YouTube-style Smart TV Anti-Buffering ABR tuning (for fluctuating home Wi-Fi):
          * - Leaves 35% bandwidth headroom (0.65f) so minor Wi-Fi dips never empty the buffer.
-         * - Requires 25s of proven stable throughput before stepping resolution UP (eliminates HD/SD ping-pong).
-         * - Only steps down if buffer cushion drains below 14s, switching silently at the next segment boundary
-         *   in the background with zero visible loading interruption.
+         * - Requires 12s of proven stable buffer (or 75% of live window) before stepping resolution UP.
+         * - Drops down proactively whenever buffer is below 25s and bandwidth dips, switching silently
+         *   at the next segment boundary with ZERO buffer flush and ZERO visible loading interruption.
          */
-        const val TV_ADAPTIVE_MIN_DURATION_FOR_QUALITY_INCREASE_MS = 25_000
-        const val TV_ADAPTIVE_MAX_DURATION_FOR_QUALITY_DECREASE_MS = 14_000
-        const val TV_ADAPTIVE_MIN_DURATION_TO_RETAIN_AFTER_DISCARD_MS = 16_000
+        const val TV_ADAPTIVE_MIN_DURATION_FOR_QUALITY_INCREASE_MS = 12_000
+        const val TV_ADAPTIVE_MAX_DURATION_FOR_QUALITY_DECREASE_MS = 25_000
+        const val TV_ADAPTIVE_MIN_DURATION_TO_RETAIN_AFTER_DISCARD_MS = 15_000
         const val TV_ADAPTIVE_BANDWIDTH_FRACTION = 0.65f
         const val TV_ADAPTIVE_BUFFERED_FRACTION_TO_LIVE_EDGE = 0.75f
 
@@ -529,6 +530,7 @@ class LivePlayerController(
     private var exoPlayer: ExoPlayer? = null
     private var trackSelector: DefaultTrackSelector? = null
     private var bandwidthMeter: DefaultBandwidthMeter? = null
+    private val abrPolicyController = AdaptiveAbrPolicyController()
     private val mainHandler = Handler(Looper.getMainLooper())
     private var autoReconnectAttempts = 0
     private var codecRecoveryAttempts = 0
@@ -1166,6 +1168,11 @@ class LivePlayerController(
         }
 
         override fun onTracksChanged(tracks: Tracks) {
+            val totalVideoRenditions = tracks.groups
+                .filter { it.type == C.TRACK_TYPE_VIDEO }
+                .sumOf { it.length }
+            abrPolicyController.updateAvailableRenditions(totalVideoRenditions)
+
             for (group in tracks.groups) {
                 if (group.type == C.TRACK_TYPE_VIDEO && group.isSelected) {
                     for (i in 0 until group.length) {
@@ -1852,14 +1859,33 @@ class LivePlayerController(
         currentBatteryProfile = activePowerProfile
         val disableOffscreenVideoTrack = isBackgroundLoadingActive && !isPictureInPictureActive
 
-        val resolvedTier = computeAdaptiveQualityTier(
+        val currentNetworkMode = _playbackInfo.value.networkMode
+        val isOfflineLocalFile = isPlayingLocalOfflineStream()
+        val abrDecision = abrPolicyController.evaluate(
             estimatedBitrateBps = latestEstimatedBandwidthBps,
             bufferedDurationMs = bufferedDurationMs,
             isBuffering = forceBufferingState,
             consecutiveRebufferCount = consecutiveRebufferCount,
+            isLive = channel.isLiveBroadcast,
+            networkMode = currentNetworkMode,
+            batteryPowerProfile = activePowerProfile,
             isLowBandoNetwork = isLowBandoNetworkDetected() && estimatedBitrateBps < 350_000L,
-            batteryPowerProfile = activePowerProfile
+            nowMs = android.os.SystemClock.elapsedRealtime()
         )
+        val resolvedTier = if (isOfflineLocalFile) {
+            AdaptiveQualityTier.FULL_HD_1080P
+        } else if (abrDecision.isMultiBitrateStream || abrDecision.manualOverrideActive) {
+            abrDecision.targetTier
+        } else {
+            computeAdaptiveQualityTier(
+                estimatedBitrateBps = latestEstimatedBandwidthBps,
+                bufferedDurationMs = bufferedDurationMs,
+                isBuffering = forceBufferingState,
+                consecutiveRebufferCount = consecutiveRebufferCount,
+                isLowBandoNetwork = isLowBandoNetworkDetected() && estimatedBitrateBps < 350_000L,
+                batteryPowerProfile = activePowerProfile
+            )
+        }
         currentAdaptiveTier = resolvedTier
         activeTrackResolutionLabel = if (activePowerProfile.isCpuSavingActive) {
             "${resolvedTier.badgeLabel} • ${activePowerProfile.maxFrameRate}fps Eco"
@@ -1867,14 +1893,14 @@ class LivePlayerController(
             resolvedTier.badgeLabel
         }
 
-        if (_playbackInfo.value.networkMode == NetworkQualityMode.AUTO_ADAPTIVE) {
-            // YouTube-style Seamless ABR:
-            // NEVER rewrite maxVideoSize / maxVideoBitrate on DefaultTrackSelector based on bandwidth
-            // or transient buffering during AUTO_ADAPTIVE playback — mutating TrackSelector mid-stream
-            // forces ExoPlayer to flush its decoded buffer and show a loading screen on every 480p->720p->1080p step!
-            // Instead, leave the full battery-allowed ceiling open so ExoPlayer's native AdaptiveTrackSelection
-            // upgrades and downgrades silently in the background at segment boundaries with ZERO loading interruption.
-            val isOfflineLocalFile = isPlayingLocalOfflineStream()
+        if (currentNetworkMode == NetworkQualityMode.AUTO_ADAPTIVE) {
+            // ZERO-FLUSH Native ExoPlayer ABR:
+            // NEVER mutate DefaultTrackSelector.setParameters(...) on transient STATE_BUFFERING,
+            // STATE_READY, or bandwidth callbacks — mutating TrackSelector mid-stream flushes
+            // ExoPlayer's decoded buffer and causes a 1-second loading ping-pong loop on Live TV!
+            // Instead, leave the ceiling open to the stable device/battery cap so ExoPlayer's native
+            // AdaptiveTrackSelection starts at the lowest rendition (via 220 kbps initial bitrate)
+            // and switches seamlessly up/down at segment boundaries with ZERO buffer flush.
             val batteryCapTier = if (isOfflineLocalFile) {
                 AdaptiveQualityTier.FULL_HD_1080P
             } else {
@@ -1889,7 +1915,7 @@ class LivePlayerController(
                 activePowerProfile == BatteryPowerProfile.CRITICAL_BATTERY_SAVER ||
                     activePowerProfile == BatteryPowerProfile.BACKGROUND_LOADING_SAVER
             }
-            val selectorKey = "AUTO_SEAMLESS_${maxW}x${maxH}_${maxBr}_${activePowerProfile.maxFrameRate}_${forceLowest}_${disableOffscreenVideoTrack}"
+            val selectorKey = "AUTO_NATIVE_${maxW}x${maxH}_${maxBr}_${activePowerProfile.maxFrameRate}_${forceLowest}_${disableOffscreenVideoTrack}"
             if (selectorKey != lastAppliedTrackSelectorKey) {
                 lastAppliedTrackSelectorKey = selectorKey
                 trackSelector?.let { selector ->
@@ -1946,12 +1972,14 @@ class LivePlayerController(
             preferSoftwareVideoProvider = { preferSoftwareVideoDecoder }
         )
 
-        // For Live TV, start ABR at 950 kbps (360p/480p) so 600kbps+ DASH streams never drop into 240p Low Data
-        // and first frame arrives fast before climbing smoothly to 720p/1080p HD.
-        val initialBitrate = if (channel.isLiveBroadcast) {
-            950_000L
-        } else {
+        // Instant "Chap" Startup for Azam TV, all Live TV channels, and online Movies/Series:
+        // Start online streams at 220 kbps (lowest 240p/360p rendition) so segment #1 downloads
+        // almost instantaneously with minimal loading, then climb smoothly to HD once playing.
+        val isOfflineLocalInitial = isPlayingLocalOfflineStream()
+        val initialBitrate = if (isOfflineLocalInitial) {
             detectInitialBitrateEstimate()
+        } else {
+            220_000L
         }
         latestEstimatedBandwidthBps = initialBitrate
         val lowBandoActive = isLowBandoNetworkDetected() && initialBitrate < 350_000L
@@ -1978,32 +2006,41 @@ class LivePlayerController(
             /* clock = */ Clock.DEFAULT
         )
 
-        val initialTier = computeAdaptiveQualityTier(
-            estimatedBitrateBps = initialBitrate,
-            bufferedDurationMs = 5_000L,
-            isBuffering = false,
-            consecutiveRebufferCount = 0,
-            isLowBandoNetwork = lowBandoActive,
-            batteryPowerProfile = initialBatteryProfile
-        )
+        val initialTier = if (isOfflineLocalInitial) {
+            AdaptiveQualityTier.FULL_HD_1080P
+        } else {
+            AdaptiveQualityTier.LOW_BANDO_240P
+        }
         currentAdaptiveTier = initialTier
+        abrPolicyController.reset(initialTier = initialTier)
         activeTrackResolutionLabel = if (initialBatteryProfile.isCpuSavingActive) {
             "${initialTier.badgeLabel} • ${initialBatteryProfile.maxFrameRate}fps Eco"
         } else {
             initialTier.badgeLabel
         }
 
-        val initialCeilingTier = initialBatteryProfile.maxQualityTierCap
-        val initialForceLowest = initialBatteryProfile == BatteryPowerProfile.CRITICAL_BATTERY_SAVER ||
-            initialBatteryProfile == BatteryPowerProfile.BACKGROUND_LOADING_SAVER
+        val initialCeilingTier = if (isOfflineLocalInitial) {
+            AdaptiveQualityTier.FULL_HD_1080P
+        } else {
+            // Keep ceiling open to battery cap; 220 kbps initial bitrate makes AdaptiveTrackSelection
+            // pick the lowest 240p/360p rendition for segment #1 and climb to HD with ZERO buffer flush!
+            initialBatteryProfile.maxQualityTierCap
+        }
+        val initialMaxW = if (isOfflineLocalInitial) Int.MAX_VALUE else initialCeilingTier.maxWidth
+        val initialMaxH = if (isOfflineLocalInitial) Int.MAX_VALUE else initialCeilingTier.maxHeight
+        val initialMaxBr = if (isOfflineLocalInitial) Int.MAX_VALUE else initialCeilingTier.maxBitrateBps
+        val initialForceLowest = !isOfflineLocalInitial && (
+            initialBatteryProfile == BatteryPowerProfile.CRITICAL_BATTERY_SAVER ||
+                initialBatteryProfile == BatteryPowerProfile.BACKGROUND_LOADING_SAVER
+            )
         lastAppliedTrackSelectorKey =
-            "AUTO_SEAMLESS_${initialCeilingTier.maxWidth}x${initialCeilingTier.maxHeight}_${initialCeilingTier.maxBitrateBps}_${initialBatteryProfile.maxFrameRate}_${initialForceLowest}_${disableOffscreenVideoTrack}"
+            "AUTO_NATIVE_${initialMaxW}x${initialMaxH}_${initialMaxBr}_${initialBatteryProfile.maxFrameRate}_${initialForceLowest}_${disableOffscreenVideoTrack}"
 
         val selector = DefaultTrackSelector(context, adaptiveTrackSelectionFactory).apply {
             setParameters(
                 buildUponParameters()
-                    .setMaxVideoSize(initialCeilingTier.maxWidth, initialCeilingTier.maxHeight)
-                    .setMaxVideoBitrate(initialCeilingTier.maxBitrateBps)
+                    .setMaxVideoSize(initialMaxW, initialMaxH)
+                    .setMaxVideoBitrate(initialMaxBr)
                     .setMaxVideoFrameRate(initialBatteryProfile.maxFrameRate)
                     .setMinVideoSize(0, 0)
                     .setMinVideoBitrate(0)
@@ -2019,18 +2056,36 @@ class LivePlayerController(
         }
         trackSelector = selector
 
-        val loadControl = if (channel.isLiveBroadcast) {
-            // Sub-1s fast first-frame Live TV LoadControl: 350ms startup buffer, 1.2s rebuffer resume,
-            // tight 4s-12s live buffer so channels start in <1s and stay close to the live edge.
+        val loadControl = if (isPlayingLocalOfflineStream()) {
+            // Instant Local Offline LoadControl: ultra-low 100ms start / 150ms post-seek resume
+            // with lean 3s–15s local disk read-ahead so seeking downloaded videos never buffers!
             DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
-                    /* minBufferMs = */ if (isTvDevice) 5_000 else 4_000,
-                    /* maxBufferMs = */ if (isTvDevice) 14_000 else 12_000,
-                    /* bufferForPlaybackMs = */ 350,
-                    /* bufferForPlaybackAfterRebufferMs = */ 1_200
+                    /* minBufferMs = */ 3_000,
+                    /* maxBufferMs = */ 15_000,
+                    /* bufferForPlaybackMs = */ 100,
+                    /* bufferForPlaybackAfterRebufferMs = */ 150
                 )
                 .setBackBuffer(
-                    /* backBufferDurationMs = */ 3_000,
+                    /* backBufferDurationMs = */ 45_000,
+                    /* retainBackBufferFromKeyframe = */ true
+                )
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .build()
+        } else if (channel.isLiveBroadcast) {
+            // Rock-Solid Fast-Start Live TV LoadControl (Azam TV & all channels):
+            // Starts fast (< 0.8s on TV, 0.5s on mobile) on lowest 240p/360p rendition via 220 kbps
+            // initial bitrate, while maintaining a deep 12s–30s TV buffer cushion (and 3s post-rebuffer
+            // cushion) so 4-second DASH/HLS segments NEVER starve or stutter every second!
+            DefaultLoadControl.Builder()
+                .setBufferDurationsMs(
+                    /* minBufferMs = */ if (isTvDevice) 12_000 else 8_000,
+                    /* maxBufferMs = */ if (isTvDevice) 30_000 else 20_000,
+                    /* bufferForPlaybackMs = */ if (isTvDevice) 800 else 500,
+                    /* bufferForPlaybackAfterRebufferMs = */ if (isTvDevice) 3_000 else 2_000
+                )
+                .setBackBuffer(
+                    /* backBufferDurationMs = */ 4_000,
                     /* retainBackBufferFromKeyframe = */ false
                 )
                 .setPrioritizeTimeOverSizeThresholds(true)
@@ -2051,14 +2106,14 @@ class LivePlayerController(
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .build()
         } else {
-            // Instant-Start VOD LoadControl: ~250ms first-frame start + deep 150s forward pre-cache
-            // + offline Back-Seek RAM cache (retains up to 3 minutes of already-watched video)
+            // Fast-Start Anti-Stutter VOD Movies/Series LoadControl: ~350ms first-frame start on
+            // lowest rendition + deep 150s forward pre-cache + 3-minute back-seek RAM cache
             DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
-                    /* minBufferMs = */ 15_000,
+                    /* minBufferMs = */ 12_000,
                     /* maxBufferMs = */ 150_000,
-                    /* bufferForPlaybackMs = */ 250,
-                    /* bufferForPlaybackAfterRebufferMs = */ 900
+                    /* bufferForPlaybackMs = */ 350,
+                    /* bufferForPlaybackAfterRebufferMs = */ 1_500
                 )
                 .setBackBuffer(
                     /* backBufferDurationMs = */ 180_000,
@@ -2138,6 +2193,13 @@ class LivePlayerController(
         liveFailoverStep = 0
         hasReachedReadyForCurrentStream = false
         consecutiveRebufferCount = 0
+        abrPolicyController.reset(
+            initialTier = if (isPlayingLocalOfflineStream(newChannel)) {
+                AdaptiveQualityTier.FULL_HD_1080P
+            } else {
+                AdaptiveQualityTier.LOW_BANDO_240P
+            }
+        )
         bufferingEnteredAtRealtimeMs = 0L
         healthyPlaybackSinceRealtimeMs = 0L
         lastLiveObservedPositionMs = C.TIME_UNSET
@@ -2285,13 +2347,24 @@ class LivePlayerController(
                     .setExceedRendererCapabilitiesIfNecessary(true)
             }
             NetworkQualityMode.AUTO_ADAPTIVE -> {
+                val isOfflineLocal = isPlayingLocalOfflineStream()
+                val batteryCapTier = if (isOfflineLocal) AdaptiveQualityTier.FULL_HD_1080P else activePowerProfile.maxQualityTierCap
+                val maxW = if (isOfflineLocal) Int.MAX_VALUE else batteryCapTier.maxWidth
+                val maxH = if (isOfflineLocal) Int.MAX_VALUE else batteryCapTier.maxHeight
+                val maxBr = if (isOfflineLocal) Int.MAX_VALUE else batteryCapTier.maxBitrateBps
+                val forceLow = !isOfflineLocal && (
+                    activePowerProfile == BatteryPowerProfile.CRITICAL_BATTERY_SAVER ||
+                        activePowerProfile == BatteryPowerProfile.BACKGROUND_LOADING_SAVER
+                    )
+                lastAppliedTrackSelectorKey =
+                    "AUTO_NATIVE_${maxW}x${maxH}_${maxBr}_${activePowerProfile.maxFrameRate}_${forceLow}_${disableOffscreenVideoTrack}"
                 selector.buildUponParameters()
-                    .setMaxVideoSize(mappedTier.maxWidth, mappedTier.maxHeight)
-                    .setMaxVideoBitrate(mappedTier.maxBitrateBps)
+                    .setMaxVideoSize(maxW, maxH)
+                    .setMaxVideoBitrate(maxBr)
                     .setMaxVideoFrameRate(activePowerProfile.maxFrameRate)
                     .setMinVideoSize(0, 0)
                     .setMinVideoBitrate(0)
-                    .setForceLowestBitrate(mappedTier.forceLowestBitrate)
+                    .setForceLowestBitrate(forceLow)
                     .setRendererDisabled(C.TRACK_TYPE_VIDEO, disableOffscreenVideoTrack)
                     .setExceedVideoConstraintsIfNecessary(true)
                     .setExceedRendererCapabilitiesIfNecessary(true)
@@ -2845,35 +2918,15 @@ class LivePlayerController(
     }
 
     /**
-     * Fast start (< 1s first frame): starts Live TV on a low rendition (maxHeight = 480)
-     * for the first ~10 seconds so segment #1 downloads instantaneously, then lifts the height
-     * cap so ExoPlayer ABR climbs seamlessly to full 720p/1080p HD.
+     * Zero-Flush Fast-Start ("Chap") for Azam TV, all Live TV channels, and online Movies/Series:
+     * Rather than mutating `DefaultTrackSelector.setParameters(...)` mid-stream (which flushes
+     * ExoPlayer's decoded buffer and triggers repeated 1-second loading loops on Android TV),
+     * fast-start is handled natively by `DefaultBandwidthMeter(initialBitrate = 220_000L)` +
+     * `AdaptiveTrackSelection`. Segment #1 automatically starts on the lowest 240p/360p rendition
+     * and climbs seamlessly to 480p/720p/1080p HD at segment boundaries with ZERO buffer flush.
      */
     private fun applyFastStartLowRenditionCap() {
-        if (!channel.isLiveBroadcast) return
-        if (_playbackInfo.value.networkMode != NetworkQualityMode.AUTO_ADAPTIVE) return
-        val selector = trackSelector ?: return
         cancelFastStartRenditionCap()
-        runCatching {
-            selector.setParameters(
-                selector.buildUponParameters()
-                    .setMaxVideoSize(854, 480)
-                    .setMaxVideoBitrate(Int.MAX_VALUE)
-                    .setForceLowestBitrate(false)
-                    .setExceedVideoConstraintsIfNecessary(true)
-                    .setExceedRendererCapabilitiesIfNecessary(true)
-            )
-        }
-        val expectedChannelId = channel.id
-        val liftRunnable = Runnable {
-            if (channel.id != expectedChannelId) return@Runnable
-            if (_playbackInfo.value.networkMode == NetworkQualityMode.AUTO_ADAPTIVE) {
-                lastAppliedTrackSelectorKey = ""
-                evaluateAndApplyAdaptiveTrackSelection(forceBufferingState = false)
-            }
-        }
-        liftFastStartRenditionCapRunnable = liftRunnable
-        mainHandler.postDelayed(liftRunnable, 10_000L)
     }
 
     private fun formatBase44ErrorMessage(httpCode: Int): String {
@@ -3253,6 +3306,12 @@ class LivePlayerController(
             }
 
             val isLocalOffline = isPlayingLocalOfflineStream(channel)
+            if (!isLocalOffline) {
+                // Start Azam TV, all Live TV channels, and online Movies/Series on lowest quality for instant open
+                applyFastStartLowRenditionCap()
+            } else {
+                cancelFastStartRenditionCap()
+            }
             val mediaSource = createMediaSource(channel)
             player.repeatMode = Player.REPEAT_MODE_OFF
             // Always start VOD movies from 0L on initial open so frame #1 renders immediately on Android TV
@@ -3461,25 +3520,36 @@ class LivePlayerController(
             baseHttpDataSourceFactory
         }
 
-        val dataSourceFactory = DefaultDataSource.Factory(context, upstreamDataSourceFactory)
+        val dataSourceFactory = when {
+            isLocalOfflineFile && effectiveStreamUrl.startsWith("file:", ignoreCase = true) -> {
+                // Strictly local disk I/O with ZERO HTTP upstream so downloaded video seeks are instant & 100% offline.
+                FileDataSource.Factory()
+            }
+            isLocalOfflineFile -> {
+                // Content URI / local storage playback without network upstream
+                DefaultDataSource.Factory(context)
+            }
+            else -> DefaultDataSource.Factory(context, upstreamDataSourceFactory)
+        }
         val loadErrorHandlingPolicy = LiveStreamLoadErrorHandlingPolicy()
         val extractorsFactory = sharedExtractorsFactory
 
         val isTvDevice = isSmartTvDevice()
         // For live DASH streams with ~4s segments (e.g., Azam clver.store MPD with PT4S segments & PT1M1S window),
-        // target 8s (2 complete published segments) behind live edge so ExoPlayer immediately downloads an
-        // already-available segment instead of stalling forever waiting on an unpublished live-edge chunk.
+        // target 12s on Smart TV (3 complete published segments) / 8s on mobile behind live edge so
+        // ExoPlayer always has published segments ready to fill its buffer instead of starving at the live edge.
         val targetLiveOffsetMs = when {
+            useDash && isTvDevice -> 12_000L
             useDash -> 8_000L
-            isTvDevice -> 4_000L
-            else -> 3_000L
+            isTvDevice -> 6_000L
+            else -> 4_000L
         }
         val liveConfiguration = MediaItem.LiveConfiguration.Builder()
             .setTargetOffsetMs(targetLiveOffsetMs)
-            .setMinOffsetMs(if (useDash) 4_000L else 1_500L)
-            .setMaxOffsetMs(if (useDash) 35_000L else if (isTvDevice) 15_000L else 12_000L)
-            .setMinPlaybackSpeed(0.96f)
-            .setMaxPlaybackSpeed(1.04f)
+            .setMinOffsetMs(if (useDash) (if (isTvDevice) 6_000L else 4_000L) else 2_000L)
+            .setMaxOffsetMs(if (useDash) 40_000L else if (isTvDevice) 18_000L else 14_000L)
+            .setMinPlaybackSpeed(0.97f)
+            .setMaxPlaybackSpeed(1.03f)
             .build()
 
         val mainMediaSource = when {
@@ -4035,11 +4105,12 @@ class LivePlayerController(
             ) {
                 return C.TIME_UNSET
             }
-            // Transient Wi-Fi drops, socket timeouts, DNS hiccups, and 5xx glitches retry smoothly
-            // while the 12-35s TV buffer cushion keeps playback uninterrupted.
-            return minOf(loadErrorInfo.errorCount * 350L, 2_000L)
+            // Bounded exponential backoff (500ms -> 1s -> 2s -> 4s) for transient Wi-Fi drops,
+            // socket timeouts, DNS hiccups, and 5xx glitches without hammering unstable links.
+            val shift = (loadErrorInfo.errorCount - 1).coerceIn(0, 4)
+            return (500L shl shift).coerceAtMost(4_000L)
         }
 
-        override fun getMinimumLoadableRetryCount(dataType: Int): Int = 6
+        override fun getMinimumLoadableRetryCount(dataType: Int): Int = 4
     }
 }

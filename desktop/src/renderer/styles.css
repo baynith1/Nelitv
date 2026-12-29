@@ -4113,3 +4113,56 @@ select:focus-visible {
   gap: 10px;
 }
 
+/* ============================================================================
+   UNIFIED HOVER & KEYBOARD FOCUS POLISH (ZERO LAYOUT SHIFT, GPU-ONLY)
+   ============================================================================ */
+.media-card,
+.live-channel-card,
+.short-card,
+.search-result-card,
+.me-action-card,
+.premium-plan-card,
+.category-pill,
+.filter-chip {
+  transition:
+    transform 160ms var(--ease-out),
+    border-color 160ms ease,
+    background-color 160ms ease,
+    box-shadow 160ms ease;
+  will-change: transform;
+}
+
+@media (hover: hover) {
+  .media-card:hover,
+  .live-channel-card:hover,
+  .short-card:hover,
+  .search-result-card:hover,
+  .me-action-card:hover,
+  .premium-plan-card:hover {
+    transform: translateY(-2px) scale(1.018);
+    border-color: rgba(255, 42, 133, 0.52);
+    box-shadow: 0 12px 26px rgba(0, 0, 0, 0.42);
+  }
+
+  .category-pill:hover,
+  .filter-chip:hover {
+    border-color: rgba(255, 255, 255, 0.28);
+    background-color: rgba(255, 255, 255, 0.09);
+  }
+}
+
+.media-card:focus-visible,
+.live-channel-card:focus-visible,
+.short-card:focus-visible,
+.search-result-card:focus-visible,
+.me-action-card:focus-visible,
+.premium-plan-card:focus-visible,
+.category-pill:focus-visible,
+.filter-chip:focus-visible,
+.nav-item:focus-visible {
+  outline: 2px solid rgba(255, 42, 133, 0.85);
+  outline-offset: 2px;
+  border-color: rgba(255, 42, 133, 0.72);
+}
+
+

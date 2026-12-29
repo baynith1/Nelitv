@@ -366,19 +366,22 @@ object NeliFuzzySearchMatcher {
                             "drama", "short", "shorts", "shorttv", "anime", "animation", "cartoon", "kids",
                             "family", "swahili", "tafsiri", "dj", "narrated", "bongo", "tanzania",
                             "trending", "hot", "popular", "new", "latest", "action", "comedy", "horror",
-                            "romance", "thriller", "scifi", "adventure", "crime"
+                            "romance", "thriller", "scifi", "adventure", "crime",
+                            "midnight", "18+", "18", "mature", "adult", "erotic", "sensual", "late", "night", "after", "dark"
                         )
                     })
                 )
 
             if (metaMightMatch) {
                 val castCorpus = (item.cast.map { it.name } + item.director).joinToString(" ").let(::normalize)
+                val isMidnightItem = MediaContentRepository.isMidnightMedia(item)
                 val derivedTags = buildList {
                     if (item.isMovie && !item.isSeries) add("movie film cinema")
                     if (item.isSeries) add("series tv show drama episodes")
                     if (item.isShortDrama || item.isVerticalShortDrama) add("short shorttv short drama vertical mini reel")
                     if (item.isAnime) add("anime animation cartoon")
                     if (item.isKids) add("kids family children")
+                    if (isMidnightItem) add("midnight 18+ 18 mature adult late night after dark romance sensual")
                     if (item.narrated || item.isSwahiliNarratedMovie || item.originalLanguage.contains("swahili", true)) {
                         add("swahili dj narrated bongo tanzania")
                     }
@@ -742,9 +745,16 @@ class NeliSearchCoordinator(
                     } else if (clean.length >= 2) {
                         TmdbRepository.isInteractiveSearchActive.set(true)
                         try {
-                            kotlinx.coroutines.withTimeoutOrNull(1_150L) {
-                                runCatching { TmdbRepository.searchTmdbFastEn(clean) }.getOrNull()
-                            } ?: TmdbSearchBridgeResult()
+                            kotlinx.coroutines.withTimeoutOrNull(4_800L) {
+                                try {
+                                    TmdbRepository.searchTmdbFastEn(clean)
+                                } catch (ce: CancellationException) {
+                                    throw ce
+                                } catch (e: Exception) {
+                                    android.util.Log.w("NeliSearchCoordinator", "TMDB search failed: ${e.message}")
+                                    TmdbSearchBridgeResult(errorMessage = e.message ?: "TMDB search failed")
+                                }
+                            } ?: TmdbSearchBridgeResult(errorMessage = "TMDB search timed out. Check your internet connection.")
                         } finally {
                             TmdbRepository.isInteractiveSearchActive.set(false)
                         }
@@ -757,11 +767,11 @@ class NeliSearchCoordinator(
                 val customProvider = remoteSearchProvider
                 val directRemoteJob = scope.launch(ioDispatcher) {
                     val items = if (customProvider != null) {
-                        kotlinx.coroutines.withTimeoutOrNull(3_600L) {
+                        kotlinx.coroutines.withTimeoutOrNull(4_800L) {
                             runCatching { customProvider(clean) }.getOrDefault(emptyList())
                         }.orEmpty()
                     } else {
-                        kotlinx.coroutines.withTimeoutOrNull(3_800L) {
+                        kotlinx.coroutines.withTimeoutOrNull(4_800L) {
                             runCatching {
                                 MediaContentRepository.searchCloudflareEdgeCatalog(
                                     keyword = clean,
@@ -778,7 +788,7 @@ class NeliSearchCoordinator(
 
                 var activeBridge: TmdbSearchBridgeResult = instantDiskBridge ?: TmdbSearchBridgeResult()
                 var remoteItems: List<MediaContent> = emptyList()
-                val raceDeadlineMs = System.currentTimeMillis() + 3_900L
+                val raceDeadlineMs = System.currentTimeMillis() + 5_200L
                 var receivedSources = 0
 
                 fun emitSnapshot(isFinal: Boolean) {
@@ -806,8 +816,12 @@ class NeliSearchCoordinator(
                         (fuzzy + directTitles).distinctBy { NeliFuzzySearchMatcher.normalize(it) }.take(7)
                     }
                     if (!isFinal && merged.isEmpty() && matchedChannels.isEmpty()) return
+                    val surfacedError = if (isFinal && merged.isEmpty() && matchedChannels.isEmpty()) {
+                        activeBridge.errorMessage.orEmpty()
+                    } else ""
                     val phase = when {
                         merged.isNotEmpty() || matchedChannels.isNotEmpty() -> SearchUiPhase.COMPLETED
+                        isFinal && surfacedError.isNotBlank() -> SearchUiPhase.ERROR
                         isFinal -> SearchUiPhase.EMPTY
                         else -> SearchUiPhase.LOADING
                     }
@@ -818,7 +832,8 @@ class NeliSearchCoordinator(
                         channelResults = matchedChannels,
                         suggestions = updatedSuggestions,
                         visibleCount = pageSize,
-                        hasMore = merged.size > pageSize
+                        hasMore = merged.size > pageSize,
+                        errorMessage = surfacedError
                     )
                 }
 

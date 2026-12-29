@@ -188,19 +188,19 @@ class MainActivity : FragmentActivity() {
         }
         com.example.data.NeliAppUpdateManager.resumeInstallAfterPermissionGranted(this)
         val nowRealtime = android.os.SystemClock.elapsedRealtime()
-        val shouldRunThrottledResumeSync = lastResumeBackgroundSyncRealtimeMs == 0L ||
-            (nowRealtime - lastResumeBackgroundSyncRealtimeMs >= RESUME_SYNC_THROTTLE_MS)
-        if (shouldRunThrottledResumeSync) {
-            lastResumeBackgroundSyncRealtimeMs = nowRealtime
-            com.example.data.NeliAppUpdateManager.onAppEnteredForeground(this)
-            if (!com.example.data.ChannelRepository.USE_TEMPORARY_FREE_TZ_SPORTS_STREAMS_FOR_AZAM) {
-                com.example.data.AzamResolverRepository.syncResolverAsync()
+        if (com.example.data.NeliLifecycleResumeGuard.shouldRunForegroundSync(nowRealtime)) {
+            val appCtx = applicationContext
+            lifecycleScope.launch(Dispatchers.IO) {
+                runCatching { com.example.data.NeliAppUpdateManager.onAppEnteredForeground(appCtx) }
+                if (!com.example.data.ChannelRepository.USE_TEMPORARY_FREE_TZ_SPORTS_STREAMS_FOR_AZAM) {
+                    runCatching { com.example.data.AzamResolverRepository.syncResolverAsync() }
+                }
+                runCatching { com.example.data.BaynithLiveChannelsClient.preconnectToStreamHosts() }
+                runCatching { com.example.data.BaynithLiveChannelsClient.prewarmPriorityChannelsAsync() }
+                runCatching { com.example.data.BaynithLiveChannelsClient.syncAsync() }
+                runCatching { com.example.data.NeliSubscriptionManager.expireSubscriptionIfNeeded(appCtx) }
+                runCatching { com.example.security.NeliMidnightSecurityManager.checkAndRefreshSession(appCtx) }
             }
-            com.example.data.BaynithLiveChannelsClient.preconnectToStreamHosts()
-            com.example.data.BaynithLiveChannelsClient.prewarmPriorityChannelsAsync()
-            com.example.data.BaynithLiveChannelsClient.syncAsync()
-            com.example.data.NeliSubscriptionManager.expireSubscriptionIfNeeded(this)
-            com.example.security.NeliMidnightSecurityManager.checkAndRefreshSession(this)
         }
         // Expanding PiP back to full screen reaches onResume(); clear any pending PiP-exit timestamp
         lastExitedPipAtRealtimeMs = 0L
@@ -511,7 +511,6 @@ class MainActivity : FragmentActivity() {
 
     override fun onStart() {
         super.onStart()
-        com.example.data.NeliAppUpdateManager.onAppEnteredForeground(this@MainActivity)
         if (wasInBackground) {
             wasInBackground = false
             // When returning to an active YouTube movie, keep the player uninterrupted (no overlay/App Open Ad on YouTube)
@@ -568,11 +567,15 @@ class MainActivity : FragmentActivity() {
 
         if (!isChangingConfigurations && !isInPictureInPictureMode) {
             wasInBackground = true
-            // Persist latest synced movies/series snapshot to disk when user leaves the app
-            // so returning later (even after OS kills the process) restores content instantaneously.
-            lifecycleScope.launch(Dispatchers.IO) {
-                runCatching {
-                    MediaContentRepository.saveDiskCatalogSnapshot(applicationContext, force = true)
+            // Persist synced movies/series snapshot only if catalog changed or 5+ minutes elapsed
+            // so rapid app switching never blocks storage I/O or spikes CPU on every backgrounding.
+            val catalogCount = MediaContentRepository.mediaCatalog.value.size
+            val nowRealtime = android.os.SystemClock.elapsedRealtime()
+            if (com.example.data.NeliLifecycleResumeGuard.shouldPersistCatalogSnapshotOnStop(nowRealtime, catalogCount)) {
+                lifecycleScope.launch(Dispatchers.IO) {
+                    runCatching {
+                        MediaContentRepository.saveDiskCatalogSnapshot(applicationContext, force = false)
+                    }
                 }
             }
         }

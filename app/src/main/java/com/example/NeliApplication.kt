@@ -94,6 +94,17 @@ class NeliApplication : Application(), ImageLoaderFactory {
         }, "NeliAppStartupWarmup").start()
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        runCatching {
+            val isAggressive = level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+            if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+                coil.Coil.imageLoader(this).memoryCache?.trimMemory(level)
+            }
+            com.example.data.TmdbRepository.trimMemoryCaches(aggressive = isAggressive)
+        }
+    }
+
     /**
      * Global auto-catch safety net for non-fatal background thread exceptions (e.g., third-party
      * SDKs, transient network/decoder worker crashes) so the TV & Mobile UI stays smooth and alive.

@@ -328,10 +328,10 @@ fun NeliplayInstagramDiscoveryScreen(
             )
             try {
                 // Job A: Cloudflare Edge `/api/search` (real playable streams from shards + live server)
-                // Runs up to 3.8s without being canceled when TMDB finishes first, so cards receive
+                // Runs up to 4.8s without being canceled when TMDB finishes first, so cards receive
                 // their real streamUrl in the background before the user even taps a card!
                 val edgeFastJob = launch {
-                    val edgeItems = kotlinx.coroutines.withTimeoutOrNull(3_800L) {
+                    val edgeItems = kotlinx.coroutines.withTimeoutOrNull(4_800L) {
                         runCatching {
                             MediaContentRepository.searchCloudflareEdgeCatalog(
                                 keyword = cleanQuery,
@@ -346,21 +346,26 @@ fun NeliplayInstagramDiscoveryScreen(
                     raceChannel.trySend("edge" to safeEdge)
                 }
 
-                // Job B: Fast TMDB / IMDb discovery & title bridge (<= 1.35s)
+                // Job B: Production TMDB (direct key OR Cloudflare Edge proxy) / IMDb discovery (<= 4.8s)
                 val fastTmdbJob = launch {
                     val fetched = if (instantCached != null) {
                         instantCached
                     } else {
-                        kotlinx.coroutines.withTimeoutOrNull(1_350L) {
-                            runCatching {
+                        kotlinx.coroutines.withTimeoutOrNull(4_800L) {
+                            try {
                                 TmdbRepository.searchTmdbFastEn(cleanQuery)
-                            }.getOrNull()
-                        } ?: com.example.data.TmdbSearchBridgeResult()
+                            } catch (ce: kotlinx.coroutines.CancellationException) {
+                                throw ce
+                            } catch (e: Exception) {
+                                android.util.Log.w("DiscoverySearch", "TMDB search failed: ${e.message}")
+                                com.example.data.TmdbSearchBridgeResult(errorMessage = e.message)
+                            }
+                        } ?: com.example.data.TmdbSearchBridgeResult(errorMessage = "Search timed out")
                     }
                     raceChannel.trySend("tmdb" to fetched)
                 }
 
-                val deadlineMs = System.currentTimeMillis() + 3_900L
+                val deadlineMs = System.currentTimeMillis() + 5_200L
                 var received = 0
                 while (received < 2) {
                     val remaining = (deadlineMs - System.currentTimeMillis()).coerceAtLeast(1L)
@@ -430,13 +435,9 @@ fun NeliplayInstagramDiscoveryScreen(
         }
     }
 
-    val allowMatureSearch = remember(queryLower) {
-        queryLower.contains("midnight") ||
-            queryLower.contains("18+") ||
-            queryLower.contains("mature") ||
-            queryLower.contains("adult") ||
-            queryLower.contains("erotic")
-    }
+    // Midnight content is searchable by title, partial title, keywords, tags, genre, or release year
+    // whenever Family Mode is OFF; tapping any Midnight item still enforces NeliMidnightSecurityManager!
+    val allowMatureSearch = !isFamilyMode
 
     // Track the exact (query, filterTab, remote/bridge version ticks) that produceState actually finished computing
     // so updates with identical list sizes ALWAYS trigger re-scoring and we NEVER flash stale "No exact match"!

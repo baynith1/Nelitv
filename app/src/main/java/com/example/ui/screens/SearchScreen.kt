@@ -188,12 +188,14 @@ fun SearchScreen(
         focusManager.clearFocus()
     }
 
-    LaunchedEffect(query) {
+    val allowMatureInSearch = !NeliThemeManager.isFamilyModeEnabled
+
+    LaunchedEffect(query, allowMatureInSearch) {
         searchCoordinator.updateQuery(
             rawQuery = query,
             localCatalog = mediaCatalog,
             channels = channels,
-            allowMature = false
+            allowMature = allowMatureInSearch
         )
     }
 
@@ -590,7 +592,7 @@ fun SearchScreen(
                         )
                         OutlinedButton(
                             onClick = {
-                                searchCoordinator.updateQuery(query, mediaCatalog, channels, allowMature = false)
+                                searchCoordinator.updateQuery(query, mediaCatalog, channels, allowMature = allowMatureInSearch)
                             },
                             modifier = Modifier.testTag("search_retry_button")
                         ) {

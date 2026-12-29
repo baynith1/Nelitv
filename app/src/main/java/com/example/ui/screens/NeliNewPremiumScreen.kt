@@ -12,6 +12,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -68,6 +69,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -80,6 +82,7 @@ import com.example.data.NeliSubscriptionManager
 import com.example.data.NeliSupabaseSyncManager
 import com.example.data.SubscriptionPlanType
 import com.example.data.local.UserAccountEntity
+import com.example.ui.components.neliHoverAndFocus
 import com.example.ui.theme.NeliGenreCyan
 import com.example.ui.theme.NeliMagenta
 import com.example.ui.theme.NeliSurface
@@ -274,8 +277,8 @@ fun NeliNewPremiumScreen(
                 }
             }
 
-            // Single-Page Fit Content Area (no scroll needed on phones; scroll only activates if keyboard opens)
-            Box(
+            // Responsive Content Area adapting cleanly across small phones, tablets, landscape, TV & large font scales
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
@@ -283,11 +286,14 @@ fun NeliNewPremiumScreen(
                     .padding(horizontal = 14.dp, vertical = 4.dp),
                 contentAlignment = Alignment.TopCenter
             ) {
+                val fontScale = LocalDensity.current.fontScale
+                val isCompactOrLargeFont = maxWidth < 340.dp || fontScale > 1.25f
+                val isWideTabletOrTv = maxWidth >= 720.dp
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .widthIn(max = 540.dp),
-                    verticalArrangement = Arrangement.spacedBy(9.dp)
+                        .widthIn(max = if (isWideTabletOrTv) 720.dp else 540.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (isWideTabletOrTv) 12.dp else 9.dp)
                 ) {
                     if (!isHarakaPayAvailable) {
                         // Outside Tanzania: HarakaPay is Tanzania-only and ALL Live TV channels are unlocked
@@ -534,7 +540,7 @@ fun NeliNewPremiumScreen(
                                             contentColor = Color(0xFFFDA4AF)
                                         ),
                                         modifier = Modifier
-                                            .heightIn(min = 40.dp)
+                                            .heightIn(min = 48.dp)
                                             .testTag("premium_remove_number_button")
                                     ) {
                                         Icon(
@@ -692,44 +698,85 @@ fun NeliNewPremiumScreen(
                                         .testTag("premium_pay_phone_input")
                                 )
 
-                                // 3-Column Compact Price Selector (Siku 1 / Wiki 1 / Mwezi 1)
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    CompactPriceChipCard(
-                                        plan = SubscriptionPlanType.DAILY,
-                                        shortDuration = "Siku 1",
-                                        shortPrice = "1,000",
-                                        tagLabel = "SIKU",
-                                        selected = selectedPlan == SubscriptionPlanType.DAILY,
-                                        onClick = { selectedPlan = SubscriptionPlanType.DAILY },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("premium_price_1000")
-                                    )
-                                    CompactPriceChipCard(
-                                        plan = SubscriptionPlanType.WEEKLY,
-                                        shortDuration = "Wiki 1",
-                                        shortPrice = "3,000",
-                                        tagLabel = "WIKI",
-                                        selected = selectedPlan == SubscriptionPlanType.WEEKLY,
-                                        onClick = { selectedPlan = SubscriptionPlanType.WEEKLY },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("premium_price_3000")
-                                    )
-                                    CompactPriceChipCard(
-                                        plan = SubscriptionPlanType.MONTHLY,
-                                        shortDuration = "Mwezi 1",
-                                        shortPrice = "10,000",
-                                        tagLabel = "MWEZI",
-                                        selected = selectedPlan == SubscriptionPlanType.MONTHLY,
-                                        onClick = { selectedPlan = SubscriptionPlanType.MONTHLY },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("premium_price_10000")
-                                    )
+                                // Responsive Price Selector (3 columns on normal/wide screens, stacked cards on narrow/large-font screens)
+                                if (isCompactOrLargeFont) {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        CompactPriceChipCard(
+                                            plan = SubscriptionPlanType.DAILY,
+                                            shortDuration = "Siku 1",
+                                            shortPrice = "1,000",
+                                            tagLabel = "SIKU",
+                                            selected = selectedPlan == SubscriptionPlanType.DAILY,
+                                            onClick = { selectedPlan = SubscriptionPlanType.DAILY },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("premium_price_1000")
+                                        )
+                                        CompactPriceChipCard(
+                                            plan = SubscriptionPlanType.WEEKLY,
+                                            shortDuration = "Wiki 1",
+                                            shortPrice = "3,000",
+                                            tagLabel = "WIKI",
+                                            selected = selectedPlan == SubscriptionPlanType.WEEKLY,
+                                            onClick = { selectedPlan = SubscriptionPlanType.WEEKLY },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("premium_price_3000")
+                                        )
+                                        CompactPriceChipCard(
+                                            plan = SubscriptionPlanType.MONTHLY,
+                                            shortDuration = "Mwezi 1",
+                                            shortPrice = "10,000",
+                                            tagLabel = "MWEZI",
+                                            selected = selectedPlan == SubscriptionPlanType.MONTHLY,
+                                            onClick = { selectedPlan = SubscriptionPlanType.MONTHLY },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("premium_price_10000")
+                                        )
+                                    }
+                                } else {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        CompactPriceChipCard(
+                                            plan = SubscriptionPlanType.DAILY,
+                                            shortDuration = "Siku 1",
+                                            shortPrice = "1,000",
+                                            tagLabel = "SIKU",
+                                            selected = selectedPlan == SubscriptionPlanType.DAILY,
+                                            onClick = { selectedPlan = SubscriptionPlanType.DAILY },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("premium_price_1000")
+                                        )
+                                        CompactPriceChipCard(
+                                            plan = SubscriptionPlanType.WEEKLY,
+                                            shortDuration = "Wiki 1",
+                                            shortPrice = "3,000",
+                                            tagLabel = "WIKI",
+                                            selected = selectedPlan == SubscriptionPlanType.WEEKLY,
+                                            onClick = { selectedPlan = SubscriptionPlanType.WEEKLY },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("premium_price_3000")
+                                        )
+                                        CompactPriceChipCard(
+                                            plan = SubscriptionPlanType.MONTHLY,
+                                            shortDuration = "Mwezi 1",
+                                            shortPrice = "10,000",
+                                            tagLabel = "MWEZI",
+                                            selected = selectedPlan == SubscriptionPlanType.MONTHLY,
+                                            onClick = { selectedPlan = SubscriptionPlanType.MONTHLY },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("premium_price_10000")
+                                        )
+                                    }
                                 }
 
                                 Text(
@@ -1094,10 +1141,12 @@ private fun PremiumSegmentButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val shape = RoundedCornerShape(11.dp)
     Box(
         modifier = modifier
-            .heightIn(min = 42.dp)
-            .clip(RoundedCornerShape(11.dp))
+            .heightIn(min = 48.dp)
+            .neliHoverAndFocus(shape = shape, accentBorderColor = NeliMagenta, hoverScale = 1.015f)
+            .clip(shape)
             .background(
                 if (selected) {
                     Brush.horizontalGradient(listOf(NeliMagenta, NeliWarmOrange))
@@ -1114,8 +1163,7 @@ private fun PremiumSegmentButton(
             color = if (selected) Color.White else NeliTextSecondary,
             fontSize = 12.sp,
             fontWeight = if (selected) FontWeight.Black else FontWeight.SemiBold,
-            maxLines = 1,
-            softWrap = false,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center
         )
@@ -1132,19 +1180,22 @@ private fun CompactPriceChipCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val shape = RoundedCornerShape(13.dp)
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(13.dp))
+            .heightIn(min = 48.dp)
+            .neliHoverAndFocus(shape = shape, accentBorderColor = NeliMagenta, hoverScale = 1.022f)
+            .clip(shape)
             .background(
                 if (selected) Color(0x38FF007A) else NeliSurfaceVariant
             )
             .border(
                 width = if (selected) 1.8.dp else 1.dp,
                 color = if (selected) NeliMagenta else Color(0x33FFFFFF),
-                shape = RoundedCornerShape(13.dp)
+                shape = shape
             )
             .clickable { onClick() }
-            .padding(horizontal = 6.dp, vertical = 8.dp),
+            .padding(horizontal = 8.dp, vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
