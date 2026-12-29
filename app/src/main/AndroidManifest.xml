@@ -327,11 +327,6 @@
             </intent-filter>
         </service>
 
-        <service
-            android:name=".ai.NeliAiSystemOverlayService"
-            android:enabled="false"
-            android:exported="false" />
-
         <receiver
             android:name=".ai.NeliDeviceAdminReceiver"
             android:description="@string/app_name"

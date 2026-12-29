@@ -192,6 +192,43 @@ fun TopNavBar(
                     )
                 }
             }
+
+            // Right: Activated Neli AI (GLOBAL LINK) Quick Entry Pill (48dp min touch target)
+            if (com.example.ai.NeliAiFeatureFlags.IS_AI_ENABLED) {
+                Surface(
+                    onClick = onOpenNeliAi,
+                    shape = CircleShape,
+                    color = if (isLightMode) Color(0xFFF1F5F9) else Color(0xFF131B33),
+                    border = BorderStroke(
+                        width = 1.dp,
+                        brush = androidx.compose.ui.graphics.Brush.horizontalGradient(
+                            listOf(NeliGenreCyan, NeliMagenta)
+                        )
+                    ),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("top_nav_neli_ai_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = androidx.compose.material.icons.Icons.Default.Verified,
+                            contentDescription = "Open Neli AI Assistant",
+                            tint = NeliGenreCyan,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Neli AI",
+                            color = if (isLightMode) Color(0xFF0E1529) else Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
         }
 
         AnimatedVisibility(

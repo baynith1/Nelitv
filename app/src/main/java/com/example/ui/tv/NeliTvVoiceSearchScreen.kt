@@ -78,7 +78,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
-import com.example.ai.NeliAiEngine
+import com.example.data.NeliFuzzySearchMatcher
 import com.example.model.LiveChannel
 import com.example.model.MediaContent
 import com.example.ui.theme.NeliGenreCyan
@@ -203,11 +203,16 @@ object NeliTvVoiceSearchMatcher {
                     ch.currentProgram.contains(qLower, ignoreCase = true) ||
                     ch.categories.any { it.contains(qLower, ignoreCase = true) }
             }
-            val fuzzyMatches = NeliAiEngine.findBestChannelMatches(
-                rawQuery = cleaned,
-                channels = filteredChannelsPool,
-                limit = 12
-            ).map { it.first }
+            val qTokens = NeliFuzzySearchMatcher.tokenize(cleaned)
+            val fuzzyMatches = if (qTokens.isEmpty()) {
+                emptyList()
+            } else {
+                filteredChannelsPool.mapNotNull { ch ->
+                    val haystack = "${ch.name} ${ch.category} ${ch.categories.joinToString(" ")}".lowercase(Locale.US)
+                    val score = qTokens.count { t -> haystack.contains(t) }
+                    if (score > 0) ch to score else null
+                }.sortedByDescending { it.second }.take(12).map { it.first }
+            }
             (directMatches + fuzzyMatches).distinctBy { it.id }.take(16)
         } else {
             emptyList()
@@ -224,11 +229,15 @@ object NeliTvVoiceSearchMatcher {
                         m.title.contains(t, true) || m.genre.contains(t, true)
                     })
             }
-            val fuzzyMatches = NeliAiEngine.findBestMediaMatches(
-                rawQuery = cleaned,
-                catalog = filteredMediaPool,
-                limit = 16
-            ).map { it.first }
+            val pq = NeliFuzzySearchMatcher.prepareQuery(cleaned)
+            val fuzzyMatches = if (pq == null) {
+                emptyList()
+            } else {
+                filteredMediaPool.mapNotNull { item ->
+                    val score = NeliFuzzySearchMatcher.scoreMediaPrepared(item, pq)
+                    if (score > 0) item to score else null
+                }.sortedByDescending { it.second }.take(16).map { it.first }
+            }
             (directMatches + fuzzyMatches).distinctBy { it.id }.take(24)
         } else {
             emptyList()

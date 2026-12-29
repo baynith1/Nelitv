@@ -37,8 +37,17 @@ import kotlin.concurrent.thread
 import kotlin.math.sin
 import kotlin.math.sqrt
 
+sealed class NeliAiVoiceState {
+    object Idle : NeliAiVoiceState()
+    object HandsFreeStandby : NeliAiVoiceState()
+    data class Listening(val rmsDb: Float = 0f, val partialText: String = "") : NeliAiVoiceState()
+    object Thinking : NeliAiVoiceState()
+    data class Speaking(val text: String, val beatAmplitude: Float = 0.6f) : NeliAiVoiceState()
+    data class Notice(val message: String) : NeliAiVoiceState()
+}
+
 /**
- * Siri-Grade Low-Latency Voice I/O Controller for Neli AI on Android Mobile, Tablet & Smart TV.
+ * Low-Latency Voice I/O Controller for Neli AI on Android Mobile, Tablet & Smart TV.
  *
  * Key upgrades:
  * - Energetic Young Fast Female Voice (`Locale.US`, pitch `1.22f`, speech rate `1.28f`,
@@ -924,7 +933,7 @@ class NeliAiVoiceController(
             // Stage 2 passive wake-word verification (filters out movie / TV / ambient speech across 11 languages)
             if (passiveWakeWordGateEnabled && !isInActiveCommandWindow) {
                 val wakeCandidate = matches.firstOrNull {
-                    NeliAiEngine.containsWakeWord(it) || NeliMultilingualVoicePredictor.containsWakeWord(it)
+                    NeliMultilingualVoicePredictor.containsWakeWord(it)
                 }
                 if (wakeCandidate == null) {
                     // Not "Hey Neli" / "Neli" -> silently return to quiet Stage-1 standby!
@@ -934,7 +943,6 @@ class NeliAiVoiceController(
                     return
                 }
                 val chained = NeliMultilingualVoicePredictor.stripWakeAndPoliteness(wakeCandidate).first
-                    .ifBlank { NeliAiEngine.stripWakeWord(wakeCandidate) }
                 if (pauseExternalAppsOnWake) {
                     acquireTransientAudioFocus()
                 }
@@ -963,13 +971,12 @@ class NeliAiVoiceController(
 
             // Instant wake-word early detection during Stage 2 scan
             if (passiveWakeWordGateEnabled && !isInActiveCommandWindow &&
-                (NeliAiEngine.containsWakeWord(partial) || NeliMultilingualVoicePredictor.containsWakeWord(partial))
+                NeliMultilingualVoicePredictor.containsWakeWord(partial)
             ) {
                 if (pauseExternalAppsOnWake) {
                     acquireTransientAudioFocus()
                 }
                 val chained = NeliMultilingualVoicePredictor.stripWakeAndPoliteness(partial).first
-                    .ifBlank { NeliAiEngine.stripWakeWord(partial) }
                 onWakeWordDetected(chained.ifBlank { null })
                 _voiceState.value = NeliAiVoiceState.Listening(rmsDb = 6f, partialText = partial)
                 return

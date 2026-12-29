@@ -181,11 +181,6 @@ class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (com.example.ai.NeliAiFeatureFlags.IS_AI_ENABLED) {
-            com.example.ai.NeliAiSystemOverlayService.notifyAppForegroundState(this, inForeground = true)
-        } else {
-            com.example.ai.NeliAiSystemOverlayService.stop(this)
-        }
         com.example.data.NeliAppUpdateManager.resumeInstallAfterPermissionGranted(this)
         val nowRealtime = android.os.SystemClock.elapsedRealtime()
         if (com.example.data.NeliLifecycleResumeGuard.shouldRunForegroundSync(nowRealtime)) {
@@ -213,9 +208,6 @@ class MainActivity : FragmentActivity() {
 
     override fun onPause() {
         super.onPause()
-        if (com.example.ai.NeliAiFeatureFlags.IS_AI_ENABLED && !NeliAdManager.isAdCurrentlyDisplaying.value) {
-            com.example.ai.NeliAiSystemOverlayService.notifyAppForegroundState(this, inForeground = false)
-        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -252,9 +244,6 @@ class MainActivity : FragmentActivity() {
                 com.example.data.AzamResolverRepository.init(this@MainActivity)
             }
             com.example.celebration.NeliCelebrationEngine.initialize(this@MainActivity)
-        }
-        if (!com.example.ai.NeliAiFeatureFlags.IS_AI_ENABLED) {
-            com.example.ai.NeliAiSystemOverlayService.stop(this)
         }
         NeliThemeManager.initialize(this)
         val initialLightMode = NeliThemeManager.isLightMode
@@ -670,12 +659,8 @@ class MainActivity : FragmentActivity() {
         }
         val channelId = intent.getStringExtra(EXTRA_LAUNCH_CHANNEL_ID)
             ?.takeIf { it.isNotBlank() }
-            ?: intent.getStringExtra(com.example.ai.NeliAiSystemOverlayService.EXTRA_LAUNCH_CHANNEL_ID)
-                ?.takeIf { it.isNotBlank() }
-        val overlayMovieList = intent.getStringArrayListExtra(com.example.ai.NeliAiSystemOverlayService.EXTRA_LAUNCH_MOVIE_IDS)
         val movieId = intent.getStringExtra(EXTRA_LAUNCH_MEDIA_ID)
             ?.takeIf { it.isNotBlank() }
-            ?: overlayMovieList?.firstOrNull()?.takeIf { it.isNotBlank() }
         val downloadMovieId = intent.getStringExtra(EXTRA_DOWNLOAD_MEDIA_ID)
             ?.takeIf { it.isNotBlank() }
         val tab = intent.getStringExtra(EXTRA_LAUNCH_TAB)
@@ -1077,12 +1062,6 @@ fun NeliApp(
         } else {
             selected
         }
-        if (!resolvedSelected.isAdultContent) {
-            com.example.ai.NeliAiMemoryStore.recordChannelPlayed(context, resolvedSelected.name, resolvedSelected.categories)
-            if (!resolvedSelected.isLiveBroadcast) {
-                com.example.ai.NeliAiMemoryStore.recordMovieWatched(context, resolvedSelected.id)
-            }
-        }
         val existing = sharedPlayerController
         activeChannel = resolvedSelected
         if (existing == null) {
@@ -1122,12 +1101,6 @@ fun NeliApp(
                 .firstOrNull() ?: selected
         } else {
             selected
-        }
-        if (!resolvedSelected.isAdultContent) {
-            com.example.ai.NeliAiMemoryStore.recordChannelPlayed(context, resolvedSelected.name, resolvedSelected.categories)
-            if (!resolvedSelected.isLiveBroadcast) {
-                com.example.ai.NeliAiMemoryStore.recordMovieWatched(context, resolvedSelected.id)
-            }
         }
         val existing = sharedPlayerController
         if (existing == null) {

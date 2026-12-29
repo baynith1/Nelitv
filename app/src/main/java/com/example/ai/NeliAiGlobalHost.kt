@@ -1,25 +1,72 @@
 package com.example.ai
 
 import android.Manifest
-import android.app.Activity
-import android.content.Context
 import android.content.pm.PackageManager
-import android.media.AudioManager
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
+import android.graphics.BitmapFactory
+import android.util.Base64
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.LinkOff
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.VolumeOff
+import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -32,36 +79,46 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import com.example.data.ChannelRepository
-import com.example.data.NeliAdminManager
+import com.example.globallink.DeviceCommunicationService
+import com.example.globallink.DeviceConnectionState
+import com.example.globallink.GlobalLinkApiClient
+import com.example.globallink.GlobalLinkConversationMessage
+import com.example.globallink.NeliAiPersonalityMode
+import com.example.globallink.NeliPlayAppActionHost
+import com.example.globallink.PlaybackService
 import com.example.model.LiveChannel
 import com.example.model.MediaContent
 import com.example.player.LivePlayerController
 import com.example.ui.NeliViewModel
 import com.example.ui.components.BottomNavTab
-import com.example.ui.tv.tvGeminiFocusable
-import kotlinx.coroutines.delay
+import com.example.ui.theme.NeliBorder
+import com.example.ui.theme.NeliGenreCyan
+import com.example.ui.theme.NeliMagenta
+import com.example.ui.theme.NeliSurface
+import com.example.ui.theme.NeliTextPrimary
+import com.example.ui.theme.NeliTextSecondary
 import kotlinx.coroutines.launch
-import java.util.Calendar
 
 /**
- * Global Production Neli AI Host mounted inside [com.example.NeliApp]:
- * - Inside NeliTv app & Player: NO floating AI ball/pill! Uses the full-perimeter Apple-Intelligence/Siri
- *   Glowing Edge Border (`NeliAiEdgeGlowOverlay`) + clean dark live caption bar (NO typing box!).
- * - In Player (Mobile & Smart TV): Saying "Hey Neli" smoothly grows the player container (`onAiActiveInPlayerChanged(true)`),
- *   auto-mutes player audio for 5 seconds while video keeps playing, and auto-unmutes if no command arrives in 5s!
- * - Tapping "NeliTv AI" at the bottom of the Account Page opens `NeliAiSetupScreen` (permissions, hands-free,
- *   outside-app overlay ball, lock-screen wake, mobile assistant, screen lock, voice cancellation & API settings).
- * - Outside NeliTv app: `NeliAiSystemOverlayService` takes over with the floating 3D Particle Mesh AI Ball.
+ * Rebuilt Neli AI Assistant & GLOBAL LINK Device Host mounted inside [com.example.NeliApp].
+ *
+ * - Runs completely on GLOBAL LINK AI DRIVER (zero legacy AI brain or local AI memory).
+ * - Connects live Android TV / Mobile [DeviceCommunicationService] so FRIDAY remote commands
+ *   arrive over WebSocket, execute on the real player/navigation, and report honest acknowledgements.
+ * - Supports Voice-First input, Text input, 3 Personality Modes (Friendly, Business & Focus,
+ *   Study & Notebook), shared conversation threads, and QR/6-digit FRIDAY Device Pairing.
  */
 @Composable
 fun NeliAiGlobalHost(
@@ -81,721 +138,838 @@ fun NeliAiGlobalHost(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(Unit) {
-        NeliAiMemoryStore.initialize(context)
-    }
-
     val liveChannels by neliViewModel.liveChannels.collectAsState()
     val mediaCatalog by neliViewModel.mediaCatalog.collectAsState()
-    val downloads by neliViewModel.downloads.collectAsState()
-    val currentUser by neliViewModel.currentUser.collectAsState()
 
-    val learnedAliases by NeliAiMemoryStore.learnedAliases.collectAsState()
-    val channelPlayCounts by NeliAiMemoryStore.channelPlayCounts.collectAsState()
-    val totalInteractions by NeliAiMemoryStore.totalInteractions.collectAsState()
-    val isHandsFreeEnabled by NeliAiMemoryStore.isHandsFreeEnabled.collectAsState()
-    val isVoiceReplyEnabled by NeliAiMemoryStore.isVoiceReplyEnabled.collectAsState()
-    val isOverlayBallEnabled by NeliAiMemoryStore.isOverlayBallEnabled.collectAsState()
-    val isLockScreenWakeEnabled by NeliAiMemoryStore.isLockScreenWakeEnabled.collectAsState()
-    val isVoiceCancellationEnabled by NeliAiMemoryStore.isVoiceCancellationEnabled.collectAsState()
-    val isCaptionsEnabled by NeliAiMemoryStore.isCaptionsEnabled.collectAsState()
-    val isPowerButtonWakeEnabled by NeliAiMemoryStore.isPowerButtonWakeEnabled.collectAsState()
-    val remoteEndpointUrl by NeliAiMemoryStore.remoteEndpointUrl.collectAsState()
-    val customApiKey by NeliAiMemoryStore.customApiKey.collectAsState()
+    val playbackService = remember(context) { PlaybackService(context.applicationContext) }
+    val aiController = remember(context) {
+        NeliAiGlobalLinkController(
+            context = context.applicationContext,
+            apiClient = GlobalLinkApiClient.defaultInstance,
+            playbackService = playbackService
+        )
+    }
+    val deviceCommService = remember(context, isSmartTv) {
+        DeviceCommunicationService(
+            context = context.applicationContext,
+            apiClient = GlobalLinkApiClient.defaultInstance,
+            playbackService = playbackService,
+            isAndroidTv = isSmartTv
+        )
+    }
 
-    // In-app / in-player glowing edge overlay state
-    var isEdgeGlowVisible by remember { mutableStateOf(false) }
-    var activeCaptionText by remember { mutableStateOf("") }
-    var inPlayerCaptionVisible by remember { mutableStateOf(true) }
-    var isPlayerMutedForAi by remember { mutableStateOf(false) }
-    var previousPlayerVolume by remember { mutableStateOf(1f) }
-    var suggestedMoviesForPicker by remember { mutableStateOf<List<MediaContent>>(emptyList()) }
-    var movieInfoTarget by remember { mutableStateOf<MediaContent?>(null) }
-    var lockedChannelPrompt by remember { mutableStateOf<LiveChannel?>(null) }
-    var isDictationOpen by remember { mutableStateOf(false) }
-    val externalDictationTrigger by NeliAiMemoryStore.openDictationTrigger.collectAsState()
+    // Bind live NeliPlay app capabilities to PlaybackService so both Neli AI tools & FRIDAY TV commands execute for real
+    DisposableEffect(activeChannel, playerController, liveChannels, mediaCatalog) {
+        playbackService.actionHost = object : NeliPlayAppActionHost {
+            override fun getActivePlayerController(): LivePlayerController? = playerController
+            override fun getActiveChannel(): LiveChannel? = activeChannel
+            override fun getLiveChannels(): List<LiveChannel> = liveChannels
+            override fun getMediaCatalog(): List<MediaContent> = mediaCatalog
+            override fun playChannel(channel: LiveChannel) = onPlayChannel(channel)
+            override fun openMediaDetails(mediaId: String) = neliViewModel.openMediaDetails(mediaId)
+            override fun playMedia(media: MediaContent, episodeIndex: Int?): Boolean {
+                if (media.isSeries) {
+                    val seriesEpisodes = com.example.data.MediaContentRepository.episodesCatalog.value
+                        .filter { it.seriesId == media.id }
+                        .sortedWith(compareBy({ it.seasonNumber }, { it.episodeNumber }))
+                    val ep = if (episodeIndex != null) {
+                        seriesEpisodes.getOrNull(episodeIndex) ?: seriesEpisodes.firstOrNull()
+                    } else {
+                        seriesEpisodes.firstOrNull()
+                    }
+                    if (ep != null && (ep.streamUrl.isNotBlank() || ep.youtubeVideoId.isNotBlank())) {
+                        onPlayChannel(ep.toPlayableChannel(media.title))
+                        return true
+                    }
+                }
+                if (media.streamUrl.isBlank() && media.youtubeVideoId.isBlank()) {
+                    neliViewModel.openMediaDetails(media.id)
+                    return true
+                }
+                onPlayChannel(media.toPlayableChannel())
+                return true
+            }
+            override fun closePlayer() = onClosePlayer()
+            override fun navigateToTab(tab: BottomNavTab) = neliViewModel.selectTab(tab)
+        }
+        onDispose { }
+    }
 
-    LaunchedEffect(externalDictationTrigger) {
-        if (externalDictationTrigger > 0) {
-            onSetOpen(false)
-            isEdgeGlowVisible = false
-            isDictationOpen = true
+    // Start real GLOBAL LINK device communication (heartbeat + WebSocket command receiver) automatically
+    DisposableEffect(deviceCommService) {
+        deviceCommService.startIfConfigured()
+        onDispose {
+            deviceCommService.disconnectRealtime()
         }
     }
 
-    fun restorePlayerAudioAfterAi() {
-        if (isPlayerMutedForAi) {
-            isPlayerMutedForAi = false
-            playerController?.setVolume(previousPlayerVolume.coerceAtLeast(0.5f))
-        }
-        onAiActiveInPlayerChanged(false)
-    }
+    val aiState by aiController.uiState.collectAsState()
+    val deviceState by deviceCommService.state.collectAsState()
 
-    fun mutePlayerForAiCommandWindow() {
-        if (activeChannel != null && playerController != null && !isPlayerMutedForAi) {
-            previousPlayerVolume = playerController.playbackInfo.value.volume.takeIf { it > 0.05f } ?: 1f
-            playerController.setVolume(0f)
-            isPlayerMutedForAi = true
-        }
-        if (activeChannel != null) {
-            onAiActiveInPlayerChanged(true)
-        }
-        isEdgeGlowVisible = true
-    }
+    var inputText by remember { mutableStateOf("") }
+    var showPairingPanel by remember { mutableStateOf(false) }
+    var pairingCodeInput by remember { mutableStateOf("") }
+    var voiceStatusBanner by remember { mutableStateOf("") }
 
-    val executeAction: (NeliAiAction) -> Unit = { action ->
-        val prioritized = ChannelRepository.getPrioritizedAllChannels(liveChannels)
-        when (action) {
-            NeliAiAction.None,
-            NeliAiAction.WakeGreeting -> Unit
-
-            is NeliAiAction.PlayChannel -> {
-                suggestedMoviesForPicker = emptyList()
-                movieInfoTarget = null
-                lockedChannelPrompt = null
-                NeliAiMemoryStore.recordChannelPlayed(context, action.channel.name, action.channel.categories)
-                restorePlayerAudioAfterAi()
-                onPlayChannel(action.channel)
-            }
-
-            is NeliAiAction.LockedChannelNeedsPayment -> {
-                suggestedMoviesForPicker = emptyList()
-                movieInfoTarget = null
-                lockedChannelPrompt = action.channel
-                isEdgeGlowVisible = true
-            }
-
-            is NeliAiAction.OpenMedia -> {
-                suggestedMoviesForPicker = emptyList()
-                movieInfoTarget = null
-                lockedChannelPrompt = null
-                NeliAiMemoryStore.recordMovieWatched(context, action.media.id)
-                restorePlayerAudioAfterAi()
-                if (action.autoPlay && action.media.streamUrl.isNotBlank() && !action.media.isSeries) {
-                    onPlayChannel(action.media.toPlayableChannel())
-                } else {
-                    if (activeChannel != null) onClosePlayer()
-                    neliViewModel.openMediaDetails(action.media.id)
-                }
-            }
-
-            is NeliAiAction.SuggestMovies -> {
-                movieInfoTarget = null
-                lockedChannelPrompt = null
-                suggestedMoviesForPicker = action.movies
-                isEdgeGlowVisible = true
-            }
-
-            is NeliAiAction.ShowMovieInfo -> {
-                suggestedMoviesForPicker = emptyList()
-                lockedChannelPrompt = null
-                movieInfoTarget = action.media
-                isEdgeGlowVisible = true
-            }
-
-            is NeliAiAction.DownloadRandomMovies -> {
-                action.movies.forEach { movie ->
-                    neliViewModel.addDownload(movie)
-                }
-            }
-
-            is NeliAiAction.DownloadSpecificMovies -> {
-                action.movies.forEach { movie ->
-                    neliViewModel.addDownload(movie)
-                }
-            }
-
-            NeliAiAction.DeleteAllDownloads -> {
-                neliViewModel.deleteAllDownloads()
-            }
-
-            is NeliAiAction.DeleteSpecificDownloads -> {
-                action.downloadIds.forEach { downloadId ->
-                    neliViewModel.deleteDownload(downloadId)
-                }
-            }
-
-            is NeliAiAction.PlayMoviesInSequence -> {
-                suggestedMoviesForPicker = emptyList()
-                movieInfoTarget = null
-                if (action.movies.isNotEmpty()) {
-                    val first = action.movies.first()
-                    NeliAiMemoryStore.setSequentialPlayQueue(context, action.movies.drop(1).map { it.id })
-                    NeliAiMemoryStore.recordMovieWatched(context, first.id)
-                    restorePlayerAudioAfterAi()
-                    onPlayChannel(first.toPlayableChannel())
-                }
-            }
-
-            NeliAiAction.SwitchNextChannel -> {
-                if (prioritized.isNotEmpty()) {
-                    val idx = prioritized.indexOfFirst { it.id == activeChannel?.id }
-                    val next = prioritized[(idx + 1).mod(prioritized.size)]
-                    NeliAiMemoryStore.recordChannelPlayed(context, next.name, next.categories)
-                    restorePlayerAudioAfterAi()
-                    onPlayChannel(next)
-                }
-            }
-
-            NeliAiAction.SwitchPreviousChannel -> {
-                if (prioritized.isNotEmpty()) {
-                    val idx = prioritized.indexOfFirst { it.id == activeChannel?.id }
-                    val prev = if (idx <= 0) prioritized.last() else prioritized[idx - 1]
-                    NeliAiMemoryStore.recordChannelPlayed(context, prev.name, prev.categories)
-                    restorePlayerAudioAfterAi()
-                    onPlayChannel(prev)
-                }
-            }
-
-            is NeliAiAction.SetQuality -> {
-                playerController?.applyNetworkQualityMode(action.mode)
-            }
-
-            is NeliAiAction.AdjustVolume -> {
-                if (action.direction == NeliAiVolumeDirection.MUTE) {
-                    isPlayerMutedForAi = false
-                }
-                adjustDeviceOrPlayerVolume(context, playerController, action.direction)
-            }
-
-            is NeliAiAction.AdjustBrightness -> {
-                adjustActivityBrightness(context, action.direction)
-            }
-
-            NeliAiAction.TogglePlayPause -> {
-                playerController?.togglePlayPause()
-            }
-
-            NeliAiAction.ClosePlayer -> {
-                restorePlayerAudioAfterAi()
-                isEdgeGlowVisible = false
-                onClosePlayer()
-            }
-
-            NeliAiAction.LockDeviceScreen -> {
-                val locked = NeliDeviceAdminReceiver.lockDeviceNow(context)
-                if (!locked) {
-                    activeCaptionText = "Enable Screen Lock permission in NeliTv AI Setup."
-                    onSetOpen(true)
-                }
-            }
-
-            NeliAiAction.OpenNeliTvApp -> {
-                if (activeChannel != null) onClosePlayer()
-                neliViewModel.selectTab(BottomNavTab.HOME)
-                onSetOpen(false)
-            }
-
-            is NeliAiAction.NavigateTab -> {
-                restorePlayerAudioAfterAi()
-                if (activeChannel != null) onClosePlayer()
-                neliViewModel.selectTab(action.tab)
-                isEdgeGlowVisible = false
-            }
-
-            is NeliAiAction.FilterLiveCategory -> {
-                restorePlayerAudioAfterAi()
-                if (activeChannel != null) onClosePlayer()
-                neliViewModel.selectTab(BottomNavTab.HOME)
-                neliViewModel.selectLiveCategory(action.category)
-            }
-
-            is NeliAiAction.OpenSearch -> {
-                restorePlayerAudioAfterAi()
-                if (activeChannel != null) onClosePlayer()
-                neliViewModel.selectTab(BottomNavTab.SEARCH)
-            }
-
-            is NeliAiAction.OpenVoiceDictation -> {
-                restorePlayerAudioAfterAi()
-                isEdgeGlowVisible = false
-                onSetOpen(false)
-                isDictationOpen = true
-            }
-
-            else -> {
-                NeliDeviceControlExecutor.execute(
-                    context = context,
-                    action = action,
-                    playerController = playerController
-                )
-            }
-        }
-    }
-
-    lateinit var submitQuery: (String, String) -> Unit
-
+    // Hardware Android SpeechRecognizer + TextToSpeech I/O wrapper (no local AI brain)
     val voiceController = remember(context) {
-        var controllerRef: NeliAiVoiceController? = null
         NeliAiVoiceController(
             context = context,
-            onRecognizedQuery = { transcript ->
-                submitQuery(transcript, "voice")
-            },
-            onWakeWordDetected = { chained ->
-                NeliDeviceControlExecutor.wakeScreenNow(context)
-                mutePlayerForAiCommandWindow()
-                activeCaptionText = chained ?: "I'm listening..."
-            },
-            onCommandWindowExpired = {
-                // Command window elapsed with no speech -> auto-unmute player & hide Siri-style overlay!
-                restorePlayerAudioAfterAi()
-                if (suggestedMoviesForPicker.isEmpty() && movieInfoTarget == null && lockedChannelPrompt == null) {
-                    isEdgeGlowVisible = false
-                }
-            },
-            onSpeechStarted = { spokenCaption ->
-                // Exact audio-to-caption sync: show Neli's reply caption ONLY when voice audio actually begins!
-                activeCaptionText = spokenCaption
-                inPlayerCaptionVisible = true
-            },
-            onSpeechFinished = {
-                restorePlayerAudioAfterAi()
-                scope.launch {
-                    delay(1_400L)
-                    val currentVoice = controllerRef?.voiceState?.value
-                    val isVoiceActive = currentVoice is NeliAiVoiceState.Listening ||
-                        currentVoice is NeliAiVoiceState.Thinking ||
-                        currentVoice is NeliAiVoiceState.Speaking
-                    if (!isVoiceActive &&
-                        suggestedMoviesForPicker.isEmpty() &&
-                        movieInfoTarget == null &&
-                        lockedChannelPrompt == null
-                    ) {
-                        isEdgeGlowVisible = false
+            onRecognizedQuery = { finalTranscript ->
+                voiceStatusBanner = ""
+                if (finalTranscript.isNotBlank()) {
+                    scope.launch {
+                        aiController.sendMessage(finalTranscript) { reply ->
+                            if (aiController.uiState.value.voiceRepliesEnabled) {
+                                voiceControllerSpeakSafe(context, reply)
+                            }
+                        }
                     }
                 }
             }
-        ).also { controllerRef = it }
+        )
     }
 
-    submitQuery = { rawText, inputMode ->
-        val clean = rawText.trim()
-        if (clean.isNotBlank()) {
-            activeCaptionText = clean
-            isEdgeGlowVisible = true
-            voiceController.setThinking()
-            scope.launch {
-                val downloadedIds = downloads.map { it.id }.toSet()
-                val snapshot = NeliAiContextSnapshot(
-                    liveChannels = ChannelRepository.getPrioritizedAllChannels(liveChannels),
-                    mediaCatalog = mediaCatalog,
-                    activePlayerChannel = activeChannel,
-                    isSmartTv = isSmartTv,
-                    isPremiumActive = isPremiumActive,
-                    userName = currentUser?.realName.orEmpty(),
-                    hourOfDay24 = Calendar.getInstance().get(Calendar.HOUR_OF_DAY),
-                    isOnline = isDeviceOnline(context),
-                    isOutsideApp = false,
-                    downloadedMediaIds = downloadedIds,
-                    downloadedItems = downloads.map {
-                        NeliAiDownloadedItem(id = it.id, title = it.title, type = it.type)
-                    },
-                    watchedWithin30DaysIds = NeliAiMemoryStore.getWatchedMovieIdsWithin30Days(),
-                    isChannelLockedCheck = { ch ->
-                        NeliAdminManager.isChannelLockedForUser(
-                            channelId = ch.id,
-                            channelObj = ch,
-                            currentUser = currentUser,
-                            isPremiumActive = isPremiumActive,
-                            context = context
-                        )
-                    }
-                )
-                val response = NeliAiEngine.processCommand(
-                    rawQuery = clean,
-                    snapshot = snapshot,
-                    context = context,
-                    inputMode = inputMode
-                )
-                val shouldListenAfter = response.expectsFollowUp || response.action is NeliAiAction.WakeGreeting
-                executeAction(response.action)
-                // Do NOT set activeCaptionText early — pass displayCaption so it appears on exact TTS onStart!
-                voiceController.speak(
-                    text = response.replySpeech,
-                    listenForFollowUpAfter = shouldListenAfter,
-                    displayCaption = response.replyText
-                )
+    val voiceState by voiceController.voiceState.collectAsState()
+    val isListening = voiceState is NeliAiVoiceState.Listening
+
+    LaunchedEffect(voiceState) {
+        when (val st = voiceState) {
+            is NeliAiVoiceState.Listening -> {
+                if (st.partialText.isNotBlank()) voiceStatusBanner = st.partialText
             }
-        }
-    }
-
-    // Keep passive hands-free wake listening active inside NeliTv (paused while Dictation Studio owns the mic!)
-    LaunchedEffect(isHandsFreeEnabled, isVoiceCancellationEnabled, isVoiceReplyEnabled, isDictationOpen) {
-        voiceController.voiceReplyEnabled = isVoiceReplyEnabled
-        voiceController.voiceCancellationEnabled = isVoiceCancellationEnabled
-        voiceController.handsFreeActive = isHandsFreeEnabled && !isDictationOpen
-        val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
-            PackageManager.PERMISSION_GRANTED
-        if (isHandsFreeEnabled && !isDictationOpen && hasMic) {
-            voiceController.startPassiveWakeListening()
-        } else {
-            voiceController.stopListening()
-        }
-    }
-
-    // Trigger voice listening immediately when launched from Android Digital Assistant / Hold or Double-Tap Power Button
-    LaunchedEffect(assistVoiceTriggerTick) {
-        if (assistVoiceTriggerTick > 0) {
-            onSetOpen(false)
-            mutePlayerForAiCommandWindow()
-            activeCaptionText = "Neli AI is listening... Speak your command."
-            voiceController.startActiveCommandWindow(NeliAiVoiceController.DEFAULT_COMMAND_WINDOW_MS)
+            is NeliAiVoiceState.Notice -> {
+                voiceStatusBanner = st.message
+            }
+            is NeliAiVoiceState.Idle -> {
+                voiceStatusBanner = ""
+            }
+            else -> Unit
         }
     }
 
     DisposableEffect(voiceController) {
         onDispose {
-            restorePlayerAudioAfterAi()
             voiceController.release()
         }
     }
 
-    val voiceState by voiceController.voiceState.collectAsState()
-
-    val brainSnapshot = remember(
-        liveChannels.size,
-        mediaCatalog.size,
-        learnedAliases,
-        channelPlayCounts,
-        totalInteractions,
-        remoteEndpointUrl,
-        customApiKey,
-        isHandsFreeEnabled,
-        isVoiceReplyEnabled,
-        isOverlayBallEnabled,
-        isLockScreenWakeEnabled,
-        isVoiceCancellationEnabled,
-        isCaptionsEnabled,
-        isPowerButtonWakeEnabled
-    ) {
-        NeliAiBrainSnapshot(
-            liveChannelsCount = liveChannels.size,
-            moviesCount = mediaCatalog.count { !it.isAdult && it.isMovie },
-            seriesCount = mediaCatalog.count { !it.isAdult && it.isSeries },
-            learnedAliases = learnedAliases,
-            topWatchedChannels = channelPlayCounts.entries
-                .sortedByDescending { it.value }
-                .take(5)
-                .map { it.key to it.value },
-            totalInteractions = totalInteractions,
-            remoteEndpointUrl = remoteEndpointUrl,
-            hasApiKeyConfigured = NeliAiMemoryStore.resolveApiKey().isNotBlank(),
-            isHandsFreeEnabled = isHandsFreeEnabled,
-            isVoiceReplyEnabled = isVoiceReplyEnabled,
-            isOverlayBallEnabled = isOverlayBallEnabled,
-            isLockScreenWakeEnabled = isLockScreenWakeEnabled,
-            isVoiceCancellationEnabled = isVoiceCancellationEnabled,
-            isCaptionsEnabled = isCaptionsEnabled,
-            isPowerButtonWakeEnabled = isPowerButtonWakeEnabled
-        )
-    }
-
-    // 1. Inside NeliTv App & Player: Full-Perimeter Glowing Edge Border + Caption & No-Tick Movie Picker
-    val showEdgeEffect = !isOpen && (
-        isEdgeGlowVisible ||
-            voiceState is NeliAiVoiceState.Listening ||
-            voiceState is NeliAiVoiceState.Thinking ||
-            voiceState is NeliAiVoiceState.Speaking ||
-            voiceState is NeliAiVoiceState.Notice ||
-            suggestedMoviesForPicker.isNotEmpty() ||
-            movieInfoTarget != null ||
-            lockedChannelPrompt != null
-        )
-
-    val effectiveCaptionText = if (voiceState is NeliAiVoiceState.Notice) {
-        (voiceState as NeliAiVoiceState.Notice).message
-    } else {
-        activeCaptionText
-    }
-
-    // In-Player Caption Auto-Hide: Hide the caption automatically after 5 seconds if nobody is talking
-    val activePartialTranscript = (voiceState as? NeliAiVoiceState.Listening)?.partialText.orEmpty()
-    val isCurrentlyTalking = voiceState is NeliAiVoiceState.Speaking || activePartialTranscript.isNotBlank()
-    LaunchedEffect(activeChannel?.id, effectiveCaptionText, activePartialTranscript, isCurrentlyTalking, voiceState) {
-        if (activeChannel == null) {
-            inPlayerCaptionVisible = true
-            return@LaunchedEffect
-        }
-        if (isCurrentlyTalking) {
-            inPlayerCaptionVisible = true
-        } else if (showEdgeEffect) {
-            inPlayerCaptionVisible = true
-            delay(5_000L)
-            inPlayerCaptionVisible = false
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            voiceController.startListening()
+        } else {
+            voiceStatusBanner = "Microphone permission is required for voice commands."
         }
     }
 
-    NeliAiEdgeGlowOverlay(
-        visible = showEdgeEffect,
-        voiceState = voiceState,
-        captionText = effectiveCaptionText,
-        isPlayerMutedForAi = isPlayerMutedForAi,
-        showCaptions = isCaptionsEnabled && (activeChannel == null || inPlayerCaptionVisible),
-        suggestedMovies = suggestedMoviesForPicker,
-        movieInfoTarget = movieInfoTarget,
-        lockedChannelPrompt = lockedChannelPrompt,
-        onTapMic = {
-            if (voiceState is NeliAiVoiceState.Listening) {
-                voiceController.stopListening()
-                restorePlayerAudioAfterAi()
+    fun triggerVoiceCapture() {
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            if (isListening) voiceController.stopListening() else voiceController.startListening()
+        } else {
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    LaunchedEffect(isOpen) {
+        onAiActiveInPlayerChanged(isOpen && activeChannel != null)
+        if (isOpen) {
+            aiController.initializeSession()
+        }
+    }
+
+    LaunchedEffect(assistVoiceTriggerTick) {
+        if (assistVoiceTriggerTick > 0) {
+            onSetOpen(true)
+            triggerVoiceCapture()
+        }
+    }
+
+    if (isOpen) {
+        BackHandler {
+            if (showPairingPanel) {
+                showPairingPanel = false
             } else {
-                mutePlayerForAiCommandWindow()
-                voiceController.startActiveCommandWindow(NeliAiVoiceController.DEFAULT_COMMAND_WINDOW_MS)
+                onSetOpen(false)
             }
-        },
-        onDismiss = {
-            voiceController.stopListening()
-            voiceController.stopSpeaking()
-            suggestedMoviesForPicker = emptyList()
-            movieInfoTarget = null
-            lockedChannelPrompt = null
-            isEdgeGlowVisible = false
-            restorePlayerAudioAfterAi()
-        },
-        onDownloadSelectedMovies = { moviesToDownload ->
-            executeAction(NeliAiAction.DownloadSpecificMovies(moviesToDownload))
-            suggestedMoviesForPicker = emptyList()
-            movieInfoTarget = null
-            val msg = "Downloading ${moviesToDownload.size} movies in the background!"
-            voiceController.speak(
-                text = "Downloading ${moviesToDownload.size} movies for you now.",
-                displayCaption = msg
-            )
-        },
-        onPlayMoviesInSequence = { moviesToPlay ->
-            executeAction(NeliAiAction.PlayMoviesInSequence(moviesToPlay))
-        },
-        onOpenMovieNow = { movie ->
-            executeAction(NeliAiAction.OpenMedia(movie, autoPlay = !movie.isSeries))
-        },
-        onUnlockVipClick = {
-            lockedChannelPrompt = null
-            isEdgeGlowVisible = false
-            restorePlayerAudioAfterAi()
-            onOpenPremium()
         }
-    )
+    }
 
-    // 1B. Smart TV In-App Siri-Style Neli AI Orb (Hidden when idle — appears ONLY when called & auto-hides after answering!)
-    val isTvOrbActive = showEdgeEffect ||
-        voiceState is NeliAiVoiceState.Listening ||
-        voiceState is NeliAiVoiceState.Thinking ||
-        voiceState is NeliAiVoiceState.Speaking
-    if (isSmartTv && !isOpen) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            AnimatedVisibility(
-                visible = isTvOrbActive,
-                enter = fadeIn() + scaleIn(initialScale = 0.72f),
-                exit = fadeOut() + scaleOut(targetScale = 0.72f),
+    AnimatedVisibility(
+        visible = isOpen,
+        enter = fadeIn() + slideInVertically(initialOffsetY = { it / 6 }),
+        exit = fadeOut() + slideOutVertically(targetOffsetY = { it / 6 })
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.72f))
+                .clickable { onSetOpen(false) }
+                .testTag("neli_ai_global_overlay")
+        ) {
+            Surface(
                 modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 28.dp, bottom = 24.dp)
+                    .align(if (isSmartTv) Alignment.CenterEnd else Alignment.BottomCenter)
+                    .then(
+                        if (isSmartTv) {
+                            Modifier
+                                .widthIn(max = 520.dp)
+                                .fillMaxHeight()
+                                .padding(16.dp)
+                        } else {
+                            Modifier
+                                .fillMaxWidth()
+                                .widthIn(max = 620.dp)
+                                .fillMaxHeight(0.86f)
+                        }
+                    )
+                    .clickable(enabled = false) {}
+                    .imePadding()
+                    .windowInsetsPadding(WindowInsets.navigationBars)
+                    .testTag("neli_ai_global_panel"),
+                shape = if (isSmartTv) RoundedCornerShape(24.dp) else RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 6.dp,
+                border = BorderStroke(1.dp, NeliBorder.copy(alpha = 0.7f))
             ) {
                 Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                ) {
+                    // ── Header ───────────────────────────────────────────────────────
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        Brush.linearGradient(listOf(NeliMagenta, NeliGenreCyan))
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AutoAwesome,
+                                    contentDescription = "Neli AI",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Column {
+                                Text(
+                                    text = "Neli AI",
+                                    color = NeliTextPrimary,
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = if (aiState.isAuthenticated) {
+                                        aiState.activeProviderLabel
+                                    } else {
+                                        "Powered by GLOBAL LINK AI DRIVER"
+                                    },
+                                    color = if (aiState.isAuthenticated) NeliGenreCyan else NeliTextSecondary,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = { aiController.toggleVoiceReplies() },
+                                modifier = Modifier.testTag("neli_ai_voice_reply_toggle")
+                            ) {
+                                Icon(
+                                    imageVector = if (aiState.voiceRepliesEnabled) Icons.Default.VolumeUp else Icons.Default.VolumeOff,
+                                    contentDescription = "Toggle voice replies",
+                                    tint = if (aiState.voiceRepliesEnabled) NeliGenreCyan else NeliTextSecondary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = { showPairingPanel = !showPairingPanel },
+                                modifier = Modifier.testTag("neli_ai_device_pairing_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.QrCode2,
+                                    contentDescription = "Device and FRIDAY pairing",
+                                    tint = if (showPairingPanel || deviceState.connectionState == DeviceConnectionState.CONNECTED) {
+                                        NeliGenreCyan
+                                    } else {
+                                        NeliTextSecondary
+                                    },
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = { aiController.startNewConversation() },
+                                modifier = Modifier.testTag("neli_ai_new_chat_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Add,
+                                    contentDescription = "New shared conversation",
+                                    tint = NeliTextPrimary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = { onSetOpen(false) },
+                                modifier = Modifier.testTag("neli_ai_close_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Close Neli AI",
+                                    tint = NeliTextPrimary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // ── 3 Selectable Personality Modes ───────────────────────────────
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        NeliAiPersonalityMode.entries.forEach { mode ->
+                            val selected = aiState.personalityMode == mode
+                            Surface(
+                                onClick = { aiController.selectPersonalityMode(mode) },
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (selected) NeliMagenta.copy(alpha = 0.22f) else NeliSurface,
+                                border = BorderStroke(
+                                    width = 1.dp,
+                                    color = if (selected) NeliMagenta else NeliBorder
+                                ),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("neli_ai_mode_${mode.id}")
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = mode.displayTitle,
+                                        color = if (selected) Color.White else NeliTextSecondary,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // ── Connection Error Banner (Honest, Zero Silent Legacy Fallback) ─
+                    if (!aiState.connectionError.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.28f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.65f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 10.dp)
+                                .testTag("neli_ai_connection_error_banner")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = aiState.connectionError.orEmpty(),
+                                    color = Color(0xFFFFB4AB),
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = { aiController.initializeSession() },
+                                    modifier = Modifier.testTag("neli_ai_retry_connection_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Refresh,
+                                        contentDescription = "Retry GLOBAL LINK connection",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // ── Main Content: Either Pairing Panel or Live Chat Feed ─────────
+                    if (showPairingPanel) {
+                        DevicePairingPanel(
+                            deviceState = deviceState,
+                            isSmartTv = isSmartTv,
+                            pairingCodeInput = pairingCodeInput,
+                            onPairingCodeChange = { pairingCodeInput = it },
+                            onRegisterAndIssueQr = {
+                                scope.launch { deviceCommService.issueQrPairing() }
+                            },
+                            onConfirmCode = {
+                                scope.launch {
+                                    deviceCommService.confirmPairingCode(pairingCodeInput)
+                                    pairingCodeInput = ""
+                                }
+                            },
+                            onReconnect = { deviceCommService.connectRealtime() },
+                            onUnpair = {
+                                scope.launch { deviceCommService.revokeAndUnpair() }
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    } else {
+                        val listState = rememberLazyListState()
+                        LaunchedEffect(aiState.messages.size) {
+                            if (aiState.messages.isNotEmpty()) {
+                                listState.animateScrollToItem(aiState.messages.lastIndex)
+                            }
+                        }
+
+                        if (aiState.messages.isEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(24.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = NeliGenreCyan,
+                                        modifier = Modifier.size(36.dp)
+                                    )
+                                    Text(
+                                        text = "Ask Neli AI anything or control NeliPlay",
+                                        color = NeliTextPrimary,
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = "Connected to GLOBAL LINK AI DRIVER • ${aiState.personalityMode.displayTitle}",
+                                        color = NeliTextSecondary,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
+                        } else {
+                            LazyColumn(
+                                state = listState,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .testTag("neli_ai_messages_list"),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                contentPadding = PaddingValues(vertical = 8.dp)
+                            ) {
+                                items(aiState.messages, key = { it.id }) { msg ->
+                                    AiMessageBubble(msg)
+                                }
+                            }
+                        }
+
+                        if (voiceStatusBanner.isNotBlank() || isListening) {
+                            Text(
+                                text = if (isListening) {
+                                    "Listening... ${voiceStatusBanner.ifBlank { "Speak your command" }}"
+                                } else {
+                                    voiceStatusBanner
+                                },
+                                color = NeliGenreCyan,
+                                fontSize = 12.sp,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp)
+                            )
+                        }
+
+                        // ── Voice-First & Text Input Bar ─────────────────────────────
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            IconButton(
+                                onClick = { triggerVoiceCapture() },
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(if (isListening) NeliMagenta else NeliSurface)
+                                    .border(1.dp, if (isListening) NeliMagenta else NeliBorder, CircleShape)
+                                    .testTag("neli_ai_mic_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (isListening) Icons.Default.MicOff else Icons.Default.Mic,
+                                    contentDescription = if (isListening) "Stop voice input" else "Start voice input",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+
+                            OutlinedTextField(
+                                value = inputText,
+                                onValueChange = { inputText = it },
+                                placeholder = {
+                                    Text(
+                                        text = "Speak or type to Neli AI...",
+                                        color = NeliTextSecondary,
+                                        fontSize = 13.sp
+                                    )
+                                },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("neli_ai_message_input"),
+                                shape = RoundedCornerShape(16.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedContainerColor = NeliSurface,
+                                    unfocusedContainerColor = NeliSurface,
+                                    focusedBorderColor = NeliGenreCyan,
+                                    unfocusedBorderColor = NeliBorder,
+                                    focusedTextColor = NeliTextPrimary,
+                                    unfocusedTextColor = NeliTextPrimary
+                                ),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                keyboardActions = KeyboardActions(
+                                    onSend = {
+                                        val toSend = inputText.trim()
+                                        if (toSend.isNotBlank() && !aiState.isSending) {
+                                            inputText = ""
+                                            scope.launch {
+                                                aiController.sendMessage(toSend) { reply ->
+                                                    if (aiController.uiState.value.voiceRepliesEnabled) {
+                                                        voiceControllerSpeakSafe(context, reply)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                )
+                            )
+
+                            IconButton(
+                                onClick = {
+                                    val toSend = inputText.trim()
+                                    if (toSend.isNotBlank() && !aiState.isSending) {
+                                        inputText = ""
+                                        scope.launch {
+                                            aiController.sendMessage(toSend) { reply ->
+                                                if (aiController.uiState.value.voiceRepliesEnabled) {
+                                                    voiceControllerSpeakSafe(context, reply)
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
+                                enabled = !aiState.isSending && inputText.isNotBlank(),
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(NeliMagenta)
+                                    .testTag("neli_ai_send_button")
+                            ) {
+                                if (aiState.isSending) {
+                                    CircularProgressIndicator(
+                                        color = Color.White,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Default.Send,
+                                        contentDescription = "Send to Neli AI",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AiMessageBubble(msg: GlobalLinkConversationMessage) {
+    val isUser = msg.role.equals("user", ignoreCase = true)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start
+    ) {
+        Surface(
+            shape = RoundedCornerShape(
+                topStart = 16.dp,
+                topEnd = 16.dp,
+                bottomStart = if (isUser) 16.dp else 4.dp,
+                bottomEnd = if (isUser) 4.dp else 16.dp
+            ),
+            color = if (isUser) NeliMagenta.copy(alpha = 0.25f) else NeliSurface,
+            border = BorderStroke(
+                1.dp,
+                if (isUser) NeliMagenta.copy(alpha = 0.6f) else NeliBorder
+            ),
+            modifier = Modifier.widthIn(max = 460.dp)
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                Text(
+                    text = msg.content,
+                    color = NeliTextPrimary,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp
+                )
+                if (!isUser && msg.provider.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "via ${msg.provider}",
+                        color = NeliTextSecondary,
+                        fontSize = 10.sp
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DevicePairingPanel(
+    deviceState: com.example.globallink.DeviceCommunicationSnapshot,
+    isSmartTv: Boolean,
+    pairingCodeInput: String,
+    onPairingCodeChange: (String) -> Unit,
+    onRegisterAndIssueQr: () -> Unit,
+    onConfirmCode: () -> Unit,
+    onReconnect: () -> Unit,
+    onUnpair: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    LazyColumn(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("neli_ai_device_pairing_panel"),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(vertical = 8.dp)
+    ) {
+        item {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = NeliSurface,
+                border = BorderStroke(1.dp, NeliBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .tvGeminiFocusable(
-                                shape = CircleShape,
-                                focusScale = 1.12f,
-                                borderWidth = 2.5.dp,
-                                onClick = {
-                                    if (voiceState is NeliAiVoiceState.Listening) {
-                                        voiceController.stopListening()
-                                        restorePlayerAudioAfterAi()
-                                        isEdgeGlowVisible = false
-                                    } else {
-                                        mutePlayerForAiCommandWindow()
-                                        activeCaptionText = "Neli AI is listening... Say any channel, movie, volume, or quality command."
-                                        voiceController.startActiveCommandWindow(NeliAiVoiceController.DEFAULT_COMMAND_WINDOW_MS)
-                                    }
-                                }
-                            )
-                            .testTag("tv_in_app_neli_ai_orb")
-                    ) {
-                        NeliAiParticleMeshOrb(
-                            voiceState = voiceState,
-                            size = 66.dp,
-                            onClick = null
+                    Text(
+                        text = if (isSmartTv) "Android TV ↔ FRIDAY Pairing" else "Mobile ↔ GLOBAL LINK Device",
+                        color = NeliTextPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Device: ${deviceState.deviceName} (${deviceState.deviceType})",
+                        color = NeliTextSecondary,
+                        fontSize = 12.sp
+                    )
+                    Text(
+                        text = "ID: ${deviceState.deviceId.ifBlank { "Not registered yet" }}",
+                        color = NeliTextSecondary,
+                        fontSize = 12.sp
+                    )
+                    Text(
+                        text = "Realtime Status: ${deviceState.connectionState.name} • Paired: ${if (deviceState.isPaired) "Yes" else "No"}",
+                        color = if (deviceState.connectionState == DeviceConnectionState.CONNECTED) NeliGenreCyan else NeliTextSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    if (deviceState.lastCommandSummary.isNotBlank()) {
+                        Text(
+                            text = "Last Remote Command: ${deviceState.lastCommandSummary}",
+                            color = NeliTextPrimary,
+                            fontSize = 12.sp
                         )
                     }
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xC80D111C))
-                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                    if (!deviceState.lastError.isNullOrBlank()) {
+                        Text(
+                            text = deviceState.lastError.orEmpty(),
+                            color = Color(0xFFFFB4AB),
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = onRegisterAndIssueQr,
+                    colors = ButtonDefaults.buttonColors(containerColor = NeliMagenta),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("neli_ai_issue_qr_button")
+                ) {
+                    Text("Generate Pairing QR", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                }
+                OutlinedButton(
+                    onClick = onReconnect,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("neli_ai_reconnect_ws_button")
+                ) {
+                    Text("Reconnect", color = NeliTextPrimary, fontSize = 13.sp)
+                }
+            }
+        }
+
+        val ticket = deviceState.activePairingTicket
+        if (ticket != null) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color.White,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        val label = when (voiceState) {
-                            is NeliAiVoiceState.Listening -> "Listening..."
-                            is NeliAiVoiceState.Thinking -> "Thinking..."
-                            is NeliAiVoiceState.Speaking -> "Neli AI"
-                            else -> "Hey Neli"
+                        val qrBitmap = remember(ticket.qrPngDataUrl) {
+                            decodeDataUrlBitmap(ticket.qrPngDataUrl)
+                        }
+                        if (qrBitmap != null) {
+                            Image(
+                                bitmap = qrBitmap.asImageBitmap(),
+                                contentDescription = "GLOBAL LINK pairing QR code",
+                                modifier = Modifier.size(180.dp)
+                            )
                         }
                         Text(
-                            text = label,
-                            color = Color.White,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold
+                            text = "Pairing Code: ${ticket.pairingCode}",
+                            color = Color(0xFF0E1529),
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Black
                         )
+                        if (ticket.pairUri.isNotBlank()) {
+                            Text(
+                                text = ticket.pairUri,
+                                color = Color(0xFF475569),
+                                fontSize = 11.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }
         }
-    }
 
-    // 2. Full-Screen NeliTv AI Setup & Permissions Page (opened from the very bottom of Account Page)
-    if (isOpen) {
-        NeliAiSetupScreen(
-            voiceState = voiceState,
-            brain = brainSnapshot,
-            onBack = { onSetOpen(false) },
-            onTestVoiceNow = {
-                onSetOpen(false)
-                mutePlayerForAiCommandWindow()
-                activeCaptionText = "I'm listening... try \"Suggest me movies\" or \"Open Azam Sports 1\""
-                voiceController.startActiveCommandWindow(NeliAiVoiceController.MANUAL_TAP_COMMAND_WINDOW_MS)
-            },
-            onRunQuickTestCommand = { command ->
-                onSetOpen(false)
-                mutePlayerForAiCommandWindow()
-                submitQuery(command, "voice")
-            },
-            onToggleHandsFree = { enabled ->
-                NeliAiMemoryStore.setHandsFreeEnabled(context, enabled)
-                voiceController.handsFreeActive = enabled
-                if (enabled) {
-                    voiceController.startPassiveWakeListening()
-                } else {
-                    voiceController.stopListening()
-                }
-            },
-            onToggleOverlayBall = { enabled ->
-                NeliAiMemoryStore.setOverlayBallEnabled(context, enabled)
-                if (enabled) {
-                    NeliAiSystemOverlayService.start(context)
-                } else {
-                    NeliAiSystemOverlayService.stop(context)
-                }
-            },
-            onToggleLockScreenWake = { enabled ->
-                NeliAiMemoryStore.setLockScreenWakeEnabled(context, enabled)
-                if (enabled) {
-                    NeliAiSystemOverlayService.start(context)
-                }
-            },
-            onToggleVoiceCancellation = { enabled ->
-                NeliAiMemoryStore.setVoiceCancellationEnabled(context, enabled)
-                voiceController.voiceCancellationEnabled = enabled
-            },
-            onToggleCaptions = { enabled ->
-                NeliAiMemoryStore.setCaptionsEnabled(context, enabled)
-            },
-            onToggleVoiceReply = { enabled ->
-                NeliAiMemoryStore.setVoiceReplyEnabled(context, enabled)
-                if (!enabled) voiceController.stopSpeaking()
-            },
-            onTogglePowerButtonWake = { enabled ->
-                NeliAiMemoryStore.setPowerButtonWakeEnabled(context, enabled)
-                if (enabled) {
-                    NeliAiSystemOverlayService.start(context)
-                }
-            },
-            onOpenVoiceDictation = {
-                onSetOpen(false)
-                isEdgeGlowVisible = false
-                isDictationOpen = true
-            },
-            onSaveRemoteUrl = { url ->
-                NeliAiMemoryStore.setRemoteEndpointUrl(context, url)
-            },
-            onSaveApiKey = { key ->
-                NeliAiMemoryStore.setCustomApiKey(context, key)
-            }
-        )
-    }
-
-    // 3. Full-Screen Neli Flow Dictation & Privacy Voice-to-Text Studio
-    if (isDictationOpen) {
-        NeliVoiceDictationScreen(
-            onBack = { isDictationOpen = false }
-        )
-    }
-}
-
-private fun isDeviceOnline(context: Context): Boolean {
-    return try {
-        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
-        val net = cm.activeNetwork ?: return false
-        val caps = cm.getNetworkCapabilities(net) ?: return false
-        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-    } catch (_: Exception) {
-        true
-    }
-}
-
-private fun adjustActivityBrightness(
-    context: Context,
-    direction: NeliAiBrightnessDirection
-) {
-    try {
-        val activity = context as? Activity ?: return
-        val attrs = activity.window.attributes
-        val current = if (attrs.screenBrightness < 0f) 0.55f else attrs.screenBrightness
-        attrs.screenBrightness = when (direction) {
-            NeliAiBrightnessDirection.UP -> (current + 0.22f).coerceIn(0.15f, 1.0f)
-            NeliAiBrightnessDirection.DOWN -> (current - 0.22f).coerceIn(0.08f, 1.0f)
-            NeliAiBrightnessDirection.MAX -> 1.0f
-            NeliAiBrightnessDirection.LOW -> 0.12f
-            NeliAiBrightnessDirection.AUTO -> android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
-        }
-        activity.window.attributes = attrs
-    } catch (_: Exception) {
-    }
-}
-
-private fun adjustDeviceOrPlayerVolume(
-    context: Context,
-    playerController: LivePlayerController?,
-    direction: NeliAiVolumeDirection
-) {
-    try {
-        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-        when (direction) {
-            NeliAiVolumeDirection.UP -> {
-                audioManager?.adjustStreamVolume(
-                    AudioManager.STREAM_MUSIC,
-                    AudioManager.ADJUST_RAISE,
-                    AudioManager.FLAG_SHOW_UI
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = pairingCodeInput,
+                    onValueChange = onPairingCodeChange,
+                    placeholder = { Text("Enter 6-digit FRIDAY code", color = NeliTextSecondary, fontSize = 12.sp) },
+                    singleLine = true,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("neli_ai_pairing_code_input"),
+                    shape = RoundedCornerShape(12.dp)
                 )
-                playerController?.setVolume(1f)
-            }
-            NeliAiVolumeDirection.DOWN -> {
-                audioManager?.adjustStreamVolume(
-                    AudioManager.STREAM_MUSIC,
-                    AudioManager.ADJUST_LOWER,
-                    AudioManager.FLAG_SHOW_UI
-                )
-            }
-            NeliAiVolumeDirection.MUTE -> {
-                playerController?.setVolume(0f)
-                audioManager?.adjustStreamVolume(
-                    AudioManager.STREAM_MUSIC,
-                    AudioManager.ADJUST_MUTE,
-                    AudioManager.FLAG_SHOW_UI
-                )
-            }
-            NeliAiVolumeDirection.UNMUTE -> {
-                playerController?.setVolume(1f)
-                audioManager?.adjustStreamVolume(
-                    AudioManager.STREAM_MUSIC,
-                    AudioManager.ADJUST_UNMUTE,
-                    AudioManager.FLAG_SHOW_UI
-                )
+                Button(
+                    onClick = onConfirmCode,
+                    enabled = pairingCodeInput.trim().length >= 4,
+                    colors = ButtonDefaults.buttonColors(containerColor = NeliGenreCyan),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("neli_ai_confirm_pairing_button")
+                ) {
+                    Text("Confirm", color = Color(0xFF060B1A), fontWeight = FontWeight.Bold)
+                }
             }
         }
-    } catch (_: Exception) {
+
+        if (deviceState.isRegistered || deviceState.isPaired) {
+            item {
+                OutlinedButton(
+                    onClick = onUnpair,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.7f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("neli_ai_unpair_device_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.LinkOff,
+                        contentDescription = null,
+                        tint = Color(0xFFFFB4AB),
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Unpair & Revoke Device", color = Color(0xFFFFB4AB))
+                }
+            }
+        }
+    }
+}
+
+private fun decodeDataUrlBitmap(dataUrl: String): android.graphics.Bitmap? {
+    val clean = dataUrl.trim()
+    if (clean.isBlank()) return null
+    val base64Part = if (clean.contains(",")) clean.substringAfter(",") else clean
+    return runCatching {
+        val bytes = Base64.decode(base64Part, Base64.DEFAULT)
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+    }.getOrNull()
+}
+
+private fun voiceControllerSpeakSafe(context: android.content.Context, text: String) {
+    // Lightweight one-shot TTS via Android TextToSpeech is handled safely if supported
+    runCatching {
+        var ttsRef: android.speech.tts.TextToSpeech? = null
+        ttsRef = android.speech.tts.TextToSpeech(context.applicationContext) { status ->
+            if (status == android.speech.tts.TextToSpeech.SUCCESS) {
+                ttsRef?.speak(text.take(400), android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "neli_ai_reply")
+            }
+        }
     }
 }

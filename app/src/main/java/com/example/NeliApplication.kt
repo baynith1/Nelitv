@@ -178,7 +178,6 @@ class NeliApplication : Application(), ImageLoaderFactory {
 
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
                 if (isUnityFullscreenAdActivity(activity)) {
-                    runCatching { com.example.ai.NeliAiSystemOverlayService.stop(activity) }
                     applySafeInsetsAndTouchability(activity)
                 }
             }

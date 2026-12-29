@@ -120,4 +120,21 @@ contextBridge.exposeInMainWorld("neliDesktop", {
   adminSimulateCelebration: (payload) => ipcRenderer.invoke("celebration:admin-simulate", payload),
   adminStopCelebrationSimulation: () => ipcRenderer.invoke("celebration:admin-stop-simulation"),
   onCelebrationStateChanged: (cb) => subscribe("celebration:state-changed", cb),
+
+  // GLOBAL LINK AI DRIVER Gateway & Neli AI Desktop (tokens stay strictly in main process)
+  getGlobalLinkStatus: () => ipcRenderer.invoke("globallink:status"),
+  getGlobalLinkHealth: () => ipcRenderer.invoke("globallink:health"),
+  getGlobalLinkAuthMe: () => ipcRenderer.invoke("globallink:auth-me"),
+  discoverGlobalLinkCapabilities: (forceRefresh = false) =>
+    ipcRenderer.invoke("globallink:discover", { forceRefresh }),
+  sendNeliAiCommand: (payload) => ipcRenderer.invoke("globallink:ai-command", payload),
+  listNeliAiConversations: () => ipcRenderer.invoke("globallink:conversations-list"),
+  createNeliAiConversation: (payload) => ipcRenderer.invoke("globallink:conversations-create", payload),
+  getNeliAiConversation: (conversationId) =>
+    ipcRenderer.invoke("globallink:conversations-get", conversationId),
+  registerDesktopWithGlobalLink: () => ipcRenderer.invoke("globallink:device-register"),
+  issueGlobalLinkPairingQr: () => ipcRenderer.invoke("globallink:device-pair-qr"),
+  confirmGlobalLinkPairing: (payload) => ipcRenderer.invoke("globallink:device-pair-confirm", payload),
+  unpairGlobalLinkDevice: (deviceId) => ipcRenderer.invoke("globallink:device-unpair", deviceId),
+  searchMoviesViaGlobalLinkGateway: (payload) => ipcRenderer.invoke("globallink:search-movies", payload),
 });

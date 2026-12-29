@@ -30,6 +30,10 @@ const APP_IDENTITY = Object.freeze({
   cdnCatalogUrl:
     process.env.NELIPLAY_CDN_CATALOG_URL ||
     "https://neliplay-catalog.aibaynith.workers.dev/catalog.json",
+  globalLinkBaseUrl:
+    (process.env.GLOBAL_LINK_BASE_URL || "https://global-link-ai-driver.ai.studio").replace(/\/+$/, ""),
+  globalLinkCanonicalUrl: "https://global-link-ai-driver-249233555383.europe-west2.run.app",
+  globalLinkOpenApiUrl: "https://global-link-ai-driver.ai.studio/api/v1/openapi.json",
   hongniuEndpoints: [
     "https://www.hongniuzy2.com/api.php/provide/vod/at/josn/",
     "https://www.hongniuzy2.com/api.php/provide/vod/from/hnm3u8/at/josn/",
