@@ -2249,17 +2249,6 @@ private fun LiveTvHomeTab(
                 }
             }
 
-            // 2C. Live Sports Schedule & 1-Tap Match Kickoff Alerts Flying Cards Strip
-            if (isAllSelected || selectedCategory.equals("Sports", ignoreCase = true)) {
-                item(key = "live_tv_sports_match_alerts_item", contentType = "match_alerts_strip") {
-                    com.example.ui.components.NeliLiveSportsMatchAlertsStrip(
-                        channels = allPrioritizedChannels,
-                        isScreenActive = isScreenActive,
-                        onSelectChannel = onChannelSelected
-                    )
-                }
-            }
-
             // 3. Active Country / Category Section Header
             item(key = "all_channels_section_header", contentType = "section_header") {
                 val sectionTitle = when {

@@ -7,8 +7,13 @@ import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -486,6 +491,14 @@ fun PlayerScreen(
     val isVerticalDramaMode = !activeChannel.isLiveBroadcast && (lockedVerticalShortSession || detectedVerticalNow)
 
     var areControlsVisible by remember { mutableStateOf(true) }
+    var episodeSwitchCue by remember { mutableStateOf<String?>(null) }
+    var episodeSwitchCueToken by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(episodeSwitchCueToken) {
+        if (episodeSwitchCue != null) {
+            delay(1_150L)
+            episodeSwitchCue = null
+        }
+    }
     var isEpisodeDrawerOpen by remember { mutableStateOf(false) }
     var isSettingsDrawerOpen by remember { mutableStateOf(false) }
     var showVodQualityCard by remember { mutableStateOf(false) }
@@ -1781,18 +1794,56 @@ fun PlayerScreen(
                 }
             }
 
+            // Clean minimal Episode Next / Previous transition cue
+            androidx.compose.animation.AnimatedVisibility(
+                visible = episodeSwitchCue != null,
+                enter = fadeIn(tween(130)),
+                exit = fadeOut(tween(180)),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 24.dp)
+            ) {
+                episodeSwitchCue?.let { cueText ->
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(Color(0xCC0A1022))
+                            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(20.dp))
+                            .padding(horizontal = 14.dp, vertical = 7.dp)
+                            .testTag("episode_switch_cue_pill"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.SkipNext,
+                            contentDescription = null,
+                            tint = com.example.ui.theme.NeliWarmOrange,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = cueText,
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
             // Overlay Controls (Hidden cleanly while Screen Lock is active)
             androidx.compose.animation.AnimatedVisibility(
                 visible = !isScreenLocked && (areControlsVisible || uiState !is PlayerUiState.Ready),
-                enter = fadeIn(),
-                exit = fadeOut()
+                enter = fadeIn(tween(150)),
+                exit = fadeOut(tween(180))
             ) {
                 val isVodPlayback = !activeChannel.isLiveBroadcast
-                val controlPillBg = if (isVodPlayback) Color(0x73000000) else Color(0x882B1055)
+                val controlPillBg = Color(0x7A0A1022)
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(if (isVodPlayback) Color(0x66000000) else Color(0x660B021A))
+                        .background(Color(0x52000000))
                 ) {
                     // Top Bar: Back + Title on Left, Small Responsive Scrollable Action Pills on Right
                     Row(
@@ -2434,10 +2485,12 @@ fun PlayerScreen(
                                 if (areControlsVisible && !activeChannel.isLiveBroadcast) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(if (isPortraitYoutubeMode) 22.dp else 36.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(if (isPortraitYoutubeMode) 18.dp else 30.dp)
                                     ) {
                                         if (isSeriesVod && previousEpisode != null) {
                                             val playPrevAction = {
+                                                episodeSwitchCue = "Previous • S${previousEpisode.seasonNumber} E${previousEpisode.episodeNumber}"
+                                                episodeSwitchCueToken = System.nanoTime()
                                                 playerController.switchChannel(previousEpisode.toPlayableChannel(seriesTitlePrefix))
                                             }
                                             IconButton(
@@ -2445,16 +2498,15 @@ fun PlayerScreen(
                                                 modifier = Modifier
                                                     .testTag("previous_episode_button")
                                                     .tvPlayerControlFocus(shape = CircleShape, onClick = playPrevAction)
-                                                    .size(if (isPortraitYoutubeMode) 40.dp else 46.dp)
+                                                    .size(48.dp)
                                                     .clip(CircleShape)
-                                                    .background(Color(0x66000000))
-                                                    .border(1.dp, Color(0x44FFFFFF), CircleShape)
+                                                    .background(Color(0x73000000))
                                             ) {
                                                 Icon(
                                                     imageVector = Icons.Default.SkipPrevious,
                                                     contentDescription = "Previous Episode",
                                                     tint = Color.White,
-                                                    modifier = Modifier.size(22.dp)
+                                                    modifier = Modifier.size(24.dp)
                                                 )
                                             }
                                         }
@@ -2467,16 +2519,15 @@ fun PlayerScreen(
                                             modifier = Modifier
                                                 .testTag("seek_rewind_button")
                                                 .tvPlayerControlFocus(shape = CircleShape, onClick = rewindAction)
-                                                .size(if (isPortraitYoutubeMode) 48.dp else 54.dp)
+                                                .size(if (isPortraitYoutubeMode) 48.dp else 52.dp)
                                                 .clip(CircleShape)
-                                                .background(Color(0x59000000))
-                                                .border(1.2.dp, Color(0x66FFFFFF), CircleShape)
+                                                .background(Color(0x73000000))
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Default.Replay10,
                                                 contentDescription = "Rewind 10 seconds",
                                                 tint = Color.White,
-                                                modifier = Modifier.size(if (isPortraitYoutubeMode) 26.dp else 30.dp)
+                                                modifier = Modifier.size(26.dp)
                                             )
                                         }
 
@@ -2487,21 +2538,20 @@ fun PlayerScreen(
                                                 .testTag("play_pause_button")
                                                 .then(
                                                     if (isTvDevice) {
-                                                        Modifier.tvPlayerControlFocus(shape = CircleShape, focusScale = 1.16f, onClick = togglePlayAction)
+                                                        Modifier.tvPlayerControlFocus(shape = CircleShape, focusScale = 1.14f, onClick = togglePlayAction)
                                                     } else {
                                                         Modifier
                                                     }
                                                 )
-                                                .size(if (isPortraitYoutubeMode) 58.dp else 66.dp)
+                                                .size(if (isPortraitYoutubeMode) 58.dp else 64.dp)
                                                 .clip(CircleShape)
-                                                .background(Color(0x73000000))
-                                                .border(1.5.dp, Color.White.copy(alpha = 0.85f), CircleShape)
+                                                .background(Color(0x8A000000))
                                         ) {
                                             Icon(
                                                 imageVector = if (playbackInfo.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                                                 contentDescription = if (playbackInfo.isPlaying) "Pause" else "Play",
                                                 tint = Color.White,
-                                                modifier = Modifier.size(if (isPortraitYoutubeMode) 34.dp else 38.dp)
+                                                modifier = Modifier.size(if (isPortraitYoutubeMode) 32.dp else 36.dp)
                                             )
                                         }
 
@@ -2513,21 +2563,22 @@ fun PlayerScreen(
                                             modifier = Modifier
                                                 .testTag("seek_forward_button")
                                                 .tvPlayerControlFocus(shape = CircleShape, onClick = forwardAction)
-                                                .size(if (isPortraitYoutubeMode) 48.dp else 54.dp)
+                                                .size(if (isPortraitYoutubeMode) 48.dp else 52.dp)
                                                 .clip(CircleShape)
-                                                .background(Color(0x59000000))
-                                                .border(1.2.dp, Color(0x66FFFFFF), CircleShape)
+                                                .background(Color(0x73000000))
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Default.Forward10,
                                                 contentDescription = "Forward 10 seconds",
                                                 tint = Color.White,
-                                                modifier = Modifier.size(if (isPortraitYoutubeMode) 26.dp else 30.dp)
+                                                modifier = Modifier.size(26.dp)
                                             )
                                         }
 
                                         if (isSeriesVod && nextEpisode != null) {
                                             val playNextAction = {
+                                                episodeSwitchCue = "Next • S${nextEpisode.seasonNumber} E${nextEpisode.episodeNumber}"
+                                                episodeSwitchCueToken = System.nanoTime()
                                                 playerController.switchChannel(nextEpisode.toPlayableChannel(seriesTitlePrefix))
                                             }
                                             IconButton(
@@ -2535,16 +2586,15 @@ fun PlayerScreen(
                                                 modifier = Modifier
                                                     .testTag("next_episode_button")
                                                     .tvPlayerControlFocus(shape = CircleShape, onClick = playNextAction)
-                                                    .size(if (isPortraitYoutubeMode) 40.dp else 46.dp)
+                                                    .size(48.dp)
                                                     .clip(CircleShape)
-                                                    .background(Color(0x66000000))
-                                                    .border(1.dp, Color(0x44FFFFFF), CircleShape)
+                                                    .background(Color(0x73000000))
                                             ) {
                                                 Icon(
                                                     imageVector = Icons.Default.SkipNext,
                                                     contentDescription = "Next Episode",
                                                     tint = Color.White,
-                                                    modifier = Modifier.size(22.dp)
+                                                    modifier = Modifier.size(24.dp)
                                                 )
                                             }
                                         }
@@ -2607,25 +2657,36 @@ fun PlayerScreen(
                                 maxOf(playbackInfo.currentPosition + 600_000L, 3_600_000L)
                             }
                             val liveProgress = (playbackInfo.currentPosition.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                            val bufferedProgress = (playbackInfo.bufferedPosition.toFloat() / durationMs.toFloat()).coerceIn(liveProgress, 1f)
                             val displayFraction = if (isScrubbing) scrubFraction else liveProgress
                             val displayPositionMs = if (isScrubbing) {
                                 (scrubFraction * durationMs).toLong()
                             } else {
                                 playbackInfo.currentPosition
                             }
+                            val trackHeight by animateDpAsState(
+                                targetValue = if (isScrubbing) 5.dp else 3.5.dp,
+                                animationSpec = tween(120),
+                                label = "vod_track_height"
+                            )
+                            val thumbSize by animateDpAsState(
+                                targetValue = if (isScrubbing) 16.dp else 12.dp,
+                                animationSpec = tween(120),
+                                label = "vod_thumb_size"
+                            )
 
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("vod_timeline_row"),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 Text(
                                     text = formatDurationMs(displayPositionMs),
                                     color = Color.White,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
                                 )
                                 @kotlin.OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
                                 Slider(
@@ -2642,45 +2703,62 @@ fun PlayerScreen(
                                     },
                                     enabled = true,
                                     colors = SliderDefaults.colors(
-                                        thumbColor = NeliMagenta,
-                                        activeTrackColor = NeliMagenta,
-                                        inactiveTrackColor = Color(0x55FFFFFF)
+                                        thumbColor = com.example.ui.theme.NeliPink,
+                                        activeTrackColor = com.example.ui.theme.NeliPink,
+                                        inactiveTrackColor = Color.White.copy(alpha = 0.24f)
                                     ),
                                     thumb = {
                                         Box(
                                             modifier = Modifier
-                                                .size(if (isScrubbing) 14.dp else 10.dp)
+                                                .size(thumbSize)
                                                 .clip(CircleShape)
-                                                .background(NeliMagenta)
+                                                .background(com.example.ui.theme.NeliPink)
+                                                .border(1.5.dp, Color.White, CircleShape)
                                         )
                                     },
                                     track = { sliderState ->
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .height(2.5.dp)
+                                                .height(trackHeight)
                                                 .clip(CircleShape)
-                                                .background(Color(0x55FFFFFF))
+                                                .background(Color.White.copy(alpha = 0.24f))
                                         ) {
+                                            // Buffered progress layer (YouTube-style clean white translucent buffer bar)
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth(bufferedProgress)
+                                                    .fillMaxHeight()
+                                                    .clip(CircleShape)
+                                                    .background(Color.White.copy(alpha = 0.54f))
+                                            )
+                                            // Played progress layer (NeliPlay Sunset Pink -> Warm Orange)
                                             Box(
                                                 modifier = Modifier
                                                     .fillMaxWidth(sliderState.value.coerceIn(0f, 1f))
                                                     .fillMaxHeight()
                                                     .clip(CircleShape)
-                                                    .background(NeliMagenta)
+                                                    .background(
+                                                        Brush.horizontalGradient(
+                                                            listOf(
+                                                                com.example.ui.theme.NeliPink,
+                                                                com.example.ui.theme.NeliWarmOrange
+                                                            )
+                                                        )
+                                                    )
                                             )
                                         }
                                     },
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(22.dp)
+                                        .height(26.dp)
                                         .testTag("vod_timeline_slider")
                                 )
                                 Text(
                                     text = formatDurationMs(durationMs),
-                                    color = NeliTextSecondary,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold
+                                    color = Color.White.copy(alpha = 0.78f),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium
                                 )
                             }
                         }
@@ -2713,6 +2791,8 @@ fun PlayerScreen(
                                 ) {
                                     if (isSeriesVod && previousEpisode != null) {
                                         val prevEpAction = {
+                                            episodeSwitchCue = "Previous • S${previousEpisode.seasonNumber} E${previousEpisode.episodeNumber}"
+                                            episodeSwitchCueToken = System.nanoTime()
                                             playerController.switchChannel(previousEpisode.toPlayableChannel(seriesTitlePrefix))
                                         }
                                         Row(
@@ -2748,6 +2828,8 @@ fun PlayerScreen(
                                     }
                                     if (isSeriesVod && nextEpisode != null) {
                                         val nextEpAction = {
+                                            episodeSwitchCue = "Next • S${nextEpisode.seasonNumber} E${nextEpisode.episodeNumber}"
+                                            episodeSwitchCueToken = System.nanoTime()
                                             playerController.switchChannel(nextEpisode.toPlayableChannel(seriesTitlePrefix))
                                         }
                                         Row(
@@ -3246,22 +3328,33 @@ fun PlayerScreen(
                 }
                 launchNextEpisodeAction()
             }
-            if (showFullscreenUpNext && nextEpisode != null) {
+            androidx.compose.animation.AnimatedVisibility(
+                visible = showFullscreenUpNext && nextEpisode != null,
+                enter = fadeIn(tween(180)) + slideInVertically(tween(210)) { it / 4 },
+                exit = fadeOut(tween(150)) + slideOutVertically(tween(150)) { it / 5 },
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 18.dp, bottom = 74.dp)
+            ) {
+                val upcomingEp = nextEpisode ?: return@AnimatedVisibility
                 val epLabel = buildString {
-                    append("S${nextEpisode.seasonNumber} E${nextEpisode.episodeNumber}")
-                    val cleanName = nextEpisode.name.trim()
+                    append("S${upcomingEp.seasonNumber} E${upcomingEp.episodeNumber}")
+                    val cleanName = upcomingEp.name.trim()
                     if (cleanName.isNotBlank() && !cleanName.contains("Episode", ignoreCase = true)) {
                         append(" • ")
                         append(cleanName)
                     }
                 }
-                val countdownProgress = if (isAutoNextEnabled) {
+                val targetCountdownProgress = if (isAutoNextEnabled) {
                     ((countdownTotalSec - fullscreenUpNextSec).toFloat() / countdownTotalSec.toFloat()).coerceIn(0f, 1f)
                 } else 0f
+                val animatedCountdownProgress by animateFloatAsState(
+                    targetValue = targetCountdownProgress.coerceAtLeast(0.06f),
+                    animationSpec = tween(durationMillis = 850),
+                    label = "up_next_countdown_bar"
+                )
                 Column(
                     modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = 18.dp, bottom = 74.dp)
                         .widthIn(min = 256.dp, max = 320.dp)
                         .clip(RoundedCornerShape(18.dp))
                         .background(
@@ -3273,8 +3366,8 @@ fun PlayerScreen(
                             )
                         )
                         .border(
-                            width = 1.2.dp,
-                            brush = Brush.horizontalGradient(listOf(com.example.ui.theme.NeliPink.copy(alpha = 0.85f), NeliWarmOrange.copy(alpha = 0.85f))),
+                            width = 1.dp,
+                            color = Color.White.copy(alpha = 0.16f),
                             shape = RoundedCornerShape(18.dp)
                         )
                         .padding(horizontal = 16.dp, vertical = 14.dp)
@@ -3344,11 +3437,11 @@ fun PlayerScreen(
                                 .fillMaxWidth()
                                 .height(4.dp)
                                 .clip(RoundedCornerShape(999.dp))
-                                .background(Color.White.copy(alpha = 0.14f))
+                                .background(Color.White.copy(alpha = 0.16f))
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .fillMaxWidth(countdownProgress.coerceAtLeast(0.08f))
+                                    .fillMaxWidth(animatedCountdownProgress)
                                     .fillMaxHeight()
                                     .background(
                                         Brush.horizontalGradient(listOf(com.example.ui.theme.NeliPink, NeliWarmOrange))
@@ -3358,7 +3451,11 @@ fun PlayerScreen(
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Button(
-                            onClick = { launchNextEpisodeAction() },
+                            onClick = {
+                                episodeSwitchCue = "Next • S${upcomingEp.seasonNumber} E${upcomingEp.episodeNumber}"
+                                episodeSwitchCueToken = System.nanoTime()
+                                launchNextEpisodeAction()
+                            },
                             colors = ButtonDefaults.buttonColors(containerColor = com.example.ui.theme.NeliPink),
                             modifier = Modifier
                                 .weight(1f)

@@ -64,6 +64,7 @@ object ChannelsJsonStreamResolver {
         val categories: List<String> = emptyList(),
         val language: String = "",
         val country: String = "",
+        val countryCode: String = "",
         val enabled: Boolean = true
     )
 
@@ -374,7 +375,11 @@ object ChannelsJsonStreamResolver {
         for (i in 0 until arr.length()) {
             val obj = arr.optJSONObject(i) ?: continue
             val id = obj.optString("id", "").trim()
-            val name = obj.optString("name", "").trim()
+            val name = obj.optString("name", "")
+                .ifBlank { obj.optString("channelName", "") }
+                .ifBlank { obj.optString("channel_name", "") }
+                .ifBlank { obj.optString("title", "") }
+                .trim()
             if (name.isBlank()) continue
 
             val isDisabled = !obj.optBoolean("enabled", true) ||
@@ -387,11 +392,21 @@ object ChannelsJsonStreamResolver {
                 continue
             }
 
-            val logo = obj.optString("logo", obj.optString("thumbnailUrl", obj.optString("logoUrl", ""))).trim()
+            val logo = obj.optString("logo", "")
+                .ifBlank { obj.optString("logoUrl", "") }
+                .ifBlank { obj.optString("logo_url", "") }
+                .ifBlank { obj.optString("thumbnailUrl", "") }
+                .ifBlank { obj.optString("channelLogo", "") }
+                .trim()
             val category = obj.optString("category", "").trim()
             val description = obj.optString("description", "").trim()
             val language = obj.optString("language", "").trim()
             val country = obj.optString("country", "").trim()
+            val countryCode = NeliMatchAlertsManager.normalizeCountryCode(
+                obj.optString("countryCode", "")
+                    .ifBlank { obj.optString("country_code", "") }
+                    .ifBlank { country }
+            )
             val categories = mutableListOf<String>()
             val catArr = obj.optJSONArray("categories")
             if (catArr != null) {
@@ -404,15 +419,25 @@ object ChannelsJsonStreamResolver {
                 categories.add(category)
             }
 
-            val streamUrl = obj.optString("streamUrl", obj.optString("stream_url", obj.optString("url", ""))).trim()
+            val streamUrl = obj.optString("streamUrl", "")
+                .ifBlank { obj.optString("stream_url", "") }
+                .ifBlank { obj.optString("videoUrl", "") }
+                .ifBlank { obj.optString("video_url", "") }
+                .ifBlank { obj.optString("streamLink", "") }
+                .ifBlank { obj.optString("stream_link", "") }
+                .ifBlank { obj.optString("videoLink", "") }
+                .ifBlank { obj.optString("link", "") }
+                .ifBlank { obj.optString("url", "") }
+                .trim()
             val format = obj.optString("streamFormat", obj.optString("stream_type", obj.optString("format", "")))
                 .trim()
                 .lowercase(Locale.US)
                 .ifBlank {
-                    if (streamUrl.contains(".mpd", ignoreCase = true) || streamUrl.contains("/dash/", ignoreCase = true)) {
-                        "dash"
-                    } else {
-                        "hls"
+                    when {
+                        streamUrl.contains(".mpd", ignoreCase = true) || streamUrl.contains("/dash/", ignoreCase = true) -> "dash"
+                        streamUrl.contains(".mp4", ignoreCase = true) || streamUrl.contains(".mkv", ignoreCase = true) -> "mp4"
+                        streamUrl.contains("/embed", ignoreCase = true) -> "embedded"
+                        else -> "hls"
                     }
                 }
             val keysMap = linkedMapOf<String, String>()
@@ -445,6 +470,7 @@ object ChannelsJsonStreamResolver {
                 categories = categories,
                 language = language,
                 country = country,
+                countryCode = countryCode,
                 enabled = true
             )
             parsed.add(entry)
@@ -818,11 +844,17 @@ object ChannelsJsonStreamResolver {
             country = entry.country.ifBlank {
                 if (isAzamChannel || nameLower.contains("utv") || nameLower.contains("crown")) "Tanzania" else "International"
             },
-            countryCode = if (entry.country.equals("Tanzania", true) || isAzamChannel || nameLower.contains("utv") || nameLower.contains("crown")) "TZ" else "US",
+            countryCode = entry.countryCode.ifBlank {
+                when {
+                    entry.country.equals("Tanzania", true) || isAzamChannel || nameLower.contains("utv") || nameLower.contains("crown") -> "TZ"
+                    nameLower.contains("super sport") || nameLower.contains("supersport") || nameLower.contains("epl") -> "ALL"
+                    else -> "ALL"
+                }
+            },
             featured = isAzamChannel || entry.category.equals("Sports", true) || entry.category.equals("Movies", true),
             isLiveBroadcast = true,
             isAzam = isAzamChannel,
-            embedUrl = "",
+            embedUrl = if (entry.streamFormat == "embedded") entry.streamUrl else "",
             embeddedHtml = "",
             isFromNeliTvServer = true
         )

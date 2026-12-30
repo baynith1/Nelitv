@@ -185,6 +185,11 @@ object UserLocationManager {
         }
     }
 
+    @androidx.annotation.VisibleForTesting
+    fun setRegionForTesting(countryCode: String) {
+        applyResolvedRegion(buildRegionInfo(countryCode, "test", hasPermission = false))
+    }
+
     private fun resolveCountryCodeInternal(
         context: Context,
         hasLocationPermission: Boolean,

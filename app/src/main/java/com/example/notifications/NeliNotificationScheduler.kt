@@ -71,6 +71,8 @@ object NeliNotificationScheduler {
     const val NOTIFICATION_ID_ONGOING_SPOTLIGHT = 409
     const val ACTION_NEXT_ONGOING_MOVIE = "com.example.notifications.ACTION_NEXT_ONGOING_MOVIE"
     const val ACTION_LIVE_MATCH_ALERT = "com.example.notifications.ACTION_LIVE_MATCH_ALERT"
+    const val MATCH_ALARM_CHANNEL_ID = "neliplay_match_kickoff_alarm_v1"
+    const val MATCH_ALARM_CHANNEL_NAME = "NeliPlay Live Match Kickoff Alarms"
     const val EXTRA_MATCH_ID = "extra_match_id"
     const val EXTRA_MATCH_TITLE = "extra_match_title"
     const val EXTRA_MATCH_LEAGUE = "extra_match_league"
@@ -2025,7 +2027,36 @@ object NeliNotificationScheduler {
     }
 
     /**
-     * Schedules a real pre-kickoff Live TV match reminder alarm (15 minutes before EAT kickoff).
+     * Ensures a dedicated high-priority Alarm notification channel with alarm sound + vibration
+     * so user-requested match reminders ring loudly and open straight into the match channel.
+     */
+    private fun ensureMatchAlarmNotificationChannel(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        if (nm.getNotificationChannel(MATCH_ALARM_CHANNEL_ID) != null) return
+        val alarmSound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+        val audioAttrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ALARM)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+        val channel = NotificationChannel(
+            MATCH_ALARM_CHANNEL_ID,
+            MATCH_ALARM_CHANNEL_NAME,
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = "Rings at exact kickoff date & time for matches you set reminders on"
+            enableVibration(true)
+            vibrationPattern = longArrayOf(0, 450, 200, 450, 200, 600)
+            setSound(alarmSound, audioAttrs)
+            lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
+        }
+        nm.createNotificationChannel(channel)
+    }
+
+    /**
+     * Schedules a 1-time exact date & time kickoff alarm (East Africa Time) for the match.
+     * Because it uses the exact kickoff epoch timestamp, it NEVER repeats on another day.
      */
     fun scheduleMatchReminderAlert(
         context: Context,
@@ -2033,6 +2064,9 @@ object NeliNotificationScheduler {
     ) {
         val appContext = context.applicationContext
         runCatching {
+            val nowMs = System.currentTimeMillis()
+            if (nowMs >= matchItem.endEpochMs) return
+            val triggerAtMs = maxOf(matchItem.kickoffEpochMs, nowMs + 1_500L)
             val alarmManager = appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
             val requestCode = buildMatchAlertRequestCode(matchItem.id)
             val intent = Intent(appContext, DailyNotificationReceiver::class.java).apply {
@@ -2041,7 +2075,7 @@ object NeliNotificationScheduler {
                 putExtra(EXTRA_MATCH_TITLE, matchItem.matchTitle)
                 putExtra(EXTRA_MATCH_LEAGUE, matchItem.leagueLabel)
                 putExtra(EXTRA_MATCH_CHANNEL_NAME, matchItem.channelName)
-                putExtra(EXTRA_MATCH_CHANNEL_ID, matchItem.channelIdMatchTokens.firstOrNull().orEmpty())
+                putExtra(EXTRA_MATCH_CHANNEL_ID, matchItem.channelId.ifBlank { matchItem.channelName })
             }
             val pendingIntent = PendingIntent.getBroadcast(
                 appContext,
@@ -2049,23 +2083,28 @@ object NeliNotificationScheduler {
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            val nowMs = System.currentTimeMillis()
-            val targetCal = Calendar.getInstance(EAT_TIME_ZONE).apply {
-                timeInMillis = nowMs
-                set(Calendar.HOUR_OF_DAY, matchItem.kickoffHour24Eat)
-                set(Calendar.MINUTE, matchItem.kickoffMinuteEat)
-                set(Calendar.SECOND, 0)
-                set(Calendar.MILLISECOND, 0)
-                add(Calendar.MINUTE, -15) // Alert 15 minutes before kickoff
-                if (timeInMillis <= nowMs) {
-                    add(Calendar.DAY_OF_YEAR, 1)
-                }
-            }
-            alarmManager.setAndAllowWhileIdle(
-                AlarmManager.RTC_WAKEUP,
-                targetCal.timeInMillis,
-                pendingIntent
+            val launchChannelKey = matchItem.channelId.ifBlank { matchItem.channelName }
+            val showIntent = PendingIntent.getActivity(
+                appContext,
+                requestCode + 30_000,
+                Intent(appContext, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    putExtra(MainActivity.EXTRA_LAUNCH_CHANNEL_ID, launchChannelKey)
+                },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
+            try {
+                alarmManager.setAlarmClock(
+                    AlarmManager.AlarmClockInfo(triggerAtMs, showIntent),
+                    pendingIntent
+                )
+            } catch (_: SecurityException) {
+                alarmManager.setAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP,
+                    triggerAtMs,
+                    pendingIntent
+                )
+            }
         }
     }
 
@@ -2094,7 +2133,8 @@ object NeliNotificationScheduler {
     }
 
     /**
-     * Posts the rich Live TV match reminder notification and deep-links directly into the channel.
+     * Fires the exact-time Live Match Kickoff Alarm: plays alarm ringtone + vibration,
+     * posts a full-screen high-priority alert, and opens the specific channel in NeliPlay.
      */
     fun dispatchLiveMatchAlertNotification(
         context: Context,
@@ -2108,30 +2148,49 @@ object NeliNotificationScheduler {
         val appContext = context.applicationContext
         notificationScope.launch {
             try {
-                NeliWatchProgressManager.initialize(appContext)
-                if (!NeliWatchProgressManager.preferences.value.liveSportsNotificationsEnabled) {
-                    return@launch
-                }
-                val logoSpec = getLogoSpecForChannel(channelName.ifBlank { channelId })
+                ensureMatchAlarmNotificationChannel(appContext)
+                val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
                 val notifId = buildMatchAlertRequestCode(matchId)
-                val cleanTitle = matchTitle.ifBlank { "Live Match Starting Soon" }
-                val cleanChannel = channelName.ifBlank { logoSpec.channelName }
-                postRichMediaNotification(
-                    context = appContext,
-                    notificationId = notifId,
-                    title = "Kickoff Alert: $cleanTitle",
-                    message = "Watch live now on $cleanChannel (${leagueLabel.ifBlank { "Live Sports" }}). Tap to open Live TV!",
-                    badgeLabel = leagueLabel.ifBlank { "LIVE MATCH ALERT" },
-                    subtitleLabel = "$cleanChannel • HD Live Stream",
-                    primaryImageUrl = logoSpec.logoUrl,
-                    backdropImageUrl = "",
-                    primaryColorHex = logoSpec.primaryColorHex,
-                    secondaryColorHex = logoSpec.secondaryColorHex,
-                    accentColorHex = logoSpec.accentColorHex,
-                    isChannelLogo = true,
-                    launchMediaId = null,
-                    launchChannelId = channelId.ifBlank { logoSpec.channelId }
+                val cleanTitle = matchTitle.ifBlank { "Live Match Starting Now" }
+                val cleanChannel = channelName.ifBlank { "Live Sports" }
+                val launchKey = channelId.ifBlank { cleanChannel }
+
+                val openIntent = Intent(appContext, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    putExtra(MainActivity.EXTRA_LAUNCH_CHANNEL_ID, launchKey)
+                }
+                val openPendingIntent = PendingIntent.getActivity(
+                    appContext,
+                    notifId,
+                    openIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
+
+                val alarmSound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                    ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+
+                val builder = NotificationCompat.Builder(appContext, MATCH_ALARM_CHANNEL_ID)
+                    .setSmallIcon(R.drawable.ic_neli_notification)
+                    .setColor(0xFFFF2A85.toInt())
+                    .setContentTitle("KICKOFF NOW: $cleanTitle")
+                    .setContentText("Live on $cleanChannel • Tap to watch now")
+                    .setSubText(leagueLabel.ifBlank { "LIVE MATCH" })
+                    .setCategory(NotificationCompat.CATEGORY_ALARM)
+                    .setPriority(NotificationCompat.PRIORITY_MAX)
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .setSound(alarmSound)
+                    .setVibrate(longArrayOf(0, 450, 200, 450, 200, 600))
+                    .setAutoCancel(true)
+                    .setContentIntent(openPendingIntent)
+                    .setFullScreenIntent(openPendingIntent, true)
+                    .addAction(0, "Watch $cleanChannel", openPendingIntent)
+
+                nm?.notify(notifId, builder.build())
+
+                // Automatically open the specific channel when Android permits activity launch
+                runCatching {
+                    appContext.startActivity(openIntent)
+                }
             } catch (_: Exception) {
             } finally {
                 onComplete()

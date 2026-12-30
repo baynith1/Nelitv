@@ -235,7 +235,8 @@ object NeliAdminManager {
     }
 
     /**
-     * Super Sport HD & EPL League TV are now FREE and visible worldwide.
+     * Super Sport HD & EPL League TV are visible worldwide, FREE outside Tanzania,
+     * and use the exact same normal VIP subscription as paid Azam channels inside Tanzania.
      */
     fun isMonthlyOnlyExclusiveChannel(channel: LiveChannel?): Boolean {
         return false
@@ -251,9 +252,9 @@ object NeliAdminManager {
             return true
         }
 
-        // Super Sport HD & EPL League TV are FREE and visible worldwide
+        // Super Sport HD & EPL League TV: visible to everyone, PAID in Tanzania (same normal VIP as Azam channels), FREE outside TZ
         if (ChannelRepository.isSuperSportOrEplChannel(channel)) {
-            return true
+            return false
         }
 
         // Azam One, Sinema Zetu, UTV, Crown TV & Nickelodeon are ALWAYS FREE

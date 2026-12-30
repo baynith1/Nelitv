@@ -1285,8 +1285,17 @@ fun NeliApp(
                 }
             }
         } else if (!pendingChannelId.isNullOrBlank()) {
-            val matchedChannel = ChannelRepository.getChannelById(pendingChannelId)
-                ?: ChannelRepository.liveChannelsFlow.value.firstOrNull { ch ->
+            val allLive = ChannelRepository.liveChannelsFlow.value
+            val matchedChannel = com.example.data.NeliMatchAlertsManager
+                .findMatchByChannelOrId(pendingChannelId)
+                ?.let { com.example.data.NeliMatchAlertsManager.resolvePlayableChannelForMatch(allLive, it) }
+                ?: ChannelRepository.getChannelById(pendingChannelId)
+                ?: com.example.data.NeliMatchAlertsManager.findMatchingChannelByNameOrId(
+                    channels = allLive,
+                    channelName = pendingChannelId,
+                    channelId = pendingChannelId
+                )
+                ?: allLive.firstOrNull { ch ->
                     ch.id.equals(pendingChannelId, ignoreCase = true) ||
                         ch.name.contains(pendingChannelId.replace("-", " "), ignoreCase = true)
                 }

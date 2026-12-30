@@ -513,7 +513,7 @@ fun PlayerGestureTouchSurface(
 }
 
 /**
- * Animated Cinema Double-Tap Seek Overlay (10s Rewind on Left / 10s Fast-Forward on Right / Center Play-Pause Pulse).
+ * Clean Cinema Double-Tap Seek Overlay (YouTube-style translucent side ripple + staggered chevrons).
  */
 @Composable
 fun DoubleTapSeekOverlay(
@@ -526,15 +526,15 @@ fun DoubleTapSeekOverlay(
             rippleProgress.snapTo(0f)
             rippleProgress.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing)
+                animationSpec = tween(durationMillis = 440, easing = FastOutSlowInEasing)
             )
         }
     }
 
     AnimatedVisibility(
         visible = feedback != null,
-        enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.92f, animationSpec = tween(160)),
-        exit = fadeOut(tween(240)) + scaleOut(targetScale = 0.95f, animationSpec = tween(220)),
+        enter = fadeIn(tween(110)),
+        exit = fadeOut(tween(180)),
         modifier = modifier.fillMaxSize()
     ) {
         val current = feedback ?: return@AnimatedVisibility
@@ -546,9 +546,9 @@ fun DoubleTapSeekOverlay(
             when (current.zone) {
                 DoubleTapZone.LEFT_REWIND, DoubleTapZone.RIGHT_FORWARD -> {
                     val isRewind = current.zone == DoubleTapZone.LEFT_REWIND
-                    val accentColor = if (isRewind) NeliGenreCyan else NeliMagenta
+                    val progress = rippleProgress.value
 
-                    // Curved Side Arc + Expanding Touch Ripple Canvas
+                    // Subtle translucent side zone + soft radial tap ripple (zero harsh borders or purple glow)
                     Canvas(
                         modifier = Modifier
                             .fillMaxHeight()
@@ -560,14 +560,14 @@ fun DoubleTapSeekOverlay(
                         val arcPath = Path().apply {
                             if (isRewind) {
                                 moveTo(0f, 0f)
-                                lineTo(w * 0.62f, 0f)
-                                quadraticTo(w * 1.15f, h * 0.5f, w * 0.62f, h)
+                                lineTo(w * 0.68f, 0f)
+                                quadraticTo(w * 1.10f, h * 0.5f, w * 0.68f, h)
                                 lineTo(0f, h)
                                 close()
                             } else {
                                 moveTo(w, 0f)
-                                lineTo(w * 0.38f, 0f)
-                                quadraticTo(-w * 0.15f, h * 0.5f, w * 0.38f, h)
+                                lineTo(w * 0.32f, 0f)
+                                quadraticTo(-w * 0.10f, h * 0.5f, w * 0.32f, h)
                                 lineTo(w, h)
                                 close()
                             }
@@ -578,44 +578,38 @@ fun DoubleTapSeekOverlay(
                             brush = Brush.horizontalGradient(
                                 colors = if (isRewind) {
                                     listOf(
-                                        Color(0xAA14052B),
-                                        accentColor.copy(alpha = 0.28f),
+                                        Color(0x66000000),
+                                        Color(0x33000000),
                                         Color.Transparent
                                     )
                                 } else {
                                     listOf(
                                         Color.Transparent,
-                                        accentColor.copy(alpha = 0.28f),
-                                        Color(0xAA14052B)
+                                        Color(0x33000000),
+                                        Color(0x66000000)
                                     )
                                 }
                             )
                         )
 
                         val localTapX = if (isRewind) {
-                            (current.tapNormalizedX / 0.42f).coerceIn(0.15f, 0.85f) * w
+                            (current.tapNormalizedX / 0.42f).coerceIn(0.18f, 0.82f) * w
                         } else {
-                            ((current.tapNormalizedX - 0.58f) / 0.42f).coerceIn(0.15f, 0.85f) * w
+                            ((current.tapNormalizedX - 0.58f) / 0.42f).coerceIn(0.18f, 0.82f) * w
                         }
-                        val localTapY = current.tapNormalizedY.coerceIn(0.15f, 0.85f) * h
-                        val maxRadius = maxOf(w, h) * 0.72f
-                        val currentRadius = 28f + (maxRadius * rippleProgress.value)
-                        val rippleAlpha = (1f - rippleProgress.value).coerceIn(0f, 1f) * 0.42f
+                        val localTapY = current.tapNormalizedY.coerceIn(0.18f, 0.82f) * h
+                        val maxRadius = maxOf(w, h) * 0.55f
+                        val currentRadius = 22f + (maxRadius * progress)
+                        val rippleAlpha = (1f - progress).coerceIn(0f, 1f) * 0.18f
 
                         drawCircle(
-                            color = accentColor.copy(alpha = rippleAlpha),
+                            color = Color.White.copy(alpha = rippleAlpha),
                             radius = currentRadius,
                             center = Offset(localTapX, localTapY)
                         )
-                        drawCircle(
-                            color = Color.White.copy(alpha = rippleAlpha * 0.7f),
-                            radius = currentRadius,
-                            center = Offset(localTapX, localTapY),
-                            style = Stroke(width = 3.dp.toPx())
-                        )
                     }
 
-                    // Seek Badge Content inside the Left or Right Zone
+                    // Minimalist YouTube-style staggered 3-chevron seek indicator + crisp label
                     Box(
                         modifier = Modifier
                             .fillMaxHeight()
@@ -625,49 +619,50 @@ fun DoubleTapSeekOverlay(
                     ) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier
-                                .clip(RoundedCornerShape(24.dp))
-                                .background(Color(0xD9120426))
-                                .border(1.5.dp, accentColor.copy(alpha = 0.85f), RoundedCornerShape(24.dp))
-                                .padding(horizontal = 22.dp, vertical = 16.dp)
+                                .padding(horizontal = 16.dp, vertical = 12.dp)
                                 .testTag(
                                     if (isRewind) "double_tap_rewind_badge" else "double_tap_forward_badge"
                                 )
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            Canvas(
+                                modifier = Modifier
+                                    .width(56.dp)
+                                    .height(22.dp)
                             ) {
-                                if (isRewind) {
-                                    Icon(
-                                        imageVector = Icons.Default.FastRewind,
-                                        contentDescription = null,
-                                        tint = accentColor.copy(alpha = 0.65f + 0.35f * rippleProgress.value),
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .size(52.dp)
-                                        .clip(CircleShape)
-                                        .background(accentColor.copy(alpha = 0.22f))
-                                        .border(1.dp, accentColor, CircleShape),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = if (isRewind) Icons.Default.Replay10 else Icons.Default.Forward10,
-                                        contentDescription = if (isRewind) "Rewind 10 seconds" else "Forward 10 seconds",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(30.dp)
-                                    )
-                                }
-                                if (!isRewind) {
-                                    Icon(
-                                        imageVector = Icons.Default.FastForward,
-                                        contentDescription = null,
-                                        tint = accentColor.copy(alpha = 0.65f + 0.35f * rippleProgress.value),
-                                        modifier = Modifier.size(22.dp)
+                                val stepX = size.width / 3f
+                                val midY = size.height / 2f
+                                val halfH = size.height * 0.38f
+                                val chevW = stepX * 0.55f
+
+                                for (i in 0..2) {
+                                    // Staggered wave: right-to-left for rewind, left-to-right for forward
+                                    val orderIndex = if (isRewind) (2 - i) else i
+                                    val waveCenter = orderIndex * 0.28f + 0.18f
+                                    val dist = kotlin.math.abs(progress - waveCenter)
+                                    val alpha = (1f - (dist * 2.4f)).coerceIn(0.28f, 1f)
+
+                                    val cx = stepX * i + stepX * 0.5f
+                                    val path = Path().apply {
+                                        if (isRewind) {
+                                            moveTo(cx + chevW * 0.5f, midY - halfH)
+                                            lineTo(cx - chevW * 0.5f, midY)
+                                            lineTo(cx + chevW * 0.5f, midY + halfH)
+                                        } else {
+                                            moveTo(cx - chevW * 0.5f, midY - halfH)
+                                            lineTo(cx + chevW * 0.5f, midY)
+                                            lineTo(cx - chevW * 0.5f, midY + halfH)
+                                        }
+                                    }
+                                    drawPath(
+                                        path = path,
+                                        color = Color.White.copy(alpha = alpha),
+                                        style = Stroke(
+                                            width = 2.6.dp.toPx(),
+                                            cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                                            join = androidx.compose.ui.graphics.StrokeJoin.Round
+                                        )
                                     )
                                 }
                             }
@@ -681,21 +676,17 @@ fun DoubleTapSeekOverlay(
                             Text(
                                 text = signedLabel,
                                 color = Color.White,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
                                 modifier = Modifier.testTag("double_tap_seek_amount_text")
                             )
 
                             if (current.targetPositionLabel.isNotBlank()) {
                                 Text(
-                                    text = if (isRewind) {
-                                        "« ${current.targetPositionLabel}"
-                                    } else {
-                                        "${current.targetPositionLabel} »"
-                                    },
-                                    color = accentColor,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold
+                                    text = current.targetPositionLabel,
+                                    color = Color.White.copy(alpha = 0.78f),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium
                                 )
                             }
                         }
@@ -706,46 +697,26 @@ fun DoubleTapSeekOverlay(
                     Box(
                         modifier = Modifier
                             .align(Alignment.Center)
-                            .clip(RoundedCornerShape(24.dp))
-                            .background(Color(0xDD120426))
-                            .border(1.5.dp, NeliMagenta.copy(alpha = 0.85f), RoundedCornerShape(24.dp))
-                            .padding(horizontal = 24.dp, vertical = 16.dp)
+                            .size(66.dp)
+                            .clip(CircleShape)
+                            .background(Color(0x88000000))
                             .testTag("double_tap_center_badge"),
                         contentAlignment = Alignment.Center
                     ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(56.dp)
-                                    .clip(CircleShape)
-                                    .background(NeliMagenta),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = when {
-                                        current.isLiveSyncPulse -> Icons.Default.Sensors
-                                        current.isPlayingAfterToggle -> Icons.Default.PlayArrow
-                                        else -> Icons.Default.Pause
-                                    },
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(32.dp)
-                                )
-                            }
-                            Text(
-                                text = when {
-                                    current.isLiveSyncPulse -> "LIVE • Real-Time Edge"
-                                    current.isPlayingAfterToggle -> "Playing"
-                                    else -> "Paused"
-                                },
-                                color = Color.White,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                        }
+                        Icon(
+                            imageVector = when {
+                                current.isLiveSyncPulse -> Icons.Default.Sensors
+                                current.isPlayingAfterToggle -> Icons.Default.PlayArrow
+                                else -> Icons.Default.Pause
+                            },
+                            contentDescription = when {
+                                current.isLiveSyncPulse -> "Live Sync"
+                                current.isPlayingAfterToggle -> "Playing"
+                                else -> "Paused"
+                            },
+                            tint = Color.White,
+                            modifier = Modifier.size(34.dp)
+                        )
                     }
                 }
             }
@@ -754,9 +725,8 @@ fun DoubleTapSeekOverlay(
 }
 
 /**
- * Professional Mobile Brightness & Volume Gesture HUD Overlay:
- * - Top-Center Glassmorphic Pill with icon, label, smooth gradient bar, and percentage readout.
- * - Side Vertical Level Meter on the opposite side of the thumb so the user's hand never blocks the gauge.
+ * Clean Minimal Brightness & Volume Gesture HUD Overlay:
+ * - Sleek translucent top-center pill + minimal slim side level indicator.
  */
 @Composable
 fun BrightnessVolumeGestureOverlay(
@@ -765,16 +735,17 @@ fun BrightnessVolumeGestureOverlay(
 ) {
     AnimatedVisibility(
         visible = feedback != null,
-        enter = fadeIn(tween(120)) + scaleIn(initialScale = 0.94f, animationSpec = tween(150)),
-        exit = fadeOut(tween(240)) + scaleOut(targetScale = 0.96f, animationSpec = tween(200)),
+        enter = fadeIn(tween(110)),
+        exit = fadeOut(tween(170)),
         modifier = modifier.fillMaxSize()
     ) {
         val current = feedback ?: return@AnimatedVisibility
         val isBrightness = current.type == GestureControlType.BRIGHTNESS
-        val accentColor = if (isBrightness) NeliGenreCyan else NeliMagenta
+        val accentStart = if (isBrightness) com.example.ui.theme.NeliWarmOrange else com.example.ui.theme.NeliPink
+        val accentEnd = if (isBrightness) Color(0xFFFFB830) else com.example.ui.theme.NeliWarmOrange
         val animatedLevel by animateFloatAsState(
             targetValue = current.level.coerceIn(0f, 1f),
-            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+            animationSpec = tween(durationMillis = 90),
             label = "gestureLevelAnimation"
         )
         val pct = current.percentage
@@ -787,37 +758,29 @@ fun BrightnessVolumeGestureOverlay(
                 .fillMaxSize()
                 .testTag("brightness_volume_gesture_hud")
         ) {
-            // 1. Top-Center Cinema HUD Pill
+            // 1. Top-Center Clean Translucent Pill
             Row(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = 26.dp)
-                    .clip(RoundedCornerShape(26.dp))
-                    .background(Color(0xEB120426))
-                    .border(1.5.dp, accentColor.copy(alpha = 0.85f), RoundedCornerShape(26.dp))
-                    .padding(horizontal = 18.dp, vertical = 11.dp)
+                    .padding(top = 24.dp)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(Color(0xCC0A1022))
+                    .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(22.dp))
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
                     .testTag("gesture_hud_top_pill"),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(accentColor.copy(alpha = 0.2f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = titleLabel,
-                        tint = accentColor,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
+                Icon(
+                    imageVector = icon,
+                    contentDescription = titleLabel,
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp)
+                )
 
                 Column(
-                    verticalArrangement = Arrangement.spacedBy(5.dp),
-                    modifier = Modifier.width(150.dp)
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.width(136.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -826,38 +789,34 @@ fun BrightnessVolumeGestureOverlay(
                     ) {
                         Text(
                             text = titleLabel,
-                            color = Color.White,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.ExtraBold
+                            color = Color.White.copy(alpha = 0.90f),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
                         )
                         Text(
                             text = valueText,
-                            color = accentColor,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
                             modifier = Modifier.testTag("gesture_hud_percentage_text")
                         )
                     }
 
-                    // Smooth Gradient Track
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(7.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(Color(0x44FFFFFF))
+                            .height(4.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.22f))
                     ) {
                         Box(
                             modifier = Modifier
                                 .fillMaxHeight()
                                 .fillMaxWidth(animatedLevel)
-                                .clip(RoundedCornerShape(4.dp))
+                                .clip(CircleShape)
                                 .background(
                                     Brush.horizontalGradient(
-                                        colors = listOf(
-                                            accentColor.copy(alpha = 0.8f),
-                                            accentColor
-                                        )
+                                        colors = listOf(accentStart, accentEnd)
                                     )
                                 )
                         )
@@ -865,49 +824,47 @@ fun BrightnessVolumeGestureOverlay(
                 }
             }
 
-            // 2. Vertical Side Capsule Meter (placed on the opposite side of the active thumb)
+            // 2. Slim Minimal Vertical Side Level Capsule
             Column(
                 modifier = Modifier
                     .align(if (isBrightness) Alignment.CenterEnd else Alignment.CenterStart)
-                    .padding(horizontal = 28.dp)
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(Color(0xDD120426))
-                    .border(1.dp, accentColor.copy(alpha = 0.75f), RoundedCornerShape(22.dp))
-                    .padding(horizontal = 10.dp, vertical = 14.dp)
+                    .padding(horizontal = 24.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Color(0xB80A1022))
+                    .border(0.8.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(18.dp))
+                    .padding(horizontal = 8.dp, vertical = 12.dp)
                     .testTag("gesture_vertical_meter"),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = accentColor,
-                    modifier = Modifier.size(18.dp)
+                    tint = Color.White,
+                    modifier = Modifier.size(16.dp)
                 )
 
                 Canvas(
                     modifier = Modifier
-                        .width(10.dp)
-                        .height(124.dp)
+                        .width(5.dp)
+                        .height(104.dp)
                 ) {
                     val trackWidth = size.width
                     val trackHeight = size.height
                     val corner = CornerRadius(trackWidth / 2f, trackWidth / 2f)
 
-                    // Background track
                     drawRoundRect(
-                        color = Color(0x3DFFFFFF),
+                        color = Color.White.copy(alpha = 0.22f),
                         topLeft = Offset.Zero,
                         size = Size(trackWidth, trackHeight),
                         cornerRadius = corner
                     )
 
-                    // Active fill from bottom to top
                     val fillHeight = (trackHeight * animatedLevel).coerceIn(0f, trackHeight)
                     if (fillHeight > 0f) {
                         drawRoundRect(
                             brush = Brush.verticalGradient(
-                                colors = listOf(accentColor, accentColor.copy(alpha = 0.65f)),
+                                colors = listOf(accentEnd, accentStart),
                                 startY = trackHeight - fillHeight,
                                 endY = trackHeight
                             ),
@@ -920,9 +877,9 @@ fun BrightnessVolumeGestureOverlay(
 
                 Text(
                     text = "$pct%",
-                    color = Color.White,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.ExtraBold
+                    color = Color.White.copy(alpha = 0.90f),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold
                 )
             }
         }
@@ -930,7 +887,7 @@ fun BrightnessVolumeGestureOverlay(
 }
 
 /**
- * Floating top-center pill shown while the user holds anywhere on a VOD video for 2x fast-forward playback.
+ * Clean floating top-center pill shown while the user holds anywhere on a VOD video for 2x fast-forward playback.
  */
 @Composable
 fun HoldTwoXSpeedOverlay(
@@ -939,37 +896,31 @@ fun HoldTwoXSpeedOverlay(
 ) {
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(tween(110)) + scaleIn(initialScale = 0.9f, animationSpec = tween(130)),
-        exit = fadeOut(tween(160)) + scaleOut(targetScale = 0.94f, animationSpec = tween(150)),
+        enter = fadeIn(tween(110)),
+        exit = fadeOut(tween(150)),
         modifier = modifier
     ) {
         Row(
             modifier = Modifier
-                .clip(RoundedCornerShape(22.dp))
-                .background(Color(0xEB120426))
-                .border(1.4.dp, NeliMagenta.copy(alpha = 0.9f), RoundedCornerShape(22.dp))
-                .padding(horizontal = 16.dp, vertical = 9.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .background(Color(0xCC0A1022))
+                .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(20.dp))
+                .padding(horizontal = 14.dp, vertical = 7.dp)
                 .testTag("player_hold_2x_speed_pill"),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            Text(
+                text = "2×",
+                color = Color.White,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.ExtraBold
+            )
             Icon(
                 imageVector = Icons.Default.FastForward,
                 contentDescription = "2x Speed",
-                tint = NeliGenreCyan,
-                modifier = Modifier.size(18.dp)
-            )
-            Text(
-                text = "2× Speed",
-                color = Color.White,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Black
-            )
-            Text(
-                text = "• Release for normal",
-                color = NeliTextSecondary,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold
+                tint = Color.White,
+                modifier = Modifier.size(16.dp)
             )
         }
     }

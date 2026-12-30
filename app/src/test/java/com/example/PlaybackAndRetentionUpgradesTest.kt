@@ -120,10 +120,78 @@ class PlaybackAndRetentionUpgradesTest {
     }
 
     @Test
-    fun matchAlertsManager_togglesPersistsAndMatchesLiveChannel() {
-        val schedule = NeliMatchAlertsManager.dailySportsSchedule
-        assertTrue(schedule.isNotEmpty())
-        val firstMatch = schedule.first()
+    fun matchAlertsManager_parsesGitHubJsonAutoHidesFinishedAndMatchesLiveChannel() {
+        // Build one upcoming match (+2 hours) and one finished match (-4 hours, duration 120m) in EAT
+        val eatTz = java.util.TimeZone.getTimeZone("Africa/Dar_es_Salaam")
+        val nowMs = System.currentTimeMillis()
+        val calUpcoming = java.util.Calendar.getInstance(eatTz).apply {
+            timeInMillis = nowMs + 2L * 60L * 60L * 1000L
+        }
+        val calFinished = java.util.Calendar.getInstance(eatTz).apply {
+            timeInMillis = nowMs - 4L * 60L * 60L * 1000L
+        }
+        val dateFmt = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).apply {
+            timeZone = eatTz
+        }
+        val timeFmt = java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).apply {
+            timeZone = eatTz
+        }
+
+        val upcomingDate = dateFmt.format(calUpcoming.time)
+        val upcomingTime = timeFmt.format(calUpcoming.time)
+        val finishedDate = dateFmt.format(calFinished.time)
+        val finishedTime = timeFmt.format(calFinished.time)
+
+        val sampleGitHubJson = """
+            {
+              "matches": [
+                {
+                  "id": "simba_vs_yanga_upcoming",
+                  "teamA": "Simba SC",
+                  "teamB": "Young Africans",
+                  "teamALogo": "https://example.com/simba.png",
+                  "teamBLogo": "https://example.com/yanga.png",
+                  "date": "$upcomingDate",
+                  "time": "$upcomingTime",
+                  "channelName": "Azam Sports 1 HD",
+                  "league": "NBC Premier League",
+                  "durationMinutes": 120
+                },
+                {
+                  "id": "finished_match_should_hide",
+                  "teamA": "Arsenal",
+                  "teamB": "Chelsea",
+                  "teamALogo": "https://example.com/arsenal.png",
+                  "teamBLogo": "https://example.com/chelsea.png",
+                  "date": "$finishedDate",
+                  "time": "$finishedTime",
+                  "channelName": "SuperSport Premier League",
+                  "league": "Premier League",
+                  "durationMinutes": 120
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val parsed = NeliMatchAlertsManager.parseMatchesJson(sampleGitHubJson)
+        assertEquals(2, parsed.size)
+        val parsedUpcoming = parsed.first { it.id == "simba_vs_yanga_upcoming" }
+        assertEquals("Simba SC", parsedUpcoming.teamA)
+        assertEquals("Young Africans", parsedUpcoming.teamB)
+        assertEquals("https://example.com/simba.png", parsedUpcoming.teamALogo)
+        assertEquals("https://example.com/yanga.png", parsedUpcoming.teamBLogo)
+        assertEquals("Azam Sports 1 HD", parsedUpcoming.channelName)
+
+        // Filter active matches: finished match must disappear automatically
+        val activeOnly = NeliMatchAlertsManager.filterActiveMatches(parsed, nowMs = nowMs)
+        assertEquals(1, activeOnly.size)
+        assertEquals("simba_vs_yanga_upcoming", activeOnly.first().id)
+
+        // Feed into manager state and verify 1-time reminder toggling
+        NeliMatchAlertsManager.setMatchesForTesting(parsed, nowMs = nowMs)
+        val visible = NeliMatchAlertsManager.activeMatches.value
+        assertEquals(1, visible.size)
+        val firstMatch = visible.first()
 
         assertFalse(NeliMatchAlertsManager.isMatchReminded(firstMatch.id))
         val armed = NeliMatchAlertsManager.toggleMatchReminder(context, firstMatch)
@@ -134,6 +202,7 @@ class PlaybackAndRetentionUpgradesTest {
         assertFalse(disarmed)
         assertFalse(NeliMatchAlertsManager.isMatchReminded(firstMatch.id))
 
+        // Verify tapping the match resolves the specific Live TV channel
         val fakeChannels = listOf(
             LiveChannel(
                 id = "ch_news",
@@ -244,4 +313,212 @@ class PlaybackAndRetentionUpgradesTest {
         assertEquals(3, rail.items.size)
         assertFalse(rail.items.any { it.id == "m_anchor" })
     }
+
+    @Test
+    fun matchAlertsManager_prioritizesMatchesByUserCountryAndSupportsTemporaryStreamUrl() {
+        val eatTz = java.util.TimeZone.getTimeZone("Africa/Dar_es_Salaam")
+        val nowMs = System.currentTimeMillis()
+        val cal1 = java.util.Calendar.getInstance(eatTz).apply {
+            timeInMillis = nowMs + 1L * 60L * 60L * 1000L
+        }
+        val cal2 = java.util.Calendar.getInstance(eatTz).apply {
+            timeInMillis = nowMs + 2L * 60L * 60L * 1000L
+        }
+        val dateFmt = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).apply {
+            timeZone = eatTz
+        }
+        val timeFmt = java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).apply {
+            timeZone = eatTz
+        }
+
+        val json = """
+            {
+              "matches": [
+                {
+                  "id": "us_nba_match",
+                  "teamA": "Lakers",
+                  "teamB": "Celtics",
+                  "teamALogo": "https://example.com/lakers.png",
+                  "teamBLogo": "https://example.com/celtics.png",
+                  "date": "${dateFmt.format(cal1.time)}",
+                  "time": "${timeFmt.format(cal1.time)}",
+                  "channelName": "ESPN HD",
+                  "country": "US",
+                  "league": "NBA"
+                },
+                {
+                  "id": "tz_derby_match",
+                  "teamA": "Young Africans",
+                  "teamB": "Simba SC",
+                  "teamALogo": "https://example.com/yanga.png",
+                  "teamBLogo": "https://example.com/simba.png",
+                  "date": "${dateFmt.format(cal2.time)}",
+                  "time": "${timeFmt.format(cal2.time)}",
+                  "channelName": "Azam Sports 1 HD",
+                  "league": "NBC Premier League"
+                },
+                {
+                  "id": "temp_direct_stream_match",
+                  "teamA": "Arsenal",
+                  "teamB": "Real Madrid",
+                  "teamALogo": "https://example.com/arsenal.png",
+                  "teamBLogo": "https://example.com/rma.png",
+                  "date": "${dateFmt.format(cal2.time)}",
+                  "time": "${timeFmt.format(cal2.time)}",
+                  "channelName": "UCL Temporary Feed HD",
+                  "channelLogo": "https://example.com/ucl_logo.png",
+                  "streamUrl": "https://cdn.example.com/live/ucl_temp.m3u8",
+                  "country": "ALL",
+                  "league": "UEFA Champions League"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val parsed = NeliMatchAlertsManager.parseMatchesJson(json)
+        assertEquals(3, parsed.size)
+
+        // In Tanzania, Yanga vs Simba on Azam Sports 1 HD MUST come first ahead of US match
+        val sortedForTz = NeliMatchAlertsManager.sortMatchesForUserCountry(
+            matches = parsed,
+            channels = emptyList(),
+            userCountryCode = "TZ",
+            nowMs = nowMs
+        )
+        assertEquals("tz_derby_match", sortedForTz.first().id)
+
+        // In the US, ESPN US match MUST come first
+        val sortedForUs = NeliMatchAlertsManager.sortMatchesForUserCountry(
+            matches = parsed,
+            channels = emptyList(),
+            userCountryCode = "US",
+            nowMs = nowMs
+        )
+        assertEquals("us_nba_match", sortedForUs.first().id)
+
+        // Temporary direct streamUrl match resolves to a playable LiveChannel even with empty channel list
+        val tempMatch = parsed.first { it.id == "temp_direct_stream_match" }
+        assertTrue(tempMatch.hasTemporaryStreamUrl)
+        val playable = NeliMatchAlertsManager.resolvePlayableChannelForMatch(emptyList(), tempMatch)
+        assertNotNull(playable)
+        assertEquals("UCL Temporary Feed HD", playable!!.name)
+        assertEquals("https://cdn.example.com/live/ucl_temp.m3u8", playable.streamUrl)
+        assertEquals("https://example.com/ucl_logo.png", playable.thumbnailUrl)
+        assertEquals("hls", playable.streamFormat)
+    }
+
+    @Test
+    fun channelsJsonResolver_loadsTemporaryChannelWithLogoAndDirectVideoUrl() {
+        val rawChannelsJson = """
+            {
+              "channels": [
+                {
+                  "channelName": "Match Day Temp HD",
+                  "logoUrl": "https://example.com/temp_logo.png",
+                  "videoUrl": "https://cdn.example.com/temp_match/index.m3u8",
+                  "category": "Sports",
+                  "country": "TZ"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val entries = com.example.data.ChannelsJsonStreamResolver.loadFromRawJson(rawChannelsJson, isFromRemoteGitHub = false)
+        assertEquals(1, entries.size)
+        val entry = entries.first()
+        assertEquals("Match Day Temp HD", entry.name)
+        assertEquals("https://example.com/temp_logo.png", entry.logo)
+        assertEquals("https://cdn.example.com/temp_match/index.m3u8", entry.streamUrl)
+        assertEquals("hls", entry.streamFormat)
+        assertEquals("TZ", entry.countryCode)
+    }
+
+    @Test
+    fun eplAndSuperSport_areVisibleWorldwideAndPaidInTanzaniaLikeAzamVip() {
+        val superSport = LiveChannel(
+            id = "baynith_sport_1",
+            name = "Super Sport HD",
+            description = "Live Sports",
+            streamUrl = "https://cdn.example.com/ss.m3u8",
+            streamFormat = "hls",
+            thumbnailUrl = "",
+            categories = listOf("Sports"),
+            country = "International",
+            countryCode = "ALL",
+            isLiveBroadcast = true,
+            isUniversalAllNations = true
+        )
+        val eplLeague = LiveChannel(
+            id = "baynith_sport_2",
+            name = "EPL League Tv",
+            description = "Live English Premier League",
+            streamUrl = "https://cdn.example.com/epl.m3u8",
+            streamFormat = "hls",
+            thumbnailUrl = "",
+            categories = listOf("Sports"),
+            country = "International",
+            countryCode = "ALL",
+            isLiveBroadcast = true,
+            isUniversalAllNations = true
+        )
+
+        // Never monthly-only, never explicitly free in Tanzania
+        assertFalse(com.example.data.NeliAdminManager.isChannelExplicitlyFree(superSport))
+        assertFalse(com.example.data.NeliAdminManager.isChannelExplicitlyFree(eplLeague))
+        assertFalse(com.example.data.NeliAdminManager.isMonthlyOnlyExclusiveChannel(superSport))
+        assertFalse(com.example.data.NeliAdminManager.isMonthlyOnlyExclusiveChannel(eplLeague))
+
+        // Tanzania: visible AND paid (locked without VIP, unlocked with normal VIP)
+        com.example.data.UserLocationManager.setRegionForTesting("TZ")
+        assertTrue(com.example.data.ChannelRepository.isChannelAllowedInCurrentRegion(superSport))
+        assertTrue(com.example.data.ChannelRepository.isChannelAllowedInCurrentRegion(eplLeague))
+        assertTrue(
+            com.example.data.NeliAdminManager.isChannelLockedForUser(
+                channelId = superSport.id,
+                channelObj = superSport,
+                isPremiumActive = false
+            )
+        )
+        assertFalse(
+            com.example.data.NeliAdminManager.isChannelLockedForUser(
+                channelId = superSport.id,
+                channelObj = superSport,
+                isPremiumActive = true
+            )
+        )
+        assertTrue(
+            com.example.data.NeliAdminManager.isChannelLockedForUser(
+                channelId = eplLeague.id,
+                channelObj = eplLeague,
+                isPremiumActive = false
+            )
+        )
+        assertFalse(
+            com.example.data.NeliAdminManager.isChannelLockedForUser(
+                channelId = eplLeague.id,
+                channelObj = eplLeague,
+                isPremiumActive = true
+            )
+        )
+
+        // Outside Tanzania (US): visible AND free for everyone
+        com.example.data.UserLocationManager.setRegionForTesting("US")
+        assertTrue(com.example.data.ChannelRepository.isChannelAllowedInCurrentRegion(superSport))
+        assertTrue(com.example.data.ChannelRepository.isChannelAllowedInCurrentRegion(eplLeague))
+        assertFalse(
+            com.example.data.NeliAdminManager.isChannelLockedForUser(
+                channelId = superSport.id,
+                channelObj = superSport,
+                isPremiumActive = false
+            )
+        )
+        assertFalse(
+            com.example.data.NeliAdminManager.isChannelLockedForUser(
+                channelId = eplLeague.id,
+                channelObj = eplLeague,
+                isPremiumActive = false
+            )
+        )
+    }
 }
+

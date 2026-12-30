@@ -852,7 +852,7 @@ fun NeliplayMovieHomeTab(
     var selectedAnimeFilter by rememberSaveable { mutableStateOf("Trending") }
     var selectedShortFilter by rememberSaveable { mutableStateOf("Latest") }
 
-    // Keep top navigation tabs ALWAYS stable from frame 0 so ShortTV / Anime / Kids NEVER disappear & jump back in!
+    // Keep top navigation tabs ALWAYS stable from frame 0 so ShortTV / Matches / Anime / Kids NEVER disappear & jump back in!
     val topTabs = remember(regionInfo.isSwahiliRegion, isFamilyMode) {
         buildList {
             add("Trending")
@@ -860,6 +860,7 @@ fun NeliplayMovieHomeTab(
             add("Series")
             add("ShortTV")
             if (!isFamilyMode) add("Midnight")
+            add("Matches")
             add("Anime")
             add("Kids")
             if (regionInfo.isSwahiliRegion) add("Swahili")
@@ -1366,9 +1367,39 @@ fun NeliplayMovieHomeTab(
             }
         }
 
+        val horizontalCategoryShelves = remember(
+            selectedTopTab,
+            activeTabCatalog,
+            safeCatalog,
+            matureCatalog,
+            swahiliItems,
+            kDramaItems,
+            cDramaItems
+        ) {
+            if (selectedTopTab == "Trending" || selectedTopTab == "Matches" || selectedTopTab == "ShortTV") {
+                emptyList()
+            } else {
+                buildHorizontalCategoryShelvesForTab(
+                    tab = selectedTopTab,
+                    tabCatalog = activeTabCatalog,
+                    safeCatalog = safeCatalog,
+                    matureCatalog = matureCatalog,
+                    swahiliItems = swahiliItems,
+                    kDramaItems = kDramaItems,
+                    cDramaItems = cDramaItems
+                )
+            }
+        }
+
         PullToRefreshBox(
             isRefreshing = isRefreshing,
-            onRefresh = onRefresh,
+            onRefresh = {
+                com.example.data.NeliMatchAlertsManager.syncMatchesFromGitHubAsync(
+                    context = movieHomeContext,
+                    forceRefresh = true
+                )
+                onRefresh()
+            },
             state = pullRefreshState,
             indicator = {
                 PullToRefreshDefaults.Indicator(
@@ -1398,8 +1429,17 @@ fun NeliplayMovieHomeTab(
                     }
                 }
 
-                // ── SHORT TV DEDICATED SHOWCASE (Expanded Categories + Hero Slider Kept) ──
-                if (selectedTopTab == "ShortTV") {
+                // ── 1. DEDICATED LIVE & UPCOMING MATCHES PAGE (opened by top LIVE pill or Matches tab) ──
+                if (selectedTopTab == "Matches") {
+                    item(key = "home_matches_tab_page", contentType = "matches_tab") {
+                        com.example.ui.components.NeliMatchesTabPageSection(
+                            channels = livePreviewChannels,
+                            onSelectChannel = onChannelSelected,
+                            onOpenLiveTvFallback = onOpenLiveTv
+                        )
+                    }
+                } else if (selectedTopTab == "ShortTV") {
+                    // ── 2. SHORT TV DEDICATED SHOWCASE (Clean horizontal ShortTV categories only) ──
                     item(key = "short_tv_vertical_hero", contentType = "short_hero") {
                         MovieBoxShortTvHeroSection(
                             shorts = shortDramas.take(8),
@@ -1409,7 +1449,6 @@ fun NeliplayMovieHomeTab(
                             onSelectShort = onMediaSelected
                         )
                     }
-                    // Ad Banner directly below Latest / Hottest / All buttons (omitted when ads disabled to prevent blank vertical gap)
                     if (canEmitShortsBannerItem) {
                         item(key = "shorts_below_filters_banner", contentType = "ad_banner") {
                             NeliUnityBannerAd(
@@ -1478,8 +1517,70 @@ fun NeliplayMovieHomeTab(
                             )
                         }
                     }
-                } else if (selectedTopTab != "Movie" && selectedTopTab != "Series" && selectedTopTab != "TV") {
-                    // ── 1. Hero Banner kept for Trending, Midnight, Anime, Kids & Swahili (REMOVED on Movie & Series tabs) ──
+                } else if (selectedTopTab != "Trending") {
+                    // ── 3. HORIZONTAL CATEGORY SHELVES FOR MOVIE, SERIES, KIDS, ANIME, MIDNIGHT & SWAHILI ──
+                    // Distinct clean horizontal genre rows (never clones the Trending page layout).
+                    if (horizontalCategoryShelves.isNotEmpty()) {
+                        itemsIndexed(
+                            items = horizontalCategoryShelves,
+                            key = { idx, shelf -> "cat_shelf_${selectedTopTab}_${idx}_${shelf.title}" },
+                            contentType = { _, _ -> "category_horizontal_rail" }
+                        ) { _, shelf ->
+                            MoviePosterCarouselSection(
+                                title = shelf.title,
+                                items = shelf.items,
+                                actionLabel = "All >",
+                                onActionClick = { onOpenGenre(shelf.genreQuery) },
+                                onMediaSelected = onMediaSelected
+                            )
+                        }
+                    } else if (isCatalogLoading) {
+                        item(key = "tab_loading_skeleton_1", contentType = "skeleton") {
+                            HomePosterSkeletonRow(title = "Loading $selectedTopTab")
+                        }
+                        item(key = "tab_loading_skeleton_2", contentType = "skeleton") {
+                            HomePosterSkeletonRow(title = "Featured Categories")
+                        }
+                    } else {
+                        item(key = "empty_category_tab_$selectedTopTab") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 24.dp, vertical = 36.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = "No titles available in $selectedTopTab right now",
+                                    color = NeliTextPrimary,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(NeliLogoButtonBrush)
+                                        .clickable {
+                                            setSelectedTopTab("Trending")
+                                            setActiveLanguageFilter("All Languages")
+                                            onRefresh()
+                                        }
+                                        .padding(horizontal = 18.dp, vertical = 10.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "Refresh Catalog",
+                                        color = Color.White,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // ── 4. TRENDING TAB ONLY (preserved exactly as designed) ──
                     item(key = "movie_hero_carousel", contentType = "hero") {
                         MovieBoxHeroCarouselSection(
                             heroItems = heroItems,
@@ -1491,9 +1592,8 @@ fun NeliplayMovieHomeTab(
                             onPlayMedia = onPlayMedia
                         )
                     }
-                }
 
-                // ── 1A-0. Bold Disney+-Style Glossy Flying Hub Strip (keeps exact NeliPlay colors) ──
+                // ── 1A-0. Bold Disney+-Style Glossy Hub Strip (keeps exact NeliPlay colors) ──
                 if (selectedTopTab == "Trending") {
                     item(key = "home_disney_flying_hub_strip", contentType = "disney_hub_strip") {
                         com.example.ui.components.NeliDisneyFlyingHubStrip(
@@ -1504,6 +1604,19 @@ fun NeliplayMovieHomeTab(
                                 categoryTabScope.launch { homeListState.scrollToItem(0) }
                             },
                             onOpenLiveTv = onOpenLiveTv
+                        )
+                    }
+
+                    // ── 1A-0B. Upcoming & Live Matches Stadium VS Banners (auto-synced from GitHub, auto-hides finished) ──
+                    item(key = "home_upcoming_matches_row", contentType = "upcoming_matches") {
+                        com.example.ui.components.NeliUpcomingMatchesHomeBannerRow(
+                            channels = livePreviewChannels,
+                            onSelectChannel = onChannelSelected,
+                            onOpenLiveTvFallback = onOpenLiveTv,
+                            onSeeAllMatchesTab = {
+                                setSelectedTopTab("Matches")
+                                categoryTabScope.launch { homeListState.scrollToItem(0) }
+                            }
                         )
                     }
                 }
@@ -2059,6 +2172,7 @@ fun NeliplayMovieHomeTab(
                         }
                     }
                 }
+                }
             }
         }
     }
@@ -2185,15 +2299,23 @@ private fun MovieBoxHomeCategoryTabBar(
         horizontalArrangement = Arrangement.spacedBy(16.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // LIVE pill button matching MovieBox header -> opens Live TV directly
+        // LIVE pill button above slider -> opens Live & Upcoming Matches widget page (NOT Live TV!)
         item(key = "tab_live_pill") {
+            val isLiveMatchesSelected = selectedTab.equals("Matches", ignoreCase = true)
             Row(
                 modifier = Modifier
-                    .tvGeminiFocusable(shape = RoundedCornerShape(14.dp), onClick = onOpenLiveTv)
+                    .tvGeminiFocusable(shape = RoundedCornerShape(14.dp), onClick = { onSelectTab("Matches") })
                     .clip(RoundedCornerShape(14.dp))
                     .background(com.example.ui.theme.NeliPinkOrangeBrush)
-                    .clickable(onClick = onOpenLiveTv)
-                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                    .then(
+                        if (isLiveMatchesSelected) {
+                            Modifier.border(1.5.dp, Color.White, RoundedCornerShape(14.dp))
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .clickable { onSelectTab("Matches") }
+                    .padding(horizontal = 11.dp, vertical = 5.dp)
                     .testTag("home_tab_live_pill"),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -4492,4 +4614,132 @@ internal fun android.content.Context.findFragmentActivityHost(): FragmentActivit
     }
     return null
 }
+
+private data class HorizontalCategoryShelf(
+    val title: String,
+    val genreQuery: String,
+    val items: List<MediaContent>
+)
+
+/**
+ * Builds distinct horizontal genre/category shelves for Movie, Series, Kids, Anime, Midnight & Swahili tabs
+ * so only the Trending tab uses the Trending layout.
+ */
+private fun buildHorizontalCategoryShelvesForTab(
+    tab: String,
+    tabCatalog: List<MediaContent>,
+    safeCatalog: List<MediaContent>,
+    matureCatalog: List<MediaContent>,
+    swahiliItems: List<MediaContent>,
+    kDramaItems: List<MediaContent>,
+    cDramaItems: List<MediaContent>
+): List<HorizontalCategoryShelf> {
+    val source: List<MediaContent> = when (tab) {
+        "Midnight" -> tabCatalog.ifEmpty { matureCatalog }
+        "Swahili" -> tabCatalog.ifEmpty { swahiliItems }
+        else -> tabCatalog.ifEmpty {
+            when (tab) {
+                "Movie" -> safeCatalog.filter { !it.isSeries && !it.isShortDrama && !it.isVerticalShortDrama }
+                "Series", "TV" -> safeCatalog.filter { it.isSeries && !it.isShortDrama && !it.isVerticalShortDrama }
+                "Kids" -> safeCatalog.filter {
+                    it.genre.contains("Kids", true) ||
+                        it.genre.contains("Family", true) ||
+                        it.genre.contains("Animation", true) ||
+                        it.genre.contains("Cartoon", true)
+                }
+                "Anime" -> safeCatalog.filter {
+                    it.genre.contains("Anime", true) || it.genre.contains("Animation", true)
+                }
+                else -> safeCatalog
+            }
+        }
+    }
+    if (source.isEmpty()) return emptyList()
+
+    fun matchesKeywords(media: MediaContent, vararg keywords: String): Boolean {
+        val hay = "${media.genre} ${media.title} ${media.productionCountries.joinToString(" ")} ${media.originalLanguage} ${media.narrationLanguage}".lowercase()
+        return keywords.any { kw -> hay.contains(kw) }
+    }
+
+    val shelves = mutableListOf<HorizontalCategoryShelf>()
+    val usedIds = HashSet<String>()
+
+    fun addShelf(title: String, genreQuery: String, candidates: List<MediaContent>, minCount: Int = 2) {
+        val distinct = candidates.distinctBy { it.id }.take(24)
+        if (distinct.size >= minCount) {
+            shelves.add(HorizontalCategoryShelf(title = title, genreQuery = genreQuery, items = distinct))
+            distinct.forEach { usedIds.add(it.id) }
+        }
+    }
+
+    when (tab) {
+        "Movie" -> {
+            addShelf("Action Movies", "Action", source.filter { matchesKeywords(it, "action", "martial", "war", "superhero") })
+            addShelf("Comedy Movies", "Comedy", source.filter { matchesKeywords(it, "comedy", "funny", "parody") })
+            addShelf("Thriller & Crime", "Thriller", source.filter { matchesKeywords(it, "thriller", "crime", "mystery", "suspense") })
+            addShelf("Drama & Romance", "Drama", source.filter { matchesKeywords(it, "drama", "romance", "love") })
+            addShelf("Sci-Fi & Fantasy", "Sci-Fi", source.filter { matchesKeywords(it, "sci-fi", "science fiction", "fantasy", "magic") })
+            addShelf("Horror & Supernatural", "Horror", source.filter { matchesKeywords(it, "horror", "zombie", "ghost", "vampire", "supernatural") })
+            addShelf("Adventure & Family", "Adventure", source.filter { matchesKeywords(it, "adventure", "family", "animation") })
+            addShelf("2026 New Movies", "Movies", source.filter { it.releaseYear.startsWith("2026") || it.releaseYear.startsWith("2025") })
+            val remaining = source.filter { it.id !in usedIds }
+            addShelf("More Movies", "Movies", remaining, minCount = 1)
+        }
+        "Series", "TV" -> {
+            addShelf("Action & Thriller Series", "Action", source.filter { matchesKeywords(it, "action", "thriller", "crime", "spy") })
+            addShelf("Drama Series", "Drama", source.filter { matchesKeywords(it, "drama") })
+            addShelf("K-Drama", "K-Drama", kDramaItems.ifEmpty { source.filter { matchesKeywords(it, "korea", "k-drama", "korean") } })
+            addShelf("C-Drama", "C-Drama", cDramaItems.ifEmpty { source.filter { matchesKeywords(it, "china", "chinese", "c-drama") } })
+            addShelf("Comedy Series", "Comedy", source.filter { matchesKeywords(it, "comedy", "sitcom") })
+            addShelf("Sci-Fi & Fantasy Series", "Sci-Fi", source.filter { matchesKeywords(it, "sci-fi", "science fiction", "fantasy") })
+            addShelf("Romance Series", "Romance", source.filter { matchesKeywords(it, "romance", "love") })
+            addShelf("2026 New Series", "Series", source.filter { it.releaseYear.startsWith("2026") || it.releaseYear.startsWith("2025") })
+            val remaining = source.filter { it.id !in usedIds }
+            addShelf("More Series", "Series", remaining, minCount = 1)
+        }
+        "Kids" -> {
+            addShelf("Animated Movies", "Animation", source.filter { !it.isSeries && matchesKeywords(it, "animation", "cartoon", "anime", "pixar", "disney") })
+            addShelf("Cartoons & Kids Shows", "Kids", source.filter { it.isSeries || matchesKeywords(it, "cartoon", "kids", "nick", "toon") })
+            addShelf("Family Adventure", "Family", source.filter { matchesKeywords(it, "adventure", "family") })
+            addShelf("Comedy & Fun", "Comedy", source.filter { matchesKeywords(it, "comedy", "fun") })
+            addShelf("Fantasy & Magic", "Fantasy", source.filter { matchesKeywords(it, "fantasy", "magic", "fairy", "princess") })
+            addShelf("New Kids Releases", "Kids", source.filter { it.releaseYear.startsWith("2026") || it.releaseYear.startsWith("2025") })
+            val remaining = source.filter { it.id !in usedIds }
+            addShelf("More Kids & Family", "Kids", remaining, minCount = 1)
+        }
+        "Anime" -> {
+            addShelf("Action & Shonen Anime", "Anime", source.filter { matchesKeywords(it, "action", "shonen", "battle", "martial") })
+            addShelf("Fantasy & Isekai", "Fantasy", source.filter { matchesKeywords(it, "fantasy", "isekai", "magic", "demon") })
+            addShelf("Adventure & Sci-Fi", "Adventure", source.filter { matchesKeywords(it, "adventure", "sci-fi", "mecha") })
+            addShelf("Romance & Slice of Life", "Romance", source.filter { matchesKeywords(it, "romance", "drama", "school", "comedy") })
+            addShelf("Latest Anime", "Anime", source.filter { it.releaseYear.startsWith("2026") || it.releaseYear.startsWith("2025") })
+            val remaining = source.filter { it.id !in usedIds }
+            addShelf("More Anime", "Anime", remaining, minCount = 1)
+        }
+        "Midnight" -> {
+            addShelf("Featured Midnight", "Midnight", source.take(20), minCount = 1)
+            addShelf("Romance & Passion", "Romance", source.filter { matchesKeywords(it, "romance", "passion", "love", "erotic") })
+            addShelf("Drama & Thriller", "Drama", source.filter { matchesKeywords(it, "drama", "thriller", "mystery") })
+            val remaining = source.filter { it.id !in usedIds }
+            addShelf("More Midnight", "Midnight", remaining, minCount = 1)
+        }
+        "Swahili" -> {
+            addShelf("Swahili Action", "Swahili", source.filter { matchesKeywords(it, "action", "thriller", "war") })
+            addShelf("Swahili Drama & Romance", "Swahili", source.filter { matchesKeywords(it, "drama", "romance") })
+            addShelf("Swahili Comedy", "Swahili", source.filter { matchesKeywords(it, "comedy") })
+            addShelf("Swahili Series", "Swahili", source.filter { it.isSeries })
+            val remaining = source.filter { it.id !in usedIds }
+            addShelf("More Swahili Narrated", "Swahili", remaining, minCount = 1)
+        }
+        else -> {
+            addShelf("Featured $tab", tab, source.take(24), minCount = 1)
+        }
+    }
+
+    if (shelves.isEmpty() && source.isNotEmpty()) {
+        shelves.add(HorizontalCategoryShelf(title = "All $tab", genreQuery = tab, items = source.take(24)))
+    }
+    return shelves
+}
+
 

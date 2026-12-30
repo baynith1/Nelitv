@@ -266,6 +266,10 @@ object ChannelRepository {
                     isFromNeliTvServer = true
                 )
             }
+            // Preserve Super Sport HD & EPL League TV so they remain visible and playable worldwide
+            if (isSuperSportOrEplChannel(ch)) {
+                return ch
+            }
             // Never emit blocked baynith-tv.base44.app URLs while Baynith server is disabled
             val hasBlockedBaynithUrl = ch.streamUrl.contains("baynith-tv.base44.app", ignoreCase = true) ||
                 ch.embedUrl.contains("baynith-tv.base44.app", ignoreCase = true)
@@ -319,11 +323,12 @@ object ChannelRepository {
             ChannelsJsonStreamResolver.isRemoteReplaceAllMode &&
             baynithServerChannels.isNotEmpty()
         ) {
+            val guaranteedSports = channels.filter { isSuperSportOrEplChannel(it) }
             val remoteOnly = deduplicateChannelsByIdentity(
-                (adminChannels + baynithServerChannels)
+                (adminChannels + baynithServerChannels + guaranteedSports)
                     .filter {
                         !NeliAdminManager.isChannelHidden(it.id) &&
-                            !ChannelsJsonStreamResolver.isRemovedByRemoteCatalog(it) &&
+                            (isSuperSportOrEplChannel(it) || !ChannelsJsonStreamResolver.isRemovedByRemoteCatalog(it)) &&
                             isChannelAllowedInCurrentRegion(it)
                     }
                     .map { ch ->
@@ -577,11 +582,11 @@ object ChannelRepository {
             isAzam = true,
             embedUrl = "https://baynith-tv.base44.app/embed-live/6b2f215e19088d6c3f28acd0"
         ),
-        // SUPER SPORT HD (Free & Visible Worldwide)
+        // SUPER SPORT HD (Visible Worldwide • Paid in Tanzania like Azam VIP)
         LiveChannel(
             id = "baynith_sport_1",
             name = "Super Sport HD",
-            description = "Super Sport HD Live • Free Worldwide",
+            description = "Super Sport HD Live • Premier Football & Global Sports",
             streamUrl = "https://baynith-tv.base44.app/embed/sport-1",
             backupStreamUrl = "https://baynith-tv.base44.app/embed/sport-1",
             streamFormat = "embedded",
@@ -592,16 +597,16 @@ object ChannelRepository {
             country = "International",
             countryCode = "ALL",
             featured = true,
-            isLockedDefault = false,
+            isLockedDefault = true,
             isUniversalAllNations = true,
             embedUrl = "https://baynith-tv.base44.app/embed/sport-1",
             embeddedHtml = """<iframe src="https://baynith-tv.base44.app/embed/sport-1" width="100%" height="100%" style="aspect-ratio:16/9;border:0;" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen></iframe>"""
         ),
-        // EPL LEAGUE TV (Free & Visible Worldwide)
+        // EPL LEAGUE TV (Visible Worldwide • Paid in Tanzania like Azam VIP)
         LiveChannel(
             id = "baynith_sport_2",
             name = "EPL League Tv",
-            description = "EPL League Tv Live • Free Worldwide",
+            description = "EPL League Tv Live • English Premier League 24/7",
             streamUrl = "https://baynith-tv.base44.app/embed/sport-2",
             backupStreamUrl = "https://baynith-tv.base44.app/embed/sport-2",
             streamFormat = "embedded",
@@ -612,7 +617,7 @@ object ChannelRepository {
             country = "International",
             countryCode = "ALL",
             featured = true,
-            isLockedDefault = false,
+            isLockedDefault = true,
             isUniversalAllNations = true,
             embedUrl = "https://baynith-tv.base44.app/embed/sport-2",
             embeddedHtml = """<iframe src="https://baynith-tv.base44.app/embed/sport-2" width="100%" height="100%" style="aspect-ratio:16/9;border:0;" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen></iframe>"""
@@ -2055,6 +2060,7 @@ object ChannelRepository {
                         n.contains("azam sport 3") || n.contains("azam sports 3") -> 475
                         n.contains("azam sport 4") || n.contains("azam sports 4") -> 470
                         n.contains("azam sport 5") || n.contains("azam sports 5") -> 465
+                        isSuperSportOrEplChannel(ch) -> 458
                         isAzamBouquetChannel(ch) -> 450
                         n == "utv" || n.startsWith("utv ") -> 430
                         n == "kix" || n.startsWith("kix ") -> 425
