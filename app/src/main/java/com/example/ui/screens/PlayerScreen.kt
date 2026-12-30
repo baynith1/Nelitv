@@ -128,6 +128,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.ui.tv.tvButtonGrow
 import androidx.core.view.WindowCompat
@@ -3918,7 +3919,9 @@ fun PlayerScreen(
                             // Quick Episode Number Chips Row (MovieBox fast jump grid)
                             LazyRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.testTag("moviebox_episode_number_strip")
+                                modifier = Modifier
+                                    .zIndex(1f)
+                                    .testTag("moviebox_episode_number_strip")
                             ) {
                                 items(episodesInSelectedSeason, key = { "ep_pill_${it.id}" }) { ep ->
                                     val isCurrentEp = ep.id == currentEpisodeItem?.id
@@ -3959,6 +3962,7 @@ fun PlayerScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .zIndex(1f)
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(if (isCurrentEp) NeliCardPurple else NeliSurface)
                                 .border(
