@@ -177,6 +177,13 @@
       "drmType": "none",
       "streamUrl": "https://live20.bozztv.com/giatvplayout7/giatv-208314/tracks-v1a1/mono.ts.m3u8",
       "clearKeys": {}
-    }
+     },
+     {
+  "channelName": "Match Day Temp HD",
+  "logoUrl": "https://example.com/logo.png",
+  "videoUrl": "https://your-cdn.com/live/stream.m3u8",
+  "category": "Sports",
+  "country": "TZ"
+ }
   ]
 }
