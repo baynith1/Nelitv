@@ -39,21 +39,25 @@ import com.example.ui.theme.NeliLogoButtonBrush
 const val SEARCH_PREROLL_PROMO_DURATION_SEC = 5
 
 /**
- * Determines whether the 5-second auto-skip 16:9 promo overlay should display while
- * a searched movie/series resolves its streaming link in the background.
+ * Determines whether the 5-second auto-skip 16:9 Happy New Year promo overlay should display
+ * when playing any movie or series.
  *
  * Rules:
  * - Never shown for Live TV channels.
  * - Never shown for Shorts / 9:16 Vertical Short Dramas.
- * - Never shown for homepage movies/series that already have a direct playable stream URL.
- * - Shown ONLY for Movies & Series that need background stream link resolution (e.g. searched titles).
+ * - Shown for all regular Movies & Series.
+ * - Automatically expires after a 2-week campaign window (Jan 15, 2027).
  */
 fun shouldShowSearchPreRollPromoOverlay(
     isLiveBroadcast: Boolean,
     isShortDrama: Boolean,
     startedNeedingBackgroundStreamLookup: Boolean
 ): Boolean {
-    return !isLiveBroadcast && !isShortDrama && startedNeedingBackgroundStreamLookup
+    // 2-week New Year promo expiration timestamp (approx Jan 15, 2027 23:59:59 UTC)
+    val newYearPromoExpiryMs = 1800000000000L
+    val isWithinTwoWeeksWindow = System.currentTimeMillis() <= newYearPromoExpiryMs
+
+    return !isLiveBroadcast && !isShortDrama && isWithinTwoWeeksWindow
 }
 
 /**
