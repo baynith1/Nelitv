@@ -133,7 +133,10 @@ fun MandatoryGoogleSignInDialog(
     onSignInAsGuest: (guestName: String) -> Unit = {},
     onSignInWithPhone: (phoneOrUsername: String, password: String) -> Unit = { _, _ -> },
     onSignUpWithPhone: (username: String, phoneNumber: String, password: String) -> Unit = { _, _, _ -> },
-    onClearError: () -> Unit = {}
+    onClearError: () -> Unit = {},
+    externalAuthAction: String? = null,
+    externalAuthEmailHint: String = "",
+    externalAuthTick: Int = 0
 ) {
     val screenProfile = rememberNeliScreenProfile()
     var authStep by rememberSaveable { mutableStateOf(FullPageAuthStep.CHOOSER) }
@@ -145,6 +148,34 @@ fun MandatoryGoogleSignInDialog(
     var emailPasswordInput by rememberSaveable { mutableStateOf("") }
     var isEmailPasswordVisible by rememberSaveable { mutableStateOf(false) }
     var activeLegalDialogTitle by rememberSaveable { mutableStateOf<String?>(null) }
+
+    // External AI Assistant (Google Assistant, Gemini, Bixby, Siri, Alexa, ChatGPT, Claude) Sign-In/Sign-Up trigger
+    androidx.compose.runtime.LaunchedEffect(externalAuthTick) {
+        if (externalAuthTick > 0 && !externalAuthAction.isNullOrBlank()) {
+            onClearError()
+            if (externalAuthEmailHint.contains("@")) {
+                emailIdentifierInput = externalAuthEmailHint.trim()
+            }
+            when (externalAuthAction) {
+                "SIGN_IN_GOOGLE" -> {
+                    authStep = FullPageAuthStep.CHOOSER
+                    onContinueWithGoogle()
+                }
+                "SIGN_UP" -> {
+                    isEmailSignUp = true
+                    authStep = FullPageAuthStep.EMAIL_FORM
+                }
+                "SIGN_IN" -> {
+                    if (externalAuthEmailHint.contains("@")) {
+                        isEmailSignUp = false
+                        authStep = FullPageAuthStep.EMAIL_FORM
+                    } else {
+                        authStep = FullPageAuthStep.CHOOSER
+                    }
+                }
+            }
+        }
+    }
 
     // Hardware Back inside Email sub-page returns smoothly to the Auth Options page
     BackHandler(enabled = authStep != FullPageAuthStep.CHOOSER) {

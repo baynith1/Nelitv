@@ -928,7 +928,7 @@ fun NeliplayMovieHomeTab(
                     lastProcessed != null &&
                     triggeredInputs.hasSameUiFiltersAs(lastProcessed)
                 ) {
-                    delay(120L)
+                    delay(60L)
                 }
                 val activeInputs = latestComputeInputsState.value
                 if (activeInputs.matches(lastProcessed) &&

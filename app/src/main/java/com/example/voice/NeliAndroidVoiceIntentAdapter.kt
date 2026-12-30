@@ -2,6 +2,7 @@ package com.example.voice
 
 import android.app.SearchManager
 import android.content.Intent
+import android.os.Bundle
 import android.provider.MediaStore
 import com.example.data.NeliDeepLinkManager
 import com.example.data.NeliDeepLinkRoute
@@ -9,24 +10,28 @@ import java.util.Locale
 
 /**
  * Translates native Android voice intents (`MEDIA_PLAY_FROM_SEARCH`, `ACTION_SEARCH`,
- * `com.google.android.gms.actions.SEARCH_ACTION`, `neliplay://` and `https://neliplay.ai.studio/`
- * deep links) and natural-language spoken commands (English & Swahili) into validated
- * [NeliVoiceCommand]s.
+ * `com.google.android.gms.actions.SEARCH_ACTION`, Samsung Bixby actions, `ACTION_VOICE_COMMAND`,
+ * `com.nelitv.app.ACTION_AI_COMMAND`, Android Direct Actions, `neliplay://` and
+ * `https://neliplay.ai.studio/` deep links) and natural-language spoken commands (English & Swahili)
+ * from Google Assistant, Gemini, Samsung Bixby, Apple Siri, Amazon Alexa, ChatGPT, Claude,
+ * Microsoft Copilot, and Perplexity into validated [NeliVoiceCommand]s.
  */
 object NeliAndroidVoiceIntentAdapter : NeliVoiceProviderAdapter<Intent> {
 
-    override val providerId: String = "android_native_assistant"
+    override val providerId: String = "universal_external_ai_assistant"
 
     const val ACTION_GMS_SEARCH = "com.google.android.gms.actions.SEARCH_ACTION"
     const val ACTION_MEDIA_PLAY_FROM_SEARCH = MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH
     const val ACTION_EXTERNAL_AI_COMMAND = "com.nelitv.app.ACTION_AI_COMMAND"
+    const val ACTION_BIXBY_ACTION = "com.samsung.android.bixby.intent.action.BIXBY_ACTION"
+    const val ACTION_BIXBY_PERFORM = "com.samsung.android.bixby.action.PERFORM_ACTION"
 
     private val WAKE_WORD_PREFIX_REGEX = Regex(
-        """^(?:(?:hey|ok|okay)\s+)?(?:google|assistant|gemini|bixby|alexa|copilot|siri|neli|neliplay)[,\s]+""",
+        """^(?:(?:hey|ok|okay|hi)\s+)?(?:google|assistant|gemini|bixby|alexa|copilot|siri|chatgpt|chat\s*gpt|gpt|openai|claude|anthropic|perplexity|grok|meta\s+ai|deepseek|neliplay|nelitv|neli)[,\s]+""",
         RegexOption.IGNORE_CASE
     )
     private val APP_SUFFIX_REGEX = Regex(
-        """\s+(?:on|in|with|using|from|kwenye|katika)\s+(?:neli\s*play|neli\s*tv|neliplay|nelitv)\s*[.!?]*$""",
+        """\s+(?:on|in|with|using|from|to|into|kwenye|katika)\s+(?:neli\s*play|neli\s*tv|neliplay|nelitv)\s*[.!?]*$""",
         RegexOption.IGNORE_CASE
     )
     private val OPEN_APP_AND_PREFIX_REGEX = Regex(
@@ -50,22 +55,123 @@ object NeliAndroidVoiceIntentAdapter : NeliVoiceProviderAdapter<Intent> {
         return translateIntent(input, isTelevision = false)
     }
 
+    /**
+     * Translates an Android API 29+ Direct Action (`onPerformDirectAction`) from Google Assistant,
+     * Gemini, or Samsung Bixby into a validated [NeliVoiceCommand].
+     */
+    fun translateDirectAction(actionId: String?, arguments: Bundle?): NeliVoiceCommand? {
+        val cleanId = actionId?.trim().orEmpty()
+        if (cleanId.isEmpty()) return null
+        val query = listOf(
+            arguments?.getString("query"),
+            arguments?.getString("q"),
+            arguments?.getString("title"),
+            arguments?.getString("utterance"),
+            arguments?.getString("email")
+        ).firstOrNull { !it.isNullOrBlank() }?.trim().orEmpty()
+        val contentId = arguments?.getString("contentId")
+            ?: arguments?.getString("content_id")
+            ?: arguments?.getString("id")
+            ?: ""
+        val section = arguments?.getString("section")
+            ?: arguments?.getString("feature")
+            ?: ""
+        val source = NeliVoiceSource.fromProviderName(
+            arguments?.getString("assistant") ?: arguments?.getString("provider")
+        ) ?: NeliVoiceSource.DIRECT_ACTION
+
+        if (cleanId.equals("natural_command", ignoreCase = true) ||
+            cleanId.equals("voice_command", ignoreCase = true)
+        ) {
+            return parseNaturalLanguageCommand(
+                rawUtterance = query,
+                defaultToPlay = false,
+                source = source
+            )
+        }
+        return NeliVoiceCommand.fromWireMap(
+            actionName = cleanId,
+            query = query,
+            contentId = contentId,
+            sectionSlug = section,
+            playFirstResult = arguments?.getBoolean("playFirstResult", false) == true,
+            source = source
+        ) ?: parseNaturalLanguageCommand(
+            rawUtterance = "${cleanId.replace('_', ' ').replace('-', ' ')} $query".trim(),
+            defaultToPlay = false,
+            source = source
+        )
+    }
+
+    fun isSupportedExternalAiAction(action: String?): Boolean {
+        return action == ACTION_EXTERNAL_AI_COMMAND ||
+            action == ACTION_BIXBY_ACTION ||
+            action == ACTION_BIXBY_PERFORM ||
+            action == Intent.ACTION_VOICE_COMMAND ||
+            action == ACTION_MEDIA_PLAY_FROM_SEARCH ||
+            action == Intent.ACTION_SEARCH ||
+            action == ACTION_GMS_SEARCH
+    }
+
+    private fun detectSourceFromIntent(intent: Intent, isTelevision: Boolean): NeliVoiceSource {
+        val explicitProvider = intent.getStringExtra("assistant")
+            ?: intent.getStringExtra("provider")
+            ?: intent.getStringExtra("source")
+            ?: intent.getStringExtra("ai_provider")
+        NeliVoiceSource.fromProviderName(explicitProvider)?.let { return it }
+
+        val action = intent.action.orEmpty()
+        if (action == ACTION_BIXBY_ACTION || action == ACTION_BIXBY_PERFORM ||
+            action.contains("bixby", ignoreCase = true)
+        ) {
+            return NeliVoiceSource.SAMSUNG_BIXBY
+        }
+        val rawText = extractSearchQueryFromIntent(intent)
+            .ifBlank { intent.getStringExtra("command").orEmpty() }
+            .ifBlank { intent.getStringExtra("utterance").orEmpty() }
+        detectSourceFromUtterance(rawText)?.let { return it }
+
+        return if (isTelevision) NeliVoiceSource.ANDROID_TV_VOICE else NeliVoiceSource.ANDROID_ASSISTANT
+    }
+
+    private fun detectSourceFromUtterance(raw: String?): NeliVoiceSource? {
+        val lower = raw?.trim()?.lowercase(Locale.US)?.replace(Regex("""[,:!?]+"""), " ")?.replace(Regex("""\s+"""), " ")?.trim().orEmpty()
+        if (lower.isEmpty()) return null
+        return when {
+            lower.startsWith("hey bixby") || lower.startsWith("hi bixby") || lower.startsWith("ok bixby") || lower.startsWith("bixby ") -> NeliVoiceSource.SAMSUNG_BIXBY
+            lower.startsWith("hey gemini") || lower.startsWith("hi gemini") || lower.startsWith("ok gemini") || lower.startsWith("okay gemini") || lower.startsWith("gemini ") -> NeliVoiceSource.GEMINI
+            lower.startsWith("hey siri") || lower.startsWith("hi siri") || lower.startsWith("siri ") -> NeliVoiceSource.APPLE_SIRI
+            lower.startsWith("hey alexa") || lower.startsWith("hi alexa") || lower.startsWith("alexa ") -> NeliVoiceSource.AMAZON_ALEXA
+            lower.startsWith("hey chatgpt") || lower.startsWith("hi chatgpt") || lower.startsWith("chatgpt ") || lower.startsWith("chat gpt ") -> NeliVoiceSource.CHATGPT
+            lower.startsWith("hey claude") || lower.startsWith("hi claude") || lower.startsWith("claude ") -> NeliVoiceSource.CLAUDE
+            lower.startsWith("hey copilot") || lower.startsWith("hi copilot") || lower.startsWith("copilot ") -> NeliVoiceSource.COPILOT
+            lower.startsWith("hey perplexity") || lower.startsWith("hi perplexity") || lower.startsWith("perplexity ") -> NeliVoiceSource.PERPLEXITY
+            lower.startsWith("hey google") || lower.startsWith("ok google") || lower.startsWith("okay google") -> NeliVoiceSource.GOOGLE_ASSISTANT
+            else -> null
+        }
+    }
+
     fun translateIntent(intent: Intent?, isTelevision: Boolean = false): NeliVoiceCommand? {
         if (intent == null) return null
-        val source = if (isTelevision) NeliVoiceSource.ANDROID_TV_VOICE else NeliVoiceSource.ANDROID_ASSISTANT
+        val source = detectSourceFromIntent(intent, isTelevision)
         val action = intent.action.orEmpty()
 
         return when (action) {
             ACTION_EXTERNAL_AI_COMMAND,
+            ACTION_BIXBY_ACTION,
+            ACTION_BIXBY_PERFORM,
             Intent.ACTION_VOICE_COMMAND -> {
                 val explicitAction = intent.getStringExtra("action")
                     ?: intent.getStringExtra("neli_action")
                     ?: intent.getStringExtra("command_action")
+                    ?: intent.getStringExtra("bixby_action")
                 val query = extractSearchQueryFromIntent(intent)
                     .ifBlank { intent.getStringExtra("command").orEmpty().trim() }
                     .ifBlank { intent.getStringExtra("utterance").orEmpty().trim() }
+                    .ifBlank { intent.getStringExtra("bixby_utterance").orEmpty().trim() }
                     .ifBlank { intent.getStringExtra("thing.name").orEmpty().trim() }
                     .ifBlank { intent.getStringExtra("name").orEmpty().trim() }
+                    .ifBlank { intent.getStringExtra("email").orEmpty().trim() }
                 val contentId = intent.getStringExtra("contentId")
                     ?: intent.getStringExtra("content_id")
                     ?: intent.getStringExtra("id")
@@ -75,6 +181,11 @@ object NeliAndroidVoiceIntentAdapter : NeliVoiceProviderAdapter<Intent> {
                     ?: intent.getStringExtra("feature")
                     ?: ""
                 val playFirst = intent.getBooleanExtra("playFirstResult", false)
+                val agentSource = if (source == NeliVoiceSource.ANDROID_ASSISTANT) {
+                    NeliVoiceSource.EXTERNAL_AI_AGENT
+                } else {
+                    source
+                }
 
                 if (!explicitAction.isNullOrBlank()) {
                     NeliVoiceCommand.fromWireMap(
@@ -83,25 +194,25 @@ object NeliAndroidVoiceIntentAdapter : NeliVoiceProviderAdapter<Intent> {
                         contentId = contentId,
                         sectionSlug = sectionSlug,
                         playFirstResult = playFirst,
-                        source = NeliVoiceSource.EXTERNAL_AI_AGENT
+                        source = agentSource
                     )
                 } else if (query.isNotBlank()) {
                     parseNaturalLanguageCommand(
                         rawUtterance = query,
                         defaultToPlay = false,
-                        source = NeliVoiceSource.EXTERNAL_AI_AGENT
+                        source = agentSource
                     )
                 } else if (sectionSlug.isNotBlank()) {
                     parseNaturalLanguageCommand(
                         rawUtterance = "open $sectionSlug",
                         defaultToPlay = false,
-                        source = NeliVoiceSource.EXTERNAL_AI_AGENT
+                        source = agentSource
                     )
                 } else {
                     NeliVoiceCommand(
                         action = NeliVoiceAction.OPEN_APP,
                         section = NeliAppSection.HOME,
-                        source = NeliVoiceSource.EXTERNAL_AI_AGENT,
+                        source = agentSource,
                         rawInput = action
                     ).validatedOrNull()
                 }
@@ -223,6 +334,8 @@ object NeliAndroidVoiceIntentAdapter : NeliVoiceProviderAdapter<Intent> {
             NeliAppSection.SETTINGS -> NeliVoiceAction.OPEN_SETTINGS
             NeliAppSection.MY_LIST -> NeliVoiceAction.OPEN_MY_LIST
             NeliAppSection.COMING_SOON -> NeliVoiceAction.OPEN_COMING_SOON
+            NeliAppSection.PREMIUM -> NeliVoiceAction.OPEN_PREMIUM
+            NeliAppSection.SIGN_IN -> NeliVoiceAction.SIGN_IN
             else -> NeliVoiceAction.OPEN_SECTION
         }
         return NeliVoiceCommand(
@@ -240,6 +353,17 @@ object NeliAndroidVoiceIntentAdapter : NeliVoiceProviderAdapter<Intent> {
     fun translateDeepLinkUri(rawUri: String?): NeliVoiceCommand? {
         val route = NeliDeepLinkManager.parseUri(rawUri) ?: return null
         val uriLower = rawUri.orEmpty().lowercase(Locale.US)
+        val uriSource = when {
+            uriLower.startsWith("neliplay://bixby") || uriLower.contains("/bixby/") -> NeliVoiceSource.SAMSUNG_BIXBY
+            uriLower.startsWith("neliplay://siri") || uriLower.contains("/siri/") -> NeliVoiceSource.APPLE_SIRI
+            uriLower.startsWith("neliplay://gemini") || uriLower.contains("/gemini/") -> NeliVoiceSource.GEMINI
+            uriLower.startsWith("neliplay://alexa") || uriLower.contains("/alexa/") -> NeliVoiceSource.AMAZON_ALEXA
+            uriLower.startsWith("neliplay://chatgpt") || uriLower.contains("/chatgpt/") -> NeliVoiceSource.CHATGPT
+            uriLower.startsWith("neliplay://claude") || uriLower.contains("/claude/") -> NeliVoiceSource.CLAUDE
+            uriLower.startsWith("neliplay://copilot") || uriLower.contains("/copilot/") -> NeliVoiceSource.COPILOT
+            uriLower.startsWith("neliplay://perplexity") || uriLower.contains("/perplexity/") -> NeliVoiceSource.PERPLEXITY
+            else -> NeliVoiceSource.EXTERNAL_AI_AGENT
+        }
         return when (route) {
             is NeliDeepLinkRoute.Home -> NeliVoiceCommand(
                 action = NeliVoiceAction.OPEN_HOME,
@@ -266,19 +390,22 @@ object NeliAndroidVoiceIntentAdapter : NeliVoiceProviderAdapter<Intent> {
                     parseNaturalLanguageCommand(
                         rawUtterance = route.query,
                         defaultToPlay = false,
-                        source = NeliVoiceSource.EXTERNAL_AI_AGENT
+                        source = uriSource
                     )
                 } else {
+                    val seekMs = route.query.toLongOrNull()?.takeIf { it > 0L }?.let { it * 1_000L }
+                        ?: NeliVoiceCommand.DEFAULT_SEEK_DELTA_MS
                     NeliVoiceCommand.fromWireMap(
                         actionName = route.actionName,
                         query = route.query,
                         contentId = route.contentId,
                         sectionSlug = route.section,
-                        source = NeliVoiceSource.EXTERNAL_AI_AGENT
+                        seekDeltaMs = seekMs,
+                        source = uriSource
                     ) ?: parseNaturalLanguageCommand(
                         rawUtterance = "${route.actionName.replace('-', ' ')} ${route.query}".trim(),
                         defaultToPlay = false,
-                        source = NeliVoiceSource.EXTERNAL_AI_AGENT
+                        source = uriSource
                     )
                 }
             }
@@ -366,7 +493,83 @@ object NeliAndroidVoiceIntentAdapter : NeliVoiceProviderAdapter<Intent> {
             ).validatedOrNull()
         }
 
+        val effectiveSource = detectSourceFromUtterance(sanitized) ?: source
         val lower = text.lowercase(Locale.US)
+
+        // 0. Authentication, Sign-In, Sign-Up, Sign-Out, Premium & Back Navigation commands
+        if (lower in setOf(
+                "sign in with google", "log in with google", "login with google", "continue with google",
+                "google sign in", "google login", "sign me in with google", "log me in with google",
+                "ingia kwa google", "ingia na google"
+            ) || (lower.contains("google") && (lower.contains("sign in") || lower.contains("log in") || lower.contains("login") || lower.contains("ingia")))
+        ) {
+            return NeliVoiceCommand(
+                action = NeliVoiceAction.SIGN_IN_GOOGLE,
+                section = NeliAppSection.SIGN_IN,
+                source = effectiveSource,
+                rawInput = sanitized
+            ).validatedOrNull()
+        }
+
+        if (lower in setOf(
+                "sign up", "signup", "create account", "create an account", "create new account",
+                "register", "register account", "open sign up", "jisajili", "fungua akaunti mpya"
+            ) || lower.startsWith("sign up ") || lower.startsWith("register ")
+        ) {
+            return NeliVoiceCommand(
+                action = NeliVoiceAction.SIGN_UP,
+                section = NeliAppSection.SIGN_IN,
+                source = effectiveSource,
+                rawInput = sanitized
+            ).validatedOrNull()
+        }
+
+        if (lower in setOf(
+                "sign in", "signin", "log in", "login", "sign me in", "log me in",
+                "open sign in", "open login", "open log in", "account login",
+                "ingia", "ingia kwenye akaunti", "fungua login"
+            ) || lower.startsWith("sign in ") || lower.startsWith("log in ") || lower.startsWith("login ")
+        ) {
+            return NeliVoiceCommand(
+                action = NeliVoiceAction.SIGN_IN,
+                section = NeliAppSection.SIGN_IN,
+                source = effectiveSource,
+                rawInput = sanitized
+            ).validatedOrNull()
+        }
+
+        if (lower in setOf(
+                "sign out", "signout", "log out", "logout", "sign me out", "log me out",
+                "toka kwenye akaunti", "ondoka kwenye akaunti"
+            )
+        ) {
+            return NeliVoiceCommand(
+                action = NeliVoiceAction.SIGN_OUT,
+                source = effectiveSource,
+                rawInput = sanitized
+            ).validatedOrNull()
+        }
+
+        if (lower in setOf(
+                "premium", "open premium", "go premium", "subscribe", "upgrade", "upgrade to premium",
+                "buy premium", "vip", "open vip", "subscription", "plans", "lipia", "jiunge na premium"
+            )
+        ) {
+            return NeliVoiceCommand(
+                action = NeliVoiceAction.OPEN_PREMIUM,
+                section = NeliAppSection.PREMIUM,
+                source = effectiveSource,
+                rawInput = sanitized
+            ).validatedOrNull()
+        }
+
+        if (lower in setOf("go back", "back", "navigate back", "previous page", "return", "rudi nyuma", "rudi")) {
+            return NeliVoiceCommand(
+                action = NeliVoiceAction.GO_BACK,
+                source = effectiveSource,
+                rawInput = sanitized
+            ).validatedOrNull()
+        }
 
         // 1. Playback transport controls
         if (lower in setOf("pause", "pause playback", "pause video", "pause movie", "pause neliplay", "pause neli tv", "simamisha", "pumzisha") ||
@@ -374,7 +577,7 @@ object NeliAndroidVoiceIntentAdapter : NeliVoiceProviderAdapter<Intent> {
         ) {
             return NeliVoiceCommand(
                 action = NeliVoiceAction.PAUSE_PLAYBACK,
-                source = source,
+                source = effectiveSource,
                 rawInput = sanitized
             ).validatedOrNull()
         }
@@ -386,7 +589,7 @@ object NeliAndroidVoiceIntentAdapter : NeliVoiceProviderAdapter<Intent> {
         ) {
             return NeliVoiceCommand(
                 action = NeliVoiceAction.RESUME_PLAYBACK,
-                source = source,
+                source = effectiveSource,
                 rawInput = sanitized
             ).validatedOrNull()
         }
@@ -394,7 +597,7 @@ object NeliAndroidVoiceIntentAdapter : NeliVoiceProviderAdapter<Intent> {
         if (lower in setOf("stop", "stop playback", "stop video", "stop movie", "stop neliplay", "close player", "exit player", "funga video")) {
             return NeliVoiceCommand(
                 action = NeliVoiceAction.STOP_PLAYBACK,
-                source = source,
+                source = effectiveSource,
                 rawInput = sanitized
             ).validatedOrNull()
         }
@@ -402,7 +605,7 @@ object NeliAndroidVoiceIntentAdapter : NeliVoiceProviderAdapter<Intent> {
         if (lower.contains("next episode") || lower in setOf("next", "skip episode", "play next", "play the next episode", "sehemu inayofuata")) {
             return NeliVoiceCommand(
                 action = NeliVoiceAction.NEXT_EPISODE,
-                source = source,
+                source = effectiveSource,
                 rawInput = sanitized
             ).validatedOrNull()
         }
@@ -410,7 +613,7 @@ object NeliAndroidVoiceIntentAdapter : NeliVoiceProviderAdapter<Intent> {
         if (lower.contains("previous episode") || lower in setOf("previous", "play previous", "play the previous episode", "last episode", "sehemu iliyopita")) {
             return NeliVoiceCommand(
                 action = NeliVoiceAction.PREVIOUS_EPISODE,
-                source = source,
+                source = effectiveSource,
                 rawInput = sanitized
             ).validatedOrNull()
         }
@@ -422,7 +625,7 @@ object NeliAndroidVoiceIntentAdapter : NeliVoiceProviderAdapter<Intent> {
             return NeliVoiceCommand(
                 action = NeliVoiceAction.SEEK_FORWARD,
                 seekDeltaMs = extractSeekDeltaMs(lower),
-                source = source,
+                source = effectiveSource,
                 rawInput = sanitized
             ).validatedOrNull()
         }
@@ -434,23 +637,23 @@ object NeliAndroidVoiceIntentAdapter : NeliVoiceProviderAdapter<Intent> {
             return NeliVoiceCommand(
                 action = NeliVoiceAction.SEEK_BACKWARD,
                 seekDeltaMs = extractSeekDeltaMs(lower),
-                source = source,
+                source = effectiveSource,
                 rawInput = sanitized
             ).validatedOrNull()
         }
 
         // 1b. Audio, volume & language controls
         if (lower in setOf("mute", "mute audio", "mute sound", "mute volume", "silence", "zima sauti", "nyamazisha")) {
-            return NeliVoiceCommand(action = NeliVoiceAction.MUTE_AUDIO, source = source, rawInput = sanitized).validatedOrNull()
+            return NeliVoiceCommand(action = NeliVoiceAction.MUTE_AUDIO, source = effectiveSource, rawInput = sanitized).validatedOrNull()
         }
         if (lower in setOf("unmute", "unmute audio", "unmute sound", "restore sound", "washa sauti", "rudisha sauti")) {
-            return NeliVoiceCommand(action = NeliVoiceAction.UNMUTE_AUDIO, source = source, rawInput = sanitized).validatedOrNull()
+            return NeliVoiceCommand(action = NeliVoiceAction.UNMUTE_AUDIO, source = effectiveSource, rawInput = sanitized).validatedOrNull()
         }
         if (lower in setOf("volume up", "turn up volume", "increase volume", "louder", "ongeza sauti", "pandisha sauti")) {
-            return NeliVoiceCommand(action = NeliVoiceAction.VOLUME_UP, source = source, rawInput = sanitized).validatedOrNull()
+            return NeliVoiceCommand(action = NeliVoiceAction.VOLUME_UP, source = effectiveSource, rawInput = sanitized).validatedOrNull()
         }
         if (lower in setOf("volume down", "turn down volume", "decrease volume", "quieter", "lower volume", "punguza sauti", "shusha sauti")) {
-            return NeliVoiceCommand(action = NeliVoiceAction.VOLUME_DOWN, source = source, rawInput = sanitized).validatedOrNull()
+            return NeliVoiceCommand(action = NeliVoiceAction.VOLUME_DOWN, source = effectiveSource, rawInput = sanitized).validatedOrNull()
         }
         val audioLangMatch = Regex(
             """^(?:switch|change|set|badili)\s+(?:audio|language|lugha)(?:\s+(?:to|kwenda))?\s+(swahili|kiswahili|english|kiingereza|sw|en)$""",
@@ -462,7 +665,7 @@ object NeliAndroidVoiceIntentAdapter : NeliVoiceProviderAdapter<Intent> {
             return NeliVoiceCommand(
                 action = NeliVoiceAction.SWITCH_AUDIO_LANGUAGE,
                 query = langCode,
-                source = source,
+                source = effectiveSource,
                 rawInput = sanitized
             ).validatedOrNull()
         }
@@ -476,7 +679,7 @@ object NeliAndroidVoiceIntentAdapter : NeliVoiceProviderAdapter<Intent> {
         ) {
             return NeliVoiceCommand(
                 action = NeliVoiceAction.DELETE_ALL_DOWNLOADS,
-                source = source,
+                source = effectiveSource,
                 rawInput = sanitized
             ).validatedOrNull()
         }
@@ -492,7 +695,7 @@ object NeliAndroidVoiceIntentAdapter : NeliVoiceProviderAdapter<Intent> {
             if (lower.contains("history") || lower.contains("historia")) {
                 return NeliVoiceCommand(
                     action = NeliVoiceAction.CLEAR_WATCH_HISTORY,
-                    source = source,
+                    source = effectiveSource,
                     rawInput = sanitized
                 ).validatedOrNull()
             }
@@ -506,7 +709,7 @@ object NeliAndroidVoiceIntentAdapter : NeliVoiceProviderAdapter<Intent> {
                     return NeliVoiceCommand(
                         action = NeliVoiceAction.REMOVE_FROM_WATCHLIST,
                         query = target,
-                        source = source,
+                        source = effectiveSource,
                         rawInput = sanitized
                     ).validatedOrNull()
                 }
@@ -517,7 +720,7 @@ object NeliAndroidVoiceIntentAdapter : NeliVoiceProviderAdapter<Intent> {
                 return NeliVoiceCommand(
                     action = NeliVoiceAction.DELETE_DOWNLOAD,
                     query = targetTitle,
-                    source = source,
+                    source = effectiveSource,
                     rawInput = sanitized
                 ).validatedOrNull()
             }
@@ -526,7 +729,7 @@ object NeliAndroidVoiceIntentAdapter : NeliVoiceProviderAdapter<Intent> {
         if (lower in setOf("clear watch history", "clear history", "reset watch history", "futa historia", "futa historia ya kuangalia")) {
             return NeliVoiceCommand(
                 action = NeliVoiceAction.CLEAR_WATCH_HISTORY,
-                source = source,
+                source = effectiveSource,
                 rawInput = sanitized
             ).validatedOrNull()
         }
@@ -541,7 +744,7 @@ object NeliAndroidVoiceIntentAdapter : NeliVoiceProviderAdapter<Intent> {
                 return NeliVoiceCommand(
                     action = NeliVoiceAction.DOWNLOAD_CONTENT,
                     query = target,
-                    source = source,
+                    source = effectiveSource,
                     rawInput = sanitized
                 ).validatedOrNull()
             }
@@ -557,7 +760,7 @@ object NeliAndroidVoiceIntentAdapter : NeliVoiceProviderAdapter<Intent> {
                 return NeliVoiceCommand(
                     action = NeliVoiceAction.PLAY_DOWNLOADED,
                     query = target,
-                    source = source,
+                    source = effectiveSource,
                     rawInput = sanitized
                 ).validatedOrNull()
             }
@@ -574,7 +777,7 @@ object NeliAndroidVoiceIntentAdapter : NeliVoiceProviderAdapter<Intent> {
                 return NeliVoiceCommand(
                     action = NeliVoiceAction.ADD_TO_WATCHLIST,
                     query = target,
-                    source = source,
+                    source = effectiveSource,
                     rawInput = sanitized
                 ).validatedOrNull()
             }
@@ -590,7 +793,7 @@ object NeliAndroidVoiceIntentAdapter : NeliVoiceProviderAdapter<Intent> {
                 return NeliVoiceCommand(
                     action = NeliVoiceAction.SET_REMINDER,
                     query = target,
-                    source = source,
+                    source = effectiveSource,
                     rawInput = sanitized
                 ).validatedOrNull()
             }
@@ -601,7 +804,7 @@ object NeliAndroidVoiceIntentAdapter : NeliVoiceProviderAdapter<Intent> {
             return NeliVoiceCommand(
                 action = NeliVoiceAction.OPEN_APP,
                 section = NeliAppSection.HOME,
-                source = source,
+                source = effectiveSource,
                 rawInput = sanitized
             ).validatedOrNull()
         }
@@ -612,7 +815,7 @@ object NeliAndroidVoiceIntentAdapter : NeliVoiceProviderAdapter<Intent> {
             val target = openPrefixMatch.groupValues[1].trim()
             val mappedSection = NeliAppSection.fromSlug(target)
             if (mappedSection != null) {
-                return buildSectionCommand(mappedSection, source, sanitized)
+                return buildSectionCommand(mappedSection, effectiveSource, sanitized)
             }
         }
 
@@ -656,7 +859,7 @@ object NeliAndroidVoiceIntentAdapter : NeliVoiceProviderAdapter<Intent> {
             query = cleanedTopic.ifBlank { rawTopic },
             contentType = detectedType,
             playFirstResult = wantsFirstResult,
-            source = source,
+            source = effectiveSource,
             rawInput = sanitized
         ).validatedOrNull()
     }

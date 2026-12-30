@@ -67,6 +67,14 @@ sealed class NeliVoiceNavigationEvent {
         val action: NeliVoiceAction,
         val languageCode: String = ""
     ) : NeliVoiceNavigationEvent()
+    data class RequestSignIn(
+        val preferGoogle: Boolean = false,
+        val openSignUp: Boolean = false,
+        val emailHint: String = ""
+    ) : NeliVoiceNavigationEvent()
+    data object RequestSignOut : NeliVoiceNavigationEvent()
+    data object OpenPremium : NeliVoiceNavigationEvent()
+    data object NavigateBack : NeliVoiceNavigationEvent()
     data class DeferredContentCommand(
         val command: NeliVoiceCommand,
         val autoStartPlayback: Boolean
@@ -195,6 +203,47 @@ object NeliVoiceCommandRouter {
                 dispatchEvent(NeliVoiceNavigationEvent.OpenSection(NeliAppSection.COMING_SOON))
             }
 
+            NeliVoiceAction.OPEN_PREMIUM -> {
+                dispatchEvent(NeliVoiceNavigationEvent.OpenPremium)
+            }
+
+            NeliVoiceAction.SIGN_IN -> {
+                dispatchEvent(
+                    NeliVoiceNavigationEvent.RequestSignIn(
+                        preferGoogle = false,
+                        openSignUp = false,
+                        emailHint = command.query.takeIf { it.contains("@") }.orEmpty()
+                    )
+                )
+            }
+
+            NeliVoiceAction.SIGN_IN_GOOGLE -> {
+                dispatchEvent(
+                    NeliVoiceNavigationEvent.RequestSignIn(
+                        preferGoogle = true,
+                        openSignUp = false
+                    )
+                )
+            }
+
+            NeliVoiceAction.SIGN_UP -> {
+                dispatchEvent(
+                    NeliVoiceNavigationEvent.RequestSignIn(
+                        preferGoogle = false,
+                        openSignUp = true,
+                        emailHint = command.query.takeIf { it.contains("@") }.orEmpty()
+                    )
+                )
+            }
+
+            NeliVoiceAction.SIGN_OUT -> {
+                dispatchEvent(NeliVoiceNavigationEvent.RequestSignOut)
+            }
+
+            NeliVoiceAction.GO_BACK -> {
+                dispatchEvent(NeliVoiceNavigationEvent.NavigateBack)
+            }
+
             NeliVoiceAction.DOWNLOAD_CONTENT -> {
                 dispatchEvent(
                     NeliVoiceNavigationEvent.DownloadContent(
@@ -274,13 +323,21 @@ object NeliVoiceCommandRouter {
 
             NeliVoiceAction.OPEN_SECTION -> {
                 val targetSection = command.section ?: NeliAppSection.HOME
-                if (targetSection == NeliAppSection.MIDNIGHT &&
-                    !isTvDevice &&
-                    !NeliMidnightSecurityManager.isMidnightUnlocked.value
-                ) {
-                    dispatchEvent(NeliVoiceNavigationEvent.RequireMidnightAuth)
-                } else {
-                    dispatchEvent(NeliVoiceNavigationEvent.OpenSection(targetSection))
+                when {
+                    targetSection == NeliAppSection.PREMIUM -> {
+                        dispatchEvent(NeliVoiceNavigationEvent.OpenPremium)
+                    }
+                    targetSection == NeliAppSection.SIGN_IN -> {
+                        dispatchEvent(NeliVoiceNavigationEvent.RequestSignIn(preferGoogle = false, openSignUp = false))
+                    }
+                    targetSection == NeliAppSection.MIDNIGHT &&
+                        !isTvDevice &&
+                        !NeliMidnightSecurityManager.isMidnightUnlocked.value -> {
+                        dispatchEvent(NeliVoiceNavigationEvent.RequireMidnightAuth)
+                    }
+                    else -> {
+                        dispatchEvent(NeliVoiceNavigationEvent.OpenSection(targetSection))
+                    }
                 }
             }
 

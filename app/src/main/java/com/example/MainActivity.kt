@@ -84,6 +84,7 @@ class MainActivity : FragmentActivity() {
         const val EXTRA_LAUNCH_MEDIA_ID = "extra_launch_media_id"
         const val EXTRA_DOWNLOAD_MEDIA_ID = "extra_download_media_id"
         const val EXTRA_LAUNCH_TAB = "extra_launch_tab"
+        const val EXTRA_INSTALL_DOWNLOADED_UPDATE = "extra_install_downloaded_update"
         const val ACTION_PIP_TOGGLE_PLAY_PAUSE = "com.nelitv.app.ACTION_PIP_TOGGLE_PLAY_PAUSE"
         const val ACTION_PIP_NEXT_EPISODE = "com.nelitv.app.ACTION_PIP_NEXT_EPISODE"
         @Volatile
@@ -109,7 +110,6 @@ class MainActivity : FragmentActivity() {
     private var pendingDeepLinkUri by mutableStateOf<String?>(null)
     private var pendingVoiceCommandLaunch by mutableStateOf(false)
     private var pendingExternalLocalVideoUris by mutableStateOf<List<android.net.Uri>>(emptyList())
-    private var assistVoiceTriggerTick by mutableStateOf(0)
     private var tvRemoteVoiceSearchTick by mutableStateOf(0)
     private var isHardwareTv by mutableStateOf(false)
     private var isTvEnvironment by mutableStateOf(false)
@@ -181,12 +181,20 @@ class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
-        com.example.data.NeliAppUpdateManager.resumeInstallAfterPermissionGranted(this)
+        val launchInstallFromNotification = intent?.getBooleanExtra(EXTRA_INSTALL_DOWNLOADED_UPDATE, false) == true
+        if (launchInstallFromNotification) {
+            intent?.removeExtra(EXTRA_INSTALL_DOWNLOADED_UPDATE)
+        }
+        // Always run unthrottled update reconciliation & auto-install prompt on every resume
+        // so cancelling Android's installer or returning after a background download never bypasses the update.
+        com.example.data.NeliAppUpdateManager.onActivityResumed(
+            activity = this,
+            launchInstallImmediately = launchInstallFromNotification
+        )
         val nowRealtime = android.os.SystemClock.elapsedRealtime()
         if (com.example.data.NeliLifecycleResumeGuard.shouldRunForegroundSync(nowRealtime)) {
             val appCtx = applicationContext
             lifecycleScope.launch(Dispatchers.IO) {
-                runCatching { com.example.data.NeliAppUpdateManager.onAppEnteredForeground(appCtx) }
                 if (!com.example.data.ChannelRepository.USE_TEMPORARY_FREE_TZ_SPORTS_STREAMS_FOR_AZAM) {
                     runCatching { com.example.data.AzamResolverRepository.syncResolverAsync() }
                 }
@@ -207,6 +215,7 @@ class MainActivity : FragmentActivity() {
     }
 
     override fun onPause() {
+        com.example.data.NeliAppUpdateManager.onActivityPaused(this)
         super.onPause()
     }
 
@@ -436,7 +445,6 @@ class MainActivity : FragmentActivity() {
                             onConsumeExternalLocalVideos = {
                                 pendingExternalLocalVideoUris = emptyList()
                             },
-                            assistVoiceTriggerTick = assistVoiceTriggerTick,
                             tvRemoteVoiceSearchTick = tvRemoteVoiceSearchTick,
                             recommendedOverlayTriggerTick = recommendedOverlayTriggerTick,
                             onConsumeDeepLink = {
@@ -502,8 +510,8 @@ class MainActivity : FragmentActivity() {
         super.onStart()
         if (wasInBackground) {
             wasInBackground = false
-            // When returning to an active YouTube movie, keep the player uninterrupted (no overlay/App Open Ad on YouTube)
-            if (!isYoutubeEmbedActive) {
+            // Never show ads or recommended overlay on top of a mandatory update screen or YouTube player
+            if (!isYoutubeEmbedActive && !com.example.data.NeliAppUpdateManager.isMandatoryUpdateBlocking()) {
                 if (com.example.ui.components.NeliRecommendedEntryManager.shouldTriggerAfterResume(this)) {
                     recommendedOverlayTriggerTick += 1
                 }
@@ -596,7 +604,87 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_INSTALL_DOWNLOADED_UPDATE, false)) {
+            intent.removeExtra(EXTRA_INSTALL_DOWNLOADED_UPDATE)
+            com.example.data.NeliAppUpdateManager.onActivityResumed(
+                activity = this,
+                launchInstallImmediately = true
+            )
+            return
+        }
         extractDeepLinkFromIntent(intent)
+    }
+
+    override fun onGetDirectActions(
+        cancellationSignal: android.os.CancellationSignal,
+        callback: java.util.function.Consumer<List<android.app.DirectAction>>
+    ) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            super.onGetDirectActions(cancellationSignal, callback)
+            return
+        }
+        val directActionIds = listOf(
+            "sign_in",
+            "sign_in_google",
+            "sign_up",
+            "sign_out",
+            "open_premium",
+            "open_home",
+            "open_live_tv",
+            "open_section",
+            "search_content",
+            "play_content",
+            "pause_playback",
+            "resume_playback",
+            "stop_playback",
+            "next_episode",
+            "previous_episode",
+            "seek_forward",
+            "seek_backward",
+            "download_content",
+            "delete_download",
+            "delete_all_downloads",
+            "play_downloaded",
+            "add_to_watchlist",
+            "remove_from_watchlist",
+            "mute_audio",
+            "unmute_audio",
+            "volume_up",
+            "volume_down",
+            "go_back",
+            "natural_command"
+        )
+        val actions = directActionIds.map { id ->
+            android.app.DirectAction.Builder(id).build()
+        }
+        callback.accept(actions)
+    }
+
+    override fun onPerformDirectAction(
+        actionId: String,
+        arguments: Bundle,
+        cancellationSignal: android.os.CancellationSignal,
+        resultListener: java.util.function.Consumer<Bundle>
+    ) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            super.onPerformDirectAction(actionId, arguments, cancellationSignal, resultListener)
+            return
+        }
+        val cmd = com.example.voice.NeliAndroidVoiceIntentAdapter.translateDirectAction(actionId, arguments)
+        val handled = if (cmd != null) {
+            com.example.voice.NeliVoiceCommandRouter.routeCommand(
+                context = this,
+                rawCommand = cmd,
+                isTvDevice = isTvEnvironment
+            )
+        } else {
+            false
+        }
+        val result = Bundle().apply {
+            putBoolean("handled", handled)
+            putString("action", cmd?.action?.name ?: actionId)
+        }
+        resultListener.accept(result)
     }
 
     private fun extractDeepLinkFromIntent(intent: Intent?) {
@@ -604,11 +692,7 @@ class MainActivity : FragmentActivity() {
         val action = intent.action.orEmpty()
         val hasAppActionFeature = !intent.getStringExtra("neliplay_feature").isNullOrBlank() ||
             !intent.getStringExtra("feature").isNullOrBlank()
-        if (action == com.example.voice.NeliAndroidVoiceIntentAdapter.ACTION_EXTERNAL_AI_COMMAND ||
-            action == Intent.ACTION_VOICE_COMMAND ||
-            action == com.example.voice.NeliAndroidVoiceIntentAdapter.ACTION_MEDIA_PLAY_FROM_SEARCH ||
-            action == Intent.ACTION_SEARCH ||
-            action == com.example.voice.NeliAndroidVoiceIntentAdapter.ACTION_GMS_SEARCH ||
+        if (com.example.voice.NeliAndroidVoiceIntentAdapter.isSupportedExternalAiAction(action) ||
             hasAppActionFeature
         ) {
             val dispatched = com.example.voice.NeliVoiceCommandRouter.dispatchIntent(
@@ -670,11 +754,6 @@ class MainActivity : FragmentActivity() {
         if (movieId != null) pendingLaunchMovieId = movieId
         if (downloadMovieId != null) pendingDownloadMovieId = downloadMovieId
         if (tab != null) pendingLaunchTab = tab
-        if (com.example.ai.NeliAiFeatureFlags.IS_AI_ENABLED &&
-            intent.getBooleanExtra(com.example.ai.NeliAiAssistActivity.EXTRA_START_NELI_AI_VOICE, false)
-        ) {
-            assistVoiceTriggerTick += 1
-        }
     }
 
     override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent?): Boolean {
@@ -880,7 +959,6 @@ fun NeliApp(
     onConsumeWebDeepLink: () -> Unit = {},
     pendingExternalLocalVideoUris: List<android.net.Uri> = emptyList(),
     onConsumeExternalLocalVideos: () -> Unit = {},
-    assistVoiceTriggerTick: Int = 0,
     tvRemoteVoiceSearchTick: Int = 0,
     recommendedOverlayTriggerTick: Int = 1,
     onConsumeDeepLink: () -> Unit = {},
@@ -1136,13 +1214,13 @@ fun NeliApp(
     }
 
     val closeAndReleasePlayback: () -> Unit = {
-        // Flip back to portrait immediately BEFORE releasing ExoPlayer so returning to Home has zero rotation lag
-        restoreBrowseOrientationImmediately()
-        // Immediately disable system PiP auto-enter before closing so Back navigation never triggers PiP
-        onActivePlaybackChanged(false, false)
+        // Detach UI state FIRST on the exact tap/Back frame for instant <1-frame return to previous screen
         val controllerToRelease = sharedPlayerController
         sharedPlayerController = null
         activeChannel = null
+        // Immediately disable system PiP auto-enter and restore portrait orientation with zero blocking
+        onActivePlaybackChanged(false, false)
+        restoreBrowseOrientationImmediately()
         val decorView = (context as? Activity)?.window?.decorView
         if (controllerToRelease != null) {
             runCatching { controllerToRelease.pause() }
@@ -1411,6 +1489,9 @@ fun NeliApp(
     }
 
     var openPremiumAfterPlayerExit by remember { mutableStateOf(false) }
+    var externalAuthAction by remember { mutableStateOf<String?>(null) }
+    var externalAuthEmailHint by remember { mutableStateOf("") }
+    var externalAuthTick by remember { mutableStateOf(0) }
 
     val navigateSeriesOrShortEpisode: (Int) -> Unit = { delta ->
         val ctrl = sharedPlayerController
@@ -1518,6 +1599,18 @@ fun NeliApp(
                         com.example.voice.NeliAppSection.COMING_SOON -> {
                             neliViewModel.selectTab(BottomNavTab.HOME)
                             neliViewModel.selectHomeTopTab("Trending")
+                        }
+                        com.example.voice.NeliAppSection.PREMIUM -> {
+                            openPremiumAfterPlayerExit = true
+                        }
+                        com.example.voice.NeliAppSection.SIGN_IN -> {
+                            val userNow = neliViewModel.currentUser.value
+                            if (userNow == null || userNow.email.isBlank()) {
+                                externalAuthAction = "SIGN_IN"
+                                externalAuthEmailHint = ""
+                                externalAuthTick += 1
+                            }
+                            neliViewModel.selectTab(BottomNavTab.ACCOUNT)
                         }
                     }
                 }
@@ -1748,6 +1841,62 @@ fun NeliApp(
                     }
                 }
 
+                is com.example.voice.NeliVoiceNavigationEvent.RequestSignIn -> {
+                    if (activeChannel != null) closeAndReleasePlayback()
+                    val userNow = neliViewModel.currentUser.value
+                    val isSignedOut = userNow == null || userNow.email.isBlank()
+                    if (event.preferGoogle) {
+                        if (isSignedOut) {
+                            externalAuthAction = "SIGN_IN_GOOGLE"
+                            externalAuthEmailHint = event.emailHint
+                            externalAuthTick += 1
+                            neliViewModel.selectTab(BottomNavTab.ACCOUNT)
+                            neliViewModel.signInWithGoogle(context)
+                        } else {
+                            neliViewModel.selectTab(BottomNavTab.ACCOUNT)
+                            Toast.makeText(
+                                context,
+                                "Signed in as ${userNow?.realName?.ifBlank { userNow.email }.orEmpty()}",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    } else if (isSignedOut) {
+                        externalAuthAction = if (event.openSignUp) "SIGN_UP" else "SIGN_IN"
+                        externalAuthEmailHint = event.emailHint
+                        externalAuthTick += 1
+                        neliViewModel.selectTab(BottomNavTab.ACCOUNT)
+                    } else {
+                        neliViewModel.selectTab(BottomNavTab.ACCOUNT)
+                        Toast.makeText(
+                            context,
+                            "Already signed in on NeliPlay",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+
+                is com.example.voice.NeliVoiceNavigationEvent.RequestSignOut -> {
+                    if (activeChannel != null) closeAndReleasePlayback()
+                    neliViewModel.signOutUser()
+                    Toast.makeText(context, "Signed out of NeliPlay", Toast.LENGTH_SHORT).show()
+                }
+
+                is com.example.voice.NeliVoiceNavigationEvent.OpenPremium -> {
+                    if (activeChannel != null) closeAndReleasePlayback()
+                    openPremiumAfterPlayerExit = true
+                }
+
+                is com.example.voice.NeliVoiceNavigationEvent.NavigateBack -> {
+                    when {
+                        activeChannel != null -> closeAndReleasePlayback()
+                        neliViewModel.selectedMediaId.value != null -> neliViewModel.navigateBackFromMediaDetails()
+                        neliViewModel.activeGenrePage.value != null -> neliViewModel.closeGenrePage()
+                        openPremiumAfterPlayerExit -> openPremiumAfterPlayerExit = false
+                        neliViewModel.selectedTab.value != BottomNavTab.HOME -> neliViewModel.selectTab(BottomNavTab.HOME)
+                        else -> (context as? androidx.activity.ComponentActivity)?.onBackPressedDispatcher?.onBackPressed()
+                    }
+                }
+
                 is com.example.voice.NeliVoiceNavigationEvent.DeferredContentCommand -> {
                     voiceRouterScope.launch {
                         val deadlineMs = System.currentTimeMillis() + 4_500L
@@ -1904,9 +2053,6 @@ fun NeliApp(
             }
         }
 
-        var isNeliAiOpen by remember { mutableStateOf(false) }
-        var isNeliAiActiveInPlayer by remember { mutableStateOf(false) }
-
         val watchlistIds by neliViewModel.watchlistIds.collectAsState()
         val downloadedIds by neliViewModel.downloadedIds.collectAsState()
         val allDownloads by neliViewModel.downloads.collectAsState()
@@ -1929,25 +2075,7 @@ fun NeliApp(
             val isSavedInWatchlist = remember(watchlistIds, activeLookupId) {
                 activeLookupId.isNotBlank() && activeLookupId in watchlistIds
             }
-            val playerGrowScale by androidx.compose.animation.core.animateFloatAsState(
-                targetValue = if (isNeliAiActiveInPlayer) 1.035f else 1.0f,
-                animationSpec = androidx.compose.animation.core.tween(durationMillis = 320),
-                label = "player_ai_grow_scale"
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .then(
-                        if (playerGrowScale != 1.0f) {
-                            Modifier.graphicsLayer(
-                                scaleX = playerGrowScale,
-                                scaleY = playerGrowScale
-                            )
-                        } else {
-                            Modifier
-                        }
-                    )
-            ) {
+            Box(modifier = Modifier.fillMaxSize()) {
                 PlayerScreen(
                     channel = currentChan,
                     onBack = {
@@ -1988,7 +2116,11 @@ fun NeliApp(
                                     !resolvedDetailMedia.isVerticalShortDrama
                                 val hostAct = com.example.data.AuthenticationRepository.findActivity(context)
                                 if (hostAct != null && !isReturningToPortraitDetails) {
-                                    NeliAdManager.showExitToCatalogInterstitial(hostAct, "player_exit_catalog")
+                                    hostAct.window?.decorView?.post {
+                                        if (!hostAct.isFinishing && !hostAct.isDestroyed) {
+                                            NeliAdManager.showExitToCatalogInterstitial(hostAct, "player_exit_catalog")
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -2098,11 +2230,6 @@ fun NeliApp(
                 initialShowPremium = openPremiumAfterPlayerExit,
                 onConsumeInitialShowPremium = {
                     openPremiumAfterPlayerExit = false
-                },
-                onOpenNeliAi = {
-                    if (com.example.ai.NeliAiFeatureFlags.IS_AI_ENABLED) {
-                        isNeliAiOpen = true
-                    }
                 },
                 onOpenLocalVideos = { uris ->
                     activeLocalVideoUris = uris
@@ -2247,7 +2374,10 @@ fun NeliApp(
                 onSignUpWithPhone = { username, phone, password ->
                     neliViewModel.signUpWithPhone(username, phone, password)
                 },
-                onClearError = { neliViewModel.clearAuthError() }
+                onClearError = { neliViewModel.clearAuthError() },
+                externalAuthAction = externalAuthAction,
+                externalAuthEmailHint = externalAuthEmailHint,
+                externalAuthTick = externalAuthTick
             )
         } else if (showFirstTimeWelcome && !showFullPlayer) {
             com.example.ui.components.NeliFirstTimeWelcomeScreen(
@@ -2305,32 +2435,6 @@ fun NeliApp(
         }
 
         // Global Celebration popups & festive overlays removed to keep startup and browsing lightweight & clean.
-
-        // Global Hands-Free Neli AI Assistant Host (hidden when IS_AI_ENABLED == false)
-        if (com.example.ai.NeliAiFeatureFlags.IS_AI_ENABLED) {
-            val neliSubState by com.example.data.NeliSubscriptionManager.subscriptionState.collectAsState()
-            val isUserPremium = neliSubState.isActiveNow ||
-                com.example.data.NeliFreeForeverAccountsManager.isSpecialAdFreeUser(currentUser)
-            com.example.ai.NeliAiGlobalHost(
-                isOpen = isNeliAiOpen,
-                onSetOpen = { isNeliAiOpen = it },
-                neliViewModel = neliViewModel,
-                activeChannel = activeChannel,
-                playerController = sharedPlayerController,
-                isSmartTv = isTvMode,
-                isPremiumActive = isUserPremium,
-                onPlayChannel = { ch -> startOrSwitchChannel(ch) },
-                onClosePlayer = { closeAndReleasePlayback() },
-                onOpenPremium = {
-                    if (activeChannel != null) closeAndReleasePlayback()
-                    openPremiumAfterPlayerExit = true
-                },
-                onAiActiveInPlayerChanged = { active ->
-                    isNeliAiActiveInPlayer = active
-                },
-                assistVoiceTriggerTick = assistVoiceTriggerTick
-            )
-        }
 
         // Smart TV Remote Numbered Channel Surfing OSD (1 = Azam One, supports 1-999 with 3s auto-tune)
         if (isTvMode) {

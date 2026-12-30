@@ -1488,9 +1488,7 @@ fun NeliHomepageAutoUpdatePopupDialog() {
     val context = LocalContext.current
     val releaseInfo by NeliAppUpdateManager.releaseInfo.collectAsState()
     val showPopup by NeliAppUpdateManager.showHomepageUpdatePopup.collectAsState()
-    val autoUpdateEnabled by NeliAppUpdateManager.autoUpdateEnabled.collectAsState()
     val statusBannerMessage by NeliAppUpdateManager.apkDownloadStatusMessage.collectAsState()
-    val isMandatory by NeliAppUpdateManager.isMandatoryUpdateRequired.collectAsState()
     val isUserTriggeredPopup by NeliAppUpdateManager.isUserTriggeredPopup.collectAsState()
     val inAppProgress by NeliAppUpdateManager.inAppDownloadProgress.collectAsState()
     val isDownloadComplete by NeliAppUpdateManager.isInAppDownloadComplete.collectAsState()
@@ -1502,14 +1500,7 @@ fun NeliHomepageAutoUpdatePopupDialog() {
     if (!releaseInfo.isNewUpdateAvailable || !showPopup) return
     if (isSimulatorOrEmulator && !isUserTriggeredPopup) return
 
-    // On real Android TV devices, Force Update is centered and mandatory with NO "Later" button.
-    val enforceMandatory = if (isTvDevice && !isSimulatorOrEmulator) {
-        true
-    } else {
-        isMandatory && !isSimulatorOrEmulator
-    }
-
-    // Auto-focus the Update or Install button on Android TV so remote growing halo appears immediately
+    // Auto-focus the Download or Install button on Android TV so remote growing halo appears immediately
     LaunchedEffect(releaseInfo.isNewUpdateAvailable, showPopup, isDownloadComplete, inAppProgress, isTvDevice) {
         if (isTvDevice) {
             for (waitMs in listOf(120L, 260L)) {
@@ -1528,191 +1519,199 @@ fun NeliHomepageAutoUpdatePopupDialog() {
 
     val isActivelyDownloading = inAppProgress != null && !isDownloadComplete
 
+    // STRICT MANDATORY UPDATE: No Close, No "Later", No Back-press bypass, No tap-outside dismiss.
+    // Users MUST update NeliPlay before they can continue using the app.
     Dialog(
-        onDismissRequest = {
-            if (!enforceMandatory && !isActivelyDownloading) {
-                NeliAppUpdateManager.deferUpdateUntilNextLaunch()
-            }
-        },
+        onDismissRequest = { /* Mandatory update — cannot be dismissed */ },
         properties = androidx.compose.ui.window.DialogProperties(
-            dismissOnBackPress = !enforceMandatory && !isActivelyDownloading,
-            dismissOnClickOutside = !enforceMandatory && !isActivelyDownloading,
+            dismissOnBackPress = false,
+            dismissOnClickOutside = false,
             usePlatformDefaultWidth = false
         )
     ) {
-        Column(
-            modifier = Modifier
-                .padding(horizontal = 24.dp, vertical = 16.dp)
-                .fillMaxWidth()
-                .widthIn(max = if (isTvDevice) 520.dp else 440.dp)
-                .clip(RoundedCornerShape(22.dp))
-                .background(Color(0xFF0A1022))
-                .border(1.5.dp, com.example.ui.theme.NeliPinkOrangeBrush, RoundedCornerShape(22.dp))
-                .padding(20.dp)
-                .testTag("mandatory_in_app_update_dialog"),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = if (enforceMandatory) "UPDATE REQUIRED" else "NEW UPDATE AVAILABLE",
-                    color = com.example.ui.theme.NeliWarmOrange,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    letterSpacing = 1.sp
-                )
-                Text(
-                    text = "NeliPlay ${releaseInfo.versionTag} is Ready",
-                    color = Color.White,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "Install the latest NeliPlay release for new movies, faster streaming & fixes.",
-                    color = NeliTextSecondary,
-                    fontSize = 12.sp
-                )
-            }
+        androidx.activity.compose.BackHandler(enabled = true) {
+            // Swallow Back press so mandatory update screen stays locked until updated
+        }
 
-            // What's New notes directly from GitHub Release
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xE8040712)),
+            contentAlignment = Alignment.Center
+        ) {
             Column(
                 modifier = Modifier
+                    .padding(horizontal = 22.dp, vertical = 16.dp)
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(NeliSurfaceVariant)
-                    .border(1.dp, NeliBorder, RoundedCornerShape(14.dp))
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                    .widthIn(max = if (isTvDevice) 540.dp else 440.dp)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(Color(0xFF0A1022))
+                    .border(1.5.dp, com.example.ui.theme.NeliPinkOrangeBrush, RoundedCornerShape(22.dp))
+                    .padding(20.dp)
+                    .testTag("mandatory_in_app_update_dialog"),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Text(
-                    text = "What's New",
-                    color = NeliGenreCyan,
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 190.dp)
-                        .verticalScroll(rememberScrollState())
-                ) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = releaseInfo.whatsNewNotes,
-                        color = NeliTextPrimary,
-                        fontSize = 12.5.sp,
-                        lineHeight = 18.sp
+                        text = "MANDATORY UPDATE REQUIRED",
+                        color = com.example.ui.theme.NeliWarmOrange,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 1.sp
+                    )
+                    Text(
+                        text = "Update NeliPlay to ${releaseInfo.versionTag}",
+                        color = Color.White,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = if (isDownloadComplete) {
+                            "Update is downloaded and ready. Tap Install (Sanikisha) to update and open NeliPlay."
+                        } else if (isActivelyDownloading) {
+                            "Downloading in background — you can leave the app. You'll be prompted to install (Sanikisha) as soon as it finishes."
+                        } else {
+                            "You must update to continue using NeliPlay. Download runs in background and opens the installer automatically when complete."
+                        },
+                        color = NeliTextSecondary,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp
                     )
                 }
-            }
 
-            if (inAppProgress != null) {
-                val dialogBytesInfo by NeliAppUpdateManager.inAppDownloadBytesInfo.collectAsState()
-                val dialogStageLabel by NeliAppUpdateManager.inAppDownloadStageLabel.collectAsState()
+                // What's New notes directly from GitHub Release
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF0F1830))
-                        .border(1.dp, Color(0xFF1F3058), RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(NeliSurfaceVariant)
+                        .border(1.dp, NeliBorder, RoundedCornerShape(14.dp))
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = dialogStageLabel.ifBlank {
-                                if (isDownloadComplete) "Ready to Install" else "Downloading Update..."
-                            },
-                            color = Color.White,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Text(
-                            text = "${((inAppProgress ?: 0f) * 100).toInt()}%",
-                            color = if (isDownloadComplete) Color(0xFF22C55E) else NeliMagenta,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Black
-                        )
-                    }
-                    androidx.compose.material3.LinearProgressIndicator(
-                        progress = { (inAppProgress ?: 0f).coerceIn(0f, 1f) },
+                    Text(
+                        text = "What's New",
+                        color = NeliGenreCyan,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(7.dp)
-                            .clip(RoundedCornerShape(4.dp)),
-                        color = if (isDownloadComplete) Color(0xFF22C55E) else NeliMagenta,
-                        trackColor = Color(0xFF1E2D50)
-                    )
-                    if (dialogBytesInfo.isNotBlank()) {
+                            .heightIn(max = 180.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
                         Text(
-                            text = dialogBytesInfo,
-                            color = NeliTextSecondary,
-                            fontSize = 11.sp
+                            text = releaseInfo.whatsNewNotes,
+                            color = NeliTextPrimary,
+                            fontSize = 12.5.sp,
+                            lineHeight = 18.sp
                         )
                     }
                 }
-            }
 
-            if (!statusBannerMessage.isNullOrBlank()) {
-                Text(
-                    text = statusBannerMessage!!,
-                    color = Color(0xFF10B981),
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-
-            if (isDownloadComplete) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Button(
-                        onClick = {
-                            NeliAppUpdateManager.installDownloadedApkNow(context)
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
-                        shape = RoundedCornerShape(14.dp),
+                if (inAppProgress != null) {
+                    val dialogBytesInfo by NeliAppUpdateManager.inAppDownloadBytesInfo.collectAsState()
+                    val dialogStageLabel by NeliAppUpdateManager.inAppDownloadStageLabel.collectAsState()
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(50.dp)
-                            .focusRequester(installFocusRequester)
-                            .tvButtonGrow(
-                                shape = RoundedCornerShape(14.dp),
-                                focusScale = 1.06f,
-                                onClick = {
-                                    NeliAppUpdateManager.installDownloadedApkNow(context)
-                                }
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFF0F1830))
+                            .border(1.dp, Color(0xFF1F3058), RoundedCornerShape(12.dp))
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = dialogStageLabel.ifBlank {
+                                    if (isDownloadComplete) "Ready to Install (Sanikisha)" else "Downloading in Background..."
+                                },
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f)
                             )
-                            .testTag("mandatory_install_update_button")
-                    ) {
-                        Text(
-                            text = "Install Update",
-                            color = Color.White,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Download Again",
-                            color = NeliGenreCyan,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            Text(
+                                text = "${((inAppProgress ?: 0f) * 100).toInt()}%",
+                                color = if (isDownloadComplete) Color(0xFF22C55E) else NeliMagenta,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Black
+                            )
+                        }
+                        androidx.compose.material3.LinearProgressIndicator(
+                            progress = { (inAppProgress ?: 0f).coerceIn(0f, 1f) },
                             modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
+                                .fillMaxWidth()
+                                .height(7.dp)
+                                .clip(RoundedCornerShape(4.dp)),
+                            color = if (isDownloadComplete) Color(0xFF22C55E) else NeliMagenta,
+                            trackColor = Color(0xFF1E2D50)
+                        )
+                        if (dialogBytesInfo.isNotBlank()) {
+                            Text(
+                                text = dialogBytesInfo,
+                                color = NeliTextSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                }
+
+                if (!statusBannerMessage.isNullOrBlank()) {
+                    Text(
+                        text = statusBannerMessage!!,
+                        color = Color(0xFF10B981),
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        lineHeight = 16.sp
+                    )
+                }
+
+                if (isDownloadComplete) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                NeliAppUpdateManager.installDownloadedApkNow(context)
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(52.dp)
+                                .focusRequester(installFocusRequester)
+                                .tvButtonGrow(
+                                    shape = RoundedCornerShape(14.dp),
+                                    focusScale = 1.06f,
+                                    onClick = {
+                                        NeliAppUpdateManager.installDownloadedApkNow(context)
+                                    }
+                                )
+                                .testTag("mandatory_install_update_button")
+                        ) {
+                            Text(
+                                text = "Install Update (Sanikisha)",
+                                color = Color.White,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(10.dp))
                                 .tvGeminiFocusable(
-                                    shape = RoundedCornerShape(8.dp),
+                                    shape = RoundedCornerShape(10.dp),
                                     onClick = {
                                         NeliAppUpdateManager.downloadApkWithProgress(
                                             context = context,
@@ -1729,110 +1728,105 @@ fun NeliHomepageAutoUpdatePopupDialog() {
                                     )
                                 }
                                 .padding(horizontal = 16.dp, vertical = 12.dp)
-                                .testTag("mandatory_redownload_update_button")
-                        )
-                        if (!enforceMandatory) {
+                                .testTag("mandatory_redownload_update_button"),
+                            contentAlignment = Alignment.Center
+                        ) {
                             Text(
-                                text = "Later",
-                                color = NeliTextSecondary,
+                                text = "Download Again",
+                                color = NeliGenreCyan,
                                 fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .tvGeminiFocusable(
-                                        shape = RoundedCornerShape(8.dp),
-                                        onClick = { NeliAppUpdateManager.deferUpdateUntilNextLaunch() }
-                                    )
-                                    .clickable { NeliAppUpdateManager.deferUpdateUntilNextLaunch() }
-                                    .padding(horizontal = 16.dp, vertical = 12.dp)
-                                    .testTag("update_dialog_later_button")
+                                fontWeight = FontWeight.SemiBold
                             )
                         }
+                        Text(
+                            text = "The downloaded APK is deleted automatically after updating to save storage.",
+                            color = NeliTextSecondary,
+                            fontSize = 11.sp
+                        )
                     }
-                }
-            } else if (isActivelyDownloading) {
-                Button(
-                    onClick = { },
-                    enabled = false,
-                    colors = ButtonDefaults.buttonColors(
-                        disabledContainerColor = NeliMagenta.copy(alpha = 0.55f),
-                        disabledContentColor = Color.White
-                    ),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp)
-                        .testTag("downloading_progress_button")
-                ) {
-                    CircularProgressIndicator(
-                        color = Color.White,
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Downloading... ${((inAppProgress ?: 0f) * 100).toInt()}%",
-                        color = Color.White,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            } else {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(com.example.ui.theme.NeliPinkOrangeBrush)
-                            .focusRequester(downloadFocusRequester)
-                            .tvButtonGrow(
-                                shape = RoundedCornerShape(14.dp),
-                                focusScale = 1.06f,
-                                onClick = {
+                } else if (isActivelyDownloading) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = { },
+                            enabled = false,
+                            colors = ButtonDefaults.buttonColors(
+                                disabledContainerColor = NeliMagenta.copy(alpha = 0.55f),
+                                disabledContentColor = Color.White
+                            ),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(52.dp)
+                                .testTag("downloading_progress_button")
+                        ) {
+                            CircularProgressIndicator(
+                                color = Color.White,
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Downloading... ${((inAppProgress ?: 0f) * 100).toInt()}%",
+                                color = Color.White,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Text(
+                            text = "You can leave NeliPlay while downloading — install prompt appears automatically when done.",
+                            color = NeliTextSecondary,
+                            fontSize = 11.sp
+                        )
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(52.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(com.example.ui.theme.NeliPinkOrangeBrush)
+                                .focusRequester(downloadFocusRequester)
+                                .tvButtonGrow(
+                                    shape = RoundedCornerShape(14.dp),
+                                    focusScale = 1.06f,
+                                    onClick = {
+                                        NeliAppUpdateManager.downloadApkWithProgress(
+                                            context = context,
+                                            apkUrl = releaseInfo.apkDownloadUrl,
+                                            versionTag = releaseInfo.versionTag
+                                        )
+                                    }
+                                )
+                                .clickable {
                                     NeliAppUpdateManager.downloadApkWithProgress(
                                         context = context,
                                         apkUrl = releaseInfo.apkDownloadUrl,
                                         versionTag = releaseInfo.versionTag
                                     )
                                 }
+                                .testTag("mandatory_download_update_button"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Install Update Now",
+                                color = Color.White,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.ExtraBold
                             )
-                            .clickable {
-                                NeliAppUpdateManager.downloadApkWithProgress(
-                                    context = context,
-                                    apkUrl = releaseInfo.apkDownloadUrl,
-                                    versionTag = releaseInfo.versionTag
-                                )
-                            }
-                            .testTag("mandatory_download_update_button"),
-                        contentAlignment = Alignment.Center
-                    ) {
+                        }
                         Text(
-                            text = "Update Now",
-                            color = Color.White,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                    }
-                    if (!enforceMandatory) {
-                        Text(
-                            text = "Later • Open App",
+                            text = "Installer opens automatically when download finishes • APK auto-deleted after install.",
                             color = NeliTextSecondary,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .tvGeminiFocusable(
-                                    shape = RoundedCornerShape(10.dp),
-                                    onClick = { NeliAppUpdateManager.deferUpdateUntilNextLaunch() }
-                                )
-                                .clickable { NeliAppUpdateManager.deferUpdateUntilNextLaunch() }
-                                .padding(horizontal = 18.dp, vertical = 12.dp)
-                                .testTag("update_dialog_later_button")
+                            fontSize = 11.sp
                         )
                     }
                 }

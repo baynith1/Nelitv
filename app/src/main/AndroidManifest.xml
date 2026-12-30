@@ -50,10 +50,18 @@
         </intent>
         <package android:name="com.google.android.katniss" />
         <package android:name="com.google.android.googlequicksearchbox" />
+        <package android:name="com.google.android.apps.bard" />
         <package android:name="com.google.android.tts" />
         <package android:name="com.google.android.as" />
         <package android:name="com.samsung.android.bixby.agent" />
+        <package android:name="com.samsung.android.bixby.service" />
+        <package android:name="com.samsung.android.app.routines" />
         <package android:name="com.samsung.android.honeyboard" />
+        <package android:name="com.amazon.dee.app" />
+        <package android:name="com.openai.chatgpt" />
+        <package android:name="com.anthropic.claude" />
+        <package android:name="com.microsoft.copilot" />
+        <package android:name="ai.perplexity.app.android" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
@@ -158,9 +166,12 @@
                 <action android:name="com.google.android.gms.actions.SEARCH_ACTION" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
-            <!-- Universal External AI Assistant Command Entry Point (Gemini, Bixby, Alexa, Copilot, Automation) -->
+            <!-- Universal External AI Assistant Command Entry Point (Google Assistant, Gemini, Samsung Bixby, Siri, Alexa, ChatGPT, Claude, Copilot, Perplexity) -->
             <intent-filter>
                 <action android:name="com.nelitv.app.ACTION_AI_COMMAND" />
+                <action android:name="android.intent.action.VOICE_COMMAND" />
+                <action android:name="com.samsung.android.bixby.intent.action.BIXBY_ACTION" />
+                <action android:name="com.samsung.android.bixby.action.PERFORM_ACTION" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
             <!-- Allow opening any local phone video (including Movies/NeliPlay Movies) directly in NeliPlay Player offline -->
@@ -227,6 +238,38 @@
                 <data android:scheme="neliplay" android:host="action" />
                 <data android:scheme="neliplay" android:host="ai" />
                 <data android:scheme="neliplay" android:host="command" />
+                <data android:scheme="neliplay" android:host="assistant" />
+                <data android:scheme="neliplay" android:host="gemini" />
+                <data android:scheme="neliplay" android:host="bixby" />
+                <data android:scheme="neliplay" android:host="siri" />
+                <data android:scheme="neliplay" android:host="alexa" />
+                <data android:scheme="neliplay" android:host="chatgpt" />
+                <data android:scheme="neliplay" android:host="claude" />
+                <data android:scheme="neliplay" android:host="copilot" />
+                <data android:scheme="neliplay" android:host="perplexity" />
+                <data android:scheme="neliplay" android:host="signin" />
+                <data android:scheme="neliplay" android:host="sign-in" />
+                <data android:scheme="neliplay" android:host="login" />
+                <data android:scheme="neliplay" android:host="log-in" />
+                <data android:scheme="neliplay" android:host="auth" />
+                <data android:scheme="neliplay" android:host="google-signin" />
+                <data android:scheme="neliplay" android:host="signup" />
+                <data android:scheme="neliplay" android:host="sign-up" />
+                <data android:scheme="neliplay" android:host="register" />
+                <data android:scheme="neliplay" android:host="signout" />
+                <data android:scheme="neliplay" android:host="sign-out" />
+                <data android:scheme="neliplay" android:host="logout" />
+                <data android:scheme="neliplay" android:host="premium" />
+                <data android:scheme="neliplay" android:host="subscribe" />
+                <data android:scheme="neliplay" android:host="subscription" />
+                <data android:scheme="neliplay" android:host="vip" />
+                <data android:scheme="neliplay" android:host="pause" />
+                <data android:scheme="neliplay" android:host="resume" />
+                <data android:scheme="neliplay" android:host="stop" />
+                <data android:scheme="neliplay" android:host="next" />
+                <data android:scheme="neliplay" android:host="previous" />
+                <data android:scheme="neliplay" android:host="seek" />
+                <data android:scheme="neliplay" android:host="back" />
                 <data android:scheme="neliplay" android:host="genre" />
                 <data android:scheme="neliplay" android:host="country" />
                 <data android:scheme="neliplay" android:host="year" />
@@ -273,78 +316,30 @@
             android:foregroundServiceType="dataSync" />
 
         <service
+            android:name=".data.NeliAppUpdateDownloadService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <service
             android:name=".data.NeliCatalogBackgroundSyncJobService"
             android:enabled="true"
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
 
-        <activity
-            android:name=".ai.NeliAiAssistActivity"
-            android:exported="true"
-            android:excludeFromRecents="true"
-            android:label="Neli AI Assistant"
-            android:theme="@android:style/Theme.Translucent.NoTitleBar">
-            <intent-filter>
-                <action android:name="android.intent.action.ASSIST" />
-                <category android:name="android.intent.category.DEFAULT" />
-            </intent-filter>
-            <intent-filter>
-                <action android:name="android.intent.action.VOICE_COMMAND" />
-                <category android:name="android.intent.category.DEFAULT" />
-            </intent-filter>
-            <intent-filter>
-                <action android:name="android.intent.action.SEARCH_LONG_PRESS" />
-                <category android:name="android.intent.category.DEFAULT" />
-            </intent-filter>
-        </activity>
-
-        <!-- Android Default Digital Assistant Registration (Settings -> Default Apps -> Digital Assistant & Hold Power Button) -->
-        <service
-            android:name=".ai.NeliVoiceInteractionService"
-            android:exported="true"
-            android:label="Neli AI Assistant"
-            android:permission="android.permission.BIND_VOICE_INTERACTION">
-            <meta-data
-                android:name="android.voice_interaction"
-                android:resource="@xml/neli_voice_interaction_service" />
-            <intent-filter>
-                <action android:name="android.service.voice.VoiceInteractionService" />
-            </intent-filter>
-        </service>
-
-        <service
-            android:name=".ai.NeliVoiceInteractionSessionService"
-            android:exported="false"
-            android:permission="android.permission.BIND_VOICE_INTERACTION" />
-
-        <service
-            android:name=".ai.NeliRecognitionService"
-            android:exported="true"
-            android:label="Neli AI Voice Recognition">
-            <intent-filter>
-                <action android:name="android.speech.RecognitionService" />
-                <category android:name="android.intent.category.DEFAULT" />
-            </intent-filter>
-        </service>
-
-        <receiver
-            android:name=".ai.NeliDeviceAdminReceiver"
-            android:description="@string/app_name"
-            android:exported="true"
-            android:label="Neli AI Screen Lock"
-            android:permission="android.permission.BIND_DEVICE_ADMIN">
-            <meta-data
-                android:name="android.app.device_admin"
-                android:resource="@xml/neli_device_admin" />
-            <intent-filter>
-                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
-            </intent-filter>
-        </receiver>
-
         <service
             android:name=".notifications.NeliFloatingOverlayService"
             android:enabled="true"
             android:exported="false" />
+
+        <receiver
+            android:name=".data.NeliPackageReplacedReceiver"
+            android:enabled="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <receiver
             android:name=".notifications.DailyNotificationReceiver"

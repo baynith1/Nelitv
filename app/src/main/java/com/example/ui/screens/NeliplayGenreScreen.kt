@@ -158,86 +158,93 @@ fun NeliplayGenreScreen(
         }
     }
 
-    val rankedItems = remember(selectedCategory, mediaCatalog, resolvedHongniuTypeId, isFamilyMode) {
-        val safe = mediaCatalog.filter {
-            it.published && !it.isSportsCategory &&
-                (!isFamilyMode || (!it.isAdult && it.contentTypeTag != "mature_romance" && !it.rating.equals("18+", true)))
-        }
-        val key = selectedCategory.trim()
-        val filtered = when {
-            key.equals("Popular", true) || key.equals("TOP100", true) || key.equals("All", true) || key.equals("Trending", true) -> safe
-            key.contains("Swahili", true) -> safe.filter { isSwahiliNarratedItem(it) }
-            key.contains("Anime", true) -> safe.filter { it.isAnime || it.genre.contains("Anime", true) }
-            key.equals("Kids", true) -> safe.filter {
-                it.isKids ||
-                    it.genre.contains("Animation", true) ||
-                    it.genre.contains("Family", true) ||
-                    it.genre.contains("Kids", true)
+    val rankedItems by androidx.compose.runtime.produceState<List<MediaContent>>(
+        initialValue = emptyList(),
+        key1 = selectedCategory,
+        key2 = mediaCatalog.size,
+        key3 = resolvedHongniuTypeId to isFamilyMode
+    ) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            val safe = mediaCatalog.filter {
+                it.published && !it.isSportsCategory &&
+                    (!isFamilyMode || (!it.isAdult && it.contentTypeTag != "mature_romance" && !it.rating.equals("18+", true)))
             }
-            key.equals("Midnight", true) -> if (isFamilyMode) emptyList() else mediaCatalog.filter {
-                it.published && MediaContentRepository.isMidnightMedia(it)
-            }
-            key.equals("Hollywood", true) -> safe.filter { m ->
-                !isSwahiliNarratedItem(m) && (
-                    m.originalLanguage.equals("en", true) ||
-                        m.production.contains("USA", true) ||
-                        m.production.contains("United States", true) ||
-                        m.productionCountries.any { it.contains("United States", true) || it.equals("US", true) }
-                    )
-            }
-            key.equals("Bollywood", true) -> safe.filter { m ->
-                m.originalLanguage.equals("hi", true) ||
-                    m.production.contains("India", true) ||
-                    m.productionCountries.any { it.contains("India", true) || it.equals("IN", true) }
-            }
-            key.equals("Nollywood", true) -> safe.filter { m ->
-                m.production.contains("Nigeria", true) ||
-                    m.productionCountries.any { it.contains("Nigeria", true) || it.equals("NG", true) }
-            }
-            key.equals("K-Drama", true) -> safe.filter { m ->
-                !m.isVerticalShortDrama && (
-                    m.originalLanguage.equals("ko", true) ||
-                        m.production.contains("Korea", true) ||
-                        m.productionCountries.any { it.contains("Korea", true) || it.equals("KR", true) }
-                    )
-            }
-            key.equals("C-Drama", true) -> safe.filter { m ->
-                !m.isVerticalShortDrama && (
-                    m.originalLanguage.equals("zh", true) ||
-                        m.production.contains("China", true) ||
-                        m.productionCountries.any { it.contains("China", true) || it.equals("CN", true) }
-                    )
-            }
-            key.contains("Short Drama", true) || key.equals("ShortTV", true) -> safe.filter { it.isVerticalShortDrama || it.isShortDrama }
-            key.equals("Series", true) || key.equals("TV", true) -> safe.filter { it.isSeries }
-            key.equals("Movies", true) || key.equals("Movie", true) -> safe.filter { it.isMovie && !it.isSeries }
-            key.startsWith("Country:", true) -> {
-                val c = key.substringAfter(":").trim()
-                safe.filter { m ->
-                    m.productionCountries.any { it.contains(c, true) } ||
-                        m.production.contains(c, true) ||
-                        m.originalLanguage.equals(c, true)
+            val key = selectedCategory.trim()
+            val filtered = when {
+                key.equals("Popular", true) || key.equals("TOP100", true) || key.equals("All", true) || key.equals("Trending", true) -> safe
+                key.contains("Swahili", true) -> safe.filter { isSwahiliNarratedItem(it) }
+                key.contains("Anime", true) -> safe.filter { it.isAnime || it.genre.contains("Anime", true) }
+                key.equals("Kids", true) -> safe.filter {
+                    it.isKids ||
+                        it.genre.contains("Animation", true) ||
+                        it.genre.contains("Family", true) ||
+                        it.genre.contains("Kids", true)
+                }
+                key.equals("Midnight", true) -> if (isFamilyMode) emptyList() else mediaCatalog.filter {
+                    it.published && MediaContentRepository.isMidnightMedia(it)
+                }
+                key.equals("Hollywood", true) -> safe.filter { m ->
+                    !isSwahiliNarratedItem(m) && (
+                        m.originalLanguage.equals("en", true) ||
+                            m.production.contains("USA", true) ||
+                            m.production.contains("United States", true) ||
+                            m.productionCountries.any { it.contains("United States", true) || it.equals("US", true) }
+                        )
+                }
+                key.equals("Bollywood", true) -> safe.filter { m ->
+                    m.originalLanguage.equals("hi", true) ||
+                        m.production.contains("India", true) ||
+                        m.productionCountries.any { it.contains("India", true) || it.equals("IN", true) }
+                }
+                key.equals("Nollywood", true) -> safe.filter { m ->
+                    m.production.contains("Nigeria", true) ||
+                        m.productionCountries.any { it.contains("Nigeria", true) || it.equals("NG", true) }
+                }
+                key.equals("K-Drama", true) -> safe.filter { m ->
+                    !m.isVerticalShortDrama && (
+                        m.originalLanguage.equals("ko", true) ||
+                            m.production.contains("Korea", true) ||
+                            m.productionCountries.any { it.contains("Korea", true) || it.equals("KR", true) }
+                        )
+                }
+                key.equals("C-Drama", true) -> safe.filter { m ->
+                    !m.isVerticalShortDrama && (
+                        m.originalLanguage.equals("zh", true) ||
+                            m.production.contains("China", true) ||
+                            m.productionCountries.any { it.contains("China", true) || it.equals("CN", true) }
+                        )
+                }
+                key.contains("Short Drama", true) || key.equals("ShortTV", true) -> safe.filter { it.isVerticalShortDrama || it.isShortDrama }
+                key.equals("Series", true) || key.equals("TV", true) -> safe.filter { it.isSeries }
+                key.equals("Movies", true) || key.equals("Movie", true) -> safe.filter { it.isMovie && !it.isSeries }
+                key.startsWith("Country:", true) -> {
+                    val c = key.substringAfter(":").trim()
+                    safe.filter { m ->
+                        m.productionCountries.any { it.contains(c, true) } ||
+                            m.production.contains(c, true) ||
+                            m.originalLanguage.equals(c, true)
+                    }
+                }
+                key.startsWith("Year:", true) -> {
+                    val y = key.substringAfter(":").trim()
+                    safe.filter { it.releaseYear.contains(y, true) }
+                }
+                else -> safe.filter { m ->
+                    (resolvedHongniuTypeId != null && m.providerCategoryId == resolvedHongniuTypeId) ||
+                        m.primaryGenre.equals(key, true) ||
+                        m.genre.contains(key, true) ||
+                        m.subGenres.any { it.contains(key, true) }
                 }
             }
-            key.startsWith("Year:", true) -> {
-                val y = key.substringAfter(":").trim()
-                safe.filter { it.releaseYear.contains(y, true) }
-            }
-            else -> safe.filter { m ->
-                (resolvedHongniuTypeId != null && m.providerCategoryId == resolvedHongniuTypeId) ||
-                    m.primaryGenre.equals(key, true) ||
-                    m.genre.contains(key, true) ||
-                    m.subGenres.any { it.contains(key, true) }
-            }
+            filtered
+                .sortedByDescending {
+                    (if (it.releaseYear.startsWith("2026")) 25 else if (it.releaseYear.startsWith("2025")) 15 else 0) +
+                        (it.rating.toDoubleOrNull()?.times(4)?.toInt() ?: 20) +
+                        (if (it.tmdbId > 0L) 10 else 0)
+                }
+                .distinctBy { it.id }
+                .take(100)
         }
-        filtered
-            .sortedByDescending {
-                (if (it.releaseYear.startsWith("2026")) 25 else if (it.releaseYear.startsWith("2025")) 15 else 0) +
-                    (it.rating.toDoubleOrNull()?.times(4)?.toInt() ?: 20) +
-                    (if (it.tmdbId > 0L) 10 else 0)
-            }
-            .distinctBy { it.id }
-            .take(100)
     }
 
     val cutoutTop = WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
@@ -261,8 +268,8 @@ fun NeliplayGenreScreen(
                 onClick = onBack,
                 modifier = Modifier
                     .align(Alignment.CenterStart)
-                    .size(44.dp)
-                    .tvGeminiFocusable(shape = RoundedCornerShape(22.dp), onClick = onBack)
+                    .size(48.dp)
+                    .tvGeminiFocusable(shape = RoundedCornerShape(24.dp), onClick = onBack)
                     .testTag("genre_back_button")
             ) {
                 Icon(

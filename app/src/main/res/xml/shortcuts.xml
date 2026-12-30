@@ -74,7 +74,25 @@
         </capability-binding>
     </shortcut>
 
-    <!-- Google Assistant & Gemini App Action: Open any NeliPlay destination (Home, Movies, Series, Short TV, Live TV, Library, My List, Downloads, Watch History, Account, Settings, Coming Soon, Search) -->
+    <shortcut
+        android:shortcutId="sign_in"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_sign_in_short"
+        android:shortcutLongLabel="@string/shortcut_sign_in_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="neliplay://google-signin"
+            android:targetPackage="com.nelitv.app"
+            android:targetClass="com.example.MainActivity" />
+        <capability-binding android:key="actions.intent.OPEN_APP_FEATURE">
+            <parameter-binding
+                android:key="feature"
+                android:value="Sign In" />
+        </capability-binding>
+    </shortcut>
+
+    <!-- Google Assistant, Gemini & Samsung Bixby App Action: Open any NeliPlay destination (Home, Movies, Series, Short TV, Live TV, Library, My List, Downloads, Watch History, Account, Settings, Premium, Sign In, Coming Soon, Search) -->
     <capability android:name="actions.intent.OPEN_APP_FEATURE">
         <intent
             android:action="android.intent.action.VIEW"
@@ -86,7 +104,7 @@
         </intent>
     </capability>
 
-    <!-- Google Assistant & Gemini App Action: Universal in-app search ("Search for Spider-Man on NeliPlay", "Find Swahili movies on NeliPlay") -->
+    <!-- Google Assistant, Gemini & Samsung Bixby App Action: Universal in-app search ("Search for Spider-Man on NeliPlay", "Find Swahili movies on NeliPlay") -->
     <capability android:name="actions.intent.GET_THING">
         <intent
             android:action="android.intent.action.SEARCH"
@@ -94,6 +112,18 @@
             android:targetClass="com.example.MainActivity">
             <parameter
                 android:name="thing.name"
+                android:key="query" />
+        </intent>
+    </capability>
+
+    <!-- External AI Action: Play movies, series, episodes, or Live TV directly -->
+    <capability android:name="actions.intent.GET_DIGITAL_DOCUMENT">
+        <intent
+            android:action="android.media.action.MEDIA_PLAY_FROM_SEARCH"
+            android:targetPackage="com.nelitv.app"
+            android:targetClass="com.example.MainActivity">
+            <parameter
+                android:name="digitalDocument.name"
                 android:key="query" />
         </intent>
     </capability>

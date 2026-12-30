@@ -151,30 +151,29 @@ fun NeliAnimatedSplashScreen(
             )
         }
 
-        // Fast Splash exit ceiling: hydrate cached/bundled catalog immediately and wait at most
-        // 1.1s on cold install (0.3s cached), wrapped in a hard 1.4s guard so Splash NEVER slows launch.
+        // Fast Splash exit ceiling: hydrate cached/bundled catalog immediately and exit rapidly
         try {
-            kotlinx.coroutines.withTimeoutOrNull(1_400L) {
+            kotlinx.coroutines.withTimeoutOrNull(850L) {
                 com.example.data.NeliStartupSyncManager.awaitStartupSyncForSplash(
                     context = context.applicationContext,
-                    minDisplayMs = 240L,
-                    cachedMaxWaitMs = 320L,
-                    coldStartMaxWaitMs = 1_100L
+                    minDisplayMs = 120L,
+                    cachedMaxWaitMs = 180L,
+                    coldStartMaxWaitMs = 650L
                 )
             }
         } catch (_: Throwable) {
         }
-        loadingProgress.animateTo(1f, animationSpec = tween(durationMillis = 100))
+        loadingProgress.animateTo(1f, animationSpec = tween(durationMillis = 60))
 
         launch {
             exitScale.animateTo(
-                targetValue = 1.03f,
-                animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing)
+                targetValue = 1.02f,
+                animationSpec = tween(durationMillis = 80, easing = FastOutSlowInEasing)
             )
         }
         exitAlpha.animateTo(
             targetValue = 0f,
-            animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing)
+            animationSpec = tween(durationMillis = 80, easing = FastOutSlowInEasing)
         )
         onSplashFinished()
     }

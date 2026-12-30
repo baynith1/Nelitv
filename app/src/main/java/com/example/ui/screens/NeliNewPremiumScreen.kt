@@ -624,7 +624,7 @@ fun NeliNewPremiumScreen(
                     AnimatedContent(
                         targetState = activeMode,
                         transitionSpec = {
-                            fadeIn(tween(180)) togetherWith fadeOut(tween(140))
+                            fadeIn(tween(80)) togetherWith fadeOut(tween(60))
                         },
                         label = "premium_mode_switch"
                     ) { mode ->

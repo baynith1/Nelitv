@@ -1022,7 +1022,12 @@ fun PlayerScreen(
             isSettingsDrawerOpen -> isSettingsDrawerOpen = false
             isEpisodeDrawerOpen -> isEpisodeDrawerOpen = false
             else -> {
-                // Request portrait orientation synchronously BEFORE tearing down ExoPlayer so rotation is instant
+                // Detach fullscreen PlayerView surface cleanly, then pop screen immediately on frame 0
+                attachedPlayerView?.let { pv ->
+                    pv.player = null
+                }
+                onBack()
+                // Request portrait orientation right away without blocking UI state transition
                 try {
                     val isTablet = context.resources.configuration.smallestScreenWidthDp >= 600
                     val desiredExitOrientation = when {
@@ -1034,10 +1039,6 @@ fun PlayerScreen(
                         activity.requestedOrientation = desiredExitOrientation
                     }
                 } catch (_: Exception) {
-                }
-                // Detach fullscreen PlayerView surface before returning so portrait PlayerView binds cleanly with zero flicker
-                attachedPlayerView?.let { pv ->
-                    pv.player = null
                 }
                 if (ownsController) {
                     val decor = activity?.window?.decorView
@@ -1052,7 +1053,6 @@ fun PlayerScreen(
                         playerController.release()
                     }
                 }
-                onBack()
             }
         }
     }
@@ -1110,8 +1110,8 @@ fun PlayerScreen(
 
             androidx.compose.animation.AnimatedVisibility(
                 visible = isSeriesVod && isEpisodeDrawerOpen,
-                enter = fadeIn(),
-                exit = fadeOut(),
+                enter = fadeIn(androidx.compose.animation.core.tween(80)),
+                exit = fadeOut(androidx.compose.animation.core.tween(70)),
                 modifier = Modifier.align(Alignment.CenterEnd)
             ) {
                 InPlayerEpisodesDrawer(
@@ -4263,9 +4263,16 @@ fun EmbeddedChannelWebViewPlayer(
             customFullscreenView = null
             customViewCallback = null
         } else {
-            silenceAndStopWebView(webViewRef, true)
-            restoreBrowseOrientationNow()
+            // Pop screen immediately on frame 0 so Back from WebView/YouTube/Embedded Live TV never stalls
+            val wvToStop = webViewRef
             onBack()
+            restoreBrowseOrientationNow()
+            val decor = activity?.window?.decorView
+            if (decor != null && wvToStop != null) {
+                decor.post { silenceAndStopWebView(wvToStop, true) }
+            } else {
+                silenceAndStopWebView(wvToStop, true)
+            }
         }
     }
 

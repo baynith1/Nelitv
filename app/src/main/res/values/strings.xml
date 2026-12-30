@@ -14,4 +14,6 @@
     <string name="shortcut_search_long">Search Neliplay Catalog</string>
     <string name="shortcut_downloads_short">Downloads</string>
     <string name="shortcut_downloads_long">Open Offline Downloads</string>
+    <string name="shortcut_sign_in_short">Sign In</string>
+    <string name="shortcut_sign_in_long">Sign In to Neliplay with Google</string>
 </resources>

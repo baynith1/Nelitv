@@ -1141,7 +1141,7 @@ fun NeliTvPlayerPage(
                 val isUp = composeKeyEvent.type == KeyEventType.KeyUp
 
                 if (keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_ESCAPE) {
-                    if (isUp) {
+                    if (isDown && native.repeatCount == 0) {
                         handlePlayerBack()
                     }
                     return@onPreviewKeyEvent true

@@ -330,12 +330,23 @@ fun MediaDetailScreen(
         activeEpisodeIndex.coerceIn(0, (filteredEpisodes.size - 1).coerceAtLeast(0))
     )
 
-    val fullMediaCatalog by MediaContentRepository.mediaCatalog.collectAsState()
+    val catalogLanguageVersions by androidx.compose.runtime.produceState(
+        initialValue = media.playbackSources,
+        key1 = media.id,
+        key2 = media.playbackSources
+    ) {
+        val computed = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            val snapshot = MediaContentRepository.mediaCatalog.value
+            MediaContentRepository.findAllLanguageVersionsInCatalog(media, snapshot)
+                .ifEmpty { media.playbackSources }
+        }
+        value = computed
+    }
     val activePlaybackSources = remember(
         media.id,
         media.playbackSources,
         media.streamUrl,
-        fullMediaCatalog,
+        catalogLanguageVersions,
         currentVodEpisode?.id,
         currentVodEpisode?.playbackSources
     ) {
@@ -343,9 +354,7 @@ fun MediaDetailScreen(
         val rawSources = if (epSources.isNotEmpty()) {
             epSources.filter { it.isAuthorized }
         } else {
-            MediaContentRepository.findAllLanguageVersionsInCatalog(media, fullMediaCatalog)
-                .ifEmpty { media.playbackSources }
-                .filter { it.isAuthorized }
+            catalogLanguageVersions.filter { it.isAuthorized }
         }
         val ranked = com.example.model.rankPlaybackSourcesPreferEnglish(rawSources)
         val isHongniuMedia = media.id.startsWith("hn_", ignoreCase = true) ||
@@ -511,34 +520,41 @@ fun MediaDetailScreen(
         isDownloaded || downloadedIds.contains(media.id)
     }
 
-    val safeRecommended = remember(recommendedMedia, fullMediaCatalog, media.id, media.primaryGenre, media.isSeries) {
-        val nonSports = recommendedMedia.filter { !it.isSportsCategory && it.id != media.id }
-        val playableFromRecs = nonSports.filter { it.hasPlayableStream }
-        if (playableFromRecs.size >= 6) {
-            playableFromRecs
-        } else {
-            val existingIds = playableFromRecs.mapTo(HashSet()) { it.id }
-            val primaryGenreLower = media.primaryGenre.trim().lowercase()
-            val catalogPlayable = fullMediaCatalog.asSequence()
-                .filter {
-                    it.id != media.id &&
-                        it.id !in existingIds &&
-                        it.published &&
-                        !it.isAdult &&
-                        !it.isSportsCategory &&
-                        it.hasPlayableStream
-                }
-                .sortedWith(
-                    compareByDescending<MediaContent> {
-                        primaryGenreLower.isNotBlank() && it.genre.contains(primaryGenreLower, ignoreCase = true)
-                    }.thenByDescending { it.isSeries == media.isSeries }
-                        .thenByDescending { it.rating.toDoubleOrNull() ?: 0.0 }
-                )
-                .take(18 - playableFromRecs.size)
-                .toList()
-            val merged = playableFromRecs + catalogPlayable
-            if (merged.isNotEmpty()) merged else nonSports
+    val safeRecommended by androidx.compose.runtime.produceState(
+        initialValue = recommendedMedia.filter { !it.isSportsCategory && it.id != media.id },
+        key1 = media.id,
+        key2 = recommendedMedia
+    ) {
+        val computed = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            val nonSports = recommendedMedia.filter { !it.isSportsCategory && it.id != media.id }
+            val playableFromRecs = nonSports.filter { it.hasPlayableStream }
+            if (playableFromRecs.size >= 6) {
+                playableFromRecs
+            } else {
+                val existingIds = playableFromRecs.mapTo(HashSet()) { it.id }
+                val primaryGenreLower = media.primaryGenre.trim().lowercase()
+                val catalogPlayable = MediaContentRepository.mediaCatalog.value.asSequence()
+                    .filter {
+                        it.id != media.id &&
+                            it.id !in existingIds &&
+                            it.published &&
+                            !it.isAdult &&
+                            !it.isSportsCategory &&
+                            it.hasPlayableStream
+                    }
+                    .sortedWith(
+                        compareByDescending<MediaContent> {
+                            primaryGenreLower.isNotBlank() && it.genre.contains(primaryGenreLower, ignoreCase = true)
+                        }.thenByDescending { it.isSeries == media.isSeries }
+                            .thenByDescending { it.rating.toDoubleOrNull() ?: 0.0 }
+                    )
+                    .take(18 - playableFromRecs.size)
+                    .toList()
+                val merged = playableFromRecs + catalogPlayable
+                if (merged.isNotEmpty()) merged else nonSports
+            }
         }
+        value = computed
     }
     val gridColumns = when {
         isTvDevice || screenProfile.sizeClass == NeliScreenSizeClass.EXPANDED_TABLET -> 5

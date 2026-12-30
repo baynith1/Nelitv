@@ -786,8 +786,9 @@ fun HomeScreen(
             isSearchOpen = false
             neliViewModel.selectTab(BottomNavTab.HOME)
         } else if (selectedMedia != null) {
-            onReleaseInlinePlayer?.invoke()
+            // Pop Details state FIRST on frame 0 for instantaneous Back return, then release inline player asynchronously
             neliViewModel.navigateBackFromMediaDetails()
+            onReleaseInlinePlayer?.invoke()
         } else if (activeGenrePage != null) {
             neliViewModel.closeGenrePage()
         } else if (isSearchOpen) {
@@ -1400,8 +1401,8 @@ fun HomeScreen(
                     // Tablet Portrait: centered floating pill grouped neatly together; Phone: sleek docked bar
                     AnimatedVisibility(
                         visible = isBottomBarVisible,
-                        enter = slideInVertically(animationSpec = tween(220)) { it } + fadeIn(animationSpec = tween(180)),
-                        exit = slideOutVertically(animationSpec = tween(220)) { it } + fadeOut(animationSpec = tween(160)),
+                        enter = slideInVertically(animationSpec = tween(90)) { it } + fadeIn(animationSpec = tween(75)),
+                        exit = slideOutVertically(animationSpec = tween(80)) { it } + fadeOut(animationSpec = tween(65)),
                         modifier = Modifier.align(Alignment.BottomCenter)
                     ) {
                         if (useTabletFloatingBottomNav) {
@@ -1430,8 +1431,8 @@ fun HomeScreen(
             // Sleek floating Pull-to-Refresh & Online/Offline status pill
             AnimatedVisibility(
                 visible = !refreshFeedbackMessage.isNullOrBlank(),
-                enter = slideInVertically(animationSpec = tween(220)) { -it } + fadeIn(animationSpec = tween(180)),
-                exit = slideOutVertically(animationSpec = tween(220)) { -it } + fadeOut(animationSpec = tween(160)),
+                enter = slideInVertically(animationSpec = tween(95)) { -it } + fadeIn(animationSpec = tween(75)),
+                exit = slideOutVertically(animationSpec = tween(85)) { -it } + fadeOut(animationSpec = tween(65)),
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = 48.dp, start = 20.dp, end = 20.dp)
@@ -1598,11 +1599,16 @@ fun HomeScreen(
                         }
                     },
                     onBack = {
-                        onReleaseInlinePlayer?.invoke()
+                        // Pop Details screen FIRST on frame 0 so Back feels instantaneous, then clean up & check ad after frame
                         neliViewModel.navigateBackFromMediaDetails()
+                        onReleaseInlinePlayer?.invoke()
                         val hostAct = com.example.data.AuthenticationRepository.findActivity(context)
                         if (hostAct != null) {
-                            com.example.ads.NeliAdManager.showExitToCatalogInterstitial(hostAct, "media_details_exit")
+                            hostAct.window?.decorView?.post {
+                                if (!hostAct.isFinishing && !hostAct.isDestroyed) {
+                                    com.example.ads.NeliAdManager.showExitToCatalogInterstitial(hostAct, "media_details_exit")
+                                }
+                            }
                         }
                     },
                     onPlayChannel = { playable ->
@@ -1715,13 +1721,14 @@ private fun PersistentTabSlot(
         modifier = Modifier
             .fillMaxSize()
             .layout { measurable, constraints ->
-                val placeable = measurable.measure(constraints)
-                if (visible) {
+                // Skip measuring hidden tabs completely (0ms hidden cost) while preserving Composition & LazyListState
+                if (!visible) {
+                    layout(0, 0) {}
+                } else {
+                    val placeable = measurable.measure(constraints)
                     layout(placeable.width, placeable.height) {
                         placeable.place(0, 0)
                     }
-                } else {
-                    layout(0, 0) {}
                 }
             }
     ) {

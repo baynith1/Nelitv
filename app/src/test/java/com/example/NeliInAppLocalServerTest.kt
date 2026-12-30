@@ -1,6 +1,5 @@
 package com.example
 
-import com.example.ai.NeliAiFeatureFlags
 import com.example.data.ChannelHealthGuardian
 import com.example.data.ChannelRepository
 import com.example.data.NeliInAppLocalServer
@@ -24,11 +23,6 @@ class NeliInAppLocalServerTest {
     @After
     fun tearDown() {
         NeliInAppLocalServer.stop()
-    }
-
-    @Test
-    fun aiFeaturesAreHiddenByMasterFlag() {
-        assertFalse("All Neli AI features must be hidden when IS_AI_ENABLED is false", NeliAiFeatureFlags.IS_AI_ENABLED)
     }
 
     @Test

@@ -26,7 +26,6 @@ const { createCatalogService } = require("./catalogService");
 const { createDownloadManager, resolveSafeChildPath } = require("./downloadManager");
 const { createUpdateAndReleaseService } = require("./updateAndReleaseService");
 const { createCelebrationService } = require("./celebrationService");
-const { createGlobalLinkService } = require("./globalLinkService");
 
 // Ensure single instance on Windows
 const gotLock = app.requestSingleInstanceLock();
@@ -48,7 +47,6 @@ let catalogService = null;
 let downloadManager = null;
 let releaseService = null;
 let celebrationService = null;
-let globalLinkService = null;
 
 function resolveBrandIconPath() {
   const candidates = [
@@ -660,41 +658,6 @@ function registerIpcHandlers() {
   ipcMain.handle("celebration:admin-stop-simulation", () =>
     celebrationService.adminStopSimulation()
   );
-
-  // GLOBAL LINK AI DRIVER & Neli AI Desktop Gateway (zero client tokens ever sent to renderer)
-  ipcMain.handle("globallink:status", () => globalLinkService.getStatusSummary());
-  ipcMain.handle("globallink:health", () => globalLinkService.getHealth());
-  ipcMain.handle("globallink:auth-me", () => globalLinkService.getAuthMe());
-  ipcMain.handle("globallink:discover", (_e, opts) =>
-    globalLinkService.discoverCapabilities({ forceRefresh: Boolean(opts?.forceRefresh) })
-  );
-  ipcMain.handle("globallink:ai-command", (_e, payload) =>
-    globalLinkService.sendAiCommand(payload || {})
-  );
-  ipcMain.handle("globallink:conversations-list", () =>
-    globalLinkService.listConversations()
-  );
-  ipcMain.handle("globallink:conversations-create", (_e, payload) =>
-    globalLinkService.createConversation(payload || {})
-  );
-  ipcMain.handle("globallink:conversations-get", (_e, conversationId) =>
-    globalLinkService.getConversation(conversationId)
-  );
-  ipcMain.handle("globallink:device-register", () =>
-    globalLinkService.registerDesktopDevice()
-  );
-  ipcMain.handle("globallink:device-pair-qr", () =>
-    globalLinkService.issuePairingQr()
-  );
-  ipcMain.handle("globallink:device-pair-confirm", (_e, payload) =>
-    globalLinkService.confirmPairing(payload || {})
-  );
-  ipcMain.handle("globallink:device-unpair", (_e, deviceId) =>
-    globalLinkService.unpairDevice(deviceId)
-  );
-  ipcMain.handle("globallink:search-movies", (_e, payload) =>
-    globalLinkService.searchMoviesProgressive(payload || {})
-  );
 }
 
 app.on("second-instance", () => {
@@ -807,11 +770,6 @@ app.whenReady().then(() => {
         mainWindow.webContents.send("celebration:state-changed", nextCelebrationState);
       }
     },
-  });
-
-  globalLinkService = createGlobalLinkService({
-    store,
-    catalogService,
   });
 
   registerIpcHandlers();

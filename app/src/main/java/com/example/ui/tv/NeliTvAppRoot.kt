@@ -593,7 +593,9 @@ fun NeliTvAppRoot(
                         com.example.voice.NeliAppSection.WATCH_HISTORY,
                         com.example.voice.NeliAppSection.ACCOUNT,
                         com.example.voice.NeliAppSection.SETTINGS,
-                        com.example.voice.NeliAppSection.COMING_SOON -> {
+                        com.example.voice.NeliAppSection.COMING_SOON,
+                        com.example.voice.NeliAppSection.PREMIUM,
+                        com.example.voice.NeliAppSection.SIGN_IN -> {
                             selectedNavDestination = TvNavDestination.HOME
                             activePage = TvPrimaryPage.HOME
                         }
@@ -763,6 +765,33 @@ fun NeliTvAppRoot(
                     }
                 }
 
+                is com.example.voice.NeliVoiceNavigationEvent.RequestSignIn -> {
+                    tvNoticeBanner = "NeliPlay Smart TV is ready to watch without sign-in"
+                }
+
+                is com.example.voice.NeliVoiceNavigationEvent.RequestSignOut -> {
+                    tvNoticeBanner = "Smart TV mode does not require an account"
+                }
+
+                is com.example.voice.NeliVoiceNavigationEvent.OpenPremium -> {
+                    tvNoticeBanner = "NeliPlay Smart TV is 100% free"
+                }
+
+                is com.example.voice.NeliVoiceNavigationEvent.NavigateBack -> {
+                    when {
+                        activeTarget != null || activePage == TvPrimaryPage.PLAYER -> {
+                            activeTarget = null
+                            activePage = TvPrimaryPage.HOME
+                        }
+                        activePage != TvPrimaryPage.HOME -> {
+                            activePage = TvPrimaryPage.HOME
+                        }
+                        selectedNavDestination != TvNavDestination.HOME -> {
+                            selectedNavDestination = TvNavDestination.HOME
+                        }
+                    }
+                }
+
                 is com.example.voice.NeliVoiceNavigationEvent.DeferredContentCommand -> {
                     scope.launch {
                         val deadlineMs = System.currentTimeMillis() + 4_500L
@@ -881,8 +910,8 @@ fun NeliTvAppRoot(
                 lastBackHandledMs = now
             }
             else -> {
-                if (now - lastBackHandledMs < 1_500L) return@BackHandler
-                if (now - lastHomeBackHintMs < 2_500L) {
+                if (now - lastBackHandledMs < 450L) return@BackHandler
+                if (now - lastHomeBackHintMs < 2_200L) {
                     (context as? Activity)?.finish()
                 } else {
                     lastHomeBackHintMs = now

@@ -260,11 +260,12 @@ object NeliDeepLinkManager {
                 NeliDeepLinkRoute.Section(canonical)
             }
 
-            "action", "ai", "command" -> {
+            "action", "ai", "command", "assistant", "gemini", "bixby", "siri", "alexa",
+            "chatgpt", "claude", "copilot", "perplexity" -> {
                 val actionName = second.ifBlank {
                     optQuery(query, "action", "cmd", "command").orEmpty()
                 }
-                val q = optQuery(query, "q", "query", "title", "name", "language").orEmpty()
+                val q = optQuery(query, "q", "query", "title", "name", "language", "utterance", "email").orEmpty()
                 val cid = optQuery(query, "id", "contentId", "movie", "watch").orEmpty()
                 val sec = optQuery(query, "section", "tab", "feature").orEmpty()
                 if (actionName.isNotBlank()) {
@@ -285,6 +286,61 @@ object NeliDeepLinkManager {
                     NeliDeepLinkRoute.Home
                 }
             }
+
+            "signin", "sign-in", "login", "log-in", "auth" -> {
+                val provider = (optQuery(query, "provider", "method") ?: second).lowercase(Locale.US)
+                val emailHint = optQuery(query, "email", "hint", "account").orEmpty()
+                val actionName = when {
+                    provider.contains("google") -> "SIGN_IN_GOOGLE"
+                    provider.contains("signup") || provider.contains("register") -> "SIGN_UP"
+                    else -> "SIGN_IN"
+                }
+                NeliDeepLinkRoute.AiAction(
+                    actionName = actionName,
+                    query = emailHint,
+                    section = "sign-in"
+                )
+            }
+
+            "google-signin" -> {
+                NeliDeepLinkRoute.AiAction(
+                    actionName = "SIGN_IN_GOOGLE",
+                    section = "sign-in"
+                )
+            }
+
+            "signup", "sign-up", "register" -> {
+                val emailHint = optQuery(query, "email", "hint").orEmpty()
+                NeliDeepLinkRoute.AiAction(
+                    actionName = "SIGN_UP",
+                    query = emailHint,
+                    section = "sign-in"
+                )
+            }
+
+            "signout", "sign-out", "logout" -> {
+                NeliDeepLinkRoute.AiAction(actionName = "SIGN_OUT")
+            }
+
+            "premium", "subscribe", "subscription", "vip" -> {
+                NeliDeepLinkRoute.AiAction(
+                    actionName = "OPEN_PREMIUM",
+                    section = "premium"
+                )
+            }
+
+            "pause" -> NeliDeepLinkRoute.AiAction(actionName = "PAUSE_PLAYBACK")
+            "resume" -> NeliDeepLinkRoute.AiAction(actionName = "RESUME_PLAYBACK")
+            "stop" -> NeliDeepLinkRoute.AiAction(actionName = "STOP_PLAYBACK")
+            "next" -> NeliDeepLinkRoute.AiAction(actionName = "NEXT_EPISODE")
+            "previous" -> NeliDeepLinkRoute.AiAction(actionName = "PREVIOUS_EPISODE")
+            "seek" -> {
+                val dir = (optQuery(query, "dir", "direction") ?: second).lowercase(Locale.US)
+                val amount = optQuery(query, "seconds", "sec", "s", "q").orEmpty()
+                val act = if (dir.contains("back") || dir.contains("rew") || dir == "-") "SEEK_BACKWARD" else "SEEK_FORWARD"
+                NeliDeepLinkRoute.AiAction(actionName = act, query = amount)
+            }
+            "back" -> NeliDeepLinkRoute.AiAction(actionName = "GO_BACK")
 
             "delete-download", "remove-download", "delete-downloads" -> {
                 val q = optQuery(query, "q", "query", "title", "name") ?: second
