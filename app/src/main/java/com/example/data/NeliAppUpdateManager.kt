@@ -181,6 +181,9 @@ object NeliAppUpdateManager {
     private const val KEY_PENDING_UPDATE_NOTES = "pending_update_notes"
     private const val KEY_PENDING_AUTO_INSTALL_ON_RETURN = "pending_auto_install_on_return"
     private const val KEY_LAST_PACKAGE_UPDATE_TIME_MS = "last_package_update_time_ms"
+    private const val KEY_CACHED_INSTALLED_APK_SHA256 = "cached_installed_apk_sha256"
+    private const val KEY_CACHED_INSTALLED_APK_UPDATE_TIME_MS = "cached_installed_apk_update_time_ms"
+    const val APK_STREAM_BUFFER_SIZE_BYTES = 128 * 1024
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -193,9 +196,11 @@ object NeliAppUpdateManager {
 
     private val apkDownloadClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(30, TimeUnit.SECONDS)
-            .readTimeout(60, TimeUnit.SECONDS)
-            .writeTimeout(60, TimeUnit.SECONDS)
+            .connectionPool(okhttp3.ConnectionPool(4, 2, TimeUnit.MINUTES))
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(45, TimeUnit.SECONDS)
+            .writeTimeout(45, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
@@ -268,6 +273,9 @@ object NeliAppUpdateManager {
 
     @Volatile
     private var cachedFileSha256Entry: Pair<String, String>? = null
+
+    @Volatile
+    private var cachedVerifiedApkConflictEntry: Pair<String, ApkConflictAnalysis>? = null
 
     @Volatile
     var isAppInForeground: Boolean = false
@@ -569,7 +577,7 @@ object NeliAppUpdateManager {
         return try {
             val digest = MessageDigest.getInstance("SHA-256")
             file.inputStream().use { input ->
-                val buf = ByteArray(32 * 1024)
+                val buf = ByteArray(APK_STREAM_BUFFER_SIZE_BYTES)
                 while (true) {
                     val read = input.read(buf)
                     if (read <= 0) break
@@ -686,9 +694,20 @@ object NeliAppUpdateManager {
         if (!cached.isNullOrBlank() && cachedInstalledApkUpdateTimeMs == currentUpdateMs) {
             return cached
         }
+        // Check persisted SharedPreferences cache first so we NEVER re-hash an 80MB installed APK across launches!
+        val appCtx = ctx.applicationContext ?: ctx
+        runCatching {
+            val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val savedTime = prefs.getLong(KEY_CACHED_INSTALLED_APK_UPDATE_TIME_MS, -1L)
+            val savedHash = prefs.getString(KEY_CACHED_INSTALLED_APK_SHA256, "").orEmpty()
+            if (savedHash.isNotBlank() && savedTime == currentUpdateMs) {
+                cachedInstalledApkSha256 = savedHash
+                cachedInstalledApkUpdateTimeMs = currentUpdateMs
+                return savedHash
+            }
+        }
         // CRITICAL ANR GUARD: Never read & SHA-256 hash an 80-120MB APK on the Main UI thread!
         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
-            val appCtx = ctx.applicationContext ?: ctx
             updateDownloadScope.launch {
                 runCatching { getInstalledApkSha256(appCtx) }
             }
@@ -704,6 +723,13 @@ object NeliAppUpdateManager {
         if (hash.isNotBlank()) {
             cachedInstalledApkSha256 = hash
             cachedInstalledApkUpdateTimeMs = currentUpdateMs
+            runCatching {
+                appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(KEY_CACHED_INSTALLED_APK_SHA256, hash)
+                    .putLong(KEY_CACHED_INSTALLED_APK_UPDATE_TIME_MS, currentUpdateMs)
+                    .apply()
+            }
         }
         return hash
     }
@@ -2166,40 +2192,57 @@ object NeliAppUpdateManager {
                                 var downloadedBytes = if (isResumedPartial) existingBytes else 0L
                                 var lastUiUpdateMs = 0L
 
+                                // Compute SHA-256 inline while streaming (zero extra 80MB disk re-read after download!)
+                                val inlineDigest = if (!isResumedPartial) {
+                                    runCatching { MessageDigest.getInstance("SHA-256") }.getOrNull()
+                                } else null
+                                var lastNotificationUpdateMs = 0L
+
                                 body.byteStream().use { input ->
-                                    FileOutputStream(partFile, /* append = */ isResumedPartial).use { output ->
-                                        val buffer = ByteArray(16 * 1024)
+                                    java.io.BufferedOutputStream(
+                                        FileOutputStream(partFile, /* append = */ isResumedPartial),
+                                        APK_STREAM_BUFFER_SIZE_BYTES
+                                    ).use { output ->
+                                        val buffer = ByteArray(APK_STREAM_BUFFER_SIZE_BYTES)
                                         while (true) {
                                             val read = input.read(buffer)
                                             if (read == -1) break
                                             output.write(buffer, 0, read)
+                                            inlineDigest?.update(buffer, 0, read)
                                             downloadedBytes += read
 
                                             val now = System.currentTimeMillis()
-                                            if (now - lastUiUpdateMs >= 300L) {
+                                            if (now - lastUiUpdateMs >= 200L) {
                                                 lastUiUpdateMs = now
+                                                val shouldNotifyBar = (now - lastNotificationUpdateMs) >= 600L
                                                 if (totalBytes > 0L) {
                                                     val fraction = (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0.03f, 0.96f)
                                                     val infoText = "${formatMegabytes(downloadedBytes)} / ${formatMegabytes(totalBytes)}"
                                                     _inAppDownloadProgress.value = fraction
                                                     _inAppDownloadBytesInfo.value = infoText
-                                                    NeliAppUpdateDownloadService.updateProgress(
-                                                        context = appContext,
-                                                        versionTag = cleanTag,
-                                                        progressPercent = (fraction * 100f).toInt(),
-                                                        detailText = infoText
-                                                    )
+                                                    if (shouldNotifyBar) {
+                                                        lastNotificationUpdateMs = now
+                                                        NeliAppUpdateDownloadService.updateProgress(
+                                                            context = appContext,
+                                                            versionTag = cleanTag,
+                                                            progressPercent = (fraction * 100f).toInt(),
+                                                            detailText = infoText
+                                                        )
+                                                    }
                                                 } else {
                                                     val synthetic = (0.15f + (downloadedBytes.toFloat() / (45f * 1024f * 1024f))).coerceIn(0.15f, 0.92f)
                                                     val infoText = formatMegabytes(downloadedBytes)
                                                     _inAppDownloadProgress.value = synthetic
                                                     _inAppDownloadBytesInfo.value = infoText
-                                                    NeliAppUpdateDownloadService.updateProgress(
-                                                        context = appContext,
-                                                        versionTag = cleanTag,
-                                                        progressPercent = (synthetic * 100f).toInt(),
-                                                        detailText = infoText
-                                                    )
+                                                    if (shouldNotifyBar) {
+                                                        lastNotificationUpdateMs = now
+                                                        NeliAppUpdateDownloadService.updateProgress(
+                                                            context = appContext,
+                                                            versionTag = cleanTag,
+                                                            progressPercent = (synthetic * 100f).toInt(),
+                                                            detailText = infoText
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
@@ -2207,14 +2250,14 @@ object NeliAppUpdateManager {
                                     }
                                 }
 
-                                _inAppDownloadStageLabel.value = "Verifying APK integrity & SHA-256..."
+                                // Seed SHA-256 cache immediately from our inline digest so post-download verification is instant!
+                                val inlineComputedSha = inlineDigest?.digest()?.joinToString("") { "%02x".format(it) }.orEmpty()
+                                if (inlineComputedSha.isNotBlank() && partFile.exists()) {
+                                    cachedFileSha256Entry = "${partFile.absolutePath}:${partFile.length()}:${partFile.lastModified()}" to inlineComputedSha
+                                }
+
+                                _inAppDownloadStageLabel.value = "Verifying APK integrity..."
                                 _inAppDownloadProgress.value = 0.98f
-                                NeliAppUpdateDownloadService.updateProgress(
-                                    context = appContext,
-                                    versionTag = cleanTag,
-                                    progressPercent = 98,
-                                    detailText = "Verifying update package..."
-                                )
 
                                 if (verifyApkFileIntegrity(
                                         file = partFile,
@@ -2222,11 +2265,10 @@ object NeliAppUpdateManager {
                                         minBytes = 100 * 1024L
                                     )
                                 ) {
-                                    // Verify package name, signing certificate, and non-downgrade.
-                                    // Allows same versionCode so GitHub-tag-only updates install smoothly!
+                                    // Verify package name, signing certificate, and non-downgrade ONCE and cache for instant install!
                                     val conflict = runCatching { inspectApkPackageConflict(appContext, partFile, cleanTag) }.getOrNull()
                                     val installedSha = getInstalledApkSha256(appContext)
-                                    val downloadedSha = computeFileSha256Hex(partFile)
+                                    val downloadedSha = inlineComputedSha.ifBlank { computeFileSha256Hex(partFile) }
                                     val sameBinary = installedSha.isNotBlank() &&
                                         downloadedSha.isNotBlank() &&
                                         installedSha.equals(downloadedSha, ignoreCase = true)
@@ -2268,6 +2310,11 @@ object NeliAppUpdateManager {
                                                 partFile.copyTo(targetApkFile, overwrite = true)
                                                 partFile.delete()
                                             }
+                                            val finalKey = "${targetApkFile.absolutePath}:${targetApkFile.length()}:${targetApkFile.lastModified()}"
+                                            if (downloadedSha.isNotBlank()) {
+                                                cachedFileSha256Entry = finalKey to downloadedSha
+                                            }
+                                            cachedVerifiedApkConflictEntry = finalKey to conflict
                                             downloadedApkFile = targetApkFile
                                             downloadedSuccessfully = true
                                         }
@@ -2415,8 +2462,13 @@ object NeliAppUpdateManager {
 
             downloadedApkFile = candidateApk
 
-            // Loop-proof verification on IO thread BEFORE launching PackageInstaller:
-            val conflict = runCatching { inspectApkPackageConflict(appCtx, candidateApk) }.getOrNull()
+            // Fast-path cached verification (<15ms if just downloaded!) — avoids re-parsing archive & re-hashing 160MB!
+            val candidateCacheKey = "${candidateApk.absolutePath}:${candidateApk.length()}:${candidateApk.lastModified()}"
+            val conflict = cachedVerifiedApkConflictEntry
+                ?.takeIf { it.first == candidateCacheKey }
+                ?.second
+                ?: runCatching { inspectApkPackageConflict(appCtx, candidateApk) }.getOrNull()
+                    ?.also { cachedVerifiedApkConflictEntry = candidateCacheKey to it }
             val installedSha = getInstalledApkSha256(appCtx)
             val downloadedSha = computeFileSha256Hex(candidateApk)
             val isIdenticalApkBinary = installedSha.isNotBlank() &&

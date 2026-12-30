@@ -235,11 +235,52 @@ fun MediaDetailScreen(
 
     var tmdbEnrichedMedia by remember(media.id) { mutableStateOf(instantLinkedInitialMedia) }
     var tmdbEnrichedEpisodes by remember(media.id, episodes) { mutableStateOf(instantLinkedInitialEpisodes) }
+    val startedNeedingBackgroundLookup = remember(media.id) {
+        !instantLinkedInitialMedia.hasPlayableStream &&
+            !(instantLinkedInitialMedia.isSeries && instantLinkedInitialEpisodes.any { it.streamUrl.isNotBlank() })
+    }
     var isResolvingStream by remember(media.id) {
-        mutableStateOf(
-            !instantLinkedInitialMedia.hasPlayableStream &&
-                !(instantLinkedInitialMedia.isSeries && instantLinkedInitialEpisodes.any { it.streamUrl.isNotBlank() })
+        mutableStateOf(startedNeedingBackgroundLookup)
+    }
+    val eligibleForSearchPromo = remember(
+        media.id,
+        instantLinkedInitialMedia.isVerticalShortDrama,
+        instantLinkedInitialMedia.isShortDrama,
+        startedNeedingBackgroundLookup
+    ) {
+        com.example.ui.components.shouldShowSearchPreRollPromoOverlay(
+            isLiveBroadcast = false,
+            isShortDrama = instantLinkedInitialMedia.isVerticalShortDrama || instantLinkedInitialMedia.isShortDrama,
+            startedNeedingBackgroundStreamLookup = startedNeedingBackgroundLookup
         )
+    }
+    var isSearchPromoOverlayActive by remember(media.id) { mutableStateOf(eligibleForSearchPromo) }
+    var searchPromoRemainingSec by remember(media.id) {
+        mutableIntStateOf(com.example.ui.components.SEARCH_PREROLL_PROMO_DURATION_SEC)
+    }
+    var searchPromoProgress by remember(media.id) { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(media.id, eligibleForSearchPromo) {
+        if (!eligibleForSearchPromo) {
+            isSearchPromoOverlayActive = false
+            searchPromoProgress = 1f
+            return@LaunchedEffect
+        }
+        isSearchPromoOverlayActive = true
+        val totalMs = com.example.ui.components.SEARCH_PREROLL_PROMO_DURATION_SEC * 1_000L
+        val tickMs = 100L
+        val totalSteps = (totalMs / tickMs).toInt()
+        for (step in 0..totalSteps) {
+            val elapsedMs = step * tickMs
+            val remainingMs = (totalMs - elapsedMs).coerceAtLeast(0L)
+            searchPromoProgress = (elapsedMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
+            searchPromoRemainingSec = ((remainingMs + 999L) / 1_000L).toInt()
+                .coerceIn(1, com.example.ui.components.SEARCH_PREROLL_PROMO_DURATION_SEC)
+            if (step < totalSteps) {
+                delay(tickMs)
+            }
+        }
+        isSearchPromoOverlayActive = false
     }
     var retryResolveTrigger by remember(media.id) { mutableIntStateOf(0) }
 
@@ -521,13 +562,17 @@ fun MediaDetailScreen(
     }
 
     val safeRecommended by androidx.compose.runtime.produceState(
-        initialValue = recommendedMedia.filter { !it.isSportsCategory && it.id != media.id },
+        initialValue = recommendedMedia.filter {
+            !it.isSportsCategory && it.id != media.id && it.hasPlayableStream && !it.isTmdbDiscoveryOnly && !it.isComingSoon
+        },
         key1 = media.id,
         key2 = recommendedMedia
     ) {
         val computed = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
             val nonSports = recommendedMedia.filter { !it.isSportsCategory && it.id != media.id }
-            val playableFromRecs = nonSports.filter { it.hasPlayableStream }
+            val playableFromRecs = nonSports.filter {
+                it.hasPlayableStream && !it.isTmdbDiscoveryOnly && !it.isComingSoon
+            }
             if (playableFromRecs.size >= 6) {
                 playableFromRecs
             } else {
@@ -540,6 +585,8 @@ fun MediaDetailScreen(
                             it.published &&
                             !it.isAdult &&
                             !it.isSportsCategory &&
+                            !it.isTmdbDiscoveryOnly &&
+                            !it.isComingSoon &&
                             it.hasPlayableStream
                     }
                     .sortedWith(
@@ -551,7 +598,7 @@ fun MediaDetailScreen(
                     .take(18 - playableFromRecs.size)
                     .toList()
                 val merged = playableFromRecs + catalogPlayable
-                if (merged.isNotEmpty()) merged else nonSports
+                if (merged.isNotEmpty()) merged else nonSports.filter { !it.isComingSoon }
             }
         }
         value = computed
@@ -606,10 +653,29 @@ fun MediaDetailScreen(
     }
 
     // Never allow a previously playing shared ExoPlayer to keep playing audio in the background
-    // while this detail page is showing "Finding stream..." or a non-inline poster view.
+    // while this detail page is showing the 5s promo overlay, "Finding stream...", or a non-inline poster view.
     LaunchedEffect(media.id, useInlinePortraitPlayer, sharedInlinePlayerController) {
         if (!useInlinePortraitPlayer) {
             runCatching { sharedInlinePlayerController?.pause() }
+        }
+    }
+
+    val inlinePlayerUiState = inlinePlayerController?.uiState?.collectAsState()?.value
+
+    // While the 5-second auto-skip promo overlay is visible for a searched movie/series,
+    // allow the resolved stream to pre-buffer silently in the background without leaking audio,
+    // then start playback immediately the moment the 5s overlay auto-skips.
+    var promoPausedInlinePlayer by remember(media.id) { mutableStateOf(false) }
+    LaunchedEffect(isSearchPromoOverlayActive, inlinePlayerController, inlinePlayerUiState) {
+        val ctrl = inlinePlayerController ?: return@LaunchedEffect
+        if (isSearchPromoOverlayActive) {
+            if (inlinePlayerUiState is PlayerUiState.Ready || ctrl.playbackInfo.value.isPlaying) {
+                promoPausedInlinePlayer = true
+                runCatching { ctrl.pause() }
+            }
+        } else if (promoPausedInlinePlayer) {
+            promoPausedInlinePlayer = false
+            runCatching { ctrl.play() }
         }
     }
 
@@ -647,7 +713,6 @@ fun MediaDetailScreen(
     }
 
     // Automatic playback fallback across available language/server versions if the current source errors out
-    val inlinePlayerUiState = inlinePlayerController?.uiState?.collectAsState()?.value
 
     // Seek seamlessly to saved Continue Watching or mid-stream server-switch position once Ready
     LaunchedEffect(inlinePlayerController, inlinePlayerUiState, pendingResumePositionMs) {
@@ -915,6 +980,32 @@ fun MediaDetailScreen(
                         },
                         onBack = onBack,
                         onEnterFullscreen = launchFullscreenPlayer
+                    )
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = isSearchPromoOverlayActive,
+                        enter = fadeIn(androidx.compose.animation.core.tween(150)),
+                        exit = fadeOut(androidx.compose.animation.core.tween(260)),
+                        modifier = Modifier.align(Alignment.TopCenter)
+                    ) {
+                        com.example.ui.components.NeliSearchPreRollPromoOverlay(
+                            remainingSeconds = searchPromoRemainingSec,
+                            progressFraction = searchPromoProgress,
+                            onBack = onBack
+                        )
+                    }
+                }
+            } else if (isSearchPromoOverlayActive) {
+                // Dedicated full 16:9 NeliPlay Promo Overlay while searched movie/series resolves stream in background
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color.Black)
+                        .padding(top = safeTop)
+                ) {
+                    com.example.ui.components.NeliSearchPreRollPromoOverlay(
+                        remainingSeconds = searchPromoRemainingSec,
+                        progressFraction = searchPromoProgress,
+                        onBack = onBack
                     )
                 }
             } else {

@@ -73,6 +73,9 @@ object NeliNotificationScheduler {
     const val ACTION_LIVE_MATCH_ALERT = "com.example.notifications.ACTION_LIVE_MATCH_ALERT"
     const val MATCH_ALARM_CHANNEL_ID = "neliplay_match_kickoff_alarm_v1"
     const val MATCH_ALARM_CHANNEL_NAME = "NeliPlay Live Match Kickoff Alarms"
+    const val LIVE_MATCH_BAR_CHANNEL_ID = "neliplay_live_match_bar_panel_v1"
+    const val LIVE_MATCH_BAR_CHANNEL_NAME = "NeliPlay Live & Upcoming Match Panel"
+    const val NOTIFICATION_ID_LIVE_MATCH_BAR = 4195
     const val EXTRA_MATCH_ID = "extra_match_id"
     const val EXTRA_MATCH_TITLE = "extra_match_title"
     const val EXTRA_MATCH_LEAGUE = "extra_match_league"
@@ -2174,6 +2177,10 @@ object NeliNotificationScheduler {
                     .setColor(0xFFFF2A85.toInt())
                     .setContentTitle("KICKOFF NOW: $cleanTitle")
                     .setContentText("Live on $cleanChannel • Tap to watch now")
+                    .setStyle(
+                        NotificationCompat.BigTextStyle()
+                            .bigText("$cleanTitle is LIVE NOW on $cleanChannel (${leagueLabel.ifBlank { "LIVE MATCH" }}). Tap Watch to open the channel immediately.")
+                    )
                     .setSubText(leagueLabel.ifBlank { "LIVE MATCH" })
                     .setCategory(NotificationCompat.CATEGORY_ALARM)
                     .setPriority(NotificationCompat.PRIORITY_MAX)
@@ -2183,7 +2190,7 @@ object NeliNotificationScheduler {
                     .setAutoCancel(true)
                     .setContentIntent(openPendingIntent)
                     .setFullScreenIntent(openPendingIntent, true)
-                    .addAction(0, "Watch $cleanChannel", openPendingIntent)
+                    .addAction(android.R.drawable.ic_media_play, "Watch $cleanChannel", openPendingIntent)
 
                 nm?.notify(notifId, builder.build())
 
@@ -2195,6 +2202,141 @@ object NeliNotificationScheduler {
             } finally {
                 onComplete()
             }
+        }
+    }
+
+    private fun ensureLiveMatchBarChannel(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        if (nm.getNotificationChannel(LIVE_MATCH_BAR_CHANNEL_ID) != null) return
+        val channel = NotificationChannel(
+            LIVE_MATCH_BAR_CHANNEL_ID,
+            LIVE_MATCH_BAR_CHANNEL_NAME,
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = "Dedicated live & upcoming sports match panel in the notification bar"
+            enableVibration(false)
+            setSound(null, null)
+            setShowBadge(false)
+            lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
+        }
+        nm.createNotificationChannel(channel)
+    }
+
+    /**
+     * Special dedicated Live & Upcoming Match Notification Bar Panel in the Android status/notification shade.
+     * Shows the highest-priority Live or Upcoming match for the user's country with 1-tap "Watch Live"
+     * (exact channelId) and "All Matches" actions, and automatically clears when no matches are active.
+     */
+    fun showOrUpdateLiveMatchNotificationBar(
+        context: Context,
+        activeMatches: List<com.example.data.LiveMatchScheduleItem>,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        val appContext = context.applicationContext
+        val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        if (activeMatches.isEmpty()) {
+            runCatching { nm.cancel(NOTIFICATION_ID_LIVE_MATCH_BAR) }
+            return
+        }
+        if (!canPostNotifications(appContext)) return
+        ensureLiveMatchBarChannel(appContext)
+
+        val userCountry = runCatching { com.example.data.UserLocationManager.regionInfo.value.countryCode }.getOrDefault("")
+        val allChannels = runCatching { com.example.data.ChannelRepository.getPrioritizedAllChannels() }.getOrDefault(emptyList())
+        val ordered = com.example.data.NeliMatchAlertsManager.sortMatchesForUserCountry(
+            matches = activeMatches,
+            channels = allChannels,
+            userCountryCode = userCountry,
+            nowMs = nowMs
+        )
+        val topMatch = ordered.firstOrNull() ?: return
+        val isLiveNow = com.example.data.NeliMatchAlertsManager.isMatchLiveNow(topMatch, nowMs)
+        val statusText = com.example.data.NeliMatchAlertsManager.formatMatchStatusLabel(topMatch, nowMs)
+        val extraCount = (ordered.size - 1).coerceAtLeast(0)
+        val launchChannelKey = topMatch.channelId.ifBlank { topMatch.id }
+
+        val watchIntent = Intent(appContext, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(MainActivity.EXTRA_LAUNCH_CHANNEL_ID, launchChannelKey)
+        }
+        val watchPendingIntent = PendingIntent.getActivity(
+            appContext,
+            NOTIFICATION_ID_LIVE_MATCH_BAR,
+            watchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val allMatchesIntent = Intent(appContext, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(MainActivity.EXTRA_LAUNCH_TAB, "Matches")
+        }
+        val allMatchesPendingIntent = PendingIntent.getActivity(
+            appContext,
+            NOTIFICATION_ID_LIVE_MATCH_BAR + 1,
+            allMatchesIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val title = if (isLiveNow) {
+            "LIVE NOW • ${topMatch.matchTitle}"
+        } else {
+            "${topMatch.matchTitle} • ${topMatch.kickoffLabelEat}"
+        }
+        val body = buildString {
+            append(topMatch.channelName)
+            append(" • ")
+            append(if (isLiveNow) "Watch Live Now" else statusText)
+            if (extraCount > 0) append(" • +$extraCount more")
+        }
+        val expandedLines = ordered.take(3).joinToString("\n") { m ->
+            val st = if (com.example.data.NeliMatchAlertsManager.isMatchLiveNow(m, nowMs)) "LIVE NOW" else m.kickoffLabelEat
+            "• ${m.matchTitle} ($st) — ${m.channelName}"
+        }
+
+        val fallbackBmp = loadAppLogoBitmap(appContext)
+        fun postBar(artBmp: Bitmap?) {
+            val builder = NotificationCompat.Builder(appContext, LIVE_MATCH_BAR_CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_neli_notification)
+                .setColor(if (isLiveNow) 0xFFFF2A85.toInt() else 0xFFFF6D1A.toInt())
+                .setContentTitle(title)
+                .setContentText(body)
+                .setSubText(topMatch.leagueLabel.ifBlank { "Live Matches" })
+                .setStyle(NotificationCompat.BigTextStyle().bigText(expandedLines))
+                .setLargeIcon(artBmp ?: fallbackBmp)
+                .setOngoing(isLiveNow)
+                .setAutoCancel(false)
+                .setOnlyAlertOnce(true)
+                .setSilent(true)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setCategory(NotificationCompat.CATEGORY_EVENT)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setContentIntent(if (isLiveNow) watchPendingIntent else allMatchesPendingIntent)
+                .addAction(
+                    android.R.drawable.ic_media_play,
+                    if (isLiveNow) "Watch Live" else "Open Channel",
+                    watchPendingIntent
+                )
+                .addAction(
+                    0,
+                    "All Matches (${ordered.size})",
+                    allMatchesPendingIntent
+                )
+            runCatching {
+                if (canPostNotifications(appContext)) {
+                    nm.notify(NOTIFICATION_ID_LIVE_MATCH_BAR, builder.build())
+                }
+            }
+        }
+
+        val logoUrl = topMatch.channelLogo.ifBlank { topMatch.teamALogo }
+        if (com.example.ads.NeliAdManager.isDeviceOnline(appContext) && logoUrl.startsWith("http", ignoreCase = true)) {
+            notificationScope.launch {
+                val bmp = runCatching { downloadBitmap(logoUrl) }.getOrNull()
+                postBar(bmp)
+            }
+        } else {
+            postBar(null)
         }
     }
 

@@ -36,15 +36,24 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Widgets
 import com.example.widget.NeliHomeWidgetProvider
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import com.example.R
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -1834,3 +1843,386 @@ fun NeliHomepageAutoUpdatePopupDialog() {
         }
     }
 }
+
+/**
+ * Branded Me-Page Share APK Bottom Sheet (styled identically to NeliMeAuthBottomSheet):
+ * - Centered NeliPlay Logo emblem at top
+ * - Crisp scannable QR Code for the latest APK release
+ * - Primary gradient "Share Link" button
+ * - Crisp high-contrast "Download Latest Update" button (with live in-app download progress & 1-tap install)
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun NeliMeShareApkBottomSheet(
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val isLight = NeliThemeManager.isLightMode
+    val sheetBg = if (isLight) Color(0xFFFFFBF9) else Color(0xFF141B2D)
+    val sheetSurface = if (isLight) Color.White else Color(0xFF1C253D)
+    val sheetBorder = if (isLight) NeliPink.copy(alpha = 0.20f) else Color.White.copy(alpha = 0.12f)
+
+    val releaseInfo by NeliAppUpdateManager.releaseInfo.collectAsState()
+    val isCheckingUpdate by NeliAppUpdateManager.isCheckingUpdate.collectAsState()
+    val downloadProgress by NeliAppUpdateManager.inAppDownloadProgress.collectAsState()
+    val downloadBytesInfo by NeliAppUpdateManager.inAppDownloadBytesInfo.collectAsState()
+    val downloadStageLabel by NeliAppUpdateManager.inAppDownloadStageLabel.collectAsState()
+    val isDownloadComplete by NeliAppUpdateManager.isInAppDownloadComplete.collectAsState()
+
+    LaunchedEffect(Unit) {
+        NeliAppUpdateManager.reconcileInstalledPackageState(context)
+    }
+
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val isActivelyDownloading = downloadProgress != null && !isDownloadComplete
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = sheetBg,
+        contentColor = NeliTextPrimary,
+        dragHandle = null,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        modifier = Modifier.testTag("me_share_apk_bottom_sheet")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 22.dp)
+                .padding(top = 12.dp, bottom = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            // Subtle drag pill indicator (matching NeliMeAuthBottomSheet)
+            Box(
+                modifier = Modifier
+                    .width(40.dp)
+                    .height(4.dp)
+                    .clip(CircleShape)
+                    .background(if (isLight) Color(0x260F172A) else Color.White.copy(alpha = 0.22f))
+            )
+
+            Spacer(modifier = Modifier.height(4.dp))
+
+            // Top-right Close button (48dp touch target)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("me_share_apk_sheet_close_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Close Share APK sheet",
+                        tint = NeliTextSecondary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+
+            // Branded NeliPlay Logo Emblem at top (identical to Sign-In bottom sheet)
+            Box(
+                modifier = Modifier
+                    .size(64.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(NeliLogoGradientBrush)
+                    .padding(2.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xFF0A1022)),
+                contentAlignment = Alignment.Center
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.neli_logo),
+                    contentDescription = "NeliPlay Logo",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(58.dp)
+                        .clip(RoundedCornerShape(15.dp))
+                )
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Text(
+                text = "Share NeliPlay APK",
+                color = NeliTextPrimary,
+                fontSize = 21.sp,
+                fontWeight = FontWeight.ExtraBold,
+                textAlign = TextAlign.Center
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = "Scan QR code to install or share the latest ${releaseInfo.versionTag} update",
+                color = NeliTextSecondary,
+                fontSize = 12.5.sp,
+                textAlign = TextAlign.Center
+            )
+
+            Spacer(modifier = Modifier.height(18.dp))
+
+            // Crisp Scannable QR Code Card
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(
+                        Brush.linearGradient(
+                            listOf(NeliPink.copy(alpha = 0.22f), NeliWarmOrange.copy(alpha = 0.22f))
+                        )
+                    )
+                    .border(
+                        width = 1.2.dp,
+                        brush = Brush.horizontalGradient(listOf(NeliPink.copy(alpha = 0.65f), NeliWarmOrange.copy(alpha = 0.65f))),
+                        shape = RoundedCornerShape(22.dp)
+                    )
+                    .padding(10.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                NeliQrCodeCanvas(
+                    url = releaseInfo.apkDownloadUrl,
+                    qrSize = 186.dp,
+                    modifier = Modifier.testTag("me_share_apk_sheet_qr_code")
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Text(
+                text = releaseInfo.apkDownloadUrl,
+                color = NeliTextSecondary,
+                fontSize = 10.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(horizontal = 8.dp)
+            )
+
+            // Live In-App Download Progress (shown while downloading latest update)
+            if (downloadProgress != null) {
+                Spacer(modifier = Modifier.height(14.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(sheetSurface)
+                        .border(1.dp, sheetBorder, RoundedCornerShape(14.dp))
+                        .padding(12.dp)
+                        .testTag("me_share_apk_download_progress_box"),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = downloadStageLabel.ifBlank {
+                                if (isDownloadComplete) "Update Ready to Install" else "Downloading Latest Update..."
+                            },
+                            color = NeliTextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "${((downloadProgress ?: 0f) * 100).toInt()}%",
+                            color = if (isDownloadComplete) Color(0xFF22C55E) else NeliPink,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Black
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = { (downloadProgress ?: 0f).coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(7.dp)
+                            .clip(RoundedCornerShape(4.dp)),
+                        color = if (isDownloadComplete) Color(0xFF22C55E) else NeliPink,
+                        trackColor = Color.White.copy(alpha = 0.14f)
+                    )
+                    if (downloadBytesInfo.isNotBlank()) {
+                        Text(
+                            text = downloadBytesInfo,
+                            color = NeliTextSecondary,
+                            fontSize = 10.5.sp
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(18.dp))
+
+            // 1. Primary Gradient Pill: Share Link
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp)
+                    .clip(RoundedCornerShape(15.dp))
+                    .background(NeliLogoButtonBrush)
+                    .clickable { NeliAppUpdateManager.shareApkByLink(context) }
+                    .padding(horizontal = 18.dp, vertical = 14.dp)
+                    .testTag("me_share_apk_sheet_share_link_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Share,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = "Share Link",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // 2. Crisp High-Contrast Pill: Download Latest Update (matches "Continue with Google" CTA)
+            Button(
+                onClick = {
+                    if (isDownloadComplete) {
+                        NeliAppUpdateManager.installDownloadedApkNow(context)
+                    } else if (!isActivelyDownloading) {
+                        scope.launch {
+                            runCatching {
+                                NeliAppUpdateManager.checkForUpdates(context, triggeredByUser = true)
+                            }
+                            val latest = NeliAppUpdateManager.releaseInfo.value
+                            NeliAppUpdateManager.downloadAndInstallApk(
+                                context = context,
+                                apkUrl = latest.apkDownloadUrl,
+                                versionTag = latest.versionTag
+                            )
+                        }
+                    }
+                },
+                enabled = !isActivelyDownloading && !isCheckingUpdate,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (isDownloadComplete) Color(0xFF16A34A) else Color.White,
+                    contentColor = if (isDownloadComplete) Color.White else Color(0xFF111827),
+                    disabledContainerColor = Color.White.copy(alpha = 0.78f),
+                    disabledContentColor = Color(0xFF111827).copy(alpha = 0.65f)
+                ),
+                shape = RoundedCornerShape(15.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp)
+                    .border(
+                        width = if (isLight && !isDownloadComplete) 1.dp else 0.dp,
+                        color = if (isLight) Color(0x220F172A) else Color.Transparent,
+                        shape = RoundedCornerShape(15.dp)
+                    )
+                    .testTag("me_share_apk_sheet_download_update_button")
+            ) {
+                if (isActivelyDownloading || isCheckingUpdate) {
+                    CircularProgressIndicator(
+                        color = NeliPink,
+                        strokeWidth = 2.4.dp,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = if (isCheckingUpdate) {
+                            "Checking Latest Release..."
+                        } else {
+                            "Downloading ${((downloadProgress ?: 0f) * 100).toInt()}%..."
+                        },
+                        color = Color(0xFF111827),
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                } else {
+                    Icon(
+                        imageVector = if (isDownloadComplete) Icons.Default.SystemUpdate else Icons.Default.Download,
+                        contentDescription = null,
+                        tint = if (isDownloadComplete) Color.White else NeliPink,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = if (isDownloadComplete) {
+                            "Install Latest Update (${releaseInfo.versionTag})"
+                        } else {
+                            "Download Latest Update"
+                        },
+                        color = if (isDownloadComplete) Color.White else Color(0xFF111827),
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // 3. Secondary Quick Utilities: Copy Link & Send APK File
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(
+                    onClick = { NeliAppUpdateManager.copyApkDownloadLink(context) },
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, sheetBorder),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("me_share_apk_sheet_copy_link_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ContentCopy,
+                        contentDescription = null,
+                        tint = NeliWarmOrange,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Copy Link",
+                        color = NeliTextPrimary,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = { NeliAppUpdateManager.shareInstalledApkFile(context) },
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, sheetBorder),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("me_share_apk_sheet_send_file_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Share,
+                        contentDescription = null,
+                        tint = NeliPink,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Send APK",
+                        color = NeliTextPrimary,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+    }
+}
+

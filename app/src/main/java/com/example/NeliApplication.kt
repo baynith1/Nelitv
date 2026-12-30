@@ -45,11 +45,11 @@ class NeliApplication : Application(), ImageLoaderFactory {
         // Immediately kick off unified splash sync & auto-cache hydration at t=0ms
         com.example.data.NeliStartupSyncManager.startSyncIfNeeded(appCtx)
 
-        // Offload secondary non-critical warmups AFTER splash & first Home frame settle cleanly
-        // at background priority so low/mid-range phones stay silky smooth on very first launch.
+        // Offload secondary non-critical warmups AFTER first Home frame settles cleanly
+        // at lowest background priority so fresh installs feel instant and silky smooth.
         Thread({
             try {
-                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_LOWEST)
             } catch (_: Throwable) {
             }
             try {
@@ -61,7 +61,7 @@ class NeliApplication : Application(), ImageLoaderFactory {
             } catch (_: Throwable) {
             }
             try {
-                Thread.sleep(1_800L)
+                Thread.sleep(3_200L)
             } catch (_: InterruptedException) {
             }
             try {
@@ -84,7 +84,7 @@ class NeliApplication : Application(), ImageLoaderFactory {
             } catch (_: Throwable) {
             }
             try {
-                Thread.sleep(1_200L)
+                Thread.sleep(2_000L)
             } catch (_: InterruptedException) {
             }
             try {

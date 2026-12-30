@@ -333,18 +333,19 @@ class LivePlayerController(
 
         /**
          * YouTube-style Media3 AdaptiveTrackSelection tuning for Mobile/Tablet:
-         * - Patient quality increase (18s of continuous healthy buffer) so quality steps up smoothly
-         *   only when network stability is proven (no rapid 480p -> 720p -> 1080p rebuffer spikes).
-         * - Conservative quality decrease cushion (10s): ignores short 2-3s network dips while buffer is
-         *   healthy, and silently steps down at the next segment boundary BEFORE buffer runs dry.
-         * - Retains 12s of already-buffered video during adaptation so playback never flashes loading.
-         * - 0.72f bandwidth fraction leaves 28% stability margin against sudden throughput fluctuations.
+         * - Crisp quality increase (8s of continuous healthy buffer) so quality climbs smoothly
+         *   to HD once real bandwidth is confirmed (no getting stuck in blurry 240p/360p).
+         * - Proactive quality decrease window (25s): smoothly steps down at the next segment
+         *   boundary BEFORE the buffer runs dry so streams never freeze.
+         * - Retains 10s of already-buffered video during adaptation so quality switches stay seamless.
+         * - 0.70f bandwidth fraction leaves 30% safety headroom against mobile 4G/3G fluctuations.
          */
-        const val ADAPTIVE_MIN_DURATION_FOR_QUALITY_INCREASE_MS = 14_000
+        const val ADAPTIVE_MIN_DURATION_FOR_QUALITY_INCREASE_MS = 8_000
         const val ADAPTIVE_MAX_DURATION_FOR_QUALITY_DECREASE_MS = 25_000
-        const val ADAPTIVE_MIN_DURATION_TO_RETAIN_AFTER_DISCARD_MS = 12_000
-        const val ADAPTIVE_BANDWIDTH_FRACTION = 0.68f
+        const val ADAPTIVE_MIN_DURATION_TO_RETAIN_AFTER_DISCARD_MS = 10_000
+        const val ADAPTIVE_BANDWIDTH_FRACTION = 0.70f
         const val ADAPTIVE_BUFFERED_FRACTION_TO_LIVE_EDGE = 0.75f
+        const val ABR_STALL_GUARD_REBUFFER_THRESHOLD = 2
 
         /**
          * Zero-Buffer Live TV & Azam LoadControl tuning:
@@ -364,6 +365,17 @@ class LivePlayerController(
         const val LIVE_DASH_MIN_OFFSET_MS = 6_000L
         const val LIVE_HLS_MOBILE_TARGET_OFFSET_MS = 7_500L
         const val LIVE_HLS_TV_TARGET_OFFSET_MS = 9_000L
+
+        /**
+         * Ultra-Fast TikTok/Reels Short Drama LoadControl tuning:
+         * - 80ms first-frame startup & 220ms post-rebuffer recovery so vertical Shorts start almost instantly.
+         * - 3.5s..24s lean forward cushion keeps swipes snappy and responsive without heavy memory overhead.
+         */
+        const val SHORT_DRAMA_MIN_BUFFER_MS = 3_500
+        const val SHORT_DRAMA_MAX_BUFFER_MS = 24_000
+        const val SHORT_DRAMA_BUFFER_FOR_PLAYBACK_MS = 80
+        const val SHORT_DRAMA_BUFFER_AFTER_REBUFFER_MS = 220
+        const val SHORT_DRAMA_BACK_BUFFER_MS = 18_000
 
         /**
          * YouTube-style Smart TV Anti-Buffering ABR tuning (for fluctuating home Wi-Fi):
@@ -396,6 +408,44 @@ class LivePlayerController(
 
         @Volatile
         private var activeControllerRef: java.lang.ref.WeakReference<LivePlayerController>? = null
+
+        /**
+         * Process-wide shared DefaultBandwidthMeter (YouTube-style):
+         * Remembers real measured network throughput across channel switches, episodes, and movies
+         * while still resetting cleanly whenever the user switches Wi-Fi <-> Mobile Data.
+         */
+        @Volatile
+        private var sharedBandwidthMeter: DefaultBandwidthMeter? = null
+
+        fun getOrCreateSharedBandwidthMeter(context: Context): DefaultBandwidthMeter {
+            sharedBandwidthMeter?.let { return it }
+            return synchronized(this) {
+                sharedBandwidthMeter ?: DefaultBandwidthMeter.Builder(context.applicationContext)
+                    .setInitialBitrateEstimate(450_000L)
+                    .setResetOnNetworkTypeChange(true)
+                    .build()
+                    .also { sharedBandwidthMeter = it }
+            }
+        }
+
+        /**
+         * Computes the YouTube-style stall-guard ceiling tier for Auto ABR:
+         * - 0..1 rebuffers: leaves ceiling completely open to [batteryCapTier] (zero-flush native ABR).
+         * - 2+ consecutive mid-stream rebuffers: steps ceiling down smoothly to stop buffering loops,
+         *   then restores full HD once healthy buffered playback resumes.
+         */
+        fun resolveAutoAbrCeilingTier(
+            batteryCapTier: AdaptiveQualityTier,
+            consecutiveRebuffers: Int
+        ): AdaptiveQualityTier {
+            val stallCap = when {
+                consecutiveRebuffers >= 4 -> AdaptiveQualityTier.LOW_BANDO_240P
+                consecutiveRebuffers == 3 -> AdaptiveQualityTier.STANDARD_480P
+                consecutiveRebuffers >= ABR_STALL_GUARD_REBUFFER_THRESHOLD -> AdaptiveQualityTier.HD_720P
+                else -> batteryCapTier
+            }
+            return if (stallCap.ordinal > batteryCapTier.ordinal) stallCap else batteryCapTier
+        }
 
         private const val AUDIO_PREFS_NAME = "neli_player_audio_prefs"
         private const val KEY_USER_MUTED = "user_explicit_muted"
@@ -1935,26 +1985,32 @@ class LivePlayerController(
         }
 
         if (currentNetworkMode == NetworkQualityMode.AUTO_ADAPTIVE) {
-            // ZERO-FLUSH Native ExoPlayer ABR:
-            // NEVER mutate DefaultTrackSelector.setParameters(...) on transient STATE_BUFFERING,
-            // STATE_READY, or bandwidth callbacks — mutating TrackSelector mid-stream flushes
-            // ExoPlayer's decoded buffer and causes a 1-second loading ping-pong loop on Live TV!
-            // Instead, leave the ceiling open to the stable device/battery cap so ExoPlayer's native
-            // AdaptiveTrackSelection starts at the lowest rendition (via 220 kbps initial bitrate)
-            // and switches seamlessly up/down at segment boundaries with ZERO buffer flush.
+            // YouTube-style Zero-Flush Native ExoPlayer ABR + Stall-Guard Ceiling Step-Down:
+            // - During normal playback (consecutiveRebufferCount < 2), NEVER flush TrackSelector on
+            //   transient buffering/bandwidth ticks — let AdaptiveTrackSelection switch seamlessly at
+            //   segment boundaries using our shared real-time DefaultBandwidthMeter!
+            // - If repeated mid-stream rebuffers occur (consecutiveRebufferCount >= 2), step down the
+            //   ABR ceiling smoothly (720p -> 480p -> 240p) so streams stop freezing, and automatically
+            //   lift the ceiling back to full HD once healthy buffered playback is restored.
             val batteryCapTier = if (isOfflineLocalFile) {
                 AdaptiveQualityTier.FULL_HD_1080P
             } else {
                 activePowerProfile.maxQualityTierCap
             }
-            val maxW = if (isOfflineLocalFile) Int.MAX_VALUE else batteryCapTier.maxWidth
-            val maxH = if (isOfflineLocalFile) Int.MAX_VALUE else batteryCapTier.maxHeight
-            val maxBr = if (isOfflineLocalFile) Int.MAX_VALUE else batteryCapTier.maxBitrateBps
+            val effectiveCeilingTier = if (isOfflineLocalFile) {
+                AdaptiveQualityTier.FULL_HD_1080P
+            } else {
+                resolveAutoAbrCeilingTier(batteryCapTier, consecutiveRebufferCount)
+            }
+            val maxW = if (isOfflineLocalFile) Int.MAX_VALUE else effectiveCeilingTier.maxWidth
+            val maxH = if (isOfflineLocalFile) Int.MAX_VALUE else effectiveCeilingTier.maxHeight
+            val maxBr = if (isOfflineLocalFile) Int.MAX_VALUE else effectiveCeilingTier.maxBitrateBps
             val forceLowest = if (isOfflineLocalFile) {
                 false
             } else {
                 activePowerProfile == BatteryPowerProfile.CRITICAL_BATTERY_SAVER ||
-                    activePowerProfile == BatteryPowerProfile.BACKGROUND_LOADING_SAVER
+                    activePowerProfile == BatteryPowerProfile.BACKGROUND_LOADING_SAVER ||
+                    consecutiveRebufferCount >= 4
             }
             val selectorKey = "AUTO_NATIVE_${maxW}x${maxH}_${maxBr}_${activePowerProfile.maxFrameRate}_${forceLowest}_${disableOffscreenVideoTrack}"
             if (selectorKey != lastAppliedTrackSelectorKey) {
@@ -1971,6 +2027,10 @@ class LivePlayerController(
                             .setRendererDisabled(C.TRACK_TYPE_VIDEO, disableOffscreenVideoTrack)
                             .setExceedVideoConstraintsIfNecessary(true)
                             .setExceedRendererCapabilitiesIfNecessary(true)
+                            .setAllowVideoMixedMimeTypeAdaptiveness(true)
+                            .setAllowVideoNonSeamlessAdaptiveness(true)
+                            .setAllowVideoMixedDecoderSupportAdaptiveness(true)
+                            .setAllowMultipleAdaptiveSelections(true)
                     )
                 }
                 exoPlayer?.setWakeMode(C.WAKE_MODE_NONE)
@@ -2013,31 +2073,25 @@ class LivePlayerController(
             preferSoftwareVideoProvider = { preferSoftwareVideoDecoder }
         )
 
-        // Instant "Chap" Startup for Azam TV, all Live TV channels, and online Movies/Series:
-        // Start online streams at 220 kbps (lowest 240p/360p rendition) so segment #1 downloads
-        // almost instantaneously with minimal loading, then climb smoothly to HD once playing.
         val isOfflineLocalInitial = isPlayingLocalOfflineStream()
+        val meter = getOrCreateSharedBandwidthMeter(context).also { bwMeter ->
+            bwMeter.removeEventListener(bandwidthEventListener)
+            bwMeter.addEventListener(mainHandler, bandwidthEventListener)
+        }
+        bandwidthMeter = meter
+        val measuredSharedBitrate = meter.bitrateEstimate.takeIf { it > 0L }
         val initialBitrate = if (isOfflineLocalInitial) {
             detectInitialBitrateEstimate()
         } else {
-            220_000L
+            (measuredSharedBitrate ?: 450_000L).coerceIn(220_000L, 4_500_000L)
         }
         latestEstimatedBandwidthBps = initialBitrate
         val lowBandoActive = isLowBandoNetworkDetected() && initialBitrate < 350_000L
         val initialBatteryProfile = resolveActiveBatteryPowerProfile(forceRefreshBattery = true)
         val disableOffscreenVideoTrack = isBackgroundLoadingActive && !isPictureInPictureActive
 
-        val meter = DefaultBandwidthMeter.Builder(context)
-            .setInitialBitrateEstimate(initialBitrate)
-            .setResetOnNetworkTypeChange(true)
-            .build()
-            .also { bwMeter ->
-                bwMeter.addEventListener(mainHandler, bandwidthEventListener)
-            }
-        bandwidthMeter = meter
-
-        // Smart TV uses conservative anti-buffering ABR (65% bandwidth fraction, 15s upgrade window)
-        // so unstable TV Wi-Fi never ping-pongs into constant rebuffering.
+        // YouTube-style AdaptiveTrackSelection: starts smoothly at measured network speed and adapts
+        // seamlessly up/down at HLS & DASH segment boundaries without freezing.
         val adaptiveTrackSelectionFactory = AdaptiveTrackSelection.Factory(
             /* minDurationForQualityIncreaseMs = */ if (isTvDevice) TV_ADAPTIVE_MIN_DURATION_FOR_QUALITY_INCREASE_MS else ADAPTIVE_MIN_DURATION_FOR_QUALITY_INCREASE_MS,
             /* maxDurationForQualityDecreaseMs = */ if (isTvDevice) TV_ADAPTIVE_MAX_DURATION_FOR_QUALITY_DECREASE_MS else ADAPTIVE_MAX_DURATION_FOR_QUALITY_DECREASE_MS,
@@ -2050,7 +2104,14 @@ class LivePlayerController(
         val initialTier = if (isOfflineLocalInitial) {
             AdaptiveQualityTier.FULL_HD_1080P
         } else {
-            AdaptiveQualityTier.LOW_BANDO_240P
+            computeAdaptiveQualityTier(
+                estimatedBitrateBps = initialBitrate,
+                bufferedDurationMs = 4_000L,
+                isBuffering = false,
+                consecutiveRebufferCount = 0,
+                isLowBandoNetwork = lowBandoActive,
+                batteryPowerProfile = initialBatteryProfile
+            )
         }
         currentAdaptiveTier = initialTier
         abrPolicyController.reset(initialTier = initialTier)
@@ -2063,8 +2124,6 @@ class LivePlayerController(
         val initialCeilingTier = if (isOfflineLocalInitial) {
             AdaptiveQualityTier.FULL_HD_1080P
         } else {
-            // Keep ceiling open to battery cap; 220 kbps initial bitrate makes AdaptiveTrackSelection
-            // pick the lowest 240p/360p rendition for segment #1 and climb to HD with ZERO buffer flush!
             initialBatteryProfile.maxQualityTierCap
         }
         val initialMaxW = if (isOfflineLocalInitial) Int.MAX_VALUE else initialCeilingTier.maxWidth
@@ -2092,6 +2151,8 @@ class LivePlayerController(
                     .setExceedRendererCapabilitiesIfNecessary(true)
                     .setAllowVideoMixedMimeTypeAdaptiveness(true)
                     .setAllowVideoNonSeamlessAdaptiveness(true)
+                    .setAllowVideoMixedDecoderSupportAdaptiveness(true)
+                    .setAllowMultipleAdaptiveSelections(true)
                     .setPreferredAudioLanguages("sw", "swa", "kis", "en", "eng")
             )
         }
@@ -2131,18 +2192,19 @@ class LivePlayerController(
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .build()
         } else if (channel.isShortDramaChannel) {
-            // Instant Short TV LoadControl: ~150ms start + 30s forward/back cache for zero-buffering scrolling
+            // Ultra-Fast Short TV LoadControl: ~80ms instant first-frame start + 220ms post-rebuffer resume
             DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
-                    /* minBufferMs = */ 4_000,
-                    /* maxBufferMs = */ 30_000,
-                    /* bufferForPlaybackMs = */ 150,
-                    /* bufferForPlaybackAfterRebufferMs = */ 400
+                    /* minBufferMs = */ SHORT_DRAMA_MIN_BUFFER_MS,
+                    /* maxBufferMs = */ SHORT_DRAMA_MAX_BUFFER_MS,
+                    /* bufferForPlaybackMs = */ SHORT_DRAMA_BUFFER_FOR_PLAYBACK_MS,
+                    /* bufferForPlaybackAfterRebufferMs = */ SHORT_DRAMA_BUFFER_AFTER_REBUFFER_MS
                 )
                 .setBackBuffer(
-                    /* backBufferDurationMs = */ 30_000,
+                    /* backBufferDurationMs = */ SHORT_DRAMA_BACK_BUFFER_MS,
                     /* retainBackBufferFromKeyframe = */ true
                 )
+                .setTargetBufferBytes(24 * 1024 * 1024)
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .build()
         } else {

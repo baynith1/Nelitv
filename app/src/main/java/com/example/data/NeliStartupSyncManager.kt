@@ -105,13 +105,6 @@ object NeliStartupSyncManager {
                 val safePreloadedCount = MediaContentRepository.mediaCatalog.value.count { it.published && !it.isAdult }
                 hadRichDiskCacheOnLaunch = (hasSavedDiskSnapshot && safePreloadedCount >= 12) || safePreloadedCount >= 40
 
-                // Gently warm ONLY the top few downsampled hero/poster images after a brief yield so
-                // Splash & first Home frame never face Coil memory spikes or GC pauses.
-                launch {
-                    delay(350L)
-                    prefetchTopPostersIntoAutoCache(appCtx)
-                }
-
                 if ((!isOnline && safePreloadedCount >= 12) || hadRichDiskCacheOnLaunch) {
                     // Instant cached launch: release Splash immediately with full cached/bundled catalog;
                     // network refresh continues silently in the background without blocking the user!
@@ -121,13 +114,21 @@ object NeliStartupSyncManager {
                     if (!deferred.isCompleted) deferred.complete(true)
                     if (!isOnline) return@launch
                 } else {
+                    // Even on very first cold install, bundled bootstrap already gives playable titles:
+                    // release UI swiftly once Phase 1 is hydrated so fresh installs NEVER feel heavy or frozen!
                     _syncStatusLabel.value = "Syncing movies, series & Live TV..."
-                    _syncProgress.value = 0.62f
+                    _syncProgress.value = 0.72f
+                    if (safePreloadedCount >= 12) {
+                        _isInitialSyncCompleted.value = true
+                        if (!deferred.isCompleted) deferred.complete(true)
+                    }
                 }
 
-                // Full parallel auto-pull (completes Splash on first cold install once CDN + GeoIP + Live TV finish!)
+                // Staggered background auto-pull (keeps CPU, disk & RAM light on first-install launch!)
                 scope.launch {
                     try {
+                        // Brief yield so Compose Frame 1 renders cleanly at 60fps before network fan-out
+                        delay(300L)
                         coroutineScope {
                             val geoJob = async {
                                 withTimeoutOrNull(2_200L) {
@@ -135,15 +136,21 @@ object NeliStartupSyncManager {
                                 }
                             }
                             val cdnAndCatalogJob = async {
-                                withTimeoutOrNull(24_000L) {
+                                withTimeoutOrNull(18_000L) {
                                     runCatching {
                                         MediaContentRepository.syncCdnCatalogSnapshot(appCtx, forceRefresh = false)
                                     }
-                                    runCatching {
-                                        MediaContentRepository.syncLocalJsonCatalogWithTmdb(
-                                            context = appCtx,
-                                            forceRefresh = false
-                                        )
+                                    val playableAfterCdn = MediaContentRepository.mediaCatalog.value.count {
+                                        it.published && !it.isAdult && it.hasPlayableStream
+                                    }
+                                    // Avoid redundant heavy JSON+TMDB re-sync on first launch when CDN already loaded rich playable titles
+                                    if (playableAfterCdn < 60) {
+                                        runCatching {
+                                            MediaContentRepository.syncLocalJsonCatalogWithTmdb(
+                                                context = appCtx,
+                                                forceRefresh = false
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -163,35 +170,34 @@ object NeliStartupSyncManager {
                                     }
                                 }
                             }
-                            val updateCheckJob = async {
-                                withTimeoutOrNull(8_000L) {
-                                    runCatching {
-                                        NeliAppUpdateManager.checkForUpdates(appCtx, triggeredByUser = false)
-                                    }
-                                }
-                            }
 
-                            // Wait for GeoIP + CDN + Live TV + TMDB (critical for zero-gap Home on Phone, Tablet & TV)
                             geoJob.await()
                             runCatching { ChannelRepository.refreshLiveChannels() }
                             cdnAndCatalogJob.await()
                             tmdbTrendingJob.await()
                             backendAndLiveJob.await()
 
-                            _syncProgress.value = 0.92f
+                            _syncProgress.value = 1.0f
                             _syncStatusLabel.value = "Ready"
                             if (!deferred.isCompleted) {
-                                _syncProgress.value = 1.0f
                                 _isInitialSyncCompleted.value = true
                                 deferred.complete(true)
                             }
 
-                            // Save persistent disk cache immediately so leaving & returning is instant!
+                            // Persist snapshot & warm a tiny batch of top posters once (never twice!)
                             runCatching { MediaContentRepository.saveDiskCatalogSnapshot(appCtx, force = true) }
+                            delay(800L)
                             prefetchTopPostersIntoAutoCache(appCtx)
                             runCatching { TmdbRepository.prewarmSearchConnection() }
 
-                            updateCheckJob.await()
+                            // Defer GitHub update check + installed-APK SHA-256 check until Home is settled
+                            // so fresh installs NEVER hash an 80MB APK during cold launch!
+                            delay(5_500L)
+                            withTimeoutOrNull(8_000L) {
+                                runCatching {
+                                    NeliAppUpdateManager.checkForUpdates(appCtx, triggeredByUser = false)
+                                }
+                            }
                         }
                     } finally {
                         if (!deferred.isCompleted) {

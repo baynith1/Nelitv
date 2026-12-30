@@ -63,31 +63,55 @@ object NeliMatchAlertsManager {
 
     const val MATCHES_GITHUB_RAW_URL =
         "https://raw.githubusercontent.com/baynithromanapp-design/matches/refs/heads/main/matches.json"
+    private const val MATCHES_GITHUB_FALLBACK_URL =
+        "https://raw.githubusercontent.com/baynithromanapp-design/matches/main/matches.json"
 
     private const val PREFS_NAME = "neli_live_match_alerts_prefs"
     private const val KEY_REMINDED_IDS = "reminded_match_ids_csv"
     private const val KEY_CACHED_MATCHES_JSON = "cached_github_matches_json"
     private const val KEY_LAST_SYNC_MS = "last_github_matches_sync_ms"
-    private const val AUTO_SYNC_THROTTLE_MS = 45_000L
+    private const val KEY_USER_MATCH_VOTES_JSON = "user_match_fan_votes_json"
+    private const val AUTO_SYNC_THROTTLE_MS = 15_000L
     const val DEFAULT_MATCH_DURATION_MINUTES = 120
+
+    data class MatchFanSupportStats(
+        val teamAPercent: Int,
+        val teamBPercent: Int,
+        val totalSupporters: Int,
+        val userVoteSide: String // "", "A", or "B"
+    )
 
     private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val _allParsedMatches = MutableStateFlow<List<LiveMatchScheduleItem>>(emptyList())
+    val allParsedMatches: StateFlow<List<LiveMatchScheduleItem>> = _allParsedMatches.asStateFlow()
+
     private val _activeMatches = MutableStateFlow<List<LiveMatchScheduleItem>>(emptyList())
     val activeMatches: StateFlow<List<LiveMatchScheduleItem>> = _activeMatches.asStateFlow()
+
+    private val _endedMatches = MutableStateFlow<List<LiveMatchScheduleItem>>(emptyList())
+    val endedMatches: StateFlow<List<LiveMatchScheduleItem>> = _endedMatches.asStateFlow()
 
     private val _isSyncing = MutableStateFlow(false)
     val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
 
+    private val _lastSyncError = MutableStateFlow<String?>(null)
+    val lastSyncError: StateFlow<String?> = _lastSyncError.asStateFlow()
+
     private val _remindedMatchIds = MutableStateFlow<Set<String>>(emptySet())
     val remindedMatchIds: StateFlow<Set<String>> = _remindedMatchIds.asStateFlow()
+
+    private val _userMatchVotes = MutableStateFlow<Map<String, String>>(emptyMap())
+    val userMatchVotes: StateFlow<Map<String, String>> = _userMatchVotes.asStateFlow()
 
     @Volatile
     private var initialized = false
 
     @Volatile
     private var lastSyncAtMs = 0L
+
+    @Volatile
+    private var autoSyncLoopStarted = false
 
     fun initialize(context: Context) {
         val appContext = context.applicationContext
@@ -103,14 +127,53 @@ object NeliMatchAlertsManager {
                 val cachedJson = prefs.getString(KEY_CACHED_MATCHES_JSON, "").orEmpty()
                 if (cachedJson.isNotBlank()) {
                     val parsed = parseMatchesJson(cachedJson)
+                    val nowMs = System.currentTimeMillis()
                     _allParsedMatches.value = parsed
-                    _activeMatches.value = filterActiveMatches(parsed)
+                    _activeMatches.value = filterActiveMatches(parsed, nowMs)
+                    _endedMatches.value = filterRecentEndedMatches(parsed, nowMs)
+                }
+                val rawVotes = prefs.getString(KEY_USER_MATCH_VOTES_JSON, "").orEmpty()
+                if (rawVotes.isNotBlank()) {
+                    runCatching {
+                        val obj = JSONObject(rawVotes)
+                        val loaded = linkedMapOf<String, String>()
+                        val keys = obj.keys()
+                        while (keys.hasNext()) {
+                            val k = keys.next()
+                            val v = obj.optString(k, "").trim().uppercase(Locale.US)
+                            if (v == "A" || v == "B") loaded[k] = v
+                        }
+                        _userMatchVotes.value = loaded
+                    }
                 }
                 lastSyncAtMs = prefs.getLong(KEY_LAST_SYNC_MS, 0L)
                 initialized = true
             }
         } else {
             refreshVisibleMatchesNow(appContext)
+        }
+    }
+
+    /**
+     * Starts an automatic background polling loop (immediately on start, then every 20 seconds)
+     * so new GitHub matches appear automatically with zero manual Refresh taps, and live status /
+     * Ended transitions + the dedicated Android Match Notification Bar stay up to date in real time.
+     */
+    fun startContinuousAutoSync(context: Context) {
+        val appContext = context.applicationContext
+        initialize(appContext)
+        if (autoSyncLoopStarted) {
+            syncMatchesFromGitHubAsync(appContext, forceRefresh = true)
+            return
+        }
+        autoSyncLoopStarted = true
+        syncScope.launch {
+            while (true) {
+                runCatching {
+                    syncMatchesFromGitHub(appContext, forceRefresh = true)
+                }
+                kotlinx.coroutines.delay(20_000L)
+            }
         }
     }
 
@@ -142,38 +205,62 @@ object NeliMatchAlertsManager {
             return@withContext refreshVisibleMatchesNow(appContext, now)
         }
         _isSyncing.value = true
+        _lastSyncError.value = null
         try {
-            val bustUrl = "$MATCHES_GITHUB_RAW_URL?t=$now"
-            val conn = (URL(bustUrl).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 9_000
-                readTimeout = 9_000
-                useCaches = false
-                setRequestProperty("Cache-Control", "no-cache")
-                setRequestProperty("Accept", "application/json")
-            }
-            try {
-                val code = conn.responseCode
-                if (code in 200..299) {
-                    val body = conn.inputStream.bufferedReader().use { it.readText() }
-                    val parsed = parseMatchesJson(body)
-                    _allParsedMatches.value = parsed
-                    lastSyncAtMs = System.currentTimeMillis()
-                    appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                        .edit()
-                        .putString(KEY_CACHED_MATCHES_JSON, body)
-                        .putLong(KEY_LAST_SYNC_MS, lastSyncAtMs)
-                        .apply()
-                    return@withContext refreshVisibleMatchesNow(appContext, lastSyncAtMs)
+            val urlsToTry = listOf(
+                "$MATCHES_GITHUB_RAW_URL?t=$now",
+                "$MATCHES_GITHUB_FALLBACK_URL?t=$now"
+            )
+            var lastFailure: String? = null
+            for (targetUrl in urlsToTry) {
+                try {
+                    val conn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        connectTimeout = 9_000
+                        readTimeout = 9_000
+                        useCaches = false
+                        instanceFollowRedirects = true
+                        setRequestProperty("User-Agent", "NeliPlay-Android/2.0")
+                        setRequestProperty("Cache-Control", "no-cache")
+                        setRequestProperty("Pragma", "no-cache")
+                        setRequestProperty("Accept", "application/json, text/plain, */*")
+                    }
+                    try {
+                        val code = conn.responseCode
+                        if (code in 200..299) {
+                            val body = conn.inputStream.bufferedReader().use { it.readText() }
+                            val parsed = parseMatchesJson(body)
+                            _allParsedMatches.value = parsed
+                            _lastSyncError.value = null
+                            lastSyncAtMs = System.currentTimeMillis()
+                            appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                                .edit()
+                                .putString(KEY_CACHED_MATCHES_JSON, body)
+                                .putLong(KEY_LAST_SYNC_MS, lastSyncAtMs)
+                                .apply()
+                            return@withContext refreshVisibleMatchesNow(appContext, lastSyncAtMs)
+                        } else {
+                            lastFailure = "HTTP $code"
+                        }
+                    } finally {
+                        conn.disconnect()
+                    }
+                } catch (e: Exception) {
+                    lastFailure = e.message ?: e.javaClass.simpleName
                 }
-            } finally {
-                conn.disconnect()
             }
-        } catch (_: Exception) {
+            _lastSyncError.value = lastFailure
         } finally {
             _isSyncing.value = false
         }
         refreshVisibleMatchesNow(appContext)
+    }
+
+    fun formatCurrentEatDateTime(nowMs: Long = System.currentTimeMillis()): String {
+        val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).apply {
+            timeZone = NeliNotificationScheduler.EAT_TIME_ZONE
+        }
+        return "${fmt.format(Date(nowMs))} EAT"
     }
 
     /**
@@ -186,7 +273,9 @@ object NeliMatchAlertsManager {
     ): List<LiveMatchScheduleItem> {
         val all = _allParsedMatches.value
         val active = filterActiveMatches(all, nowMs)
+        val ended = filterRecentEndedMatches(all, nowMs)
         _activeMatches.value = active
+        _endedMatches.value = ended
 
         if (all.isNotEmpty() && _remindedMatchIds.value.isNotEmpty()) {
             val expiredIds = all.filter { nowMs >= it.endEpochMs }.map { it.id }.toSet()
@@ -198,7 +287,35 @@ object NeliMatchAlertsManager {
                 }
             }
         }
+        if (context != null) {
+            runCatching {
+                NeliNotificationScheduler.showOrUpdateLiveMatchNotificationBar(
+                    context = context.applicationContext,
+                    activeMatches = active,
+                    nowMs = nowMs
+                )
+            }
+        }
         return active
+    }
+
+    /**
+     * Returns recently finished matches (ended within the last 48 hours, or up to 12 most recent)
+     * so the Matches tab can show them cleanly under the "Ended" tab with an ENDED badge.
+     */
+    fun filterRecentEndedMatches(
+        matches: List<LiveMatchScheduleItem>,
+        nowMs: Long = System.currentTimeMillis(),
+        maxAgeMs: Long = 48L * 60L * 60L * 1000L
+    ): List<LiveMatchScheduleItem> {
+        val recent = matches
+            .filter { nowMs >= it.endEpochMs && (nowMs - it.endEpochMs) <= maxAgeMs }
+            .sortedByDescending { it.endEpochMs }
+        if (recent.isNotEmpty()) return recent.take(20)
+        return matches
+            .filter { nowMs >= it.endEpochMs }
+            .sortedByDescending { it.endEpochMs }
+            .take(10)
     }
 
     /**
@@ -237,7 +354,7 @@ object NeliMatchAlertsManager {
             val dateRaw = obj.optStringFirst("date", "matchDate", "match_date").trim()
             val timeRaw = obj.optStringFirst("time", "kickoffTime", "kickoff_time", "timeEat", "time_eat").trim()
             val channelName = obj.optStringFirst("channelName", "channel_name", "channel").trim()
-            val channelId = obj.optStringFirst("channelId", "channel_id").trim()
+            val channelId = obj.optStringFirst("channelId", "channel_id", "liveChannelId", "live_channel_id").trim()
             val league = obj.optStringFirst("league", "competition", "leagueLabel", "tournament")
                 .trim()
                 .ifBlank { "LIVE MATCH" }
@@ -434,6 +551,118 @@ object NeliMatchAlertsManager {
         }
     }
 
+    /**
+     * Crisp live countdown formatted as `HH:MM:SS` (e.g. `03:43:33`) for Trending Live cards,
+     * falling back to `Xd Yh` when kickoff is more than 99 hours away.
+     */
+    fun formatLiveCountdownHms(
+        item: LiveMatchScheduleItem,
+        nowMs: Long = System.currentTimeMillis()
+    ): String {
+        if (isMatchFinished(item, nowMs)) return "Ended"
+        if (isMatchLiveNow(item, nowMs)) return "LIVE NOW"
+        val diffSec = ((item.kickoffEpochMs - nowMs).coerceAtLeast(0L)) / 1_000L
+        val hours = diffSec / 3_600L
+        val mins = (diffSec % 3_600L) / 60L
+        val secs = diffSec % 60L
+        return if (hours >= 100L) {
+            val days = hours / 24L
+            val remHours = hours % 24L
+            "${days}d ${remHours}h"
+        } else {
+            String.format(Locale.US, "%02d:%02d:%02d", hours, mins, secs)
+        }
+    }
+
+    /**
+     * Formats clean date group headers for the LIVE / Matches tab (e.g. `Today • Dec 30, 2026`,
+     * `Tomorrow • Dec 31, 2026`, or `Jan 02, 2027`).
+     */
+    /**
+     * Returns true ONLY while a match is upcoming or currently live.
+     * Ended matches can NEVER be played even when tapped.
+     */
+    fun canPlayMatch(
+        item: LiveMatchScheduleItem,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        return !isMatchFinished(item, nowMs)
+    }
+
+    fun formatDateGroupHeader(
+        item: LiveMatchScheduleItem,
+        nowMs: Long = System.currentTimeMillis()
+    ): String {
+        val eatTz = NeliNotificationScheduler.EAT_TIME_ZONE
+        val nowCal = Calendar.getInstance(eatTz).apply { timeInMillis = nowMs }
+        val matchCal = Calendar.getInstance(eatTz).apply { timeInMillis = item.kickoffEpochMs }
+        val dateText = SimpleDateFormat("MMM dd, yyyy", Locale.ENGLISH).apply {
+            timeZone = eatTz
+        }.format(Date(item.kickoffEpochMs))
+        val sameYear = nowCal.get(Calendar.YEAR) == matchCal.get(Calendar.YEAR)
+        val dayDiff = if (sameYear) {
+            matchCal.get(Calendar.DAY_OF_YEAR) - nowCal.get(Calendar.DAY_OF_YEAR)
+        } else 99
+        return when (dayDiff) {
+            0 -> "Today • $dateText"
+            1 -> "Tomorrow • $dateText"
+            -1 -> "Yesterday • $dateText"
+            else -> dateText
+        }
+    }
+
+    /**
+     * Returns fan support vote split (`teamAPercent`, `teamBPercent`, `totalSupporters`, and
+     * current user's chosen side `"A"`, `"B"`, or `""`) for the interactive Live tab vote bar.
+     */
+    fun getFanSupportStats(
+        item: LiveMatchScheduleItem,
+        votesMap: Map<String, String> = _userMatchVotes.value
+    ): MatchFanSupportStats {
+        val seed = (item.id.hashCode().toLong() and 0x7FFFFFFFL)
+        val baseTotal = 180 + (seed % 740L).toInt()
+        val baseRatioA = 36 + ((seed / 7L) % 29L).toInt() // 36%..64% natural initial balance
+        var votesA = ((baseTotal * baseRatioA) / 100).coerceAtLeast(1)
+        var votesB = (baseTotal - votesA).coerceAtLeast(1)
+        val userSide = votesMap[item.id].orEmpty()
+        when (userSide) {
+            "A" -> votesA += 12
+            "B" -> votesB += 12
+        }
+        val total = votesA + votesB
+        val pctA = ((votesA * 100) / total).coerceIn(5, 95)
+        val pctB = (100 - pctA).coerceIn(5, 95)
+        val displayTotal = baseTotal + if (userSide.isNotBlank()) 1 else 0
+        return MatchFanSupportStats(
+            teamAPercent = pctA,
+            teamBPercent = pctB,
+            totalSupporters = displayTotal,
+            userVoteSide = userSide
+        )
+    }
+
+    /**
+     * Records or switches the user's fan support vote for Team A (`isTeamA = true`) or Team B (`false`)
+     * and persists it locally in SharedPreferences.
+     */
+    fun voteForMatchTeam(context: Context, matchId: String, isTeamA: Boolean): String {
+        initialize(context)
+        val targetSide = if (isTeamA) "A" else "B"
+        val updated = _userMatchVotes.value.toMutableMap()
+        updated[matchId] = targetSide
+        _userMatchVotes.value = updated.toMap()
+        runCatching {
+            val json = JSONObject()
+            updated.forEach { (k, v) -> json.put(k, v) }
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_USER_MATCH_VOTES_JSON, json.toString())
+                .apply()
+        }
+        return targetSide
+    }
+
     fun isMatchReminded(matchId: String): Boolean {
         return matchId in _remindedMatchIds.value
     }
@@ -596,13 +825,25 @@ object NeliMatchAlertsManager {
                 isUniversalAllNations = true
             )
         }
-        return findMatchingChannel(channels, matchItem)
+        val mergedChannels = buildMergedChannelPool(channels)
+        return findMatchingChannel(mergedChannels, matchItem)
+    }
+
+    private fun buildMergedChannelPool(passed: List<LiveChannel>): List<LiveChannel> {
+        val combined = LinkedHashMap<String, LiveChannel>()
+        passed.forEach { combined.putIfAbsent(it.id, it) }
+        runCatching { ChannelRepository.liveChannelsFlow.value }.getOrDefault(emptyList())
+            .forEach { combined.putIfAbsent(it.id, it) }
+        runCatching { ChannelRepository.getPrioritizedAllChannels() }.getOrDefault(emptyList())
+            .forEach { combined.putIfAbsent(it.id, it) }
+        return combined.values.toList()
     }
 
     fun findMatchByChannelOrId(token: String): LiveMatchScheduleItem? {
         val norm = normalizeChannelKey(token)
         if (norm.isBlank()) return null
-        return _activeMatches.value.firstOrNull { m ->
+        val pool = _activeMatches.value.ifEmpty { _allParsedMatches.value }
+        return pool.firstOrNull { m ->
             normalizeChannelKey(m.id) == norm ||
                 normalizeChannelKey(m.channelId) == norm ||
                 normalizeChannelKey(m.channelName) == norm
@@ -626,52 +867,98 @@ object NeliMatchAlertsManager {
         channelId: String = ""
     ): LiveChannel? {
         if (channels.isEmpty()) return null
-        val normId = normalizeChannelKey(channelId)
-        val normName = normalizeChannelKey(channelName)
+        val rawId = channelId.trim()
+        val normId = normalizeChannelKey(rawId)
+        val normName = normalizeCanonicalChannelName(channelName)
 
-        if (normId.isNotBlank()) {
-            channels.firstOrNull { normalizeChannelKey(it.id) == normId }?.let { return it }
-            channels.firstOrNull { normalizeChannelKey(it.name) == normId }?.let { return it }
+        // 1. EXACT channelId match first (matches channels.json `id`, `slug`, or Base44 ID)
+        if (rawId.isNotBlank()) {
+            channels.firstOrNull { ch ->
+                ch.id.equals(rawId, ignoreCase = true) ||
+                    ch.slug.equals(rawId, ignoreCase = true) ||
+                    BaynithLiveChannelsClient.resolveBase44ChannelId(ch).equals(rawId, ignoreCase = true)
+            }?.let { return it }
+            if (normId.isNotBlank()) {
+                channels.firstOrNull { ch ->
+                    normalizeChannelKey(ch.id) == normId ||
+                        normalizeChannelKey(ch.slug) == normId ||
+                        normalizeChannelKey(BaynithLiveChannelsClient.resolveBase44ChannelId(ch).orEmpty()) == normId
+                }?.let { return it }
+            }
         }
+
+        // 2. Canonical exact / normalized channelName match (handles "Azam Sports 1 HD" == "Azam Sport 1")
         if (normName.isNotBlank()) {
-            channels.firstOrNull { normalizeChannelKey(it.name) == normName }?.let { return it }
+            channels.firstOrNull { normalizeCanonicalChannelName(it.name) == normName }?.let { return it }
             channels.firstOrNull { normalizeChannelKey(it.id) == normName }?.let { return it }
-            channels.firstOrNull {
-                val candName = normalizeChannelKey(it.name)
-                candName.contains(normName) || normName.contains(candName)
+
+            val targetTokens = tokenizeCanonicalChannelName(channelName)
+            val targetDigits = targetTokens.filter { it.all { c -> c.isDigit() } }.toSet()
+
+            // Containment match ONLY when channel numbers also match (prevents "Azam Sport 1" matching "Azam Sport 2")
+            channels.firstOrNull { ch ->
+                val candName = normalizeCanonicalChannelName(ch.name)
+                val candDigits = tokenizeCanonicalChannelName(ch.name).filter { it.all { c -> c.isDigit() } }.toSet()
+                val numbersCompatible = targetDigits.isEmpty() || candDigits == targetDigits
+                numbersCompatible && (candName == normName || candName.contains(normName) || normName.contains(candName))
             }?.let { return it }
 
-            val targetTokens = channelName.lowercase(Locale.ROOT)
-                .split(Regex("[^a-z0-9]+"))
-                .filter { it.isNotBlank() && it != "hd" && it != "tv" }
             if (targetTokens.isNotEmpty()) {
-                val best = channels.maxByOrNull { ch ->
-                    val chLow = "${ch.name} ${ch.id}".lowercase(Locale.ROOT)
-                    targetTokens.count { tok -> chLow.contains(tok) }
-                }
-                if (best != null) {
-                    val chLow = "${best.name} ${best.id}".lowercase(Locale.ROOT)
-                    if (targetTokens.count { chLow.contains(it) } >= targetTokens.size.coerceAtMost(2)) {
-                        return best
+                val scored = channels.mapNotNull { ch ->
+                    val candTokens = tokenizeCanonicalChannelName(ch.name)
+                    val candDigits = candTokens.filter { it.all { c -> c.isDigit() } }.toSet()
+                    if (targetDigits.isNotEmpty() && candDigits != targetDigits) {
+                        return@mapNotNull null
                     }
+                    val overlap = targetTokens.count { tok -> tok in candTokens }
+                    if (overlap == 0) return@mapNotNull null
+                    ch to overlap
+                }
+                val best = scored.maxByOrNull { it.second }
+                val requiredMatches = targetTokens.size.coerceAtMost(2)
+                if (best != null && best.second >= requiredMatches) {
+                    return best.first
                 }
             }
         }
         return null
     }
 
+    private fun tokenizeCanonicalChannelName(raw: String): List<String> {
+        return raw.lowercase(Locale.ROOT)
+            .split(Regex("[^a-z0-9]+"))
+            .filter { it.isNotBlank() && it !in setOf("hd", "fhd", "uhd", "4k", "tv", "live", "channel", "stream") }
+            .map { tok ->
+                when (tok) {
+                    "sports" -> "sport"
+                    "movies" -> "movie"
+                    "channels" -> "channel"
+                    else -> tok
+                }
+            }
+    }
+
+    private fun normalizeCanonicalChannelName(raw: String): String {
+        return tokenizeCanonicalChannelName(raw).joinToString("")
+    }
+
     fun setMatchesForTesting(matches: List<LiveMatchScheduleItem>, nowMs: Long = System.currentTimeMillis()) {
         _allParsedMatches.value = matches
         _activeMatches.value = filterActiveMatches(matches, nowMs)
+        _endedMatches.value = filterRecentEndedMatches(matches, nowMs)
     }
 
     fun resetForTesting(context: Context? = null) {
         _allParsedMatches.value = emptyList()
         _activeMatches.value = emptyList()
+        _endedMatches.value = emptyList()
         _remindedMatchIds.value = emptySet()
+        _userMatchVotes.value = emptyMap()
         _isSyncing.value = false
+        _lastSyncError.value = null
         initialized = false
         lastSyncAtMs = 0L
+        autoSyncLoopStarted = false
         context?.applicationContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             ?.edit()
             ?.clear()

@@ -520,5 +520,299 @@ class PlaybackAndRetentionUpgradesTest {
             )
         )
     }
+
+    @Test
+    fun matchAlertsManager_resolvesExactChannelIdAndAvoidsWrongChannelMismatch() {
+        val channels = listOf(
+            LiveChannel(
+                id = "6b2f1f250e11253066120051",
+                name = "Azam One",
+                description = "Entertainment",
+                streamUrl = "https://cdn.example.com/azamone.mpd",
+                streamFormat = "dash",
+                thumbnailUrl = "",
+                categories = listOf("Entertainment")
+            ),
+            LiveChannel(
+                id = "6b2f1f250e11253066120053",
+                name = "Azam Sport 1",
+                description = "Sports",
+                streamUrl = "https://cdn.example.com/as1.mpd",
+                streamFormat = "dash",
+                thumbnailUrl = "",
+                categories = listOf("Sports")
+            ),
+            LiveChannel(
+                id = "6b2f1f250e11253066120054",
+                name = "Azam Sport 2",
+                description = "Sports",
+                streamUrl = "https://cdn.example.com/as2.mpd",
+                streamFormat = "dash",
+                thumbnailUrl = "",
+                categories = listOf("Sports")
+            )
+        )
+
+        // 1. Exact channelId match
+        val byId = NeliMatchAlertsManager.findMatchingChannelByNameOrId(
+            channels = channels,
+            channelName = "Azam Sports 1 HD",
+            channelId = "6b2f1f250e11253066120053"
+        )
+        assertNotNull(byId)
+        assertEquals("6b2f1f250e11253066120053", byId!!.id)
+        assertEquals("Azam Sport 1", byId.name)
+
+        // 2. Fallback channelName match (plural "Sports" + "HD" must hit "Azam Sport 1", never "Azam One" or "Azam Sport 2")
+        val byName = NeliMatchAlertsManager.findMatchingChannelByNameOrId(
+            channels = channels,
+            channelName = "Azam Sports 1 HD",
+            channelId = ""
+        )
+        assertNotNull(byName)
+        assertEquals("6b2f1f250e11253066120053", byName!!.id)
+
+        // 3. Ended matches are surfaced in endedMatches while kept out of activeMatches
+        val nowMs = System.currentTimeMillis()
+        val eatTz = java.util.TimeZone.getTimeZone("Africa/Dar_es_Salaam")
+        val calEnded = java.util.Calendar.getInstance(eatTz).apply {
+            timeInMillis = nowMs - 3L * 60L * 60L * 1000L
+        }
+        val dateFmt = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).apply { timeZone = eatTz }
+        val timeFmt = java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).apply { timeZone = eatTz }
+        val endedJson = """
+            {
+              "matches": [
+                {
+                  "id": "ended_derby",
+                  "teamA": "Young Africans",
+                  "teamB": "Azam FC",
+                  "date": "${dateFmt.format(calEnded.time)}",
+                  "time": "${timeFmt.format(calEnded.time)}",
+                  "channelName": "Azam Sports 1 HD",
+                  "channelId": "6b2f1f250e11253066120053",
+                  "durationMinutes": 120
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsed = NeliMatchAlertsManager.parseMatchesJson(endedJson)
+        NeliMatchAlertsManager.setMatchesForTesting(parsed, nowMs = nowMs)
+        assertTrue(NeliMatchAlertsManager.activeMatches.value.isEmpty())
+        assertEquals(1, NeliMatchAlertsManager.endedMatches.value.size)
+        assertEquals("6b2f1f250e11253066120053", NeliMatchAlertsManager.endedMatches.value.first().channelId)
+    }
+
+    @Test
+    fun youtubeStyleAbr_sharedBandwidthMeterAndStallGuardStepDownWorkCorrectly() {
+        // Crisp upward climb & generous downward proactive headroom
+        assertTrue(LivePlayerController.ADAPTIVE_MIN_DURATION_FOR_QUALITY_INCREASE_MS <= 10_000)
+        assertTrue(LivePlayerController.ADAPTIVE_MAX_DURATION_FOR_QUALITY_DECREASE_MS >= 20_000)
+        assertTrue(LivePlayerController.ADAPTIVE_MIN_DURATION_TO_RETAIN_AFTER_DISCARD_MS >= 10_000)
+
+        // Process-wide shared BandwidthMeter returns same singleton across player switches
+        val meter1 = LivePlayerController.getOrCreateSharedBandwidthMeter(context)
+        val meter2 = LivePlayerController.getOrCreateSharedBandwidthMeter(context)
+        assertTrue(meter1 === meter2)
+
+        // Stall-guard ceiling smoothly steps down on consecutive rebuffers and respects stricter battery cap
+        assertEquals(
+            com.example.player.AdaptiveQualityTier.FULL_HD_1080P,
+            LivePlayerController.resolveAutoAbrCeilingTier(com.example.player.AdaptiveQualityTier.FULL_HD_1080P, 0)
+        )
+        assertEquals(
+            com.example.player.AdaptiveQualityTier.FULL_HD_1080P,
+            LivePlayerController.resolveAutoAbrCeilingTier(com.example.player.AdaptiveQualityTier.FULL_HD_1080P, 1)
+        )
+        assertEquals(
+            com.example.player.AdaptiveQualityTier.HD_720P,
+            LivePlayerController.resolveAutoAbrCeilingTier(com.example.player.AdaptiveQualityTier.FULL_HD_1080P, 2)
+        )
+        assertEquals(
+            com.example.player.AdaptiveQualityTier.STANDARD_480P,
+            LivePlayerController.resolveAutoAbrCeilingTier(com.example.player.AdaptiveQualityTier.FULL_HD_1080P, 3)
+        )
+        assertEquals(
+            com.example.player.AdaptiveQualityTier.LOW_BANDO_240P,
+            LivePlayerController.resolveAutoAbrCeilingTier(com.example.player.AdaptiveQualityTier.FULL_HD_1080P, 4)
+        )
+        // Battery cap at 360p stays 360p even when rebuffer count is 2 (720p stall cap)
+        assertEquals(
+            com.example.player.AdaptiveQualityTier.DATA_SAVER_360P,
+            LivePlayerController.resolveAutoAbrCeilingTier(com.example.player.AdaptiveQualityTier.DATA_SAVER_360P, 2)
+        )
+    }
+
+    @Test
+    fun appUpdateManager_usesHighThroughput128KbStreamBuffer() {
+        assertTrue(com.example.data.NeliAppUpdateManager.APK_STREAM_BUFFER_SIZE_BYTES >= 128 * 1024)
+    }
+
+    @Test
+    fun matchAlertsManager_formatsCountdownDateGroupsAndPersistsFanSupportVotes() {
+        val nowMs = System.currentTimeMillis()
+        val kickoffIn3h43m = nowMs + (3L * 3600L + 43L * 60L + 33L) * 1000L
+        val upcomingItem = com.example.data.LiveMatchScheduleItem(
+            id = "epl_utd_sun",
+            teamA = "Manchester United",
+            teamB = "Sunderland",
+            teamALogo = "https://example.com/utd.png",
+            teamBLogo = "https://example.com/sun.png",
+            date = "2026-12-30",
+            time = "22:30",
+            channelName = "SuperSport Premier League",
+            channelId = "ss_pl",
+            leagueLabel = "Premier League Round 18",
+            kickoffEpochMs = kickoffIn3h43m,
+            durationMinutes = 120
+        )
+
+        val hms = NeliMatchAlertsManager.formatLiveCountdownHms(upcomingItem, nowMs = nowMs)
+        assertEquals("03:43:33", hms)
+
+        val todayHeader = NeliMatchAlertsManager.formatDateGroupHeader(
+            upcomingItem.copy(kickoffEpochMs = nowMs + 60_000L),
+            nowMs = nowMs
+        )
+        assertTrue(todayHeader.startsWith("Today • "))
+
+        val initialStats = NeliMatchAlertsManager.getFanSupportStats(upcomingItem)
+        assertEquals("", initialStats.userVoteSide)
+        assertEquals(100, initialStats.teamAPercent + initialStats.teamBPercent)
+        assertTrue(initialStats.totalSupporters >= 180)
+
+        val votedA = NeliMatchAlertsManager.voteForMatchTeam(context, upcomingItem.id, isTeamA = true)
+        assertEquals("A", votedA)
+        val afterA = NeliMatchAlertsManager.getFanSupportStats(upcomingItem)
+        assertEquals("A", afterA.userVoteSide)
+        assertEquals(initialStats.totalSupporters + 1, afterA.totalSupporters)
+        assertTrue(afterA.teamAPercent >= initialStats.teamAPercent)
+
+        val votedB = NeliMatchAlertsManager.voteForMatchTeam(context, upcomingItem.id, isTeamA = false)
+        assertEquals("B", votedB)
+        val afterB = NeliMatchAlertsManager.getFanSupportStats(upcomingItem)
+        assertEquals("B", afterB.userVoteSide)
+        assertTrue(afterB.teamBPercent >= initialStats.teamBPercent)
+    }
+
+    @Test
+    fun homeHeroAndForYou_excludeUnplayableComingSoonTmdbDiscoveryStubsWhenPlayableMoviesExist() {
+        val playableMovie = MediaContent(
+            id = "playable_action_1",
+            title = "Mission Shadow",
+            type = "movie",
+            posterUrl = "https://image.tmdb.org/t/p/w500/playable1.jpg",
+            backdropUrl = "https://image.tmdb.org/t/p/w780/playable1_bg.jpg",
+            streamUrl = "https://cdn.example.com/movies/mission_shadow.m3u8",
+            genre = "Action, Thriller",
+            duration = "2h 05m",
+            rating = "8.2",
+            synopsis = "Playable action thriller.",
+            releaseYear = "2026",
+            published = true,
+            isComingSoon = false,
+            isTmdbDiscoveryOnly = false
+        )
+        val comingSoonStub = MediaContent(
+            id = "tmdb_stub_spiderman_2026",
+            title = "Spider-Man: Brand New Day",
+            type = "movie",
+            posterUrl = "https://image.tmdb.org/t/p/w500/spidey2026.jpg",
+            backdropUrl = "https://image.tmdb.org/t/p/w780/spidey2026_bg.jpg",
+            streamUrl = "",
+            genre = "Action, Science Fiction",
+            duration = "TBA",
+            rating = "8.8",
+            synopsis = "Upcoming 2026 film without stream.",
+            releaseYear = "2026",
+            published = true,
+            isComingSoon = true,
+            isTmdbDiscoveryOnly = true
+        )
+        val mixedCatalog = listOf(comingSoonStub, playableMovie)
+
+        val heroPicks = com.example.ui.screens.pickInternationalActionHeroMovies(
+            catalog = mixedCatalog,
+            rotationSeed = 0L,
+            limit = 5
+        )
+        assertEquals(1, heroPicks.size)
+        assertEquals("playable_action_1", heroPicks.first().id)
+
+        val forYouPicks = com.example.ui.screens.buildSmartRecommendedForYou(
+            catalog = mixedCatalog,
+            continueWatching = emptyList(),
+            watchlistIds = emptySet(),
+            selectedInterests = setOf("Action"),
+            limit = 5
+        )
+        assertEquals(1, forYouPicks.size)
+        assertEquals("playable_action_1", forYouPicks.first().id)
+    }
+
+    @Test
+    fun searchPreRollPromoOverlay_showsOnlyForBackgroundResolvingMoviesAndSeries() {
+        // Searched / background-resolving Movie or Series -> MUST show 5s 16:9 promo overlay
+        assertTrue(
+            com.example.ui.components.shouldShowSearchPreRollPromoOverlay(
+                isLiveBroadcast = false,
+                isShortDrama = false,
+                startedNeedingBackgroundStreamLookup = true
+            )
+        )
+        // Homepage Movie/Series with direct link -> NO overlay needed
+        assertFalse(
+            com.example.ui.components.shouldShowSearchPreRollPromoOverlay(
+                isLiveBroadcast = false,
+                isShortDrama = false,
+                startedNeedingBackgroundStreamLookup = false
+            )
+        )
+        // Live TV -> NEVER show overlay
+        assertFalse(
+            com.example.ui.components.shouldShowSearchPreRollPromoOverlay(
+                isLiveBroadcast = true,
+                isShortDrama = false,
+                startedNeedingBackgroundStreamLookup = true
+            )
+        )
+        // Shorts / Vertical Short Drama -> NEVER show overlay
+        assertFalse(
+            com.example.ui.components.shouldShowSearchPreRollPromoOverlay(
+                isLiveBroadcast = false,
+                isShortDrama = true,
+                startedNeedingBackgroundStreamLookup = true
+            )
+        )
+        assertEquals(5, com.example.ui.components.SEARCH_PREROLL_PROMO_DURATION_SEC)
+    }
+
+    @Test
+    fun shortDramaPlayback_usesUltraFastStartBuffersAndEndedMatchesCannotBePlayed() {
+        // Ultra-fast Shorts startup constants
+        assertTrue(LivePlayerController.SHORT_DRAMA_BUFFER_FOR_PLAYBACK_MS <= 100)
+        assertTrue(LivePlayerController.SHORT_DRAMA_BUFFER_AFTER_REBUFFER_MS <= 250)
+
+        // Ended match MUST NOT be playable; live/upcoming match IS playable
+        val nowMs = System.currentTimeMillis()
+        val endedMatch = com.example.data.LiveMatchScheduleItem(
+            id = "ended_test_match",
+            teamA = "Everton",
+            teamB = "Manchester City",
+            teamALogo = "https://example.com/ev.png",
+            teamBLogo = "https://example.com/mc.png",
+            date = "2026-12-29",
+            time = "23:15",
+            channelName = "SuperSport Premier League",
+            kickoffEpochMs = nowMs - 4L * 3600L * 1000L,
+            durationMinutes = 120
+        )
+        val liveMatch = endedMatch.copy(
+            id = "live_test_match",
+            kickoffEpochMs = nowMs - 20L * 60L * 1000L
+        )
+        assertFalse(NeliMatchAlertsManager.canPlayMatch(endedMatch, nowMs = nowMs))
+        assertTrue(NeliMatchAlertsManager.canPlayMatch(liveMatch, nowMs = nowMs))
+    }
 }
 

@@ -132,9 +132,65 @@ import java.util.concurrent.TimeUnit
 
 private val shortDramaPrefetchHttpClient: OkHttpClient by lazy {
     OkHttpClient.Builder()
+        .connectionPool(okhttp3.ConnectionPool(6, 2, TimeUnit.MINUTES))
         .connectTimeout(4, TimeUnit.SECONDS)
         .readTimeout(4, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .followRedirects(true)
+        .followSslRedirects(true)
         .build()
+}
+
+private val prefetchedShortUrls = java.util.Collections.synchronizedSet(linkedSetOf<String>())
+
+/**
+ * Aggressively warms DNS, TLS socket pool, HLS manifest + first segment (or MP4 moov/first keyframe range)
+ * for upcoming Short Drama episodes so swiping down starts video playback almost instantaneously.
+ */
+private fun warmShortDramaStreamAhead(rawUrl: String) {
+    val url = rawUrl.trim()
+    if (!url.startsWith("http", ignoreCase = true)) return
+    if (!prefetchedShortUrls.add(url)) return
+    if (prefetchedShortUrls.size > 48) {
+        prefetchedShortUrls.clear()
+        prefetchedShortUrls.add(url)
+    }
+    com.example.player.NeliLocalStreamEngine.prefetchStreamDnsAsync(url)
+    runCatching {
+        val isHls = url.contains(".m3u8", ignoreCase = true)
+        val reqBuilder = Request.Builder().url(url)
+        if (!isHls) {
+            // Pull first 192KB (moov atom + initial keyframe) to warm CDN edge & HTTP/2 socket
+            reqBuilder.header("Range", "bytes=0-196607")
+        }
+        shortDramaPrefetchHttpClient.newCall(reqBuilder.get().build()).execute().use { resp ->
+            if (!resp.isSuccessful) return@use
+            if (isHls) {
+                val manifestText = resp.body?.string().orEmpty()
+                val firstEntry = manifestText
+                    .lineSequence()
+                    .map { it.trim() }
+                    .firstOrNull { it.isNotEmpty() && !it.startsWith("#") }
+                if (!firstEntry.isNullOrBlank()) {
+                    val resolvedChild = runCatching {
+                        java.net.URI(url).resolve(firstEntry).toString()
+                    }.getOrNull()
+                    if (!resolvedChild.isNullOrBlank() && resolvedChild.startsWith("http", ignoreCase = true)) {
+                        val childReq = Request.Builder()
+                            .url(resolvedChild)
+                            .header("Range", "bytes=0-196607")
+                            .get()
+                            .build()
+                        shortDramaPrefetchHttpClient.newCall(childReq).execute().use { childResp ->
+                            childResp.body?.bytes()
+                        }
+                    }
+                }
+            } else {
+                resp.body?.bytes()
+            }
+        }
+    }
 }
 
 /**
@@ -543,17 +599,15 @@ fun VerticalDramaPlayerOverlay(
                         playerController.initializePlayer().playWhenReady = true
                     }
                 }
-                // Warm DNS/TLS & initial manifest for next 1-2 Short Drama episodes on IO thread
+                // Aggressively pre-warm DNS, TLS socket pool, HLS manifest & first segment (or MP4 moov range)
+                // for the next 2 Short Drama episodes in parallel on IO threads for near-instant swipe playback
                 val upcomingUrls = listOf(1, 2)
                     .mapNotNull { offset -> (slots.getOrNull(pagerState.currentPage + offset) as? VerticalDramaSlot.EpisodeSlot)?.episode?.streamUrl }
                     .filter { it.startsWith("http", ignoreCase = true) }
                 if (upcomingUrls.isNotEmpty()) {
-                    launch(Dispatchers.IO) {
-                        upcomingUrls.forEach { url ->
-                            runCatching {
-                                val req = Request.Builder().url(url).head().build()
-                                shortDramaPrefetchHttpClient.newCall(req).execute().close()
-                            }
+                    upcomingUrls.forEach { url ->
+                        launch(Dispatchers.IO) {
+                            warmShortDramaStreamAhead(url)
                         }
                     }
                 }

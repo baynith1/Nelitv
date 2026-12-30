@@ -313,7 +313,7 @@ private fun computeHomeSectionsOffMainThread(
         if (realMature.isNotEmpty()) realMature else allMature
     }
 
-    val safeBase = mediaCatalog.filter {
+    val safeBaseAll = mediaCatalog.filter {
         !it.isAdult &&
             it.classification != com.example.model.ContentClassification.MIDNIGHT &&
             !it.type.equals("adult", ignoreCase = true) &&
@@ -322,6 +322,11 @@ private fun computeHomeSectionsOffMainThread(
             !it.rating.equals("18+", true) &&
             it.published
     }
+    // Never flood Home, Hero, or shelves with unplayable Coming Soon / TMDB discovery stubs
+    val safeBasePlayable = safeBaseAll.filter {
+        it.hasPlayableStream && !it.isTmdbDiscoveryOnly && !it.isComingSoon
+    }
+    val safeBase = safeBasePlayable.ifEmpty { safeBaseAll }
     val safeCatalog = if (regionInfo.isSwahiliRegion) {
         safeBase
     } else {
@@ -1417,8 +1422,8 @@ fun NeliplayMovieHomeTab(
             LazyColumn(
                 state = homeListState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = if (screenProfile.isTablet) 108.dp else 86.dp),
-                verticalArrangement = Arrangement.spacedBy(20.dp)
+                contentPadding = PaddingValues(bottom = if (screenProfile.isTablet) 104.dp else 82.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 // Optional Admin Notice Banner
                 if (adminSmsMessage.isNotBlank()) {
@@ -1593,21 +1598,8 @@ fun NeliplayMovieHomeTab(
                         )
                     }
 
-                // ── 1A-0. Bold Disney+-Style Glossy Hub Strip (keeps exact NeliPlay colors) ──
+                // ── 1A-0. Compact Live & Upcoming Matches Row (auto-synced from GitHub, zero clutter) ──
                 if (selectedTopTab == "Trending") {
-                    item(key = "home_disney_flying_hub_strip", contentType = "disney_hub_strip") {
-                        com.example.ui.components.NeliDisneyFlyingHubStrip(
-                            isSwahiliRegion = regionInfo.isSwahiliRegion,
-                            isScreenActive = isScreenActive,
-                            onSelectTopTab = { tab ->
-                                setSelectedTopTab(tab)
-                                categoryTabScope.launch { homeListState.scrollToItem(0) }
-                            },
-                            onOpenLiveTv = onOpenLiveTv
-                        )
-                    }
-
-                    // ── 1A-0B. Upcoming & Live Matches Stadium VS Banners (auto-synced from GitHub, auto-hides finished) ──
                     item(key = "home_upcoming_matches_row", contentType = "upcoming_matches") {
                         com.example.ui.components.NeliUpcomingMatchesHomeBannerRow(
                             channels = livePreviewChannels,
@@ -1715,36 +1707,13 @@ fun NeliplayMovieHomeTab(
                 }
 
                 // ── 1D. Netflix-Style "TOP 10 TODAY" Ranked Row with Oversized Rank Numerals (1..10) ──
-                if (topTenTodayItems.isNotEmpty() &&
-                    (selectedTopTab == "Trending" || selectedTopTab == "Movie" || isSeriesTab)
-                ) {
+                if (topTenTodayItems.isNotEmpty() && selectedTopTab == "Trending") {
                     item(key = "home_top_10_today_section", contentType = "top_10_today") {
                         com.example.ui.components.NeliTopTenTodayRail(
                             items = topTenTodayItems,
                             countryName = regionInfo.countryName,
                             isTvMode = isTvDevice,
                             onMediaSelected = onMediaSelected
-                        )
-                    }
-                }
-
-                // ── 1E. MovieBox-Style Atmospheric Spotlight Cards Deck (Mobile Trending Home ONLY) ──
-                if (!isTvDevice && selectedTopTab == "Trending" && (rankedMovies.isNotEmpty() || rankedSeries.isNotEmpty())) {
-                    item(key = "mb_top_pick_spotlight_deck", contentType = "spotlight_deck") {
-                        val spotlightSeries = kDramaItems.ifEmpty { rankedSeries }
-                        val spotlightThird = swahiliItems.ifEmpty { actionMovieItems }
-                        val spotlightThirdTitle = if (swahiliItems.isNotEmpty()) {
-                            "Swahili Narrated Hits"
-                        } else {
-                            "Action Spotlight"
-                        }
-                        com.example.ui.components.NeliMovieBoxTopPickSpotlightDeck(
-                            topMovies = rankedMovies,
-                            trendingSeries = spotlightSeries,
-                            thirdCollection = spotlightThird,
-                            thirdCardTitle = spotlightThirdTitle,
-                            onMediaSelected = onMediaSelected,
-                            onPlayMedia = onMediaSelected
                         )
                     }
                 }
@@ -1823,15 +1792,7 @@ fun NeliplayMovieHomeTab(
                     }
                 }
 
-                // ── 4. Categories Visual Quick Tiles (All, Hollywood, Bollywood, Nollywood, K-Drama, C-Drama, Anime) ──
-                if (quickCategoryTiles.size >= 3 && selectedTopTab == "Trending") {
-                    item(key = "categories_quick_tiles", contentType = "categories") {
-                        MovieBoxCategoriesQuickStrip(
-                            tiles = quickCategoryTiles,
-                            onSelectCategory = { cat -> onOpenGenre(cat) }
-                        )
-                    }
-                }
+                // Categories quick tiles removed from Trending Home to keep feed tight & clutter-free
 
                 // ── 5. New Releases 2026 (MovieBox Screenshot 3) ──
                 if (newReleases2026.isNotEmpty() && selectedTopTab != "ShortTV") {
@@ -1899,17 +1860,7 @@ fun NeliplayMovieHomeTab(
                     }
                 }
 
-                // ── 8. Interactive Persisted "Pick Interest" + Smart "Picked For You" Rail ──
-                if (selectedTopTab != "ShortTV" && selectedTopTab != "Midnight") {
-                    item(key = "pick_interest_chip_bar", contentType = "interests") {
-                        PickInterestChipStrip(
-                            selectedInterests = userInterests,
-                            onToggleInterest = { interest ->
-                                MediaContentRepository.toggleUserInterest(movieHomeContext, interest)
-                            }
-                        )
-                    }
-                }
+                // ── 8. Smart "Picked For You" Rail (removed bulky Pick-Interest chip box to save space) ──
                 if (smartRecommendedItems.isNotEmpty() && selectedTopTab != "ShortTV") {
                     item(key = "smart_recommended_for_you_section", contentType = "rail") {
                         val recTitle = if (continueWatchingAll.isNotEmpty() || watchlistIds.isNotEmpty() || userInterests.isNotEmpty()) {
@@ -3801,7 +3752,7 @@ internal fun pickInternationalActionHeroMovies(
     continueWatching: List<ContinueWatchingEntry> = emptyList(),
     watchlistIds: Set<String> = emptySet()
 ): List<MediaContent> {
-    val nonSwahiliApi = catalog.filter {
+    val nonSwahiliApiAll = catalog.filter {
         !it.isAdult &&
             !it.isSportsCategory &&
             it.contentTypeTag != "mature_romance" &&
@@ -3809,6 +3760,11 @@ internal fun pickInternationalActionHeroMovies(
             it.published &&
             !isSwahiliNarratedItem(it)
     }
+    // Strictly prefer immediately playable movies so unplayable Coming Soon TMDB stubs NEVER hijack the Hero slider
+    val nonSwahiliPlayable = nonSwahiliApiAll.filter {
+        it.hasPlayableStream && !it.isTmdbDiscoveryOnly && !it.isComingSoon
+    }
+    val nonSwahiliApi = nonSwahiliPlayable.ifEmpty { nonSwahiliApiAll }
     val withArt = nonSwahiliApi.filter { it.posterUrl.isNotBlank() || it.backdropUrl.isNotBlank() }
     val allEligible = (withArt.ifEmpty { nonSwahiliApi }).distinctBy { it.id }
     if (allEligible.isEmpty()) return emptyList()
@@ -3961,7 +3917,7 @@ internal fun buildSmartRecommendedForYou(
     }
 
     val normalizedCountry = userCountryCode.trim().uppercase()
-    val candidates = catalog.filter { item ->
+    val rawCandidates = catalog.filter { item ->
         item.published &&
             !item.isAdult &&
             !item.isSportsCategory &&
@@ -3969,6 +3925,10 @@ internal fun buildSmartRecommendedForYou(
             item.id !in watchedIds &&
             (item.posterUrl.isNotBlank() || item.backdropUrl.isNotBlank())
     }.distinctBy { it.id }
+    val playableCandidates = rawCandidates.filter {
+        it.hasPlayableStream && !it.isTmdbDiscoveryOnly && !it.isComingSoon
+    }
+    val candidates = playableCandidates.ifEmpty { rawCandidates }
 
     if (candidates.isEmpty()) return emptyList()
 

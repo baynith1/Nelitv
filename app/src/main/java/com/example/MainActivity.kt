@@ -191,6 +191,8 @@ class MainActivity : FragmentActivity() {
             activity = this,
             launchInstallImmediately = launchInstallFromNotification
         )
+        // Always auto-sync live & upcoming matches quietly on resume so users never need manual refresh
+        com.example.data.NeliMatchAlertsManager.startContinuousAutoSync(applicationContext)
         val nowRealtime = android.os.SystemClock.elapsedRealtime()
         if (com.example.data.NeliLifecycleResumeGuard.shouldRunForegroundSync(nowRealtime)) {
             val appCtx = applicationContext
@@ -238,16 +240,18 @@ class MainActivity : FragmentActivity() {
             } catch (_: Throwable) {
             }
         }
-        // Start NeliTv's built-in local server & preload bootstrap cache strictly off the main thread
-        // so MainActivity's initial SurfaceSyncGroup transactions commit well within the 1000ms budget.
+        // Start NeliTv's built-in local server & preload bootstrap cache gently off Frame 1
+        // so first-install launch renders smoothly without CPU/network contention.
         com.example.player.NeliMediaSessionManager.initialize(this)
-        // Immediately warm Base44 HTTP/2 TLS sockets & priority Live TV tickets in parallel (zero wait behind local server)
         lifecycleScope.launch(Dispatchers.IO) {
+            kotlinx.coroutines.delay(450L)
             com.example.data.BaynithLiveChannelsClient.initialize(this@MainActivity)
         }
         lifecycleScope.launch(Dispatchers.IO) {
+            kotlinx.coroutines.delay(750L)
             com.example.data.NeliInAppLocalServer.ensureStarted(this@MainActivity)
             com.example.data.NeliTvRepository.preloadOnStartup(this@MainActivity)
+            kotlinx.coroutines.delay(650L)
             com.example.data.NeliTmdbCatalogLinker.initialize(this@MainActivity)
             if (!com.example.data.ChannelRepository.USE_TEMPORARY_FREE_TZ_SPORTS_STREAMS_FOR_AZAM) {
                 com.example.data.AzamResolverRepository.init(this@MainActivity)
@@ -323,11 +327,12 @@ class MainActivity : FragmentActivity() {
             kotlinx.coroutines.delay(350L)
             com.example.data.NeliWatchProgressManager.initialize(this@MainActivity)
             com.example.data.UserLocationManager.initialize(this@MainActivity)
+            com.example.data.NeliMatchAlertsManager.startContinuousAutoSync(this@MainActivity)
         }
         if (!isTvEnvironment) {
             lifecycleScope.launch(Dispatchers.IO) {
-                // Initialize Unity Ads promptly once initial Home frame renders (0 ads on TV)
-                kotlinx.coroutines.delay(1_200L)
+                // Defer Unity Ads WebView/SDK init past first-install browse settles so launch never stutters
+                kotlinx.coroutines.delay(3_200L)
                 NeliAdManager.initialize(this@MainActivity)
             }
         }
@@ -1254,12 +1259,17 @@ fun NeliApp(
     // Handle deep links from Home Screen Widget or Daily Notification taps (Play or Background Download)
     LaunchedEffect(pendingChannelId, pendingMovieId, pendingDownloadMovieId, pendingTab) {
         if (!pendingTab.isNullOrBlank()) {
-            val matchedTab = BottomNavTab.entries.find {
-                it.name.equals(pendingTab, ignoreCase = true) ||
-                    it.label.equals(pendingTab, ignoreCase = true)
-            }
-            if (matchedTab != null) {
-                neliViewModel.selectTab(matchedTab)
+            if (pendingTab.equals("Matches", ignoreCase = true) || pendingTab.equals("LiveMatches", ignoreCase = true)) {
+                neliViewModel.selectTab(BottomNavTab.HOME)
+                neliViewModel.selectHomeTopTab("Matches")
+            } else {
+                val matchedTab = BottomNavTab.entries.find {
+                    it.name.equals(pendingTab, ignoreCase = true) ||
+                        it.label.equals(pendingTab, ignoreCase = true)
+                }
+                if (matchedTab != null) {
+                    neliViewModel.selectTab(matchedTab)
+                }
             }
             if (pendingChannelId.isNullOrBlank() && pendingMovieId.isNullOrBlank() && pendingDownloadMovieId.isNullOrBlank()) {
                 onConsumeDeepLink()
@@ -1285,11 +1295,12 @@ fun NeliApp(
                 }
             }
         } else if (!pendingChannelId.isNullOrBlank()) {
-            val allLive = ChannelRepository.liveChannelsFlow.value
-            val matchedChannel = com.example.data.NeliMatchAlertsManager
-                .findMatchByChannelOrId(pendingChannelId)
-                ?.let { com.example.data.NeliMatchAlertsManager.resolvePlayableChannelForMatch(allLive, it) }
-                ?: ChannelRepository.getChannelById(pendingChannelId)
+            val allLive = (ChannelRepository.liveChannelsFlow.value + ChannelRepository.getPrioritizedAllChannels())
+                .distinctBy { it.id }
+            val matchedChannel = ChannelRepository.getChannelById(pendingChannelId)
+                ?: com.example.data.NeliMatchAlertsManager
+                    .findMatchByChannelOrId(pendingChannelId)
+                    ?.let { com.example.data.NeliMatchAlertsManager.resolvePlayableChannelForMatch(allLive, it) }
                 ?: com.example.data.NeliMatchAlertsManager.findMatchingChannelByNameOrId(
                     channels = allLive,
                     channelName = pendingChannelId,
@@ -1297,6 +1308,7 @@ fun NeliApp(
                 )
                 ?: allLive.firstOrNull { ch ->
                     ch.id.equals(pendingChannelId, ignoreCase = true) ||
+                        ch.slug.equals(pendingChannelId, ignoreCase = true) ||
                         ch.name.contains(pendingChannelId.replace("-", " "), ignoreCase = true)
                 }
             if (matchedChannel != null) {

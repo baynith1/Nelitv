@@ -4179,7 +4179,7 @@ fun AccountTabContent(
     val userRegion by com.example.data.UserLocationManager.regionInfo.collectAsState()
     val meCoroutineScope = rememberCoroutineScope()
     var showHeaderQrDialog by rememberSaveable { mutableStateOf(false) }
-    var showShareApkExpanded by rememberSaveable { mutableStateOf(false) }
+    var showShareApkBottomSheet by rememberSaveable { mutableStateOf(false) }
     var showAuthBottomSheet by rememberSaveable { mutableStateOf(false) }
     var isCheckingUpdate by remember { mutableStateOf(false) }
 
@@ -4187,6 +4187,12 @@ fun AccountTabContent(
         if (currentUser != null) {
             showAuthBottomSheet = false
         }
+    }
+
+    if (showShareApkBottomSheet) {
+        com.example.ui.components.NeliMeShareApkBottomSheet(
+            onDismiss = { showShareApkBottomSheet = false }
+        )
     }
 
     if (showAuthBottomSheet && currentUser == null) {
@@ -4978,16 +4984,11 @@ fun AccountTabContent(
                             icon = Icons.Default.Share,
                             iconAccent = NeliWarmOrange,
                             title = "Share NeliPlay APK & QR",
-                            subtitle = "Send app link or scan QR code",
+                            subtitle = "Scan QR, share link or get latest update",
                             badgeText = "SHARE",
                             testTag = "me_row_share_apk",
-                            onClick = { showShareApkExpanded = !showShareApkExpanded }
+                            onClick = { showShareApkBottomSheet = true }
                         )
-                        androidx.compose.animation.AnimatedVisibility(visible = showShareApkExpanded) {
-                            Box(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                                NeliShareApkAndAutoUpdateSection()
-                            }
-                        }
                         HorizontalDivider(color = meDivider, modifier = Modifier.padding(horizontal = 16.dp))
                         val isUpdateDownloadedPendingInstall by com.example.data.NeliAppUpdateManager.isInAppDownloadComplete.collectAsState()
                         LaunchedEffect(Unit) {
