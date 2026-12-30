@@ -69,7 +69,7 @@ object NeliWatchProgressManager {
     private const val KEY_TV_AUTO_NEXT = "tv_auto_next_episode_enabled"
     private const val MAX_CONTINUE_ITEMS = 40
     private const val MAX_EPISODE_PROGRESS_ITEMS = 250
-    const val HOME_CONTINUE_WATCHING_TTL_MS = 24L * 60L * 60L * 1000L
+    const val HOME_CONTINUE_WATCHING_TTL_MS = 14L * 24L * 60L * 60L * 1000L
 
     private val _continueWatching = MutableStateFlow<List<ContinueWatchingEntry>>(emptyList())
     val continueWatching: StateFlow<List<ContinueWatchingEntry>> = _continueWatching.asStateFlow()
@@ -146,7 +146,7 @@ object NeliWatchProgressManager {
     }
 
     /**
-     * Home Page Continue Watching auto-hides entries older than 1 day (24h)
+     * Home Page Continue Watching keeps entries active for 14 days
      * and strictly excludes Midnight / 18+ content for user privacy.
      */
     fun filterRecentForHomeContinueWatching(
@@ -359,6 +359,64 @@ object NeliWatchProgressManager {
         if (isMidnightEntry(id = ep.episodeId, seriesId = ep.seriesId)) return 0L
         if (ep.completed || ep.progressPercent >= 95) return 0L
         return ep.positionMs.coerceAtLeast(0L)
+    }
+
+    /**
+     * When a user finishes an episode (>= 92% watched or natural completion), automatically
+     * advances the Continue Watching rail entry to the next episode ("Up Next") so tapping
+     * Continue Watching launches the next unwatched episode immediately.
+     */
+    fun promoteNextEpisodeInContinueWatching(
+        context: Context,
+        finishedEpisodeId: String,
+        seriesId: String,
+        seriesTitle: String,
+        nextEpisodeId: String,
+        nextEpisodeLabel: String,
+        posterUrl: String,
+        genre: String = "Series",
+        nextStreamUrl: String = "",
+        isMidnightContent: Boolean = false
+    ) {
+        if (nextEpisodeId.isBlank() || seriesTitle.isBlank()) return
+        if (isMidnightEntry(id = nextEpisodeId, seriesId = seriesId, genre = genre, isAdultFlag = isMidnightContent)) {
+            return
+        }
+        initialize(context)
+        val cleanSeriesTitle = seriesTitle.substringBefore(" •").trim().ifBlank { seriesTitle.trim() }
+        val cleanLabel = nextEpisodeLabel.trim().ifBlank { "Next Episode" }
+        val promotedEntry = ContinueWatchingEntry(
+            id = nextEpisodeId,
+            title = "$cleanSeriesTitle • $cleanLabel",
+            subtitle = "Ready to watch next",
+            posterUrl = posterUrl,
+            genre = genre.ifBlank { "Series" },
+            isLiveBroadcast = false,
+            lastPositionMs = 0L,
+            durationMs = 0L,
+            progressPercent = 1,
+            lastLineLabel = "Up Next • $cleanLabel",
+            updatedAtMs = System.currentTimeMillis(),
+            streamUrl = nextStreamUrl,
+            seriesId = seriesId,
+            isSeries = true
+        )
+        val updated = buildList {
+            add(promotedEntry)
+            addAll(
+                _continueWatching.value.filterNot { existing ->
+                    existing.id == finishedEpisodeId ||
+                        existing.id == nextEpisodeId ||
+                        (seriesId.isNotBlank() && existing.seriesId == seriesId)
+                }
+            )
+        }.take(MAX_CONTINUE_ITEMS)
+        _continueWatching.value = updated
+        persistContinueWatching(context.applicationContext, updated)
+    }
+
+    fun setAutoNextEpisodeEnabled(context: Context, enabled: Boolean) {
+        setTvAutoNextEpisodeEnabled(context, enabled)
     }
 
     fun setTvAutoNextEpisodeEnabled(context: Context, enabled: Boolean) {

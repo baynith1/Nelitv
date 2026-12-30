@@ -3010,28 +3010,29 @@ fun DownloadTabContent(
                                             Row(
                                                 modifier = Modifier
                                                     .minimumInteractiveComponentSize()
-                                                    .clip(RoundedCornerShape(12.dp))
-                                                    .background(Color(0x26FF2E7E))
-                                                    .border(1.dp, Color(0x66FF2E7E), RoundedCornerShape(12.dp))
+                                                    .heightIn(min = 48.dp)
+                                                    .clip(RoundedCornerShape(14.dp))
+                                                    .background(NeliPink.copy(alpha = 0.20f))
+                                                    .border(1.dp, NeliPink.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
                                                     .clickable {
                                                         activeItems.forEach { onPauseDownload(it.id) }
                                                     }
-                                                    .padding(horizontal = 10.dp, vertical = 7.dp)
+                                                    .padding(horizontal = 12.dp, vertical = 10.dp)
                                                     .testTag("downloads_pause_all_btn"),
                                                 verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
                                             ) {
                                                 Icon(
                                                     imageVector = Icons.Default.Pause,
                                                     contentDescription = "Pause all active downloads",
-                                                    tint = Color(0xFFFF6BA4),
-                                                    modifier = Modifier.size(14.dp)
+                                                    tint = NeliPink,
+                                                    modifier = Modifier.size(16.dp)
                                                 )
                                                 Text(
                                                     text = "Pause All",
-                                                    color = Color.White,
-                                                    fontSize = 11.5.sp,
-                                                    fontWeight = FontWeight.Bold
+                                                    color = NeliTextPrimary,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.ExtraBold
                                                 )
                                             }
                                         }
@@ -3039,28 +3040,36 @@ fun DownloadTabContent(
                                             Row(
                                                 modifier = Modifier
                                                     .minimumInteractiveComponentSize()
-                                                    .clip(RoundedCornerShape(12.dp))
-                                                    .background(Color(0x2600E5FF))
-                                                    .border(1.dp, Color(0x6600E5FF), RoundedCornerShape(12.dp))
+                                                    .heightIn(min = 48.dp)
+                                                    .clip(RoundedCornerShape(14.dp))
+                                                    .background(
+                                                        Brush.horizontalGradient(
+                                                            listOf(
+                                                                NeliPink.copy(alpha = 0.24f),
+                                                                NeliWarmOrange.copy(alpha = 0.24f)
+                                                            )
+                                                        )
+                                                    )
+                                                    .border(1.dp, NeliWarmOrange.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
                                                     .clickable {
                                                         pausedItems.forEach { onRetryDownload(it) }
                                                     }
-                                                    .padding(horizontal = 10.dp, vertical = 7.dp)
+                                                    .padding(horizontal = 12.dp, vertical = 10.dp)
                                                     .testTag("downloads_resume_all_btn"),
                                                 verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
                                             ) {
                                                 Icon(
                                                     imageVector = Icons.Default.PlayArrow,
                                                     contentDescription = "Resume all paused downloads",
-                                                    tint = NeliGenreCyan,
-                                                    modifier = Modifier.size(14.dp)
+                                                    tint = NeliWarmOrange,
+                                                    modifier = Modifier.size(16.dp)
                                                 )
                                                 Text(
                                                     text = "Resume All",
-                                                    color = Color.White,
-                                                    fontSize = 11.5.sp,
-                                                    fontWeight = FontWeight.Bold
+                                                    color = NeliTextPrimary,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.ExtraBold
                                                 )
                                             }
                                         }
@@ -3620,25 +3629,25 @@ private fun DownloadItemRowCard(
             ) {
                 Button(
                     onClick = { onPlayDownloaded(item) },
-                    colors = ButtonDefaults.buttonColors(containerColor = NeliMagenta),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = NeliPink),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
-                        .tvButtonGrow(shape = RoundedCornerShape(10.dp))
-                        .height(38.dp)
+                        .tvButtonGrow(shape = RoundedCornerShape(12.dp))
+                        .heightIn(min = 48.dp)
                         .testTag("play_offline_btn_${item.id}")
                 ) {
                     Icon(
                         imageVector = Icons.Default.PlayArrow,
                         contentDescription = "Play $displayTitle",
                         tint = Color.White,
-                        modifier = Modifier.size(17.dp)
+                        modifier = Modifier.size(18.dp)
                     )
-                    Spacer(modifier = Modifier.width(3.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
                     Text(
                         text = "Play",
                         color = Color.White,
-                        fontSize = 12.sp,
+                        fontSize = 12.5.sp,
                         fontWeight = FontWeight.ExtraBold,
                         maxLines = 1
                     )
@@ -3721,49 +3730,49 @@ private fun DownloadItemRowCard(
                     if (isDownloading) {
                         OutlinedButton(
                             onClick = { onPauseDownload(item.id) },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                            shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(1.dp, NeliGenreCyan.copy(alpha = 0.65f)),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.2.dp, NeliWarmOrange.copy(alpha = 0.78f)),
                             modifier = Modifier
-                                .height(34.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("pause_download_btn_${item.id}")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Pause,
                                 contentDescription = "Pause Download",
-                                tint = NeliGenreCyan,
-                                modifier = Modifier.size(14.dp)
+                                tint = NeliWarmOrange,
+                                modifier = Modifier.size(16.dp)
                             )
-                            Spacer(modifier = Modifier.width(4.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
                             Text(
                                 text = "Pause",
                                 color = NeliTextPrimary,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.ExtraBold
                             )
                         }
                     } else {
                         Button(
                             onClick = { onRetryDownload(item) },
-                            colors = ButtonDefaults.buttonColors(containerColor = NeliMagenta),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                            shape = RoundedCornerShape(8.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = NeliPink),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
-                                .height(34.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("resume_download_btn_${item.id}")
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Refresh,
+                                imageVector = Icons.Default.PlayArrow,
                                 contentDescription = "Resume Download",
                                 tint = Color.White,
-                                modifier = Modifier.size(14.dp)
+                                modifier = Modifier.size(16.dp)
                             )
-                            Spacer(modifier = Modifier.width(4.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
                             Text(
                                 text = "Resume",
                                 color = Color.White,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.ExtraBold
                             )
                         }
                     }
@@ -3776,25 +3785,25 @@ private fun DownloadItemRowCard(
                                 onDeleteDownload(item.id)
                             }
                         },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(1.dp, NeliMagenta.copy(alpha = 0.6f)),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, NeliPink.copy(alpha = 0.55f)),
                         modifier = Modifier
-                            .height(34.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("delete_download_btn_${item.id}")
                     ) {
                         Icon(
                             imageVector = Icons.Default.DeleteOutline,
                             contentDescription = "Cancel Download",
-                            tint = NeliMagenta,
-                            modifier = Modifier.size(14.dp)
+                            tint = NeliPink,
+                            modifier = Modifier.size(16.dp)
                         )
-                        Spacer(modifier = Modifier.width(4.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
                         Text(
                             text = "Cancel",
-                            color = NeliMagenta,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
+                            color = NeliPink,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold
                         )
                     }
                 }

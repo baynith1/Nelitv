@@ -27,10 +27,12 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import com.example.ui.components.neliFlyingCardMotion
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -180,7 +182,8 @@ private class HomeComputeInputs(
     val selectedMovieFilter: String,
     val selectedAnimeFilter: String,
     val selectedShortFilter: String,
-    val endlessColumns: Int
+    val endlessColumns: Int,
+    val tasteUpdatedAtMs: Long = 0L
 ) {
     fun matches(other: HomeComputeInputs?): Boolean {
         if (other == null) return false
@@ -201,7 +204,8 @@ private class HomeComputeInputs(
             selectedMovieFilter == other.selectedMovieFilter &&
             selectedAnimeFilter == other.selectedAnimeFilter &&
             selectedShortFilter == other.selectedShortFilter &&
-            endlessColumns == other.endlessColumns
+            endlessColumns == other.endlessColumns &&
+            tasteUpdatedAtMs == other.tasteUpdatedAtMs
     }
 
     fun hasSameUiFiltersAs(other: HomeComputeInputs?): Boolean {
@@ -824,9 +828,9 @@ fun NeliplayMovieHomeTab(
         }
     }
 
-    val continueMovies = remember(continueWatchingAll, isTvDevice) {
-        if (!isTvDevice) emptyList()
-        else NeliWatchProgressManager.filterRecentForHomeContinueWatching(continueWatchingAll)
+    val tasteProfile by com.example.data.NeliUserTasteEngine.tasteProfile.collectAsState()
+    val continueMovies = remember(continueWatchingAll) {
+        NeliWatchProgressManager.filterRecentForHomeContinueWatching(continueWatchingAll)
     }
 
     var localSelectedTopTab by rememberSaveable { mutableStateOf("Trending") }
@@ -906,7 +910,8 @@ fun NeliplayMovieHomeTab(
             selectedMovieFilter = selectedMovieFilter,
             selectedAnimeFilter = selectedAnimeFilter,
             selectedShortFilter = selectedShortFilter,
-            endlessColumns = endlessColumns
+            endlessColumns = endlessColumns,
+            tasteUpdatedAtMs = tasteProfile.updatedAtMs
         )
     )
 
@@ -1488,6 +1493,21 @@ fun NeliplayMovieHomeTab(
                     }
                 }
 
+                // ── 1A-0. Bold Disney+-Style Glossy Flying Hub Strip (keeps exact NeliPlay colors) ──
+                if (selectedTopTab == "Trending") {
+                    item(key = "home_disney_flying_hub_strip", contentType = "disney_hub_strip") {
+                        com.example.ui.components.NeliDisneyFlyingHubStrip(
+                            isSwahiliRegion = regionInfo.isSwahiliRegion,
+                            isScreenActive = isScreenActive,
+                            onSelectTopTab = { tab ->
+                                setSelectedTopTab(tab)
+                                categoryTabScope.launch { homeListState.scrollToItem(0) }
+                            },
+                            onOpenLiveTv = onOpenLiveTv
+                        )
+                    }
+                }
+
                 // ── 1A. Interleaved Row 1 (Top below slider): Azam TV & Live Sports ──
                 if (selectedTopTab == "Trending" && liveAzamAndSportsChannels.isNotEmpty()) {
                     item(key = "home_top_azam_live_section", contentType = "live_preview") {
@@ -1533,8 +1553,8 @@ fun NeliplayMovieHomeTab(
                     }
                 }
 
-                // ── 1B. Continue Watching Rail (Android TV ONLY — on Mobile, Continue Watching lives inside Library -> Watched) ──
-                if (isTvDevice && continueMovies.isNotEmpty() && (selectedTopTab == "Trending" || selectedTopTab == "Movie" || isSeriesTab)) {
+                // ── 1B. Continue Watching Rail (Mobile, Tablet & Android TV — instant resume + Up Next promotion) ──
+                if (continueMovies.isNotEmpty() && (selectedTopTab == "Trending" || selectedTopTab == "Movie" || isSeriesTab)) {
                     item(key = "home_continue_watching_section", contentType = "continue_watching") {
                         Column(
                             modifier = Modifier
@@ -1548,12 +1568,14 @@ fun NeliplayMovieHomeTab(
                                 onActionClick = onOpenLibrary
                             )
                             LazyRow(
-                                contentPadding = PaddingValues(horizontal = 14.dp),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                items(continueMovies.take(12), key = { "cw_${it.id}" }) { entry ->
+                                itemsIndexed(continueMovies.take(12), key = { _, it -> "cw_${it.id}" }) { idx, entry ->
                                     ContinueWatchingMovieCard(
                                         entry = entry,
+                                        floatPhase = idx * 0.85f,
+                                        isScreenActive = isScreenActive,
                                         onClick = { onResumeContinueWatching(entry) }
                                     )
                                 }
@@ -2385,12 +2407,22 @@ private fun MovieBoxHeroCarouselSection(
                 }
             }
 
-            // MovieBox Overlapping Floating Info Card Strip at Bottom of Hero
+            // Graceful 60fps Flying Birds across the Hero sky canopy
+            com.example.ui.components.NeliFlyingBirdsSkyOverlay(
+                isActive = isScreenActive,
+                isLightMode = NeliThemeManager.isLightMode,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(155.dp)
+            )
+
+            // MovieBox Overlapping Flying Info Card Strip at Bottom of Hero
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .fillMaxWidth()
-                    .padding(start = 14.dp, end = 14.dp, bottom = 4.dp),
+                    .padding(start = 14.dp, end = 14.dp, bottom = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -2398,7 +2430,14 @@ private fun MovieBoxHeroCarouselSection(
                     is HeroCarouselSlideEntry.DirectAdSlide -> {
                         com.example.ads.NeliDirectHeroFloatingStripCard(
                             ad = activeSlide.ad,
-                            modifier = Modifier.weight(if (nextSlide != null && !isTvDevice) 0.84f else 1f)
+                            modifier = Modifier
+                                .weight(if (nextSlide != null && !isTvDevice) 0.84f else 1f)
+                                .neliFlyingCardMotion(
+                                    phaseOffset = 0.2f,
+                                    amplitudeDp = 3.5f,
+                                    tiltDegrees = 1.2f,
+                                    isActive = isScreenActive
+                                )
                         )
                     }
                     is HeroCarouselSlideEntry.MovieSlide -> {
@@ -2419,19 +2458,32 @@ private fun MovieBoxHeroCarouselSection(
                                     onMediaSelected(activeHero)
                                 }
                             },
-                            modifier = Modifier.weight(if (nextSlide != null && !isTvDevice) 0.84f else 1f)
+                            modifier = Modifier
+                                .weight(if (nextSlide != null && !isTvDevice) 0.84f else 1f)
+                                .neliFlyingCardMotion(
+                                    phaseOffset = 0.2f,
+                                    amplitudeDp = 3.5f,
+                                    tiltDegrees = 1.2f,
+                                    isActive = isScreenActive
+                                )
                         )
                     }
                 }
                 if (nextSlide != null && !isTvDevice) {
-                    // Subtle right-edge peek card just like MovieBox screenshot
+                    // Subtle right-edge flying peek card
                     Box(
                         modifier = Modifier
                             .weight(0.16f)
-                            .height(64.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xEB0B1328))
-                            .border(0.7.dp, Color(0xFF23355E), RoundedCornerShape(12.dp))
+                            .neliFlyingCardMotion(
+                                phaseOffset = 1.8f,
+                                amplitudeDp = 3.5f,
+                                tiltDegrees = 1.2f,
+                                isActive = isScreenActive
+                            )
+                            .height(66.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color(0xF00B1328))
+                            .border(1.dp, com.example.ui.theme.NeliPinkOrangeBrush, RoundedCornerShape(14.dp))
                             .clickable {
                                 val targetPage = (pagerState.currentPage + 1) % slides.size
                                 coroutineScope.launch {
@@ -2529,25 +2581,32 @@ private fun MovieBoxHeroFloatingStripCard(
     val posterUrl = MediaContentRepository.resolveMediaImageUrlForContent(media, isBackdrop = false)
     Row(
         modifier = modifier
-            .height(64.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(Color(0xF00B1328))
+            .height(66.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(
+                Brush.horizontalGradient(
+                    listOf(
+                        Color(0xF5111B33),
+                        Color(0xF50A1022)
+                    )
+                )
+            )
             .border(
-                width = 0.85.dp,
+                width = 1.15.dp,
                 brush = Brush.horizontalGradient(
                     listOf(
-                        com.example.ui.theme.NeliPink.copy(alpha = 0.45f),
-                        NeliWarmOrange.copy(alpha = 0.42f),
-                        Color(0xFF263B6B)
+                        com.example.ui.theme.NeliPink.copy(alpha = 0.78f),
+                        NeliWarmOrange.copy(alpha = 0.72f),
+                        com.example.ui.theme.NeliBlackBlueGlow.copy(alpha = 0.6f)
                     )
                 ),
-                shape = RoundedCornerShape(12.dp)
+                shape = RoundedCornerShape(14.dp)
             )
-            .tvGeminiFocusable(shape = RoundedCornerShape(12.dp), onClick = onClick)
+            .tvGeminiFocusable(shape = RoundedCornerShape(14.dp), onClick = onClick)
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+            .padding(horizontal = 9.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = Arrangement.spacedBy(9.dp)
     ) {
         NeliCinemaArtworkImage(
             mediaId = media.id,
@@ -3080,36 +3139,50 @@ private fun MovieSectionHeader(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            text = title,
-            color = NeliTextPrimary,
-            fontSize = 17.5.sp,
-            fontWeight = FontWeight.ExtraBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-        )
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(9.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(4.dp)
+                    .height(21.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(com.example.ui.theme.NeliLogoVerticalBarBrush)
+            )
+            Text(
+                text = title,
+                color = NeliTextPrimary,
+                fontSize = 18.5.sp,
+                fontWeight = FontWeight.Black,
+                letterSpacing = (-0.3).sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
         if (actionLabel.isNotBlank()) {
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .tvGeminiFocusable(shape = RoundedCornerShape(8.dp), onClick = onActionClick)
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .tvGeminiFocusable(shape = RoundedCornerShape(10.dp), onClick = onActionClick)
                     .clickable(onClick = onActionClick)
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
                     text = actionLabel.removeSuffix(">").trim(),
-                    color = NeliTextSecondary,
+                    color = NeliWarmOrange,
                     fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.ExtraBold
                 )
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                     contentDescription = null,
-                    tint = NeliTextSecondary,
-                    modifier = Modifier.size(16.dp)
+                    tint = NeliWarmOrange,
+                    modifier = Modifier.size(17.dp)
                 )
             }
         }
@@ -3119,23 +3192,42 @@ private fun MovieSectionHeader(
 @Composable
 private fun ContinueWatchingMovieCard(
     entry: ContinueWatchingEntry,
+    floatPhase: Float = 0f,
+    isScreenActive: Boolean = true,
     onClick: () -> Unit
 ) {
-    val context = LocalContext.current
+    val cardShape = RoundedCornerShape(14.dp)
     Column(
         modifier = Modifier
-            .width(158.dp)
-            .tvGeminiFocusable(shape = RoundedCornerShape(10.dp), onClick = onClick)
+            .neliFlyingCardMotion(
+                phaseOffset = floatPhase,
+                amplitudeDp = 3.0f,
+                tiltDegrees = 1.1f,
+                isActive = isScreenActive
+            )
+            .width(168.dp)
+            .tvGeminiFocusable(shape = cardShape, onClick = onClick)
             .clickable(onClick = onClick)
             .testTag("continue_watching_card_${entry.id}"),
-        verticalArrangement = Arrangement.spacedBy(5.dp)
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(16f / 10f)
-                .clip(RoundedCornerShape(10.dp))
-                .background(Color(0xFF16161C))
+                .clip(cardShape)
+                .background(com.example.ui.theme.NeliBlackBlueSurface)
+                .border(
+                    width = 1.dp,
+                    brush = Brush.horizontalGradient(
+                        listOf(
+                            com.example.ui.theme.NeliPink.copy(alpha = 0.55f),
+                            NeliWarmOrange.copy(alpha = 0.48f),
+                            com.example.ui.theme.NeliBlackBlueBorder
+                        )
+                    ),
+                    shape = cardShape
+                )
         ) {
             NeliCinemaArtworkImage(
                 mediaId = entry.id,
@@ -3150,9 +3242,10 @@ private fun ContinueWatchingMovieCard(
             Box(
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .size(34.dp)
+                    .size(38.dp)
                     .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.65f)),
+                    .background(com.example.ui.theme.NeliPinkOrangeBrush)
+                    .border(1.5.dp, Color.White.copy(alpha = 0.75f), CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(

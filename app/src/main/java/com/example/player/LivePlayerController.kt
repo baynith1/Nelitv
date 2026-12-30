@@ -340,11 +340,30 @@ class LivePlayerController(
          * - Retains 12s of already-buffered video during adaptation so playback never flashes loading.
          * - 0.72f bandwidth fraction leaves 28% stability margin against sudden throughput fluctuations.
          */
-        const val ADAPTIVE_MIN_DURATION_FOR_QUALITY_INCREASE_MS = 10_000
+        const val ADAPTIVE_MIN_DURATION_FOR_QUALITY_INCREASE_MS = 14_000
         const val ADAPTIVE_MAX_DURATION_FOR_QUALITY_DECREASE_MS = 25_000
         const val ADAPTIVE_MIN_DURATION_TO_RETAIN_AFTER_DISCARD_MS = 12_000
-        const val ADAPTIVE_BANDWIDTH_FRACTION = 0.70f
+        const val ADAPTIVE_BANDWIDTH_FRACTION = 0.68f
         const val ADAPTIVE_BUFFERED_FRACTION_TO_LIVE_EDGE = 0.75f
+
+        /**
+         * Zero-Buffer Live TV & Azam LoadControl tuning:
+         * Azam DASH streams publish 4-second (PT4S) segments. Starting at 1.2s and requiring
+         * 3.5s after any rebuffer with a 12s-32s forward cushion eliminates the 2-4s micro-stutter
+         * loop on mobile 4G/3G networks while keeping channel zapping fast.
+         */
+        const val MOBILE_LIVE_MIN_BUFFER_MS = 12_000
+        const val MOBILE_LIVE_MAX_BUFFER_MS = 32_000
+        const val MOBILE_LIVE_BUFFER_FOR_PLAYBACK_MS = 1_200
+        const val MOBILE_LIVE_BUFFER_AFTER_REBUFFER_MS = 3_500
+        const val TV_LIVE_MIN_BUFFER_MS = 14_000
+        const val TV_LIVE_MAX_BUFFER_MS = 36_000
+        const val TV_LIVE_BUFFER_FOR_PLAYBACK_MS = 1_200
+        const val TV_LIVE_BUFFER_AFTER_REBUFFER_MS = 3_500
+        const val LIVE_DASH_TARGET_OFFSET_MS = 12_000L
+        const val LIVE_DASH_MIN_OFFSET_MS = 6_000L
+        const val LIVE_HLS_MOBILE_TARGET_OFFSET_MS = 7_500L
+        const val LIVE_HLS_TV_TARGET_OFFSET_MS = 9_000L
 
         /**
          * YouTube-style Smart TV Anti-Buffering ABR tuning (for fluctuating home Wi-Fi):
@@ -1374,8 +1393,12 @@ class LivePlayerController(
                     lastBase44ErrorHttpCode = httpCode
                 }
                 if (!com.example.data.BaynithLiveChannelsClient.BAYNITH_SERVER_ENABLED) {
-                    // channels.json is primary: retry once with fresh probe (avoid infinite 96% reload loops)
+                    // channels.json is primary: first retry once with a fresh probe, then fall through
+                    // to the multi-tier ChannelHealthGuardian backup/proxy/GitHub failover chain instead
+                    // of immediately terminating Azam channels on a transient error!
                     if (base44RecoveryAttempt < 1) {
+                        lastAutoFixReasonLabel = "Refreshing live stream..."
+                        updatePlaybackInfo()
                         if (scheduleBase44SilentRenewalAndReload(
                                 reason = "channels_json_retry_http_${httpCode ?: error.errorCode}",
                                 forceFreshTicket = true
@@ -1384,14 +1407,11 @@ class LivePlayerController(
                             return
                         }
                     }
-                    isReconnectingLive = false
+                    // Clear authoritative ticket lock so the multi-tier backup & proxy failover below runs cleanly
+                    base44TicketResolvedForChannelId = ""
+                    lastAutoFixReasonLabel = "Switching to faster stream..."
                     updatePlaybackInfo()
-                    _uiState.value = PlayerUiState.Error(
-                        userFriendlyMessage = "Chaneli hii imeshindwa kufunguka kwa sasa. Bonyeza Jaribu Tena.",
-                        technicalDetail = "${error.errorCodeName}: ${error.message ?: "Stream error"}"
-                    )
-                    return
-                }
+                } else {
                 val isBreakError = httpCode != null && (httpCode in 400..599) ||
                     isDrmHalOrSchemeError ||
                     error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
@@ -1419,6 +1439,7 @@ class LivePlayerController(
                         technicalDetail = null
                     )
                     return
+                }
                 }
             }
             if (channel.isLiveBroadcast) {
@@ -1460,6 +1481,17 @@ class LivePlayerController(
                     mainHandler.post {
                         if (exoPlayer == null) return@post
                         Thread {
+                            var freshResolvedJson: com.example.data.ChannelsJsonStreamResolver.ResolvedStreamResult? = null
+                            try {
+                                kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                                    com.example.data.ChannelsJsonStreamResolver.syncFromGitHub(forceRefresh = true)
+                                    freshResolvedJson = com.example.data.ChannelsJsonStreamResolver.resolveStream(
+                                        channel = channel,
+                                        forceReprobe = true
+                                    )
+                                }
+                            } catch (_: Exception) {
+                            }
                             try {
                                 com.example.data.NeliTvRepository.fetchAppBootstrapBlocking(forceRefresh = true)
                             } catch (_: Exception) {
@@ -1472,9 +1504,18 @@ class LivePlayerController(
                             }
                             mainHandler.post {
                                 exoPlayer?.let { p ->
-                                    val baseRefreshed = com.example.data.NeliTvRepository.findCachedChannel(channel)
+                                    val cachedBase = com.example.data.NeliTvRepository.findCachedChannel(channel)
                                         ?: com.example.data.ChannelRepository.getChannelById(channel.id)
                                         ?: channel
+                                    val resolvedFresh = freshResolvedJson
+                                    val baseRefreshed = if (resolvedFresh != null && resolvedFresh.resolvedUrl.isNotBlank()) {
+                                        cachedBase.copy(
+                                            streamUrl = resolvedFresh.resolvedUrl,
+                                            clearKeys = resolvedFresh.clearKeys.ifEmpty { cachedBase.clearKeys }
+                                        )
+                                    } else {
+                                        cachedBase
+                                    }
                                     val refreshed = com.example.data.AzamResolverRepository
                                         .overlayManagedAzamChannels(listOf(baseRefreshed))
                                         .firstOrNull() ?: baseRefreshed
@@ -2073,19 +2114,18 @@ class LivePlayerController(
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .build()
         } else if (channel.isLiveBroadcast) {
-            // Rock-Solid Fast-Start Live TV LoadControl (Azam TV & all channels):
-            // Starts fast (< 0.8s on TV, 0.5s on mobile) on lowest 240p/360p rendition via 220 kbps
-            // initial bitrate, while maintaining a deep 12s–30s TV buffer cushion (and 3s post-rebuffer
-            // cushion) so 4-second DASH/HLS segments NEVER starve or stutter every second!
+            // Zero-Buffer Fast-Start Live TV LoadControl (Azam TV & all Live TV channels):
+            // 1.2s fast start on lowest rendition + deep 12s-32s mobile (14s-36s TV) buffer cushion
+            // and 3.5s post-rebuffer guard so 4-second Azam DASH/HLS segments NEVER stutter every few seconds!
             DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
-                    /* minBufferMs = */ if (isTvDevice) 12_000 else 8_000,
-                    /* maxBufferMs = */ if (isTvDevice) 30_000 else 20_000,
-                    /* bufferForPlaybackMs = */ if (isTvDevice) 800 else 500,
-                    /* bufferForPlaybackAfterRebufferMs = */ if (isTvDevice) 3_000 else 2_000
+                    /* minBufferMs = */ if (isTvDevice) TV_LIVE_MIN_BUFFER_MS else MOBILE_LIVE_MIN_BUFFER_MS,
+                    /* maxBufferMs = */ if (isTvDevice) TV_LIVE_MAX_BUFFER_MS else MOBILE_LIVE_MAX_BUFFER_MS,
+                    /* bufferForPlaybackMs = */ if (isTvDevice) TV_LIVE_BUFFER_FOR_PLAYBACK_MS else MOBILE_LIVE_BUFFER_FOR_PLAYBACK_MS,
+                    /* bufferForPlaybackAfterRebufferMs = */ if (isTvDevice) TV_LIVE_BUFFER_AFTER_REBUFFER_MS else MOBILE_LIVE_BUFFER_AFTER_REBUFFER_MS
                 )
                 .setBackBuffer(
-                    /* backBufferDurationMs = */ 4_000,
+                    /* backBufferDurationMs = */ 6_000,
                     /* retainBackBufferFromKeyframe = */ false
                 )
                 .setPrioritizeTimeOverSizeThresholds(true)
@@ -2649,13 +2689,14 @@ class LivePlayerController(
                     forceFreshTicket = true
                 )
             } else {
-                val blackReadyStall = state == Player.STATE_READY && playing && waitedForFirstFrameMs >= 6_000L
-                val bufferingTimeout = waitedForFirstFrameMs >= 14_000L
+                val blackReadyStall = state == Player.STATE_READY && playing && waitedForFirstFrameMs >= 5_500L
+                val mobileTimeoutMs = if (isSmartTvDevice()) 13_000L else 9_500L
+                val bufferingTimeout = waitedForFirstFrameMs >= mobileTimeoutMs
                 if (!blackReadyStall && !bufferingTimeout) {
                     return false
                 }
                 val canRecoverPreFrame = lastLiveAutoFixRealtimeMs == 0L ||
-                    (elapsedRealtimeMs - lastLiveAutoFixRealtimeMs >= 10_000L)
+                    (elapsedRealtimeMs - lastLiveAutoFixRealtimeMs >= 8_000L)
                 if (!canRecoverPreFrame) {
                     return false
                 }
@@ -2664,13 +2705,25 @@ class LivePlayerController(
                 channelLoadStartedRealtimeMs = elapsedRealtimeMs
                 if (blackReadyStall && !preferSoftwareVideoDecoder) {
                     preferSoftwareVideoDecoder = true
+                    lastAutoFixReasonLabel = "Optimizing video decoder..."
+                    updatePlaybackInfo()
                     exoPlayer?.let { loadChannelStream(it, preserveVodPosition = false) }
                     return true
                 }
                 if (base44RecoveryAttempt < 1) {
+                    lastAutoFixReasonLabel = "Refreshing live stream..."
+                    updatePlaybackInfo()
                     return scheduleBase44SilentRenewalAndReload(
-                        reason = "channels_json_initial_stall_14s",
+                        reason = "channels_json_initial_stall",
                         forceFreshTicket = true
+                    )
+                }
+                if (consecutiveLiveStallAutoFixes < 2) {
+                    base44TicketResolvedForChannelId = ""
+                    lastAutoFixReasonLabel = "Switching to faster stream..."
+                    return triggerLiveStreamAutoFix(
+                        reason = "live_buffering_stall_failover",
+                        elapsedRealtimeMs = elapsedRealtimeMs
                     )
                 }
                 isReconnectingLive = false
@@ -3536,18 +3589,17 @@ class LivePlayerController(
 
         val isTvDevice = isSmartTvDevice()
         // For live DASH streams with ~4s segments (e.g., Azam clver.store MPD with PT4S segments & PT1M1S window),
-        // target 12s on Smart TV (3 complete published segments) / 8s on mobile behind live edge so
-        // ExoPlayer always has published segments ready to fill its buffer instead of starving at the live edge.
+        // target 12s (3 full published segments) behind live edge on BOTH Mobile and TV so ExoPlayer
+        // always has published segments ready to fill its buffer instead of starving at the live edge!
         val targetLiveOffsetMs = when {
-            useDash && isTvDevice -> 12_000L
-            useDash -> 8_000L
-            isTvDevice -> 6_000L
-            else -> 4_000L
+            useDash -> LIVE_DASH_TARGET_OFFSET_MS
+            isTvDevice -> LIVE_HLS_TV_TARGET_OFFSET_MS
+            else -> LIVE_HLS_MOBILE_TARGET_OFFSET_MS
         }
         val liveConfiguration = MediaItem.LiveConfiguration.Builder()
             .setTargetOffsetMs(targetLiveOffsetMs)
-            .setMinOffsetMs(if (useDash) (if (isTvDevice) 6_000L else 4_000L) else 2_000L)
-            .setMaxOffsetMs(if (useDash) 40_000L else if (isTvDevice) 18_000L else 14_000L)
+            .setMinOffsetMs(if (useDash) LIVE_DASH_MIN_OFFSET_MS else 3_500L)
+            .setMaxOffsetMs(if (useDash) 45_000L else if (isTvDevice) 20_000L else 18_000L)
             .setMinPlaybackSpeed(0.97f)
             .setMaxPlaybackSpeed(1.03f)
             .build()

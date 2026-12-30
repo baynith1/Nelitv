@@ -355,11 +355,51 @@ fun PlayerScreen(
     }
 
     var upNextDismissedForChannel by remember(activeChannel.id) { mutableStateOf(false) }
+    val watchPrefs by com.example.data.NeliWatchProgressManager.preferences.collectAsState()
+    val isAutoNextEnabled = watchPrefs.tvAutoNextEpisodeEnabled
 
-    // Wire Auto-Next Episode on natural VOD completion (respects manual Cancel on countdown card)
-    LaunchedEffect(isSeriesVod, nextEpisode, seriesTitlePrefix, activeChannel.id, upNextDismissedForChannel) {
+    // Wire Auto-Next Episode on natural VOD completion (respects user Auto-Next toggle and manual Cancel)
+    LaunchedEffect(
+        isSeriesVod,
+        currentEpisodeItem,
+        nextEpisode,
+        seriesTitlePrefix,
+        activeChannel.id,
+        activeChannel.seriesId,
+        activeChannel.thumbnailUrl,
+        upNextDismissedForChannel,
+        isAutoNextEnabled
+    ) {
         playerController.onEpisodeEndedAutoNext = {
-            if (isSeriesVod && nextEpisode != null && !upNextDismissedForChannel) {
+            if (isSeriesVod && currentEpisodeItem != null && !activeChannel.isAdultContent) {
+                val dur = playerController.playbackInfo.value.duration.coerceAtLeast(1_000L)
+                com.example.data.NeliWatchProgressManager.recordEpisodeProgress(
+                    context = context,
+                    episodeId = currentEpisodeItem.id,
+                    seriesId = activeChannel.seriesId,
+                    seasonNumber = currentEpisodeItem.seasonNumber,
+                    episodeNumber = currentEpisodeItem.episodeNumber,
+                    positionMs = dur,
+                    durationMs = dur,
+                    isMidnightContent = activeChannel.isAdultContent
+                )
+                if (nextEpisode != null) {
+                    val nextLabel = "S${nextEpisode.seasonNumber} E${nextEpisode.episodeNumber}"
+                    com.example.data.NeliWatchProgressManager.promoteNextEpisodeInContinueWatching(
+                        context = context,
+                        finishedEpisodeId = currentEpisodeItem.id,
+                        seriesId = activeChannel.seriesId,
+                        seriesTitle = seriesTitlePrefix,
+                        nextEpisodeId = nextEpisode.id,
+                        nextEpisodeLabel = nextLabel,
+                        posterUrl = nextEpisode.posterUrl.ifBlank { activeChannel.thumbnailUrl },
+                        genre = activeChannel.categories.firstOrNull().orEmpty().ifBlank { "Series" },
+                        nextStreamUrl = nextEpisode.streamUrl,
+                        isMidnightContent = activeChannel.isAdultContent
+                    )
+                }
+            }
+            if (isSeriesVod && nextEpisode != null && isAutoNextEnabled && !upNextDismissedForChannel) {
                 nextEpisode.toPlayableChannel(seriesTitlePrefix)
             } else null
         }
@@ -501,29 +541,57 @@ fun PlayerScreen(
             }
         }
     }
-    LaunchedEffect(watchProgressMediaId, activeChannel.isLiveBroadcast, isMidnightPlayback, activeChannel.name) {
+    val persistCurrentVodWatchProgress: () -> Unit = {
         if (!activeChannel.isLiveBroadcast && !isMidnightPlayback) {
-            while (true) {
-                delay(5_000L)
-                val info = playerController.playbackInfo.value
-                if (info.duration > 15_000L && info.currentPosition > 5_000L) {
-                    com.example.data.NeliWatchProgressManager.recordPlaybackProgress(
+            val info = playerController.playbackInfo.value
+            if (info.duration > 15_000L && info.currentPosition > 5_000L) {
+                com.example.data.NeliWatchProgressManager.recordPlaybackProgress(
+                    context = context,
+                    id = watchProgressMediaId,
+                    title = activeChannel.name,
+                    subtitle = activeChannel.description,
+                    posterUrl = activeChannel.thumbnailUrl,
+                    genre = activeChannel.categories.firstOrNull().orEmpty(),
+                    isLiveBroadcast = false,
+                    positionMs = info.currentPosition,
+                    durationMs = info.duration,
+                    streamUrl = activeChannel.streamUrl,
+                    seriesId = activeChannel.seriesId,
+                    isSeries = isSeriesVod || activeChannel.seriesId.isNotBlank(),
+                    isMidnightContent = isMidnightPlayback
+                )
+                if (isSeriesVod && currentEpisodeItem != null) {
+                    com.example.data.NeliWatchProgressManager.recordEpisodeProgress(
                         context = context,
-                        id = watchProgressMediaId,
-                        title = activeChannel.name,
-                        subtitle = activeChannel.description,
-                        posterUrl = activeChannel.thumbnailUrl,
-                        genre = activeChannel.categories.firstOrNull().orEmpty(),
-                        isLiveBroadcast = false,
+                        episodeId = currentEpisodeItem.id,
+                        seriesId = activeChannel.seriesId,
+                        seasonNumber = currentEpisodeItem.seasonNumber,
+                        episodeNumber = currentEpisodeItem.episodeNumber,
                         positionMs = info.currentPosition,
                         durationMs = info.duration,
-                        streamUrl = activeChannel.streamUrl,
-                        seriesId = activeChannel.seriesId,
-                        isSeries = isSeriesVod || activeChannel.seriesId.isNotBlank(),
                         isMidnightContent = isMidnightPlayback
                     )
                 }
             }
+        }
+    }
+    LaunchedEffect(watchProgressMediaId, activeChannel.isLiveBroadcast, isMidnightPlayback, activeChannel.name) {
+        if (!activeChannel.isLiveBroadcast && !isMidnightPlayback) {
+            while (true) {
+                delay(5_000L)
+                persistCurrentVodWatchProgress()
+            }
+        }
+    }
+    // Immediate save when user pauses or leaves the player so exact resume position is never lost
+    LaunchedEffect(playbackInfo.isPlaying, watchProgressMediaId) {
+        if (!playbackInfo.isPlaying) {
+            persistCurrentVodWatchProgress()
+        }
+    }
+    DisposableEffect(watchProgressMediaId, activeChannel.isLiveBroadcast, isMidnightPlayback) {
+        onDispose {
+            persistCurrentVodWatchProgress()
         }
     }
 
@@ -3128,26 +3196,55 @@ fun PlayerScreen(
                 isFullscreenDirectOverlayActive = false
             }
 
-            // Netflix-Style Auto-Play Next Episode Countdown Overlay (Fullscreen Mobile/Tablet)
+            // Smart Auto-Play Next Episode Countdown Overlay (Fullscreen Mobile/Tablet)
             val showFullscreenUpNext = isSeriesVod &&
                 nextEpisode != null &&
                 !upNextDismissedForChannel &&
                 uiState !is PlayerUiState.Error &&
                 playbackInfo.duration > 30_000L &&
-                playbackInfo.currentPosition >= (playbackInfo.duration - 10_000L)
-            var fullscreenUpNextSec by remember(activeChannel.id) { mutableIntStateOf(6) }
-            LaunchedEffect(showFullscreenUpNext, activeChannel.id) {
-                if (!showFullscreenUpNext) {
-                    fullscreenUpNextSec = 6
+                playbackInfo.currentPosition >= (playbackInfo.duration - 12_000L)
+            val countdownTotalSec = 8
+            var fullscreenUpNextSec by remember(activeChannel.id) { mutableIntStateOf(countdownTotalSec) }
+            val launchNextEpisodeAction: () -> Unit = {
+                nextEpisode?.let { ep ->
+                    if (currentEpisodeItem != null && !isMidnightPlayback) {
+                        val dur = playbackInfo.duration.coerceAtLeast(1_000L)
+                        com.example.data.NeliWatchProgressManager.recordEpisodeProgress(
+                            context = context,
+                            episodeId = currentEpisodeItem.id,
+                            seriesId = activeChannel.seriesId,
+                            seasonNumber = currentEpisodeItem.seasonNumber,
+                            episodeNumber = currentEpisodeItem.episodeNumber,
+                            positionMs = dur,
+                            durationMs = dur,
+                            isMidnightContent = isMidnightPlayback
+                        )
+                        com.example.data.NeliWatchProgressManager.promoteNextEpisodeInContinueWatching(
+                            context = context,
+                            finishedEpisodeId = currentEpisodeItem.id,
+                            seriesId = activeChannel.seriesId,
+                            seriesTitle = seriesTitlePrefix,
+                            nextEpisodeId = ep.id,
+                            nextEpisodeLabel = "S${ep.seasonNumber} E${ep.episodeNumber}",
+                            posterUrl = ep.posterUrl.ifBlank { activeChannel.thumbnailUrl },
+                            genre = activeChannel.categories.firstOrNull().orEmpty().ifBlank { "Series" },
+                            nextStreamUrl = ep.streamUrl,
+                            isMidnightContent = isMidnightPlayback
+                        )
+                    }
+                    playerController.switchChannel(ep.toPlayableChannel(seriesTitlePrefix))
+                }
+            }
+            LaunchedEffect(showFullscreenUpNext, activeChannel.id, isAutoNextEnabled) {
+                if (!showFullscreenUpNext || !isAutoNextEnabled) {
+                    fullscreenUpNextSec = countdownTotalSec
                     return@LaunchedEffect
                 }
-                for (sec in 6 downTo 1) {
+                for (sec in countdownTotalSec downTo 1) {
                     fullscreenUpNextSec = sec
                     delay(1_000L)
                 }
-                nextEpisode?.let { ep ->
-                    playerController.switchChannel(ep.toPlayableChannel(seriesTitlePrefix))
-                }
+                launchNextEpisodeAction()
             }
             if (showFullscreenUpNext && nextEpisode != null) {
                 val epLabel = buildString {
@@ -3158,39 +3255,113 @@ fun PlayerScreen(
                         append(cleanName)
                     }
                 }
+                val countdownProgress = if (isAutoNextEnabled) {
+                    ((countdownTotalSec - fullscreenUpNextSec).toFloat() / countdownTotalSec.toFloat()).coerceIn(0f, 1f)
+                } else 0f
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(end = 18.dp, bottom = 74.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(Color(0xEB0C1020))
-                        .border(1.dp, Color(0xFF00E5FF).copy(alpha = 0.6f), RoundedCornerShape(16.dp))
-                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                        .widthIn(min = 256.dp, max = 320.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(
+                                    com.example.ui.theme.NeliBlackBlueElevated.copy(alpha = 0.96f),
+                                    com.example.ui.theme.NeliBlackBlueDeep.copy(alpha = 0.98f)
+                                )
+                            )
+                        )
+                        .border(
+                            width = 1.2.dp,
+                            brush = Brush.horizontalGradient(listOf(com.example.ui.theme.NeliPink.copy(alpha = 0.85f), NeliWarmOrange.copy(alpha = 0.85f))),
+                            shape = RoundedCornerShape(18.dp)
+                        )
+                        .padding(horizontal = 16.dp, vertical = 14.dp)
                         .testTag("fullscreen_up_next_card"),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(
-                        text = "UP NEXT IN ${fullscreenUpNextSec}s",
-                        color = Color(0xFF00E5FF),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = 0.8.sp
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = if (isAutoNextEnabled) "UP NEXT IN ${fullscreenUpNextSec}s" else "NEXT EPISODE READY",
+                            color = NeliWarmOrange,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = 0.9.sp
+                        )
+                        Box(
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    com.example.data.NeliWatchProgressManager.setAutoNextEpisodeEnabled(
+                                        context = context,
+                                        enabled = !isAutoNextEnabled
+                                    )
+                                }
+                                .padding(horizontal = 8.dp)
+                                .testTag("fullscreen_up_next_autonext_toggle"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(
+                                        if (isAutoNextEnabled) com.example.ui.theme.NeliPink.copy(alpha = 0.22f)
+                                        else Color.White.copy(alpha = 0.10f)
+                                    )
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (isAutoNextEnabled) com.example.ui.theme.NeliPink.copy(alpha = 0.7f) else Color.White.copy(alpha = 0.25f),
+                                        shape = RoundedCornerShape(999.dp)
+                                    )
+                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                            ) {
+                                Text(
+                                    text = if (isAutoNextEnabled) "Auto-Next ON" else "Auto-Next OFF",
+                                    color = if (isAutoNextEnabled) Color.White else Color.White.copy(alpha = 0.72f),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
                     Text(
                         text = epLabel,
                         color = Color.White,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.ExtraBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    if (isAutoNextEnabled) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Color.White.copy(alpha = 0.14f))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(countdownProgress.coerceAtLeast(0.08f))
+                                    .fillMaxHeight()
+                                    .background(
+                                        Brush.horizontalGradient(listOf(com.example.ui.theme.NeliPink, NeliWarmOrange))
+                                    )
+                            )
+                        }
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Button(
-                            onClick = {
-                                playerController.switchChannel(nextEpisode.toPlayableChannel(seriesTitlePrefix))
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = NeliMagenta),
+                            onClick = { launchNextEpisodeAction() },
+                            colors = ButtonDefaults.buttonColors(containerColor = com.example.ui.theme.NeliPink),
                             modifier = Modifier
+                                .weight(1f)
                                 .heightIn(min = 48.dp)
                                 .testTag("fullscreen_up_next_play_button")
                         ) {
@@ -3198,7 +3369,7 @@ fun PlayerScreen(
                         }
                         OutlinedButton(
                             onClick = { upNextDismissedForChannel = true },
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.4f)),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.35f)),
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
                                 .testTag("fullscreen_up_next_cancel_button")

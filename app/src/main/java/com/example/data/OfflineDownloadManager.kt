@@ -2113,12 +2113,32 @@ object OfflineDownloadManager {
         }
     }
 
+    fun isUserPaused(id: String): Boolean = pausedByUserIds.contains(id)
+
+    /**
+     * Explicitly resumes a user-paused or interrupted download from its saved partial `.part`
+     * file or HLS segments on disk. Clears the manual-pause flag immediately so automatic
+     * network recovery also stays in sync.
+     */
+    fun resumeDownload(
+        context: Context,
+        dao: NeliMediaDao,
+        item: DownloadedItemEntity
+    ) {
+        pausedByUserIds.remove(item.id)
+        if (item.downloadStatus == "COMPLETED" && isDownloadFileValidOnDisk(item)) {
+            _downloadBannerMessage.value = "\"${item.title}\" is already saved offline."
+            return
+        }
+        enqueueBackgroundDownload(context, dao, item)
+    }
+
     fun retryDownload(
         context: Context,
         dao: NeliMediaDao,
         item: DownloadedItemEntity
     ) {
-        enqueueBackgroundDownload(context, dao, item)
+        resumeDownload(context, dao, item)
     }
 
     private fun setActiveEntity(id: String, entity: DownloadedItemEntity) {

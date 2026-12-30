@@ -70,6 +70,12 @@ object NeliNotificationScheduler {
     const val ONGOING_SPOTLIGHT_CHANNEL_NAME = "NeliPlay Movie Spotlight Bar"
     const val NOTIFICATION_ID_ONGOING_SPOTLIGHT = 409
     const val ACTION_NEXT_ONGOING_MOVIE = "com.example.notifications.ACTION_NEXT_ONGOING_MOVIE"
+    const val ACTION_LIVE_MATCH_ALERT = "com.example.notifications.ACTION_LIVE_MATCH_ALERT"
+    const val EXTRA_MATCH_ID = "extra_match_id"
+    const val EXTRA_MATCH_TITLE = "extra_match_title"
+    const val EXTRA_MATCH_LEAGUE = "extra_match_league"
+    const val EXTRA_MATCH_CHANNEL_NAME = "extra_match_channel_name"
+    const val EXTRA_MATCH_CHANNEL_ID = "extra_match_channel_id"
     private const val KEY_ONGOING_MOVIE_INDEX = "ongoing_spotlight_movie_index"
 
     const val SLOT_MORNING_NEWS = 101                   // 07:00 -> Morning New Movies
@@ -2016,5 +2022,124 @@ object NeliNotificationScheduler {
         val left = boxLeft + (boxW - drawW) / 2
         val top = boxTop + (boxH - drawH) / 2
         return Rect(left, top, left + drawW, top + drawH)
+    }
+
+    /**
+     * Schedules a real pre-kickoff Live TV match reminder alarm (15 minutes before EAT kickoff).
+     */
+    fun scheduleMatchReminderAlert(
+        context: Context,
+        matchItem: com.example.data.LiveMatchScheduleItem
+    ) {
+        val appContext = context.applicationContext
+        runCatching {
+            val alarmManager = appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+            val requestCode = buildMatchAlertRequestCode(matchItem.id)
+            val intent = Intent(appContext, DailyNotificationReceiver::class.java).apply {
+                action = ACTION_LIVE_MATCH_ALERT
+                putExtra(EXTRA_MATCH_ID, matchItem.id)
+                putExtra(EXTRA_MATCH_TITLE, matchItem.matchTitle)
+                putExtra(EXTRA_MATCH_LEAGUE, matchItem.leagueLabel)
+                putExtra(EXTRA_MATCH_CHANNEL_NAME, matchItem.channelName)
+                putExtra(EXTRA_MATCH_CHANNEL_ID, matchItem.channelIdMatchTokens.firstOrNull().orEmpty())
+            }
+            val pendingIntent = PendingIntent.getBroadcast(
+                appContext,
+                requestCode,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val nowMs = System.currentTimeMillis()
+            val targetCal = Calendar.getInstance(EAT_TIME_ZONE).apply {
+                timeInMillis = nowMs
+                set(Calendar.HOUR_OF_DAY, matchItem.kickoffHour24Eat)
+                set(Calendar.MINUTE, matchItem.kickoffMinuteEat)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+                add(Calendar.MINUTE, -15) // Alert 15 minutes before kickoff
+                if (timeInMillis <= nowMs) {
+                    add(Calendar.DAY_OF_YEAR, 1)
+                }
+            }
+            alarmManager.setAndAllowWhileIdle(
+                AlarmManager.RTC_WAKEUP,
+                targetCal.timeInMillis,
+                pendingIntent
+            )
+        }
+    }
+
+    /**
+     * Cancels a previously scheduled match kickoff alarm.
+     */
+    fun cancelMatchReminderAlert(context: Context, matchId: String) {
+        val appContext = context.applicationContext
+        runCatching {
+            val alarmManager = appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+            val requestCode = buildMatchAlertRequestCode(matchId)
+            val intent = Intent(appContext, DailyNotificationReceiver::class.java).apply {
+                action = ACTION_LIVE_MATCH_ALERT
+            }
+            val pendingIntent = PendingIntent.getBroadcast(
+                appContext,
+                requestCode,
+                intent,
+                PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+            )
+            if (pendingIntent != null) {
+                alarmManager.cancel(pendingIntent)
+                pendingIntent.cancel()
+            }
+        }
+    }
+
+    /**
+     * Posts the rich Live TV match reminder notification and deep-links directly into the channel.
+     */
+    fun dispatchLiveMatchAlertNotification(
+        context: Context,
+        matchId: String,
+        matchTitle: String,
+        leagueLabel: String,
+        channelName: String,
+        channelId: String,
+        onComplete: () -> Unit = {}
+    ) {
+        val appContext = context.applicationContext
+        notificationScope.launch {
+            try {
+                NeliWatchProgressManager.initialize(appContext)
+                if (!NeliWatchProgressManager.preferences.value.liveSportsNotificationsEnabled) {
+                    return@launch
+                }
+                val logoSpec = getLogoSpecForChannel(channelName.ifBlank { channelId })
+                val notifId = buildMatchAlertRequestCode(matchId)
+                val cleanTitle = matchTitle.ifBlank { "Live Match Starting Soon" }
+                val cleanChannel = channelName.ifBlank { logoSpec.channelName }
+                postRichMediaNotification(
+                    context = appContext,
+                    notificationId = notifId,
+                    title = "Kickoff Alert: $cleanTitle",
+                    message = "Watch live now on $cleanChannel (${leagueLabel.ifBlank { "Live Sports" }}). Tap to open Live TV!",
+                    badgeLabel = leagueLabel.ifBlank { "LIVE MATCH ALERT" },
+                    subtitleLabel = "$cleanChannel • HD Live Stream",
+                    primaryImageUrl = logoSpec.logoUrl,
+                    backdropImageUrl = "",
+                    primaryColorHex = logoSpec.primaryColorHex,
+                    secondaryColorHex = logoSpec.secondaryColorHex,
+                    accentColorHex = logoSpec.accentColorHex,
+                    isChannelLogo = true,
+                    launchMediaId = null,
+                    launchChannelId = channelId.ifBlank { logoSpec.channelId }
+                )
+            } catch (_: Exception) {
+            } finally {
+                onComplete()
+            }
+        }
+    }
+
+    private fun buildMatchAlertRequestCode(matchId: String): Int {
+        return 7000 + (matchId.hashCode() and 0x0FFF)
     }
 }

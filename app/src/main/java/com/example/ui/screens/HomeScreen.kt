@@ -2226,7 +2226,7 @@ private fun LiveTvHomeTab(
                                 )
                                 .border(
                                     width = 1.dp,
-                                    color = if (isSelected) Color(0xAA00E5FF) else Color.White.copy(alpha = if (isTvDevice) 0.16f else 0.12f),
+                                    color = if (isSelected) com.example.ui.theme.NeliWarmOrange.copy(alpha = 0.85f) else Color.White.copy(alpha = if (isTvDevice) 0.16f else 0.12f),
                                     shape = RoundedCornerShape(20.dp)
                                 )
                                 .clickable(onClick = selectLiveCatAction)
@@ -2246,6 +2246,17 @@ private fun LiveTvHomeTab(
                             )
                         }
                     }
+                }
+            }
+
+            // 2C. Live Sports Schedule & 1-Tap Match Kickoff Alerts Flying Cards Strip
+            if (isAllSelected || selectedCategory.equals("Sports", ignoreCase = true)) {
+                item(key = "live_tv_sports_match_alerts_item", contentType = "match_alerts_strip") {
+                    com.example.ui.components.NeliLiveSportsMatchAlertsStrip(
+                        channels = allPrioritizedChannels,
+                        isScreenActive = isScreenActive,
+                        onSelectChannel = onChannelSelected
+                    )
                 }
             }
 
@@ -3255,6 +3266,16 @@ private fun LiveTvHeroBanner(
                         }
                     }
                 }
+
+                // Graceful 60fps Flying Birds gliding across the Live TV Hero sky canopy
+                com.example.ui.components.NeliFlyingBirdsSkyOverlay(
+                    isActive = isScreenActive,
+                    isLightMode = NeliThemeManager.isLightMode,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(165.dp)
+                )
 
                 // Floating Top Brand Lockup + Dedicated Live TV Search & World Globe Country Picker
                 if (showFloatingTopChrome) {

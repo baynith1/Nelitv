@@ -878,11 +878,14 @@ object NeliUserTasteEngine {
             mediaCatalog.firstOrNull { it.id == entry.id || (entry.seriesId.isNotBlank() && it.id == entry.seriesId) }
         }
 
-        val targetBuckets: Set<TasteBucket> = when {
+        val anchorBuckets: Set<TasteBucket> = when {
             anchorMedia != null -> classifyMedia(anchorMedia)
             anchorEntry != null -> classifyTextSignals("${anchorEntry.title} ${anchorEntry.genre}", isSeriesHint = anchorEntry.isSeries)
-            profile.topBuckets.isNotEmpty() -> profile.topBuckets.take(2).toSet()
             else -> emptySet()
+        }
+        val targetBuckets: Set<TasteBucket> = buildSet {
+            addAll(anchorBuckets)
+            addAll(profile.topBuckets.take(2))
         }
         if (targetBuckets.isEmpty()) return null
 
@@ -894,13 +897,14 @@ object NeliUserTasteEngine {
             .filter { it.id !in watchedIds && it.id != anchorMedia?.id }
             .mapNotNull { candidate ->
                 val candBuckets = classifyMedia(candidate)
-                val sharedBuckets = candBuckets.count { it in targetBuckets }
+                val anchorOverlap = candBuckets.count { it in anchorBuckets }
+                val profileOverlap = candBuckets.count { it in targetBuckets }
                 val sameGenre = anchorGenreLower.isNotBlank() &&
                     (candidate.primaryGenre.equals(anchorGenreLower, ignoreCase = true) ||
                         candidate.genre.contains(anchorGenreLower, ignoreCase = true))
-                if (sharedBuckets == 0 && !sameGenre) return@mapNotNull null
+                if (profileOverlap == 0 && !sameGenre) return@mapNotNull null
 
-                var score = sharedBuckets * 140 + if (sameGenre) 90 else 0
+                var score = anchorOverlap * 160 + profileOverlap * 95 + if (sameGenre) 90 else 0
                 if (candidate.isSeries == anchorIsSeries) score += 25
                 if (candidate.posterUrl.contains("image.tmdb.org", ignoreCase = true)) score += 65
                 if (candidate.releaseYear.startsWith("2026")) score += 45
