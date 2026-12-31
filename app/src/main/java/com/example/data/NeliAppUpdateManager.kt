@@ -124,9 +124,9 @@ data class AppUpdateReleaseInfo(
 object NeliAppUpdateManager {
 
     val CURRENT_APP_VERSION_NAME: String = try {
-        com.example.BuildConfig.VERSION_NAME.trim().ifBlank { "5.9.3" }
+        com.example.BuildConfig.VERSION_NAME.trim().ifBlank { "6.3.0" }
     } catch (_: Throwable) {
-        "5.9.3"
+        "6.3.0"
     }
 
     val CURRENT_APP_VERSION_TAG: String =
@@ -139,17 +139,17 @@ object NeliAppUpdateManager {
     val CURRENT_APP_VERSION_CODE: Long = try {
         com.example.BuildConfig.VERSION_CODE.toLong()
     } catch (_: Throwable) {
-        593L
+        630L
     }
 
     @Volatile
     var installerBridge: NeliApkInstallerBridge = StandardAndroidApkInstallerBridge()
 
     const val DEFAULT_APK_DOWNLOAD_URL =
-        "https://github.com/baynith1/Nelitv/releases/download/v5.9.3/Nelitv-release-fresh.apk"
+        "https://github.com/baynith1/Nelitv/releases/download/v6.3.0/Nelitv-release-fresh.apk"
 
     const val DEFAULT_GITHUB_RELEASE_TAG_URL =
-        "https://github.com/baynith1/Nelitv/releases/tag/v5.9.3"
+        "https://github.com/baynith1/Nelitv/releases/tag/v6.3.0"
 
     const val GITHUB_LATEST_RELEASE_API_URL =
         "https://api.github.com/repos/baynith1/Nelitv/releases/latest"

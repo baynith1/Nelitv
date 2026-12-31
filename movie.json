@@ -1247,6 +1247,23 @@
       "duration": "2h 0m",
       "rating": "8.1",
       "synopsis": "Ex-fighter returns from exile to bury his best friend and confront old rivalries. Reuniting with his godson, a streetwise enforcer entangled with a powerful crime syndicate, the tw..."
+    },
+    {
+      "number": 79,
+      "title": "Spider-Man: Brand New Day",
+      "streamUrl": "https://hn.bfvvs.com/play/axklJyqe/index.m3u8",
+      "playbackUrl": "https://hn.bfvvs.com/play/axklJyqe",
+      "tmdbUrl": "https://www.themoviedb.org/movie/969681-spider-man-brand-new-day",
+      "tmdbId": 969681,
+      "posterUrl": "https://image.tmdb.org/t/p/w500/bjiS5ipwxb9JFy3XRRN4OAilSeX.jpg",
+      "backdropUrl": "https://image.tmdb.org/t/p/w500/bjiS5ipwxb9JFy3XRRN4OAilSeX.jpg",
+      "genre": "Action, Adventure, Science Fiction",
+      "country": "United States",
+      "year": 2026,
+      "lang": "en",
+      "duration": "2h 15m",
+      "rating": "8.4",
+      "synopsis": "Peter Parker begins a brand new chapter as Spider-Man in New York City, confronting powerful new threats while protecting the people he loves from the shadows."
     }
   ]
 }

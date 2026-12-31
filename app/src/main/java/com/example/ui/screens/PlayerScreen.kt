@@ -334,13 +334,25 @@ fun PlayerScreen(
         }
     }
 
-    val currentEpisodeIndex = remember(activeChannel.id, activeChannel.episodeId, seriesEpisodes) {
+    val currentEpisodeIndex = remember(activeChannel.id, activeChannel.episodeId, activeChannel.streamUrl, seriesEpisodes) {
         if (seriesEpisodes.isEmpty()) -1 else {
             val cleanEpId = activeChannel.episodeId.ifBlank {
                 activeChannel.id.removePrefix("ep_").removePrefix("dl_")
             }
-            val idx = seriesEpisodes.indexOfFirst { it.id == cleanEpId }
-            if (idx >= 0) idx else 0
+            val byId = seriesEpisodes.indexOfFirst { it.id == cleanEpId }
+            if (byId >= 0) {
+                byId
+            } else {
+                val activeUrl = activeChannel.streamUrl.trim()
+                val byUrl = if (activeUrl.isNotBlank()) {
+                    seriesEpisodes.indexOfFirst { ep ->
+                        ep.streamUrl.trim() == activeUrl ||
+                            ep.playbackUrl.trim() == activeUrl ||
+                            ep.playbackSources.any { it.streamUrl.trim() == activeUrl }
+                    }
+                } else -1
+                if (byUrl >= 0) byUrl else 0
+            }
         }
     }
 
@@ -3267,6 +3279,9 @@ fun PlayerScreen(
                     episodes = seriesEpisodes,
                     currentEpisodeId = currentEpisodeItem?.id.orEmpty(),
                     onSelectEpisode = { selectedEp ->
+                        persistCurrentVodWatchProgress()
+                        episodeSwitchCue = "S${selectedEp.seasonNumber} • E${selectedEp.episodeNumber}"
+                        episodeSwitchCueToken = System.currentTimeMillis()
                         playerController.switchChannel(selectedEp.toPlayableChannel(seriesTitlePrefix))
                         isEpisodeDrawerOpen = false
                     },
@@ -3927,6 +3942,7 @@ fun PlayerScreen(
                                     val isCurrentEp = ep.id == currentEpisodeItem?.id
                                     Box(
                                         modifier = Modifier
+                                            .minimumInteractiveComponentSize()
                                             .size(width = 50.dp, height = 38.dp)
                                             .clip(RoundedCornerShape(10.dp))
                                             .background(
@@ -3938,6 +3954,9 @@ fun PlayerScreen(
                                                 RoundedCornerShape(10.dp)
                                             )
                                             .clickable {
+                                                persistCurrentVodWatchProgress()
+                                                episodeSwitchCue = "S${ep.seasonNumber} • E${ep.episodeNumber}"
+                                                episodeSwitchCueToken = System.currentTimeMillis()
                                                 playerController.switchChannel(ep.toPlayableChannel(seriesTitlePrefix))
                                             }
                                             .testTag("episode_quick_pill_${ep.episodeNumber}"),
@@ -3971,6 +3990,9 @@ fun PlayerScreen(
                                     shape = RoundedCornerShape(14.dp)
                                 )
                                 .clickable {
+                                    persistCurrentVodWatchProgress()
+                                    episodeSwitchCue = "S${ep.seasonNumber} • E${ep.episodeNumber}"
+                                    episodeSwitchCueToken = System.currentTimeMillis()
                                     playerController.switchChannel(ep.toPlayableChannel(seriesTitlePrefix))
                                 }
                                 .padding(10.dp)

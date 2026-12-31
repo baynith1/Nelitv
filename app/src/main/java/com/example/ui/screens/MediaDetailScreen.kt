@@ -622,12 +622,20 @@ fun MediaDetailScreen(
     val usesAppSharedPlayer = onAcquireInlinePlayer != null
     val inlinePlayerController: LivePlayerController? = if (useInlinePortraitPlayer) {
         if (usesAppSharedPlayer) {
-            remember(media.id, activePlayableChannel.streamUrl, sharedInlinePlayerController) {
+            remember(
+                media.id,
+                activePlayableChannel.id,
+                activePlayableChannel.episodeId,
+                activePlayableChannel.streamUrl,
+                sharedInlinePlayerController
+            ) {
                 val existing = sharedInlinePlayerController
                 if (existing != null) {
                     val cur = existing.currentChannel.value
                     val matchesSameStream = cur.streamUrl.isNotBlank() &&
-                        cur.streamUrl == activePlayableChannel.streamUrl
+                        cur.streamUrl == activePlayableChannel.streamUrl &&
+                        cur.id == activePlayableChannel.id &&
+                        cur.episodeId == activePlayableChannel.episodeId
                     if (matchesSameStream) {
                         existing
                     } else {
@@ -679,11 +687,18 @@ fun MediaDetailScreen(
         }
     }
 
-    // Track exact playback position to restore seamlessly on Continue Watching resume OR mid-stream server switch/failover
+    // Track exact playback position to restore seamlessly on Continue Watching resume OR mid-stream server switch/failover.
+    // For Series episodes, match ONLY the selected episode's own ID so Episode 2 never inherits Episode 1's timestamp.
     var pendingResumePositionMs by remember(media.id, currentVodEpisode?.id) {
-        val targetId = currentVodEpisode?.id?.takeIf { it.isNotBlank() } ?: media.id
-        val savedEntry = NeliWatchProgressManager.continueWatching.value.firstOrNull {
-            it.id == targetId || it.id == media.id || (media.isSeries && it.seriesId == media.id)
+        val epId = currentVodEpisode?.id?.takeIf { it.isNotBlank() }
+        val savedEntry = if (media.isSeries && epId != null) {
+            NeliWatchProgressManager.continueWatching.value.firstOrNull {
+                it.id == epId || it.id == "ep_$epId"
+            }
+        } else {
+            NeliWatchProgressManager.continueWatching.value.firstOrNull {
+                it.id == media.id
+            }
         }
         val initialPos = if (savedEntry != null &&
             savedEntry.lastPositionMs > 10_000L &&
@@ -696,17 +711,28 @@ fun MediaDetailScreen(
         mutableLongStateOf(initialPos)
     }
 
-    // Switch channel whenever the actual streamUrl changes (hydration, episode change, audio/server switch) —
+    // Switch channel whenever the actual episode or streamUrl changes (hydration, episode tap, audio/server switch) —
     // never skip switchChannel just because media.id stayed identical!
-    LaunchedEffect(inlinePlayerController, activePlayableChannel.id, activePlayableChannel.streamUrl) {
+    LaunchedEffect(
+        inlinePlayerController,
+        activePlayableChannel.id,
+        activePlayableChannel.episodeId,
+        activePlayableChannel.streamUrl
+    ) {
         val ctrl = inlinePlayerController ?: return@LaunchedEffect
         val cur = ctrl.currentChannel.value
         val alreadyLoadedSame = cur.streamUrl.isNotBlank() &&
-            cur.streamUrl == activePlayableChannel.streamUrl
+            cur.streamUrl == activePlayableChannel.streamUrl &&
+            cur.id == activePlayableChannel.id &&
+            cur.episodeId == activePlayableChannel.episodeId
         if (!alreadyLoadedSame && activePlayableChannel.streamUrl.isNotBlank()) {
             val prevPos = ctrl.playbackInfo.value.currentPosition
-            if (prevPos > 5_000L && cur.id == activePlayableChannel.id) {
+            val isSameEpisode = cur.id == activePlayableChannel.id &&
+                cur.episodeId == activePlayableChannel.episodeId
+            if (prevPos > 5_000L && isSameEpisode) {
                 pendingResumePositionMs = prevPos
+            } else if (!isSameEpisode) {
+                pendingResumePositionMs = 0L
             }
             ctrl.switchChannel(activePlayableChannel)
         }
@@ -1798,8 +1824,16 @@ fun MediaDetailScreen(
                                     val epPct = downloadProgress[ep.id]
                                     val onSelectEpisode = {
                                         activeEpisodeIndex = idx
+                                        pendingResumePositionMs = 0L
+                                        val targetEpChannel = com.example.data.OfflineDownloadManager.resolveOfflineAwareChannel(
+                                            context = detailContext,
+                                            channel = ep.toPlayableChannel(media.title, null),
+                                            downloads = downloads
+                                        )
                                         if (isTvDevice || !useInlinePortraitPlayer) {
-                                            onPlayChannel(ep.toPlayableChannel(media.title, selectedPlaybackSource))
+                                            onPlayChannel(targetEpChannel)
+                                        } else if (targetEpChannel.streamUrl.isNotBlank()) {
+                                            inlinePlayerController?.switchChannel(targetEpChannel)
                                         }
                                     }
                                     Row(

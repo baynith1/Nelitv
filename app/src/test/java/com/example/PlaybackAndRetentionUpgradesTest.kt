@@ -751,21 +751,34 @@ class PlaybackAndRetentionUpgradesTest {
     }
 
     @Test
-    fun searchPreRollPromoOverlay_showsOnlyForBackgroundResolvingMoviesAndSeries() {
-        // Searched / background-resolving Movie or Series -> MUST show 5s 16:9 promo overlay
+    fun searchPreRollPromoOverlay_showsForAllMoviesAndSeriesWithinTwoWeekNewYearWindow() {
+        val withinWindowMs = com.example.ui.components.NEW_YEAR_PROMO_EXPIRY_MS - 86_400_000L
+        val afterExpiryMs = com.example.ui.components.NEW_YEAR_PROMO_EXPIRY_MS + 86_400_000L
+
+        // Within 2-week New Year campaign: ALL Movies & Series (both searched and homepage) show 5s promo
         assertTrue(
             com.example.ui.components.shouldShowSearchPreRollPromoOverlay(
                 isLiveBroadcast = false,
                 isShortDrama = false,
-                startedNeedingBackgroundStreamLookup = true
+                startedNeedingBackgroundStreamLookup = true,
+                nowMs = withinWindowMs
             )
         )
-        // Homepage Movie/Series with direct link -> NO overlay needed
+        assertTrue(
+            com.example.ui.components.shouldShowSearchPreRollPromoOverlay(
+                isLiveBroadcast = false,
+                isShortDrama = false,
+                startedNeedingBackgroundStreamLookup = false,
+                nowMs = withinWindowMs
+            )
+        )
+        // After 2-week expiry window (after Jan 15, 2027) -> auto-expires
         assertFalse(
             com.example.ui.components.shouldShowSearchPreRollPromoOverlay(
                 isLiveBroadcast = false,
                 isShortDrama = false,
-                startedNeedingBackgroundStreamLookup = false
+                startedNeedingBackgroundStreamLookup = true,
+                nowMs = afterExpiryMs
             )
         )
         // Live TV -> NEVER show overlay
@@ -773,7 +786,8 @@ class PlaybackAndRetentionUpgradesTest {
             com.example.ui.components.shouldShowSearchPreRollPromoOverlay(
                 isLiveBroadcast = true,
                 isShortDrama = false,
-                startedNeedingBackgroundStreamLookup = true
+                startedNeedingBackgroundStreamLookup = true,
+                nowMs = withinWindowMs
             )
         )
         // Shorts / Vertical Short Drama -> NEVER show overlay
@@ -781,10 +795,96 @@ class PlaybackAndRetentionUpgradesTest {
             com.example.ui.components.shouldShowSearchPreRollPromoOverlay(
                 isLiveBroadcast = false,
                 isShortDrama = true,
-                startedNeedingBackgroundStreamLookup = true
+                startedNeedingBackgroundStreamLookup = true,
+                nowMs = withinWindowMs
             )
         )
         assertEquals(5, com.example.ui.components.SEARCH_PREROLL_PROMO_DURATION_SEC)
+    }
+
+    @Test
+    fun seriesEpisodeSwitching_detectsDistinctEpisodesAndIgnoresStalePreviousEpisodeSource() {
+        val ep1 = com.example.model.EpisodeItem(
+            id = "ep_101",
+            seriesId = "series_99",
+            seasonNumber = 1,
+            episodeNumber = 1,
+            name = "Pilot",
+            overview = "Episode 1 overview",
+            stillPath = "",
+            streamUrl = "https://cdn.example.com/series99/ep1.m3u8"
+        )
+        val ep2 = com.example.model.EpisodeItem(
+            id = "ep_102",
+            seriesId = "series_99",
+            seasonNumber = 1,
+            episodeNumber = 2,
+            name = "Second Chapter",
+            overview = "Episode 2 overview",
+            stillPath = "",
+            streamUrl = "https://cdn.example.com/series99/ep2.m3u8"
+        )
+        val staleEp1Source = com.example.model.PlaybackSourceOption(
+            sourceName = "primary",
+            label = "HD Server 1",
+            streamUrl = ep1.streamUrl,
+            format = "hls",
+            isDirectPlayable = true,
+            isAuthorized = true
+        )
+
+        val ch1 = ep1.toPlayableChannel("Test Series")
+        // Even if caller accidentally passes Episode 1's PlaybackSourceOption, Episode 2 MUST use Episode 2's own streamUrl!
+        val ch2 = ep2.toPlayableChannel("Test Series", staleEp1Source)
+
+        assertEquals(ep2.streamUrl, ch2.streamUrl)
+        assertEquals("ep_ep_102", ch2.id)
+        assertEquals("ep_102", ch2.episodeId)
+
+        // Switching from Episode 1 -> Episode 2 must NEVER be treated as same-VOD refresh
+        assertFalse(com.example.player.isSameVodEpisodeRefresh(ch1, ch2))
+        // Refreshing the exact same episode IS recognized as same-VOD refresh
+        assertTrue(com.example.player.isSameVodEpisodeRefresh(ch1, ch1))
+    }
+
+    @Test
+    fun spiderManBrandNewDay_resolvesDirectlyWithTmdb969681AndPlayableStreams() {
+        val curated = com.example.data.NeliPosterExemptions.buildSpiderManBrandNewDayMedia()
+        assertEquals(969681L, curated.tmdbId)
+        assertEquals("https://www.themoviedb.org/movie/969681-spider-man-brand-new-day", curated.tmdbUrl)
+        assertEquals("https://hn.bfvvs.com/play/axklJyqe/index.m3u8", curated.streamUrl)
+        assertEquals("https://hn.bfvvs.com/play/axklJyqe", curated.playbackUrl)
+        assertTrue(curated.hasPlayableStream)
+        assertFalse(curated.isTmdbDiscoveryOnly)
+        assertFalse(curated.isComingSoon)
+
+        // Unlinked TMDB discovery stub must instantly resolve via NeliTmdbCatalogLinker
+        val unlinkedDiscovery = com.example.model.MediaContent(
+            id = "tmdb_movie_969681",
+            title = "Spider-Man: Brand New Day",
+            type = "movie",
+            posterUrl = "",
+            backdropUrl = "",
+            streamUrl = "",
+            genre = "Action",
+            duration = "2h 15m",
+            rating = "8.4",
+            synopsis = "",
+            tmdbId = 969681L,
+            isTmdbDiscoveryOnly = true,
+            isComingSoon = true
+        )
+        val linked = com.example.data.NeliTmdbCatalogLinker.findInstantPlayableMatch(unlinkedDiscovery)
+        assertNotNull(linked)
+        assertEquals("https://hn.bfvvs.com/play/axklJyqe/index.m3u8", linked!!.streamUrl)
+        assertEquals("https://hn.bfvvs.com/play/axklJyqe", linked.playbackUrl)
+        assertFalse(linked.isComingSoon)
+
+        // Query matcher catches common user searches
+        assertTrue(com.example.data.NeliPosterExemptions.matchesSpiderManBrandNewDayQuery("spiderman brand new day"))
+        assertTrue(com.example.data.NeliPosterExemptions.matchesSpiderManBrandNewDayQuery("Spider-Man"))
+        assertTrue(com.example.data.NeliPosterExemptions.matchesSpiderManBrandNewDayQuery("brand new day"))
+        assertTrue(com.example.data.NeliPosterExemptions.matchesSpiderManBrandNewDayQuery("969681"))
     }
 
     @Test
@@ -793,7 +893,7 @@ class PlaybackAndRetentionUpgradesTest {
         assertTrue(LivePlayerController.SHORT_DRAMA_BUFFER_FOR_PLAYBACK_MS <= 100)
         assertTrue(LivePlayerController.SHORT_DRAMA_BUFFER_AFTER_REBUFFER_MS <= 250)
 
-        // Ended match MUST NOT be playable; live/upcoming match IS playable
+        // Ended match MUST NOT be playable AND MUST disappear from active Home Trending matches
         val nowMs = System.currentTimeMillis()
         val endedMatch = com.example.data.LiveMatchScheduleItem(
             id = "ended_test_match",
@@ -813,6 +913,13 @@ class PlaybackAndRetentionUpgradesTest {
         )
         assertFalse(NeliMatchAlertsManager.canPlayMatch(endedMatch, nowMs = nowMs))
         assertTrue(NeliMatchAlertsManager.canPlayMatch(liveMatch, nowMs = nowMs))
+
+        val activeForTrending = NeliMatchAlertsManager.filterActiveMatches(
+            matches = listOf(endedMatch, liveMatch),
+            nowMs = nowMs
+        )
+        assertEquals(listOf("live_test_match"), activeForTrending.map { it.id })
     }
 }
+
 

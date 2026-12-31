@@ -393,6 +393,11 @@ object NeliTmdbCatalogLinker {
      * canonical/cleaned title match with matching Movie/Series type and compatible release year.
      */
     fun findInstantPlayableMatch(candidate: MediaContent): MediaContent? {
+        if (NeliPosterExemptions.isSpiderManBrandNewDay(candidate)) {
+            return NeliPosterExemptions.applyPosterExemption(
+                if (candidate.hasPlayableStream) candidate else NeliPosterExemptions.buildSpiderManBrandNewDayMedia()
+            )
+        }
         if (candidate.hasPlayableStream && !candidate.isTmdbDiscoveryOnly) return null
 
         // 1. Exact O(1) TMDB ID lookup (fastest & 100% accurate!)

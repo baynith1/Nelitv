@@ -1022,6 +1022,9 @@ class NeliSearchCoordinator(
         }
 
         // Prefer playable remote records first, then matched local catalog, then TMDB discovery hits
+        if (NeliPosterExemptions.matchesSpiderManBrandNewDayQuery(query)) {
+            register(NeliPosterExemptions.buildSpiderManBrandNewDayMedia())
+        }
         for (item in remote) register(NeliPosterExemptions.applyPosterExemption(item))
         for (item in quickLocalCandidates) {
             if (!merged.containsKey(item.id)) register(NeliPosterExemptions.applyPosterExemption(item))

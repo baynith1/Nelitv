@@ -2268,12 +2268,22 @@ class LivePlayerController(
 
     /**
      * Seamlessly switches the active channel or episode on the existing ExoPlayer instance
-     * (used by Next/Previous Episode buttons, In-Player VOD Episode Switcher, and Auto-Next Episode).
+     * (used by Next/Previous Episode buttons, In-Player VOD Episode Switcher, Portrait Episode Strip,
+     * and Auto-Next Episode).
      */
     fun switchChannel(newChannel: LiveChannel) {
-        if (newChannel.id == channel.id && newChannel.streamUrl == channel.streamUrl && exoPlayer != null) {
+        val previousChannel = channel
+        val existingPlayer = exoPlayer
+        val isIdenticalActiveTarget = newChannel.id == previousChannel.id &&
+            newChannel.episodeId == previousChannel.episodeId &&
+            newChannel.streamUrl.trim() == previousChannel.streamUrl.trim() &&
+            existingPlayer != null &&
+            existingPlayer.playbackState != Player.STATE_IDLE &&
+            _uiState.value !is PlayerUiState.Error
+        if (isIdenticalActiveTarget) {
             return
         }
+        val isSameVodRefresh = isSameVodEpisodeRefresh(previousChannel, newChannel)
         channel = newChannel
         _currentChannel.value = newChannel
         originalLiveStreamUrl = newChannel.streamUrl
@@ -2311,10 +2321,11 @@ class LivePlayerController(
         vodRecoveryTier = 0
         useCleanDirectHttpForVod = false
         hasAppliedSwahiliMovieIntroSkip = false
-        val isSameVodRefresh = !newChannel.isLiveBroadcast && newChannel.id == channel.id
         if (!isSameVodRefresh) {
             lastKnownVodPositionMs = 0L
             isUserPaused = false
+            adPausedForBreak = false
+            wasCodecSuspendedForBackgroundOrAd = false
         }
         val activePowerProfile = resolveActiveBatteryPowerProfile(forceRefreshBattery = false)
         if (_playbackInfo.value.networkMode == NetworkQualityMode.AUTO_ADAPTIVE) {
@@ -2327,12 +2338,13 @@ class LivePlayerController(
             )
         }
         val persistedMuteNow = readPersistedMute(context)
+        val initialPosMs = if (isSameVodRefresh) lastKnownVodPositionMs else 0L
         _playbackInfo.value = PlayerPlaybackInfo(
             isPlaying = false,
             isLive = newChannel.isLiveBroadcast,
             isSeekable = !newChannel.isLiveBroadcast,
-            currentPosition = lastKnownVodPositionMs,
-            bufferedPosition = lastKnownVodPositionMs,
+            currentPosition = initialPosMs,
+            bufferedPosition = initialPosMs,
             duration = C.TIME_UNSET,
             isMuted = persistedMuteNow,
             volume = if (persistedMuteNow) 0.0f else 1.0f,
@@ -2363,8 +2375,16 @@ class LivePlayerController(
             lastAutoFixReason = lastAutoFixReasonLabel
         )
         val player = exoPlayer ?: initializePlayer()
+        if (!isSameVodRefresh) {
+            runCatching {
+                player.stop()
+                player.clearMediaItems()
+                player.seekTo(0L)
+                player.playWhenReady = !isPhoneCallActiveOrRinging()
+            }
+        }
         _uiState.value = PlayerUiState.Loading
-        loadChannelStream(player, preserveVodPosition = false)
+        loadChannelStream(player, preserveVodPosition = isSameVodRefresh)
     }
 
     fun applyNetworkQualityMode(mode: NetworkQualityMode) {
@@ -4228,3 +4248,11 @@ class LivePlayerController(
         override fun getMinimumLoadableRetryCount(dataType: Int): Int = 4
     }
 }
+
+internal fun isSameVodEpisodeRefresh(previous: LiveChannel, next: LiveChannel): Boolean {
+    if (next.isLiveBroadcast || previous.isLiveBroadcast) return false
+    return next.id == previous.id &&
+        next.episodeId == previous.episodeId &&
+        next.streamUrl.trim() == previous.streamUrl.trim()
+}
+

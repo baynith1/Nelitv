@@ -191,7 +191,16 @@ data class EpisodeItem(
         selectedSource: PlaybackSourceOption? = null
     ): LiveChannel {
         val rankedSources = rankPlaybackSourcesPreferEnglish(playbackSources)
-        val chosenSource = selectedSource
+        val validSelectedSource = selectedSource?.takeIf { sel ->
+            val selUrl = sel.streamUrl.trim()
+            selUrl.isNotBlank() && (
+                playbackSources.any { it.streamUrl.trim().equals(selUrl, ignoreCase = true) } ||
+                    streamUrl.trim().equals(selUrl, ignoreCase = true) ||
+                    playbackUrl.trim().equals(selUrl, ignoreCase = true) ||
+                    (playbackSources.isEmpty() && streamUrl.isBlank() && playbackUrl.isBlank())
+                )
+        }
+        val chosenSource = validSelectedSource
             ?: rankedSources.firstOrNull { it.isAuthorized && it.isDirectPlayable }
             ?: rankedSources.firstOrNull { it.isAuthorized }
         val rawStreamUrl = chosenSource?.streamUrl?.takeIf { it.isNotBlank() }

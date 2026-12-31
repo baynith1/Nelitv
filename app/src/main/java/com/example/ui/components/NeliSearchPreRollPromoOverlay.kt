@@ -48,15 +48,15 @@ const val SEARCH_PREROLL_PROMO_DURATION_SEC = 5
  * - Shown for all regular Movies & Series.
  * - Automatically expires after a 2-week campaign window (Jan 15, 2027).
  */
+const val NEW_YEAR_PROMO_EXPIRY_MS = 1800000000000L // approx Jan 15, 2027 23:59:59 UTC
+
 fun shouldShowSearchPreRollPromoOverlay(
     isLiveBroadcast: Boolean,
     isShortDrama: Boolean,
-    startedNeedingBackgroundStreamLookup: Boolean
+    startedNeedingBackgroundStreamLookup: Boolean,
+    nowMs: Long = System.currentTimeMillis()
 ): Boolean {
-    // 2-week New Year promo expiration timestamp (approx Jan 15, 2027 23:59:59 UTC)
-    val newYearPromoExpiryMs = 1800000000000L
-    val isWithinTwoWeeksWindow = System.currentTimeMillis() <= newYearPromoExpiryMs
-
+    val isWithinTwoWeeksWindow = nowMs <= NEW_YEAR_PROMO_EXPIRY_MS
     return !isLiveBroadcast && !isShortDrama && isWithinTwoWeeksWindow
 }
 
