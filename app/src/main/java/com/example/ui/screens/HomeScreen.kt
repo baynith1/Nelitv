@@ -831,6 +831,17 @@ fun HomeScreen(
         }
     }
 
+    var activeStandaloneMatch by remember {
+        mutableStateOf<com.example.data.LiveMatchScheduleItem?>(null)
+    }
+    var activeSportsTeam by remember {
+        mutableStateOf<com.example.data.TeamProfileRequest?>(null)
+    }
+    var activeSportsPlayer by remember {
+        mutableStateOf<com.example.data.PlayerProfileRequest?>(null)
+    }
+    val allScheduledMatches by com.example.data.NeliMatchAlertsManager.allParsedMatches.collectAsState()
+
     val mainTabsContent: @Composable () -> Unit = {
         Box(
             modifier = Modifier
@@ -880,6 +891,15 @@ fun HomeScreen(
                         neliViewModel.selectTab(BottomNavTab.LIVE_TV)
                     },
                     onChannelSelected = { ch -> handleChannelSelection(ch) },
+                    onOpenStandaloneMatch = { match ->
+                        activeSportsPlayer = null
+                        activeSportsTeam = null
+                        activeStandaloneMatch = match
+                    },
+                    onOpenTeamProfile = { teamReq ->
+                        activeSportsPlayer = null
+                        activeSportsTeam = teamReq
+                    },
                     onOpenLibrary = {
                         activeLibrarySection = LibrarySectionTab.WATCHED
                         isSearchOpen = false
@@ -1428,6 +1448,64 @@ fun HomeScreen(
                 }
             }
 
+            // Dedicated Full-Screen Standalone Live Match Player & Pitch Line-Up Center
+            val openMatch = activeStandaloneMatch
+            if (openMatch != null) {
+                NeliStandaloneMatchPlayerScreen(
+                    match = openMatch,
+                    allChannels = liveChannels,
+                    allMatches = allScheduledMatches,
+                    onSelectAnotherMatch = { nextMatch -> activeStandaloneMatch = nextMatch },
+                    onSelectLiveChannel = { ch ->
+                        activeStandaloneMatch = null
+                        activeSportsTeam = null
+                        activeSportsPlayer = null
+                        handleChannelSelection(ch)
+                    },
+                    onOpenTeamProfile = { teamReq ->
+                        activeSportsPlayer = null
+                        activeSportsTeam = teamReq
+                    },
+                    onOpenPlayerProfile = { playerReq ->
+                        activeSportsPlayer = playerReq
+                    },
+                    onBack = { activeStandaloneMatch = null }
+                )
+            }
+
+            // Full-Screen Club Profile Overlay (Squad, Fixtures, League Standings & Wikipedia Bio)
+            val openTeam = activeSportsTeam
+            if (openTeam != null) {
+                NeliTeamProfileScreen(
+                    request = openTeam,
+                    onOpenPlayer = { playerReq ->
+                        activeSportsPlayer = playerReq
+                    },
+                    onOpenMatch = { scheduleItem ->
+                        activeSportsTeam = null
+                        activeSportsPlayer = null
+                        activeStandaloneMatch = scheduleItem
+                    },
+                    onOpenAnotherTeam = { nextTeam ->
+                        activeSportsTeam = nextTeam
+                    },
+                    onBack = { activeSportsTeam = null }
+                )
+            }
+
+            // Full-Screen Individual Player Profile Overlay (ESPN Stats + Free Wikipedia REST Bio)
+            val openPlayer = activeSportsPlayer
+            if (openPlayer != null) {
+                NeliPlayerProfileScreen(
+                    request = openPlayer,
+                    onOpenClub = { clubReq ->
+                        activeSportsPlayer = null
+                        activeSportsTeam = clubReq
+                    },
+                    onBack = { activeSportsPlayer = null }
+                )
+            }
+
             // Sleek floating Pull-to-Refresh & Online/Offline status pill
             AnimatedVisibility(
                 visible = !refreshFeedbackMessage.isNullOrBlank(),
@@ -1599,14 +1677,19 @@ fun HomeScreen(
                         }
                     },
                     onBack = {
+                        val wasOfflineOrDownloaded = downloadedIds.contains(selectedMedia.id) ||
+                            selectedMedia.isAdult ||
+                            !com.example.ads.NeliAdManager.isDeviceOnline(context)
                         // Pop Details screen FIRST on frame 0 so Back feels instantaneous, then clean up & check ad after frame
                         neliViewModel.navigateBackFromMediaDetails()
                         onReleaseInlinePlayer?.invoke()
-                        val hostAct = com.example.data.AuthenticationRepository.findActivity(context)
-                        if (hostAct != null) {
-                            hostAct.window?.decorView?.post {
-                                if (!hostAct.isFinishing && !hostAct.isDestroyed) {
-                                    com.example.ads.NeliAdManager.showExitToCatalogInterstitial(hostAct, "media_details_exit")
+                        if (!wasOfflineOrDownloaded) {
+                            val hostAct = com.example.data.AuthenticationRepository.findActivity(context)
+                            if (hostAct != null) {
+                                hostAct.window?.decorView?.post {
+                                    if (!hostAct.isFinishing && !hostAct.isDestroyed) {
+                                        com.example.ads.NeliAdManager.showExitToCatalogInterstitial(hostAct, "media_details_exit")
+                                    }
                                 }
                             }
                         }

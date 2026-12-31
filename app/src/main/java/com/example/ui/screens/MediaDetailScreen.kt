@@ -242,16 +242,52 @@ fun MediaDetailScreen(
     var isResolvingStream by remember(media.id) {
         mutableStateOf(startedNeedingBackgroundLookup)
     }
+    val isSharedPlayerReturningSameMedia = remember(media.id, sharedInlinePlayerController) {
+        val cur = sharedInlinePlayerController?.currentChannel?.value
+        if (cur == null) {
+            false
+        } else {
+            val cleanCurId = cur.id.removePrefix("vod_").removePrefix("ep_").removePrefix("dl_")
+            cur.seriesId == media.id ||
+                cleanCurId == media.id ||
+                (instantLinkedInitialMedia.streamUrl.isNotBlank() &&
+                    (cur.streamUrl == instantLinkedInitialMedia.streamUrl ||
+                        cur.backupStreamUrl == instantLinkedInitialMedia.streamUrl ||
+                        cur.proxyStreamUrl == instantLinkedInitialMedia.streamUrl)) ||
+                (instantLinkedInitialMedia.isSeries && instantLinkedInitialEpisodes.any { ep ->
+                    val cleanEp = cur.episodeId.ifBlank { cleanCurId }
+                    ep.id == cleanEp || (cur.streamUrl.isNotBlank() && ep.streamUrl == cur.streamUrl)
+                })
+        }
+    }
+
+    val isInitialOfflineOrDownloaded = remember(media.id, isDownloaded, downloadedIds, downloads) {
+        isDownloaded ||
+            downloadedIds.contains(media.id) ||
+            downloads.any { dl ->
+                dl.id == media.id &&
+                    dl.downloadStatus.equals("COMPLETED", ignoreCase = true) &&
+                    dl.localFilePath.isNotBlank()
+            } ||
+            NeliAdManager.isOfflineOrDownloadedSource(media.id, instantLinkedInitialMedia.streamUrl) ||
+            !NeliAdManager.isDeviceOnline(detailContext)
+    }
+
     val eligibleForSearchPromo = remember(
         media.id,
         instantLinkedInitialMedia.isVerticalShortDrama,
         instantLinkedInitialMedia.isShortDrama,
-        startedNeedingBackgroundLookup
+        startedNeedingBackgroundLookup,
+        isInitialOfflineOrDownloaded,
+        isSharedPlayerReturningSameMedia
     ) {
         com.example.ui.components.shouldShowSearchPreRollPromoOverlay(
             isLiveBroadcast = false,
             isShortDrama = instantLinkedInitialMedia.isVerticalShortDrama || instantLinkedInitialMedia.isShortDrama,
-            startedNeedingBackgroundStreamLookup = startedNeedingBackgroundLookup
+            startedNeedingBackgroundStreamLookup = startedNeedingBackgroundLookup,
+            isOfflineOrDownloaded = isInitialOfflineOrDownloaded,
+            alreadyPlayingInSharedPlayer = isSharedPlayerReturningSameMedia,
+            alreadyShownForContent = com.example.ui.components.NeliPreRollPromoSession.hasShownForContent(media.id)
         )
     }
     var isSearchPromoOverlayActive by remember(media.id) { mutableStateOf(eligibleForSearchPromo) }
@@ -266,6 +302,8 @@ fun MediaDetailScreen(
             searchPromoProgress = 1f
             return@LaunchedEffect
         }
+        // Mark immediately so switching episodes (Ep 1 -> Ep 2) or returning from Landscape NEVER replays the promo
+        com.example.ui.components.NeliPreRollPromoSession.markShownForContent(media.id)
         isSearchPromoOverlayActive = true
         val totalMs = com.example.ui.components.SEARCH_PREROLL_PROMO_DURATION_SEC * 1_000L
         val tickMs = 100L
@@ -339,20 +377,24 @@ fun MediaDetailScreen(
         }
     }
 
-    val initialSharedEpisode = remember(media.id, episodes) {
+    val initialSharedEpisode = remember(media.id, episodes, sharedInlinePlayerController) {
         val currentShared = sharedInlinePlayerController?.currentChannel?.value
         if (currentShared == null || !media.isSeries) {
             null
         } else {
-            val cleanEpId = currentShared.episodeId.ifBlank { currentShared.id.removePrefix("ep_").removePrefix("dl_") }
+            val cleanEpId = currentShared.episodeId.ifBlank {
+                currentShared.id.removePrefix("ep_").removePrefix("dl_").removePrefix("vod_")
+            }
             episodes.firstOrNull { ep ->
                 ep.id == cleanEpId ||
-                    (currentShared.streamUrl.isNotBlank() && ep.streamUrl == currentShared.streamUrl)
+                    ep.id == currentShared.episodeId ||
+                    (currentShared.streamUrl.isNotBlank() && ep.streamUrl == currentShared.streamUrl) ||
+                    (currentShared.backupStreamUrl.isNotBlank() && ep.streamUrl == currentShared.backupStreamUrl)
             }
         }
     }
 
-    var selectedSeasonNumber by remember(media.id, availableSeasons) {
+    var selectedSeasonNumber by remember(media.id) {
         mutableIntStateOf(initialSharedEpisode?.seasonNumber ?: availableSeasons.firstOrNull() ?: 1)
     }
 
@@ -361,12 +403,33 @@ fun MediaDetailScreen(
         bySeason.ifEmpty { episodes.sortedBy { it.episodeNumber } }
     }
 
-    var activeEpisodeIndex by remember(media.id, selectedSeasonNumber, filteredEpisodes) {
+    var activeEpisodeIndex by remember(media.id) {
         val matchedIndex = initialSharedEpisode?.let { target ->
             filteredEpisodes.indexOfFirst { it.id == target.id }
         } ?: -1
         mutableIntStateOf(if (matchedIndex >= 0) matchedIndex else 0)
     }
+
+    // If returning from Landscape Fullscreen on e.g. Ep 2 and episodes hydrate asynchronously,
+    // lock season & activeEpisodeIndex onto the already-playing episode ONCE so it never snaps back to Ep 1.
+    var hasAlignedReturnedSharedEpisode by remember(media.id) { mutableStateOf(initialSharedEpisode != null) }
+    LaunchedEffect(media.id, initialSharedEpisode?.id, filteredEpisodes.size) {
+        val sharedEp = initialSharedEpisode ?: return@LaunchedEffect
+        if (!hasAlignedReturnedSharedEpisode) {
+            if (selectedSeasonNumber != sharedEp.seasonNumber) {
+                selectedSeasonNumber = sharedEp.seasonNumber
+            }
+            val seasonList = episodes.filter { it.seasonNumber == sharedEp.seasonNumber }
+                .sortedBy { it.episodeNumber }
+                .ifEmpty { episodes.sortedBy { it.episodeNumber } }
+            val idx = seasonList.indexOfFirst { it.id == sharedEp.id }
+            if (idx >= 0) {
+                activeEpisodeIndex = idx
+                hasAlignedReturnedSharedEpisode = true
+            }
+        }
+    }
+
     val currentVodEpisode = filteredEpisodes.getOrNull(
         activeEpisodeIndex.coerceIn(0, (filteredEpisodes.size - 1).coerceAtLeast(0))
     )
@@ -506,14 +569,22 @@ fun MediaDetailScreen(
     }
 
     val isMidnightProtected = media.isAdult
+    val isOfflineOrDownloadedContent = isInitialOfflineOrDownloaded ||
+        NeliAdManager.isOfflineOrDownloadedSource(activePlayableChannel.id, activePlayableChannel.streamUrl) ||
+        !NeliAdManager.isDeviceOnline(detailContext)
     var selectedCastTarget by remember(media.id) { mutableStateOf<com.example.ui.components.SelectedCastTarget?>(null) }
 
-    LaunchedEffect(media.id, isMidnightProtected) {
+    LaunchedEffect(media.id, isMidnightProtected, isOfflineOrDownloadedContent) {
         NeliAdManager.setMidnightContentActive(isMidnightProtected)
+        NeliAdManager.setOfflineContentActive(isOfflineOrDownloadedContent)
+        if (isOfflineOrDownloadedContent && isSearchPromoOverlayActive) {
+            isSearchPromoOverlayActive = false
+        }
     }
     DisposableEffect(Unit) {
         onDispose {
             NeliAdManager.setMidnightContentActive(false)
+            NeliAdManager.setOfflineContentActive(false)
         }
     }
 
@@ -616,6 +687,31 @@ fun MediaDetailScreen(
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val safeTop = if (isTvDevice) 12.dp else maxOf(cutoutTop, statusTop, 22.dp)
 
+    // Helper to check if the running shared ExoPlayer is already playing this exact movie or episode
+    // (tolerant to vod_/ep_/dl_ prefixes and resolved proxy/CDN URLs so Landscape -> Portrait NEVER restarts!)
+    fun isControllerAlreadyPlayingTarget(cur: LiveChannel, target: LiveChannel): Boolean {
+        val cleanCurId = cur.id.removePrefix("vod_").removePrefix("ep_").removePrefix("dl_")
+        val cleanTargetId = target.id.removePrefix("vod_").removePrefix("ep_").removePrefix("dl_")
+        val cleanCurEp = cur.episodeId.ifBlank { cleanCurId }
+        val cleanTargetEp = target.episodeId.ifBlank { cleanTargetId }
+        val sameEpisode = media.isSeries && (
+            (target.episodeId.isNotBlank() && (cur.episodeId == target.episodeId || cleanCurEp == cleanTargetEp)) ||
+                (episodes.isEmpty() && cur.seriesId == media.id)
+            )
+        val sameMovie = !media.isSeries && (
+            cleanCurId == media.id ||
+                cleanCurId == cleanTargetId ||
+                cur.id == target.id
+            )
+        val sameUrl = target.streamUrl.isNotBlank() && (
+            cur.streamUrl == target.streamUrl ||
+                (cur.backupStreamUrl.isNotBlank() && cur.backupStreamUrl == target.streamUrl) ||
+                (cur.proxyStreamUrl.isNotBlank() && cur.proxyStreamUrl == target.streamUrl) ||
+                (target.backupStreamUrl.isNotBlank() && cur.streamUrl == target.backupStreamUrl)
+            )
+        return sameEpisode || sameMovie || sameUrl
+    }
+
     // Shared Single-ExoPlayer Inline Portrait Controller:
     // Reuses NeliApp's sharedPlayerController across Portrait <-> Fullscreen so expanding to fullscreen
     // or returning to portrait NEVER reloads, NEVER re-buffers, and NEVER restarts from 00:00.
@@ -632,11 +728,7 @@ fun MediaDetailScreen(
                 val existing = sharedInlinePlayerController
                 if (existing != null) {
                     val cur = existing.currentChannel.value
-                    val matchesSameStream = cur.streamUrl.isNotBlank() &&
-                        cur.streamUrl == activePlayableChannel.streamUrl &&
-                        cur.id == activePlayableChannel.id &&
-                        cur.episodeId == activePlayableChannel.episodeId
-                    if (matchesSameStream) {
+                    if (isControllerAlreadyPlayingTarget(cur, activePlayableChannel)) {
                         existing
                     } else {
                         onAcquireInlinePlayer!!(activePlayableChannel)
@@ -688,31 +780,40 @@ fun MediaDetailScreen(
     }
 
     // Track exact playback position to restore seamlessly on Continue Watching resume OR mid-stream server switch/failover.
-    // For Series episodes, match ONLY the selected episode's own ID so Episode 2 never inherits Episode 1's timestamp.
+    // CRITICAL: When returning from Landscape Fullscreen (shared player already active on this exact movie/episode),
+    // NEVER overwrite live playback position with an older Continue Watching snapshot!
     var pendingResumePositionMs by remember(media.id, currentVodEpisode?.id) {
-        val epId = currentVodEpisode?.id?.takeIf { it.isNotBlank() }
-        val savedEntry = if (media.isSeries && epId != null) {
-            NeliWatchProgressManager.continueWatching.value.firstOrNull {
-                it.id == epId || it.id == "ep_$epId"
-            }
+        val runningShared = sharedInlinePlayerController
+        val isReturningFromActiveFullscreen = runningShared != null &&
+            isControllerAlreadyPlayingTarget(runningShared.currentChannel.value, activePlayableChannel) &&
+            runningShared.playbackInfo.value.currentPosition > 2_000L
+        if (isReturningFromActiveFullscreen) {
+            mutableLongStateOf(0L)
         } else {
-            NeliWatchProgressManager.continueWatching.value.firstOrNull {
-                it.id == media.id
+            val epId = currentVodEpisode?.id?.takeIf { it.isNotBlank() }
+            val savedEntry = if (media.isSeries && epId != null) {
+                NeliWatchProgressManager.continueWatching.value.firstOrNull {
+                    it.id == epId || it.id == "ep_$epId"
+                }
+            } else {
+                NeliWatchProgressManager.continueWatching.value.firstOrNull {
+                    it.id == media.id
+                }
             }
+            val initialPos = if (savedEntry != null &&
+                savedEntry.lastPositionMs > 10_000L &&
+                savedEntry.progressPercent in 2..94
+            ) {
+                savedEntry.lastPositionMs
+            } else {
+                0L
+            }
+            mutableLongStateOf(initialPos)
         }
-        val initialPos = if (savedEntry != null &&
-            savedEntry.lastPositionMs > 10_000L &&
-            savedEntry.progressPercent in 2..94
-        ) {
-            savedEntry.lastPositionMs
-        } else {
-            0L
-        }
-        mutableLongStateOf(initialPos)
     }
 
-    // Switch channel whenever the actual episode or streamUrl changes (hydration, episode tap, audio/server switch) —
-    // never skip switchChannel just because media.id stayed identical!
+    // Switch channel ONLY when the actual episode or user-chosen server/audio stream genuinely changed —
+    // NEVER restart when returning from Landscape Fullscreen on the exact same movie or episode!
     LaunchedEffect(
         inlinePlayerController,
         activePlayableChannel.id,
@@ -721,10 +822,7 @@ fun MediaDetailScreen(
     ) {
         val ctrl = inlinePlayerController ?: return@LaunchedEffect
         val cur = ctrl.currentChannel.value
-        val alreadyLoadedSame = cur.streamUrl.isNotBlank() &&
-            cur.streamUrl == activePlayableChannel.streamUrl &&
-            cur.id == activePlayableChannel.id &&
-            cur.episodeId == activePlayableChannel.episodeId
+        val alreadyLoadedSame = isControllerAlreadyPlayingTarget(cur, activePlayableChannel)
         if (!alreadyLoadedSame && activePlayableChannel.streamUrl.isNotBlank()) {
             val prevPos = ctrl.playbackInfo.value.currentPosition
             val isSameEpisode = cur.id == activePlayableChannel.id &&
@@ -1005,7 +1103,8 @@ fun MediaDetailScreen(
                             }
                         },
                         onBack = onBack,
-                        onEnterFullscreen = launchFullscreenPlayer
+                        onEnterFullscreen = launchFullscreenPlayer,
+                        hideControls = isSearchPromoOverlayActive
                     )
                     androidx.compose.animation.AnimatedVisibility(
                         visible = isSearchPromoOverlayActive,
@@ -1015,8 +1114,7 @@ fun MediaDetailScreen(
                     ) {
                         com.example.ui.components.NeliSearchPreRollPromoOverlay(
                             remainingSeconds = searchPromoRemainingSec,
-                            progressFraction = searchPromoProgress,
-                            onBack = onBack
+                            progressFraction = searchPromoProgress
                         )
                     }
                 }
@@ -1203,7 +1301,7 @@ fun MediaDetailScreen(
                 contentPadding = PaddingValues(top = 14.dp, bottom = 92.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                if (!isTvDevice) {
+                if (!isTvDevice && !isOfflineOrDownloadedContent && !isMidnightProtected) {
                     item(key = "player_portrait_banner", contentType = "ad_banner") {
                         NeliUnityBannerAd(
                             adTag = "player_portrait_banner",
@@ -1968,8 +2066,8 @@ fun MediaDetailScreen(
                 }
                 }
 
-                // Ad Banner between Resources and For You (both Movies & Series — 0 ads on TV)
-                if (!isTvDevice) {
+                // Ad Banner between Resources and For You (both Movies & Series — 0 ads on TV / Offline / Downloaded / Midnight)
+                if (!isTvDevice && !isOfflineOrDownloadedContent && !isMidnightProtected) {
                     item(key = "detail_between_resources_and_foryou_banner", contentType = "ad_banner") {
                         NeliUnityBannerAd(
                             adTag = if (media.isSeries) "series_between_resources_foryou" else "movie_between_resources_foryou",
@@ -2217,7 +2315,8 @@ private fun MovieBoxCleanPortraitVideoPlayer(
     onPlayNextEpisode: () -> Unit = {},
     onSwitchNextServer: () -> Unit = {},
     onBack: () -> Unit,
-    onEnterFullscreen: () -> Unit
+    onEnterFullscreen: () -> Unit,
+    hideControls: Boolean = false
 ) {
     val context = LocalContext.current
     val uiState by playerController.uiState.collectAsState()
@@ -2483,9 +2582,9 @@ private fun MovieBoxCleanPortraitVideoPlayer(
                 }
             }
 
-            // Minimal Clean Overlay Controls
+            // Minimal Clean Overlay Controls (NEVER shown while the pre-roll promo overlay is active)
             AnimatedVisibility(
-                visible = (controlsVisible || !playbackInfo.isPlaying) && uiState !is PlayerUiState.Error,
+                visible = !hideControls && (controlsVisible || !playbackInfo.isPlaying) && uiState !is PlayerUiState.Error,
                 enter = fadeIn(),
                 exit = fadeOut(),
                 modifier = Modifier.fillMaxSize()
@@ -2502,20 +2601,30 @@ private fun MovieBoxCleanPortraitVideoPlayer(
                             )
                         )
                 ) {
-                    // Clean Top-Left Back Button (48dp touch target)
+                    // Clean Top-Left Back Button matching the seek buttons aesthetic (48dp accessible touch target)
                     IconButton(
                         onClick = onBack,
                         modifier = Modifier
                             .align(Alignment.TopStart)
-                            .padding(4.dp)
+                            .padding(start = 6.dp, top = 6.dp)
+                            .size(48.dp)
                             .testTag("detail_back_button")
                     ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back",
-                            tint = Color.White,
-                            modifier = Modifier.size(22.dp)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.45f))
+                                .border(1.dp, Color.White.copy(alpha = 0.40f), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
 
                     // Center Portrait Playback Controls: Rewind 10s | Play / Pause | Forward 10s

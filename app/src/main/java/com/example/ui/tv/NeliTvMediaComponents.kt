@@ -148,8 +148,21 @@ object TvBackdropArtworkResolver {
     }
 }
 
+private val TvCardShape14 = RoundedCornerShape(14.dp)
+private val TvCardShape8 = RoundedCornerShape(8.dp)
+private val TvCardShape6 = RoundedCornerShape(6.dp)
+private val TvCardBottomVignetteBrush = Brush.verticalGradient(
+    listOf(Color.Transparent, Color(0xCC040712))
+)
+private val TvRank2Brush = Brush.linearGradient(listOf(NeliWarmOrange, Color(0xFFD97706)))
+private val TvRank3Brush = Brush.linearGradient(listOf(Color(0xFF3B82F6), Color(0xFF1D4ED8)))
+private val TvRankDefaultBrush = Brush.linearGradient(listOf(Color(0xE60B1328), Color(0xE6152242)))
+
 @Composable
-fun rememberTvBackdropUrl(media: MediaContent): Pair<String, Boolean> {
+fun rememberTvBackdropUrl(
+    media: MediaContent,
+    allowNetworkEnrich: Boolean = true
+): Pair<String, Boolean> {
     val immediateBackdrop = remember(media.id, media.backdropUrl, media.posterUrl) {
         TvBackdropArtworkResolver.getImmediateBackdropUrl(media)
     }
@@ -157,10 +170,10 @@ fun rememberTvBackdropUrl(media: MediaContent): Pair<String, Boolean> {
         mutableStateOf(immediateBackdrop)
     }
 
-    LaunchedEffect(media.id, immediateBackdrop) {
-        if (resolvedBackdrop.isBlank()) {
-            // Defer network backdrop enrichment until D-pad scrolling settles so fast TV navigation stays 60fps
-            kotlinx.coroutines.delay(500L)
+    LaunchedEffect(media.id, immediateBackdrop, allowNetworkEnrich) {
+        if (allowNetworkEnrich && resolvedBackdrop.isBlank()) {
+            // Only enrich missing backdrops when focused/featured after D-pad settles so scrolling stays 60fps
+            kotlinx.coroutines.delay(450L)
             val fetched = TvBackdropArtworkResolver.resolveBackdropAsync(media)
             if (fetched.isNotBlank()) {
                 resolvedBackdrop = fetched
@@ -177,7 +190,7 @@ fun rememberTvBackdropUrl(media: MediaContent): Pair<String, Boolean> {
 
 /**
  * Large cinematic YouTube-TV style 16:9 backdrop media card with crisp D-pad focus highlight,
- * smooth scale, optional Trending Rank badge (#1..#10), and subtle extra info reveal on focus.
+ * smooth GPU draw-phase scale, optional Trending Rank badge (#1..#10), and zero-jank scrolling.
  */
 @Composable
 fun TvLandscapeMediaCard(
@@ -190,8 +203,11 @@ fun TvLandscapeMediaCard(
     rankBadge: Int? = null
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    val scale = if (isFocused) 1.055f else 1.0f
-    val cardShape = RoundedCornerShape(14.dp)
+    val scale by animateFloatAsState(
+        targetValue = if (isFocused) 1.055f else 1.0f,
+        animationSpec = tween(durationMillis = 95, easing = FastOutSlowInEasing),
+        label = "tv_media_card_scale"
+    )
 
     val subtitleLine = remember(media.id, media.releaseYear, media.genre, media.availableLanguages) {
         buildList {
@@ -239,17 +255,20 @@ fun TvLandscapeMediaCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(16f / 9f)
-                .clip(cardShape)
+                .clip(TvCardShape14)
                 .background(NeliBlackBlueElevated)
                 .then(
                     if (isFocused) {
-                        Modifier.border(2.5.dp, Color.White, cardShape)
+                        Modifier.border(2.5.dp, Color.White, TvCardShape14)
                     } else {
-                        Modifier.border(1.dp, NeliBlackBlueBorder.copy(alpha = 0.65f), cardShape)
+                        Modifier.border(1.dp, NeliBlackBlueBorder.copy(alpha = 0.65f), TvCardShape14)
                     }
                 )
         ) {
-            val (resolvedBackdropUrl, hasTrueBackdrop) = rememberTvBackdropUrl(media)
+            val (resolvedBackdropUrl, hasTrueBackdrop) = rememberTvBackdropUrl(
+                media = media,
+                allowNetworkEnrich = isFocused
+            )
             val secondaryFallback = remember(media.id, media.posterUrl) {
                 MediaContentRepository.resolveMediaImageUrlForContent(media, isBackdrop = false)
             }
@@ -271,11 +290,7 @@ fun TvLandscapeMediaCard(
                     .fillMaxWidth()
                     .height(64.dp)
                     .align(Alignment.BottomCenter)
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(Color.Transparent, Color(0xCC040712))
-                        )
-                    )
+                    .background(TvCardBottomVignetteBrush)
             )
 
             // Top-left Trending Rank (#1..#10) OR metadata pill (SERIES / 18+ / SWAHILI)
@@ -284,16 +299,16 @@ fun TvLandscapeMediaCard(
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(10.dp)
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(TvCardShape8)
                         .background(
                             when (rankBadge) {
                                 1 -> NeliPinkOrangeBrush
-                                2 -> Brush.linearGradient(listOf(NeliWarmOrange, Color(0xFFD97706)))
-                                3 -> Brush.linearGradient(listOf(Color(0xFF3B82F6), Color(0xFF1D4ED8)))
-                                else -> Brush.linearGradient(listOf(Color(0xE60B1328), Color(0xE6152242)))
+                                2 -> TvRank2Brush
+                                3 -> TvRank3Brush
+                                else -> TvRankDefaultBrush
                             }
                         )
-                        .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(8.dp))
+                        .border(1.dp, Color.White.copy(alpha = 0.28f), TvCardShape8)
                         .padding(horizontal = 10.dp, vertical = 4.dp)
                 ) {
                     Text(
@@ -316,7 +331,7 @@ fun TvLandscapeMediaCard(
                         modifier = Modifier
                             .align(Alignment.TopStart)
                             .padding(10.dp)
-                            .clip(RoundedCornerShape(6.dp))
+                            .clip(TvCardShape6)
                             .background(
                                 if (media.isAdultContent) Color(0xDD991B1B)
                                 else if (badgeLabel == "SWAHILI") NeliPink.copy(alpha = 0.92f)
@@ -343,7 +358,7 @@ fun TvLandscapeMediaCard(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(8.dp)
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(TvCardShape6)
                         .background(Color(0xD6050814))
                         .padding(horizontal = 7.dp, vertical = 3.dp)
                 ) {

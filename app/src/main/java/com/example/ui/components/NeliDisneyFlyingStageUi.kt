@@ -1071,8 +1071,13 @@ fun NeliCompactHomeMatchCard(
                     )
                     .padding(horizontal = 7.dp, vertical = 2.5.dp)
             ) {
+                val liveBadgeLabel = when {
+                    isLiveNow && item.liveClock.isNotBlank() -> "● LIVE · ${item.liveClock}"
+                    isLiveNow -> "● LIVE NOW"
+                    else -> "Upcoming · $countdownText"
+                }
                 Text(
-                    text = if (isLiveNow) "● LIVE NOW" else "Upcoming · $countdownText",
+                    text = liveBadgeLabel,
                     color = Color.White,
                     fontSize = 10.sp,
                     fontWeight = if (isLiveNow) FontWeight.Black else FontWeight.SemiBold,
@@ -1114,7 +1119,7 @@ fun NeliCompactHomeMatchCard(
                 }
             }
 
-            // Center Team A Logo  VS  Team B Logo
+            // Center Team A Logo   SCORE or VS   Team B Logo
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -1129,10 +1134,15 @@ fun NeliCompactHomeMatchCard(
                     sizeDp = 38,
                     accent = NeliPink
                 )
+                val centerScoreText = if (item.scoreA != null && item.scoreB != null) {
+                    "${item.scoreA} - ${item.scoreB}"
+                } else {
+                    "VS"
+                }
                 Text(
-                    text = "VS",
+                    text = centerScoreText,
                     color = Color.White,
-                    fontSize = 17.sp,
+                    fontSize = if (item.scoreA != null) 18.sp else 17.sp,
                     fontWeight = FontWeight.Black,
                     letterSpacing = 0.8.sp
                 )
@@ -1238,6 +1248,7 @@ fun NeliUpcomingMatchesHomeBannerRow(
     onSelectChannel: (LiveChannel) -> Unit,
     onOpenLiveTvFallback: () -> Unit,
     onSeeAllMatchesTab: () -> Unit,
+    onOpenStandaloneMatch: (LiveMatchScheduleItem) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -1345,8 +1356,14 @@ fun NeliUpcomingMatchesHomeBannerRow(
                     nowMs = clockNowMs,
                     isReminded = match.id in remindedIds,
                     onOpenChannel = {
-                        val target = NeliMatchAlertsManager.resolvePlayableChannelForMatch(channels, match)
-                        if (target != null) onSelectChannel(target) else onOpenLiveTvFallback()
+                        val isLive = NeliMatchAlertsManager.isMatchLiveNow(match, clockNowMs)
+                        val isEnded = NeliMatchAlertsManager.isMatchFinished(match, clockNowMs)
+                        if (match.usesStandaloneMatchPlayer || isEnded || !isLive) {
+                            onOpenStandaloneMatch(match)
+                        } else {
+                            val target = NeliMatchAlertsManager.resolvePlayableChannelForMatch(channels, match)
+                            if (target != null) onSelectChannel(target) else onOpenStandaloneMatch(match)
+                        }
                     },
                     onToggleReminder = {
                         NeliMatchAlertsManager.toggleMatchReminder(context, match)
@@ -1362,7 +1379,8 @@ private enum class MatchesSubTab(val label: String) {
     ALL("All"),
     LIVE("Live"),
     UPCOMING("Upcoming"),
-    ENDED("Ended")
+    ENDED("Ended"),
+    STANDINGS("Standings")
 }
 
 /**
@@ -1604,33 +1622,79 @@ private fun NeliLiveTabMatchCard(
                 accent = NeliPink
             )
             Box(
-                modifier = Modifier.width(62.dp),
+                modifier = Modifier.width(74.dp),
                 contentAlignment = Alignment.Center
             ) {
-                if (isLiveNow) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(NeliPink.copy(alpha = 0.18f))
-                            .border(1.dp, NeliPink, RoundedCornerShape(6.dp))
-                            .padding(horizontal = 7.dp, vertical = 2.dp)
-                    ) {
+                val hasScore = item.scoreA != null && item.scoreB != null
+                when {
+                    isLiveNow && hasScore -> {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "${item.scoreA} - ${item.scoreB}",
+                                color = NeliTextPrimary,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Black,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = "● ${item.liveClock.ifBlank { "LIVE" }}",
+                                color = NeliPink,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    isLiveNow -> {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(NeliPink.copy(alpha = 0.18f))
+                                .border(1.dp, NeliPink, RoundedCornerShape(6.dp))
+                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "● ${item.liveClock.ifBlank { "LIVE" }}",
+                                color = NeliPink,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Black,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    isEnded && hasScore -> {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "${item.scoreA} - ${item.scoreB}",
+                                color = NeliTextPrimary,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Black,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = item.liveClock.ifBlank { "FT" },
+                                color = NeliTextSecondary,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    else -> {
                         Text(
-                            text = "● LIVE",
-                            color = NeliPink,
-                            fontSize = 10.5.sp,
+                            text = "VS",
+                            color = NeliTextPrimary,
+                            fontSize = 17.5.sp,
                             fontWeight = FontWeight.Black,
-                            maxLines = 1
+                            letterSpacing = 0.6.sp
                         )
                     }
-                } else {
-                    Text(
-                        text = "VS",
-                        color = NeliTextPrimary,
-                        fontSize = 17.5.sp,
-                        fontWeight = FontWeight.Black,
-                        letterSpacing = 0.6.sp
-                    )
                 }
             }
             CleanMatchTeamCrest(
@@ -1654,7 +1718,7 @@ private fun NeliLiveTabMatchCard(
             )
         }
 
-        // Row 3: Centered Status + Channel Pill
+        // Row 3: Centered Status + Line-Up / Channel Pill
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1687,16 +1751,17 @@ private fun NeliLiveTabMatchCard(
                 if (!isEnded) {
                     Icon(
                         imageVector = Icons.Default.PlayArrow,
-                        contentDescription = "Watch on ${item.channelName}",
+                        contentDescription = "Open ${item.matchTitle}",
                         tint = if (isLiveNow) Color.White else NeliWarmOrange,
                         modifier = Modifier.size(14.dp)
                     )
                 }
+                val sourceLabel = item.channelName.ifBlank { "Stats & Line-Up" }
                 Text(
                     text = when {
-                        isLiveNow -> "Watch Live • ${item.channelName}"
-                        isEnded -> "Ended"
-                        else -> "Upcoming • ${item.channelName}"
+                        isLiveNow -> "Live • $sourceLabel"
+                        isEnded -> "FT • Final Score & Line-Up"
+                        else -> "Upcoming • $sourceLabel"
                     },
                     color = when {
                         isLiveNow -> Color.White
@@ -1852,19 +1917,29 @@ fun NeliMatchesTabPageSection(
     channels: List<LiveChannel>,
     onSelectChannel: (LiveChannel) -> Unit,
     onOpenLiveTvFallback: () -> Unit,
+    onOpenStandaloneMatch: (LiveMatchScheduleItem) -> Unit = {},
+    onOpenTeamProfile: (com.example.data.TeamProfileRequest) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val isLightMode = NeliThemeManager.isLightMode
     LaunchedEffect(Unit) {
         NeliMatchAlertsManager.startContinuousAutoSync(context)
+        com.example.data.NeliFreeSportsLiveEngine.startAutoRefresh()
     }
 
-    var clockNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val freeLiveScores by com.example.data.NeliFreeSportsLiveEngine.liveScores.collectAsState()
+
+    var clockNowMs by remember {
+        mutableLongStateOf(com.example.data.NeliFreeSportsLiveEngine.getEffectiveNowMs())
+    }
+    LaunchedEffect(freeLiveScores.size) {
+        clockNowMs = com.example.data.NeliFreeSportsLiveEngine.getEffectiveNowMs()
+    }
     LaunchedEffect(Unit) {
         while (true) {
             delay(15_000L)
-            clockNowMs = System.currentTimeMillis()
+            clockNowMs = com.example.data.NeliFreeSportsLiveEngine.getEffectiveNowMs()
             NeliMatchAlertsManager.refreshVisibleMatchesNow(context, clockNowMs)
         }
     }
@@ -1878,8 +1953,16 @@ fun NeliMatchesTabPageSection(
     val userVotes by NeliMatchAlertsManager.userMatchVotes.collectAsState()
     val regionInfo by com.example.data.UserLocationManager.regionInfo.collectAsState()
 
-    val visibleActiveMatches = remember(activeMatches, channels, regionInfo.countryCode, clockNowMs) {
-        val active = NeliMatchAlertsManager.filterActiveMatches(activeMatches, clockNowMs)
+    // Guarantee instant population: merge freeLiveScores directly so Matches cards NEVER sit empty
+    // waiting on a secondary sync when the free live-score ticker already has real ESPN fixtures.
+    val mergedParsedMatches = remember(allParsedMatches, freeLiveScores) {
+        val fromFree = freeLiveScores.map { it.toScheduleItem() }
+        (allParsedMatches + fromFree).distinctBy { it.id }
+    }
+
+    val visibleActiveMatches = remember(activeMatches, mergedParsedMatches, channels, regionInfo.countryCode, clockNowMs) {
+        val baseActive = activeMatches.ifEmpty { mergedParsedMatches }
+        val active = NeliMatchAlertsManager.filterActiveMatches(baseActive, clockNowMs)
         NeliMatchAlertsManager.sortMatchesForUserCountry(
             matches = active,
             channels = channels,
@@ -1893,9 +1976,9 @@ fun NeliMatchesTabPageSection(
     val upcomingMatches = remember(visibleActiveMatches, clockNowMs) {
         visibleActiveMatches.filterNot { NeliMatchAlertsManager.isMatchLiveNow(it, clockNowMs) }
     }
-    val endedMatches = remember(endedMatchesState, allParsedMatches, channels, regionInfo.countryCode, clockNowMs) {
+    val endedMatches = remember(endedMatchesState, mergedParsedMatches, channels, regionInfo.countryCode, clockNowMs) {
         val rawEnded = endedMatchesState.ifEmpty {
-            NeliMatchAlertsManager.filterRecentEndedMatches(allParsedMatches, clockNowMs)
+            NeliMatchAlertsManager.filterRecentEndedMatches(mergedParsedMatches, clockNowMs)
         }
         NeliMatchAlertsManager.sortMatchesForUserCountry(
             matches = rawEnded,
@@ -1925,6 +2008,7 @@ fun NeliMatchesTabPageSection(
         MatchesSubTab.LIVE -> liveNowMatches
         MatchesSubTab.UPCOMING -> upcomingMatches
         MatchesSubTab.ENDED -> endedMatches
+        MatchesSubTab.STANDINGS -> emptyList()
     }
     val displayedMatches = remember(baseBySubTab, selectedLeagueFilter) {
         val league = selectedLeagueFilter
@@ -1948,6 +2032,16 @@ fun NeliMatchesTabPageSection(
             .testTag("home_matches_tab_page"),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        // 0. 100% Free Forever Automatic Live Scores Auto-Scrolling Ticker (EPL, UCL, La Liga, Serie A, CAF CL + Pitch Line-Ups!)
+        if (freeLiveScores.isNotEmpty()) {
+            NeliFreeLiveScoresAutoScrollTicker(
+                scores = freeLiveScores,
+                onSelectScoreMatch = { scoreMatch ->
+                    onOpenStandaloneMatch(scoreMatch.toScheduleItem())
+                }
+            )
+        }
+
         // 1. Top Horizontal Pill Filter Strip (Image 1 style — `All`, `Live`, `Upcoming`, `Ended` + Leagues)
         LazyRow(
             contentPadding = PaddingValues(horizontal = 14.dp),
@@ -1960,7 +2054,8 @@ fun NeliMatchesTabPageSection(
                 Triple(MatchesSubTab.ALL, "All", allCombinedMatches.size),
                 Triple(MatchesSubTab.LIVE, "Live (${liveNowMatches.size})", liveNowMatches.size),
                 Triple(MatchesSubTab.UPCOMING, "Upcoming (${upcomingMatches.size})", upcomingMatches.size),
-                Triple(MatchesSubTab.ENDED, "Ended (${endedMatches.size})", endedMatches.size)
+                Triple(MatchesSubTab.ENDED, "Ended (${endedMatches.size})", endedMatches.size),
+                Triple(MatchesSubTab.STANDINGS, "Standings", 1)
             )
             itemsIndexed(statusPills, key = { _, p -> "sub_${p.first.name}" }) { _, (tab, label, count) ->
                 val isSelected = selectedSubTab == tab && selectedLeagueFilter == null
@@ -2076,8 +2171,12 @@ fun NeliMatchesTabPageSection(
                 topLiveMatch = liveNowMatches.firstOrNull(),
                 onWatchTopLive = {
                     val top = liveNowMatches.firstOrNull() ?: return@NeliMatchNotificationBarPanel
-                    val target = NeliMatchAlertsManager.resolvePlayableChannelForMatch(channels, top)
-                    if (target != null) onSelectChannel(target) else onOpenLiveTvFallback()
+                    if (top.usesStandaloneMatchPlayer) {
+                        onOpenStandaloneMatch(top)
+                    } else {
+                        val target = NeliMatchAlertsManager.resolvePlayableChannelForMatch(channels, top)
+                        if (target != null) onSelectChannel(target) else onOpenStandaloneMatch(top)
+                    }
                 },
                 onPinNotificationBar = {
                     com.example.notifications.NeliNotificationScheduler.showOrUpdateLiveMatchNotificationBar(
@@ -2140,7 +2239,7 @@ fun NeliMatchesTabPageSection(
                     )
                 }
                 Text(
-                    text = if (isSyncing) "Syncing" else "${regionInfo.countryCode.ifBlank { "EAT" }} • Auto-Sync",
+                    text = if (isSyncing) "Syncing" else "Live Scores • Auto",
                     color = NeliTextSecondary,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold
@@ -2148,8 +2247,16 @@ fun NeliMatchesTabPageSection(
             }
         }
 
-        // 4. Date-Grouped Match Cards or Clean Empty State
-        if (displayedMatches.isEmpty()) {
+        // 4. League Standings Table OR Date-Grouped Match Cards
+        if (selectedSubTab == MatchesSubTab.STANDINGS) {
+            Box(modifier = Modifier.padding(horizontal = 14.dp)) {
+                com.example.ui.screens.NeliLeagueStandingsSection(
+                    initialLeagueSlug = "eng.1",
+                    showLeagueSelector = true,
+                    onOpenTeamProfile = onOpenTeamProfile
+                )
+            }
+        } else if (displayedMatches.isEmpty()) {
             val currentEatLabel = remember(clockNowMs) {
                 NeliMatchAlertsManager.formatCurrentEatDateTime(clockNowMs)
             }
@@ -2172,12 +2279,12 @@ fun NeliMatchesTabPageSection(
                 )
                 Text(
                     text = when {
-                        isSyncing && allParsedMatches.isEmpty() -> "Auto-syncing matches..."
-                        !lastSyncError.isNullOrBlank() && allParsedMatches.isEmpty() -> "Waiting for connection..."
-                        selectedSubTab == MatchesSubTab.LIVE -> "No Live Matches Right Now"
+                        isSyncing && allParsedMatches.isEmpty() -> "Loading Live Matches & Scores..."
+                        !lastSyncError.isNullOrBlank() && allParsedMatches.isEmpty() -> "Syncing live football fixtures..."
+                        selectedSubTab == MatchesSubTab.LIVE -> "No Live Matches Playing Right Now"
                         selectedSubTab == MatchesSubTab.UPCOMING -> "No Upcoming Matches Scheduled"
                         selectedSubTab == MatchesSubTab.ENDED -> "No Recently Ended Matches"
-                        else -> "No Matches Available Yet"
+                        else -> "Loading Matches..."
                     },
                     color = NeliTextPrimary,
                     fontSize = 14.5.sp,
@@ -2216,11 +2323,19 @@ fun NeliMatchesTabPageSection(
                             isReminded = match.id in remindedIds,
                             supportStats = stats,
                             onOpenChannel = {
-                                if (!NeliMatchAlertsManager.canPlayMatch(match, clockNowMs)) {
-                                    return@NeliLiveTabMatchCard
+                                val isLive = NeliMatchAlertsManager.isMatchLiveNow(match, clockNowMs)
+                                val isEnded = NeliMatchAlertsManager.isMatchFinished(match, clockNowMs)
+                                if (match.usesStandaloneMatchPlayer) {
+                                    // Direct streaming link or standalone match -> always opens Standalone Match Center
+                                    // (plays video when LIVE, shows team logos + "MATCH ENDED" when ended, or countdown when upcoming)
+                                    onOpenStandaloneMatch(match)
+                                } else if (isLive && !isEnded) {
+                                    val target = NeliMatchAlertsManager.resolvePlayableChannelForMatch(channels, match)
+                                    if (target != null) onSelectChannel(target) else onOpenStandaloneMatch(match)
+                                } else {
+                                    // Upcoming or Ended channel-linked match -> opens Standalone Match Info/Line-Up card safely (no video play when ended)
+                                    onOpenStandaloneMatch(match)
                                 }
-                                val target = NeliMatchAlertsManager.resolvePlayableChannelForMatch(channels, match)
-                                if (target != null) onSelectChannel(target) else onOpenLiveTvFallback()
                             },
                             onToggleReminder = {
                                 NeliMatchAlertsManager.toggleMatchReminder(context, match)
@@ -2238,4 +2353,195 @@ fun NeliMatchesTabPageSection(
         }
     }
 }
+
+/**
+ * 100% Free Forever Auto-Scrolling Live Scores Ticker powered by ESPN's public open JSON API.
+ * Smoothly auto-scrolls through today's live & upcoming matches across top global & African leagues;
+ * tapping any score card opens the Standalone Match Player with real Starting XI pitch Line-Ups & Stats.
+ */
+@Composable
+fun NeliFreeLiveScoresAutoScrollTicker(
+    scores: List<com.example.data.FreeLiveScoreMatch>,
+    onSelectScoreMatch: (com.example.data.FreeLiveScoreMatch) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (scores.isEmpty()) return
+    val tickerState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val tickerItems = remember(scores) { scores.take(20) }
+
+    // Smooth auto-scroll carousel that advances gently every 3.2 seconds and wraps around cleanly
+    LaunchedEffect(tickerItems.size) {
+        if (tickerItems.size <= 1) return@LaunchedEffect
+        var nextIndex = 1
+        while (true) {
+            delay(3_200L)
+            if (!tickerState.isScrollInProgress) {
+                runCatching {
+                    tickerState.animateScrollToItem(nextIndex % tickerItems.size)
+                }
+                nextIndex = (nextIndex + 1) % tickerItems.size
+            }
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("free_live_scores_autoscroll_ticker"),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF10B981))
+                )
+                Text(
+                    text = "Live Scores & Line-Ups",
+                    color = NeliTextPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+            }
+            Text(
+                text = "Tap any match for Line-Up",
+                color = NeliTextSecondary,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+
+        LazyRow(
+            state = tickerState,
+            contentPadding = PaddingValues(horizontal = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            itemsIndexed(tickerItems, key = { _, s -> "espn_ticker_${s.leagueSlug}_${s.eventId}" }) { _, match ->
+                Column(
+                    modifier = Modifier
+                        .width(196.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(com.example.ui.theme.NeliCardGradientBrush)
+                        .border(
+                            width = 1.dp,
+                            color = if (match.isLive) NeliPink.copy(alpha = 0.72f) else com.example.ui.theme.NeliBorder,
+                            shape = RoundedCornerShape(14.dp)
+                        )
+                        .clickable { onSelectScoreMatch(match) }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = match.leagueName,
+                            color = NeliWarmOrange,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = if (match.isLive) "● ${match.statusClock}" else match.statusClock,
+                            color = when {
+                                match.isLive -> NeliPink
+                                match.isEnded -> com.example.ui.theme.NeliTextMuted
+                                else -> NeliGold
+                            },
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            if (match.homeLogo.isNotBlank()) {
+                                coil.compose.AsyncImage(
+                                    model = match.homeLogo,
+                                    contentDescription = "${match.homeTeam} crest",
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Text(
+                                text = match.homeShortName,
+                                color = NeliTextPrimary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(
+                            text = match.homeScore?.toString() ?: "-",
+                            color = NeliTextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Black
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            if (match.awayLogo.isNotBlank()) {
+                                coil.compose.AsyncImage(
+                                    model = match.awayLogo,
+                                    contentDescription = "${match.awayTeam} crest",
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Text(
+                                text = match.awayShortName,
+                                color = NeliTextPrimary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(
+                            text = match.awayScore?.toString() ?: "-",
+                            color = NeliTextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Black
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 

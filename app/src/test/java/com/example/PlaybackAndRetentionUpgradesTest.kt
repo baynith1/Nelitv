@@ -920,6 +920,471 @@ class PlaybackAndRetentionUpgradesTest {
         )
         assertEquals(listOf("live_test_match"), activeForTrending.map { it.id })
     }
+
+    @Test
+    fun preRollPromo_showsOncePerContentNeverOnFullscreenReturnAndNeverOfflineOrDownloaded() {
+        com.example.ui.components.NeliPreRollPromoSession.clearForTesting()
+        val withinWindowMs = com.example.ui.components.NEW_YEAR_PROMO_EXPIRY_MS - 86_400_000L
+
+        // 1. Offline or downloaded movie/series -> NEVER show promo overlay
+        assertFalse(
+            com.example.ui.components.shouldShowSearchPreRollPromoOverlay(
+                isLiveBroadcast = false,
+                isShortDrama = false,
+                startedNeedingBackgroundStreamLookup = false,
+                nowMs = withinWindowMs,
+                isOfflineOrDownloaded = true
+            )
+        )
+        assertTrue(com.example.ads.NeliAdManager.isOfflineOrDownloadedSource("dl_movie_1", "https://cdn.example.com/a.m3u8"))
+        assertTrue(com.example.ads.NeliAdManager.isOfflineOrDownloadedSource("vod_movie_1", "file:///storage/emulated/0/m.mp4"))
+        assertFalse(com.example.ads.NeliAdManager.isOfflineOrDownloadedSource("vod_movie_1", "https://cdn.example.com/a.m3u8"))
+
+        // 2. Returning from Fullscreen to Portrait while shared player is already playing -> NEVER show promo overlay
+        assertFalse(
+            com.example.ui.components.shouldShowSearchPreRollPromoOverlay(
+                isLiveBroadcast = false,
+                isShortDrama = false,
+                startedNeedingBackgroundStreamLookup = false,
+                nowMs = withinWindowMs,
+                alreadyPlayingInSharedPlayer = true
+            )
+        )
+
+        // 3. Series / Movie session tracking: shows ONCE, never repeats on Ep 2 or subsequent re-mounts
+        val seriesId = "series_once_only_42"
+        assertFalse(com.example.ui.components.NeliPreRollPromoSession.hasShownForContent(seriesId))
+        assertTrue(
+            com.example.ui.components.shouldShowSearchPreRollPromoOverlay(
+                isLiveBroadcast = false,
+                isShortDrama = false,
+                startedNeedingBackgroundStreamLookup = false,
+                nowMs = withinWindowMs,
+                alreadyShownForContent = com.example.ui.components.NeliPreRollPromoSession.hasShownForContent(seriesId)
+            )
+        )
+        com.example.ui.components.NeliPreRollPromoSession.markShownForContent(seriesId)
+        assertTrue(com.example.ui.components.NeliPreRollPromoSession.hasShownForContent(seriesId))
+        assertFalse(
+            com.example.ui.components.shouldShowSearchPreRollPromoOverlay(
+                isLiveBroadcast = false,
+                isShortDrama = false,
+                startedNeedingBackgroundStreamLookup = false,
+                nowMs = withinWindowMs,
+                alreadyShownForContent = com.example.ui.components.NeliPreRollPromoSession.hasShownForContent(seriesId)
+            )
+        )
+    }
+
+    @Test
+    fun categoryTabAllCatalogSort_ordersByYearAndTmdbTrendingAndLatestYear() {
+        val oldClassic = MediaContent(
+            id = "m_old",
+            title = "Old Classic",
+            type = "movie",
+            posterUrl = "",
+            backdropUrl = "",
+            streamUrl = "https://cdn.example.com/old.m3u8",
+            genre = "Drama",
+            duration = "2h",
+            rating = "8.9",
+            synopsis = "",
+            releaseYear = "2018",
+            published = true
+        )
+        val hit2026 = MediaContent(
+            id = "m_2026_hit",
+            title = "2026 Blockbuster",
+            type = "movie",
+            posterUrl = "",
+            backdropUrl = "",
+            streamUrl = "https://cdn.example.com/2026.m3u8",
+            genre = "Action",
+            duration = "2h 10m",
+            rating = "8.4",
+            synopsis = "",
+            releaseYear = "2026",
+            tmdbId = 969681L,
+            tmdbMatchStatus = com.example.model.TmdbMatchStatus.MATCHED,
+            featured = true,
+            published = true
+        )
+        val mid2025 = MediaContent(
+            id = "m_2025",
+            title = "2025 Thriller",
+            type = "movie",
+            posterUrl = "",
+            backdropUrl = "",
+            streamUrl = "https://cdn.example.com/2025.m3u8",
+            genre = "Thriller",
+            duration = "1h 55m",
+            rating = "7.6",
+            synopsis = "",
+            releaseYear = "2025",
+            tmdbId = 12345L,
+            published = true
+        )
+
+        val trendingSorted = com.example.ui.screens.sortCatalogByYearAndTrending(
+            listOf(oldClassic, mid2025, hit2026),
+            "Trending & Year"
+        )
+        assertEquals("m_2026_hit", trendingSorted.first().id)
+
+        val yearSorted = com.example.ui.screens.sortCatalogByYearAndTrending(
+            listOf(oldClassic, mid2025, hit2026),
+            "Latest Year"
+        )
+        assertEquals(listOf("m_2026_hit", "m_2025", "m_old"), yearSorted.map { it.id })
+
+        val topRatedSorted = com.example.ui.screens.sortCatalogByYearAndTrending(
+            listOf(mid2025, hit2026, oldClassic),
+            "Top Rated"
+        )
+        assertEquals("m_old", topRatedSorted.first().id)
+    }
+
+    @Test
+    fun newYear2027CelebrationEvent_isConfiguredForJanuaryFirst() {
+        val newYearEvent = com.example.celebration.NeliGlobalHolidayCatalog.builtInEvents
+            .firstOrNull { it.id == "global_new_year" }
+        assertNotNull(newYearEvent)
+        assertEquals(1, newYearEvent!!.month)
+        assertEquals(1, newYearEvent.day)
+        assertEquals(com.example.celebration.CelebrationThemeId.NEW_YEAR, newYearEvent.themeId)
+    }
+
+    @Test
+    fun matchAlerts130MinAutoStartAutoEnd_andBase44Json_workCorrectly() {
+        val base44Payload = """
+            {
+              "data": [
+                {
+                  "id": "b44_direct_1",
+                  "teamA": "Arsenal",
+                  "teamB": "Chelsea",
+                  "teamALogo": "https://img.example.com/ars.png",
+                  "teamBLogo": "https://img.example.com/che.png",
+                  "date": "2026-12-31",
+                  "time": "20:00",
+                  "league": "Premier League",
+                  "streamUrl": "https://cdn.example.com/ars_che.m3u8"
+                },
+                {
+                  "id": "b44_forced_end",
+                  "teamA": "Simba SC",
+                  "teamB": "Azam FC",
+                  "date": "2026-12-31",
+                  "time": "20:00",
+                  "channelId": "azam_sports_1_hd",
+                  "manualStatus": "ended",
+                  "scoreA": 2,
+                  "scoreB": 1
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val parsed = NeliMatchAlertsManager.parseMatchesJson(base44Payload)
+        assertEquals(2, parsed.size)
+
+        val directMatch = parsed.first { it.id == "b44_direct_1" }
+        assertEquals(130, directMatch.durationMinutes)
+        assertEquals(130, directMatch.effectiveDurationMinutes)
+        assertTrue(directMatch.usesStandaloneMatchPlayer)
+        assertTrue(directMatch.hasTemporaryStreamUrl)
+
+        // 125 minutes after kickoff -> STILL LIVE (because default is now 130 minutes!)
+        val at125Min = directMatch.kickoffEpochMs + (125L * 60_000L)
+        assertTrue(NeliMatchAlertsManager.isMatchLiveNow(directMatch, nowMs = at125Min))
+        assertFalse(NeliMatchAlertsManager.isMatchFinished(directMatch, nowMs = at125Min))
+
+        // 131 minutes after kickoff -> AUTO-ENDED!
+        val at131Min = directMatch.kickoffEpochMs + (131L * 60_000L)
+        assertFalse(NeliMatchAlertsManager.isMatchLiveNow(directMatch, nowMs = at131Min))
+        assertTrue(NeliMatchAlertsManager.isMatchFinished(directMatch, nowMs = at131Min))
+
+        // Forced manualStatus = "ended" is immediately finished even during kickoff minute
+        val forcedEnded = parsed.first { it.id == "b44_forced_end" }
+        assertFalse(forcedEnded.usesStandaloneMatchPlayer)
+        assertEquals(2, forcedEnded.scoreA)
+        assertEquals(1, forcedEnded.scoreB)
+        assertTrue(NeliMatchAlertsManager.isMatchFinished(forcedEnded, nowMs = forcedEnded.kickoffEpochMs + 10_000L))
+    }
+
+    @Test
+    fun freeEspnLiveScoresAndLineupsParser_parsesScoresFormationAndTeamMatching() {
+        val scoreboardJson = """
+            {
+              "leagues": [{ "name": "Premier League" }],
+              "events": [
+                {
+                  "id": "704512",
+                  "date": "2026-12-31T17:30:00Z",
+                  "competitions": [{
+                    "venue": { "fullName": "Emirates Stadium" },
+                    "status": {
+                      "displayClock": "67'",
+                      "type": { "state": "in", "shortDetail": "67'" }
+                    },
+                    "competitors": [
+                      {
+                        "homeAway": "home",
+                        "score": "2",
+                        "team": { "displayName": "Arsenal", "shortDisplayName": "Arsenal", "logo": "https://a.espncdn.com/ars.png" }
+                      },
+                      {
+                        "homeAway": "away",
+                        "score": "1",
+                        "team": { "displayName": "Manchester United", "shortDisplayName": "Man Utd", "logo": "https://a.espncdn.com/utd.png" }
+                      }
+                    ]
+                  }]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val scores = com.example.data.NeliFreeSportsLiveEngine.parseEspnScoreboardJson(
+            rawJson = scoreboardJson,
+            leagueSlug = "eng.1",
+            fallbackLeagueName = "Premier League"
+        )
+        assertEquals(1, scores.size)
+        val first = scores.first()
+        assertTrue(first.isLive)
+        assertEquals(2, first.homeScore)
+        assertEquals(1, first.awayScore)
+        assertEquals("67'", first.statusClock)
+
+        // Fuzzy team matching links "Man Utd" schedule entry to ESPN's "Manchester United"
+        val schedule = com.example.data.LiveMatchScheduleItem(
+            id = "sched_ars_utd",
+            teamA = "Arsenal FC",
+            teamB = "Man Utd",
+            teamALogo = "",
+            teamBLogo = "",
+            date = "2026-12-31",
+            time = "20:30",
+            channelName = "",
+            kickoffEpochMs = System.currentTimeMillis()
+        )
+        val linked = com.example.data.NeliFreeSportsLiveEngine.findMatchingLiveScoreForSchedule(schedule, scores)
+        assertNotNull(linked)
+        assertEquals("704512", linked?.eventId)
+
+        val summaryJson = """
+            {
+              "rosters": [
+                {
+                  "homeAway": "home",
+                  "formation": "4-3-3",
+                  "team": { "displayName": "Arsenal", "logo": "https://a.espncdn.com/ars.png" },
+                  "roster": [
+                    { "starter": true, "jersey": "22", "formationPlace": "1", "position": { "abbreviation": "GK" }, "athlete": { "displayName": "David Raya", "shortName": "Raya" } },
+                    { "starter": true, "jersey": "7", "formationPlace": "9", "position": { "abbreviation": "RW" }, "athlete": { "displayName": "Bukayo Saka", "shortName": "Saka" } },
+                    { "starter": false, "jersey": "19", "formationPlace": "0", "position": { "abbreviation": "FW" }, "athlete": { "displayName": "Leandro Trossard", "shortName": "Trossard" } }
+                  ]
+                }
+              ],
+              "boxscore": {
+                "teams": [
+                  { "statistics": [{ "name": "possessionPct", "displayValue": "58" }] },
+                  { "statistics": [{ "name": "possessionPct", "displayValue": "42" }] }
+                ]
+              }
+            }
+        """.trimIndent()
+        val summary = com.example.data.NeliFreeSportsLiveEngine.parseEspnSummaryJson(summaryJson, "704512")
+        assertTrue(summary.hasLineups)
+        assertEquals("4-3-3", summary.homeLineup?.formation)
+        assertEquals(2, summary.homeLineup?.starters?.size)
+        assertEquals(1, summary.homeLineup?.substitutes?.size)
+        assertEquals("58%", summary.stats.firstOrNull { it.label == "Possession" }?.homeValue)
+    }
+
+    @Test
+    fun appUpdateManager_picksHighestVersionAndIgnoresFutureBuildTimestamp() {
+        val releasesJson = """
+            [
+              {
+                "tag_name": "v6.3.0",
+                "name": "NeliPlay v6.3.0",
+                "published_at": "2026-12-20T10:00:00Z",
+                "assets": [{ "name": "Nelitv-v6.3.0.apk", "browser_download_url": "https://github.com/baynith1/Nelitv/releases/download/v6.3.0/Nelitv-v6.3.0.apk" }]
+              },
+              {
+                "tag_name": "v6.5.0",
+                "name": "NeliPlay v6.5.0",
+                "published_at": "2026-12-29T10:00:00Z",
+                "assets": [{ "name": "Nelitv-v6.5.0.apk", "browser_download_url": "https://github.com/baynith1/Nelitv/releases/download/v6.5.0/Nelitv-v6.5.0.apk" }]
+              }
+            ]
+        """.trimIndent()
+
+        // Even if a future build timestamp were supplied, v6.5.0 MUST be selected over v6.3.0 and detected as newer than v6.4.0!
+        val parsed = com.example.data.NeliAppUpdateManager.parseGitHubReleaseJson(
+            rawJson = releasesJson,
+            currentVersionTag = "v6.4.0",
+            appBuildTimestampMs = System.currentTimeMillis() + (90L * 86_400_000L)
+        )
+        assertNotNull(parsed)
+        assertTrue(parsed!!.isNewUpdateAvailable)
+        assertEquals("v6.5.0", parsed.versionTag)
+    }
+
+    @Test
+    fun freeSportsEngine_parsesStandingsTeamRosterAndWikipediaPlayerBio() {
+        val standingsJson = """
+            {
+              "name": "English Premier League",
+              "children": [
+                {
+                  "standings": {
+                    "entries": [
+                      {
+                        "team": {
+                          "id": "382",
+                          "displayName": "Manchester City",
+                          "shortDisplayName": "Man City",
+                          "logos": [{ "href": "https://a.espncdn.com/i/teamlogos/soccer/500/382.png" }]
+                        },
+                        "stats": [
+                          { "name": "rank", "displayValue": "1" },
+                          { "name": "gamesPlayed", "displayValue": "20" },
+                          { "name": "wins", "displayValue": "15" },
+                          { "name": "ties", "displayValue": "3" },
+                          { "name": "losses", "displayValue": "2" },
+                          { "name": "pointDifferential", "displayValue": "+28" },
+                          { "name": "points", "displayValue": "48" }
+                        ]
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+        val table = com.example.data.NeliFreeSportsLiveEngine.parseEspnStandingsJson(
+            standingsJson,
+            "eng.1",
+            "Premier League"
+        )
+        assertEquals(1, table.size)
+        assertEquals("382", table.first().teamId)
+        assertEquals("Man City", table.first().teamShortName)
+        assertEquals(48, table.first().points)
+        assertEquals(28, table.first().goalDiff)
+
+        val rosterJson = """
+            {
+              "athletes": [
+                {
+                  "id": "253989",
+                  "fullName": "Erling Haaland",
+                  "shortName": "E. Haaland",
+                  "jersey": "9",
+                  "age": 26,
+                  "displayHeight": "6' 5\"",
+                  "citizenship": "Norway",
+                  "position": { "abbreviation": "F" },
+                  "headshot": { "href": "https://a.espncdn.com/i/headshots/soccer/players/full/253989.png" }
+                }
+              ]
+            }
+        """.trimIndent()
+        val squad = com.example.data.NeliFreeSportsLiveEngine.parseEspnTeamRosterJson(rosterJson)
+        assertEquals(1, squad.size)
+        assertEquals("Erling Haaland", squad.first().name)
+        assertEquals("9", squad.first().jersey)
+        assertEquals("Norway", squad.first().nationality)
+        assertEquals("26", squad.first().age)
+
+        val wikiJson = """
+            {
+              "title": "Erling Haaland",
+              "description": "Norwegian footballer (born 2000)",
+              "extract": "Erling Braut Haaland is a Norwegian professional footballer who plays as a striker for Manchester City.",
+              "thumbnail": { "source": "https://upload.wikimedia.org/wikipedia/commons/haaland.jpg" },
+              "content_urls": { "mobile": { "page": "https://en.m.wikipedia.org/wiki/Erling_Haaland" } }
+            }
+        """.trimIndent()
+        val wiki = com.example.data.NeliFreeSportsLiveEngine.parseWikipediaSummaryJson(wikiJson)
+        assertNotNull(wiki)
+        assertEquals("Norwegian footballer (born 2000)", wiki!!.description)
+        assertTrue(wiki.extract.contains("Manchester City"))
+        assertEquals("https://upload.wikimedia.org/wikipedia/commons/haaland.jpg", wiki.imageUrl)
+    }
+
+    @Test
+    fun matchAlertsManager_ingestFreeSportsMatches_populatesLiveUpcomingAndEndedImmediately() {
+        val realNowMs = 1_745_000_000_000L // Real-world epoch
+        val driftedEmulatorNowMs = 1_798_750_000_000L // Future emulator clock (2026-12-31)
+        val liveMatch = com.example.data.FreeLiveScoreMatch(
+            eventId = "ev_live_1",
+            leagueSlug = "eng.1",
+            leagueName = "Premier League",
+            homeTeam = "Arsenal",
+            awayTeam = "Chelsea",
+            homeShortName = "Arsenal",
+            awayShortName = "Chelsea",
+            homeLogo = "",
+            awayLogo = "",
+            homeScore = 2,
+            awayScore = 1,
+            statusState = "in",
+            statusClock = "67'",
+            kickoffEpochMs = realNowMs - 67 * 60_000L
+        )
+        val upcomingMatch = com.example.data.FreeLiveScoreMatch(
+            eventId = "ev_up_2",
+            leagueSlug = "esp.1",
+            leagueName = "La Liga",
+            homeTeam = "Real Madrid",
+            awayTeam = "Barcelona",
+            homeShortName = "Real Madrid",
+            awayShortName = "Barcelona",
+            homeLogo = "",
+            awayLogo = "",
+            homeScore = null,
+            awayScore = null,
+            statusState = "pre",
+            statusClock = "22:00 EAT",
+            kickoffEpochMs = realNowMs + 3 * 3_600_000L
+        )
+        val endedMatch = com.example.data.FreeLiveScoreMatch(
+            eventId = "ev_post_3",
+            leagueSlug = "ita.1",
+            leagueName = "Serie A",
+            homeTeam = "Inter",
+            awayTeam = "Milan",
+            homeShortName = "Inter",
+            awayShortName = "Milan",
+            homeLogo = "",
+            awayLogo = "",
+            homeScore = 3,
+            awayScore = 0,
+            statusState = "post",
+            statusClock = "FT",
+            kickoffEpochMs = realNowMs - 5 * 3_600_000L
+        )
+
+        val active = NeliMatchAlertsManager.ingestFreeSportsMatches(
+            freeMatches = listOf(liveMatch, upcomingMatch, endedMatch),
+            nowMs = driftedEmulatorNowMs
+        )
+        assertEquals(2, active.size)
+        assertTrue(NeliMatchAlertsManager.isMatchLiveNow(active[0], driftedEmulatorNowMs))
+        assertEquals("Arsenal", active[0].teamA)
+        assertFalse(NeliMatchAlertsManager.isMatchLiveNow(active[1], driftedEmulatorNowMs))
+        assertEquals("Real Madrid", active[1].teamA)
+        assertEquals(1, NeliMatchAlertsManager.endedMatches.value.size)
+        assertEquals("Inter", NeliMatchAlertsManager.endedMatches.value.first().teamA)
+        org.junit.Assert.assertNull(NeliMatchAlertsManager.lastSyncError.value)
+    }
 }
+
+
+
 
 

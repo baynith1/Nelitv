@@ -130,11 +130,13 @@ val GeminiFocusGradientColors = listOf(
     Color(0xFFFF2A85)  // Wrap
 )
 
+private val StaticTvHaloBrush = Brush.linearGradient(colors = GeminiFocusGradientColors)
+
 /**
  * Universal growing effect modifier for Smart TV D-Pad focus & touch interaction:
- * 1. Scales up dynamically when focused (e.g., 1.08x) or pressed (1.04x).
+ * 1. Scales up smoothly in GPU draw phase when focused (zero layout pass -> silky 60fps).
  * 2. Elevated zIndex so the item hovers above neighboring cards/elements.
- * 3. Animated breathing Neon Halo boundary on focus.
+ * 3. Crisp Neon Halo boundary on focus.
  * 4. Triggers [onClick] on TV remote D-Pad Center/Enter key.
  */
 @Composable
@@ -150,17 +152,17 @@ fun Modifier.growingInteractiveEffect(
     if (!LocalTvConfiguration.current.isTvDevice) return this
 
     var isFocused by remember { mutableStateOf(false) }
-    val currentScale = if (isFocused) focusScale else 1.0f
-
-    val staticHaloBrush = remember {
-        Brush.linearGradient(colors = GeminiFocusGradientColors)
-    }
+    val animatedScale by animateFloatAsState(
+        targetValue = if (isFocused) focusScale else 1.0f,
+        animationSpec = tween(durationMillis = 95, easing = FastOutSlowInEasing),
+        label = "tv_focus_scale"
+    )
 
     return this
         .zIndex(if (isFocused) 12f else 0f)
         .graphicsLayer {
-            scaleX = currentScale
-            scaleY = currentScale
+            scaleX = animatedScale
+            scaleY = animatedScale
         }
         .onFocusChanged { state ->
             val nextFocused = state.isFocused || state.hasFocus
@@ -171,7 +173,7 @@ fun Modifier.growingInteractiveEffect(
             if (isFocused && showHaloGlow) {
                 Modifier.border(
                     width = borderWidth,
-                    brush = staticHaloBrush,
+                    brush = StaticTvHaloBrush,
                     shape = shape
                 )
             } else {

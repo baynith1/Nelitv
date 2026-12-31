@@ -143,8 +143,8 @@ object NeliStartupSyncManager {
                                     val playableAfterCdn = MediaContentRepository.mediaCatalog.value.count {
                                         it.published && !it.isAdult && it.hasPlayableStream
                                     }
-                                    // Avoid redundant heavy JSON+TMDB re-sync on first launch when CDN already loaded rich playable titles
-                                    if (playableAfterCdn < 60) {
+                                    // Ensure fresh installs pull the full movies, series, anime, shorts, kids & Swahili library
+                                    if (playableAfterCdn < 350) {
                                         runCatching {
                                             MediaContentRepository.syncLocalJsonCatalogWithTmdb(
                                                 context = appCtx,

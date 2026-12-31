@@ -240,6 +240,9 @@ object NeliAdManager {
     private val _isMidnightContentActive = MutableStateFlow(false)
     val isMidnightContentActive: StateFlow<Boolean> = _isMidnightContentActive.asStateFlow()
 
+    private val _isOfflineContentActive = MutableStateFlow(false)
+    val isOfflineContentActive: StateFlow<Boolean> = _isOfflineContentActive.asStateFlow()
+
     private val _diagnosticsState = MutableStateFlow(
         UnityAdsDiagnosticsState(
             sdkInitialized = false,
@@ -339,6 +342,19 @@ object NeliAdManager {
     fun setMidnightContentActive(active: Boolean) {
         _isMidnightContentActive.value = active
         _diagnosticsState.value = _diagnosticsState.value.copy(isMidnightSuppressed = active)
+    }
+
+    fun setOfflineContentActive(active: Boolean) {
+        _isOfflineContentActive.value = active
+    }
+
+    fun isOfflineOrDownloadedSource(channelId: String, streamUrl: String): Boolean {
+        val idLower = channelId.trim().lowercase(Locale.US)
+        val urlLower = streamUrl.trim().lowercase(Locale.US)
+        return idLower.startsWith("dl_") ||
+            urlLower.startsWith("file://") ||
+            urlLower.startsWith("content://") ||
+            urlLower.startsWith("/")
     }
 
     fun updateAgeRestrictedForKidsContent(isKids: Boolean) {
@@ -933,6 +949,8 @@ object NeliAdManager {
         ensureQuotaDayFresh(activity, nowMs)
         if (!isAdsAllowed(activity) ||
             !isDeviceOnline(activity) ||
+            _isOfflineContentActive.value ||
+            _isMidnightContentActive.value ||
             _isCatalogLoadingOrError.value ||
             _isAdCurrentlyDisplaying.value ||
             NeliDirectAdsManager.isDirectPopupVisible.value
@@ -1042,7 +1060,12 @@ object NeliAdManager {
             onSkippedOrUnavailable()
             return
         }
-        if (!isAdsAllowed(activity) || !isDeviceOnline(activity) || _isAdCurrentlyDisplaying.value) {
+        if (!isAdsAllowed(activity) ||
+            !isDeviceOnline(activity) ||
+            _isOfflineContentActive.value ||
+            _isMidnightContentActive.value ||
+            _isAdCurrentlyDisplaying.value
+        ) {
             onSkippedOrUnavailable()
             return
         }
@@ -1239,6 +1262,7 @@ fun NeliUnityBannerAd(
     val isInventoryPaused by NeliAdManager.isInventoryPaused.collectAsState()
     val isCatalogBlocked by NeliAdManager.isCatalogLoadingOrError.collectAsState()
     val isMidnightActive by NeliAdManager.isMidnightContentActive.collectAsState()
+    val isOfflineContentActive by NeliAdManager.isOfflineContentActive.collectAsState()
     val placementCfg by NeliAdManager.placementConfig.collectAsState()
 
     val isEnabledByConfig = when {
@@ -1262,12 +1286,24 @@ fun NeliUnityBannerAd(
     if (!isEnabledByConfig ||
         isVipAdFree ||
         isMidnightActive ||
+        isOfflineContentActive ||
         NeliTvDetector.isTelevision(context) ||
         !NeliAdManager.isAdsAllowed(context) ||
         NeliAdManager.isRunningInRobolectricTest() ||
         NeliAdManager.isRunningOnEmulator() ||
-        (!hasLoadedOnce && (isCatalogBlocked || !NeliAdManager.isDeviceOnline(context)))
+        (!hasLoadedOnce && !NeliAdManager.isDeviceOnline(context))
     ) {
+        return
+    }
+
+    // Warm up Unity Ads SDK even if the catalog is still finishing initial sync so banners appear right away
+    LaunchedEffect(isSdkReady) {
+        if (!isSdkReady) {
+            NeliAdManager.initialize(context)
+        }
+    }
+
+    if (!hasLoadedOnce && isCatalogBlocked) {
         return
     }
 

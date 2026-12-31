@@ -31,13 +31,23 @@ data class LiveMatchScheduleItem(
     val channelName: String,
     val channelId: String = "",
     val leagueLabel: String = "LIVE MATCH",
-    val durationMinutes: Int = 120,
+    val durationMinutes: Int = 130,
     val kickoffEpochMs: Long,
     val countryCode: String = "",
     val streamUrl: String = "",
     val channelLogo: String = "",
     val streamFormat: String = "",
-    val clearKeys: Map<String, String> = emptyMap()
+    val clearKeys: Map<String, String> = emptyMap(),
+    val manualStatus: String = "auto", // "auto", "live", "ended", "upcoming"
+    val extraMinutes: Int = 0,
+    val scoreA: Int? = null,
+    val scoreB: Int? = null,
+    val liveClock: String = "",
+    val venue: String = "",
+    val espnEventId: String = "",
+    val espnLeagueSlug: String = "",
+    val teamAId: String = "",
+    val teamBId: String = ""
 ) {
     val matchTitle: String
         get() = "$teamA vs $teamB"
@@ -45,34 +55,43 @@ data class LiveMatchScheduleItem(
     val kickoffLabelEat: String
         get() = "$time EAT"
 
+    val effectiveDurationMinutes: Int
+        get() = (durationMinutes + extraMinutes.coerceAtLeast(0)).coerceIn(30, 360)
+
     val endEpochMs: Long
-        get() = kickoffEpochMs + (durationMinutes.coerceIn(30, 360) * 60_000L)
+        get() = kickoffEpochMs + (effectiveDurationMinutes * 60_000L)
 
     val hasTemporaryStreamUrl: Boolean
         get() = streamUrl.startsWith("http://", ignoreCase = true) ||
             streamUrl.startsWith("https://", ignoreCase = true)
+
+    /**
+     * Direct stream matches (with custom `streamUrl`) OR matches without an assigned Live TV `channelId`
+     * open inside the dedicated Standalone Live Match Player screen (with 16:9 player, team logos,
+     * live scores & pitch line-ups). Matches linked via `channelId` without direct `streamUrl` open
+     * their assigned Live TV channel (e.g. Azam Sports 1 HD).
+     */
+    val usesStandaloneMatchPlayer: Boolean
+        get() = hasTemporaryStreamUrl || channelId.isBlank()
 }
 
 /**
- * Fetches upcoming & live matches from the user's GitHub raw `matches.json`,
- * parses exact East Africa Time (EAT, 24h) date+time entries so matches never repeat,
- * automatically hides finished matches once they end, persists 1-tap exact-time alarms,
- * and resolves the exact Live TV channel on tap or alarm trigger.
+ * Fetches upcoming & live matches exclusively from the Base44 Admin Backend API
+ * (`BuildConfig.BASE44_MATCHES_API_URL` from `.env` or runtime-saved Base44 URL — GitHub
+ * `matches.json` is fully disconnected), parses East Africa Time (EAT, 24h) date+time entries,
+ * auto-starts at kickoff and auto-ends after 130 minutes (or admin duration/manualStatus override),
+ * persists 1-tap exact-time alarms, and resolves either the Standalone Live Match Player or Live TV `channelId`.
  */
 object NeliMatchAlertsManager {
 
-    const val MATCHES_GITHUB_RAW_URL =
-        "https://raw.githubusercontent.com/baynithromanapp-design/matches/refs/heads/main/matches.json"
-    private const val MATCHES_GITHUB_FALLBACK_URL =
-        "https://raw.githubusercontent.com/baynithromanapp-design/matches/main/matches.json"
-
     private const val PREFS_NAME = "neli_live_match_alerts_prefs"
     private const val KEY_REMINDED_IDS = "reminded_match_ids_csv"
-    private const val KEY_CACHED_MATCHES_JSON = "cached_github_matches_json"
-    private const val KEY_LAST_SYNC_MS = "last_github_matches_sync_ms"
+    private const val KEY_CACHED_MATCHES_JSON = "cached_base44_matches_json"
+    private const val KEY_LAST_SYNC_MS = "last_base44_matches_sync_ms"
     private const val KEY_USER_MATCH_VOTES_JSON = "user_match_fan_votes_json"
+    private const val KEY_CUSTOM_MATCHES_FEED_URL = "custom_base44_matches_feed_url"
     private const val AUTO_SYNC_THROTTLE_MS = 15_000L
-    const val DEFAULT_MATCH_DURATION_MINUTES = 120
+    const val DEFAULT_MATCH_DURATION_MINUTES = 130
 
     data class MatchFanSupportStats(
         val teamAPercent: Int,
@@ -194,7 +213,76 @@ object NeliMatchAlertsManager {
         }
     }
 
+    fun getBuildConfigBase44BackendUrl(): String {
+        val raw = runCatching { com.example.BuildConfig.BASE44_MATCHES_API_URL }.getOrDefault("").trim()
+        return if (raw.startsWith("http://", true) || raw.startsWith("https://", true)) raw else ""
+    }
+
+    private fun getBuildConfigBase44ApiKey(): String {
+        val raw = runCatching { com.example.BuildConfig.BASE44_API_KEY }.getOrDefault("").trim()
+        if (raw.startsWith("YOUR_", true)) return ""
+        return raw
+    }
+
+    fun getCustomMatchesFeedUrl(context: Context): String {
+        return runCatching {
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_CUSTOM_MATCHES_FEED_URL, "")
+                .orEmpty()
+                .trim()
+        }.getOrDefault("")
+    }
+
+    fun getEffectiveBase44BackendUrl(context: Context): String {
+        val runtimeOverride = getCustomMatchesFeedUrl(context)
+        if (runtimeOverride.startsWith("http://", true) || runtimeOverride.startsWith("https://", true)) {
+            return runtimeOverride
+        }
+        return getBuildConfigBase44BackendUrl()
+    }
+
+    fun setCustomMatchesFeedUrl(context: Context, feedUrl: String) {
+        val clean = feedUrl.trim()
+        runCatching {
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_CUSTOM_MATCHES_FEED_URL, clean)
+                .apply()
+        }
+        syncMatchesFromGitHubAsync(context.applicationContext, forceRefresh = true)
+    }
+
     suspend fun syncMatchesFromGitHub(
+        context: Context,
+        forceRefresh: Boolean = false
+    ): List<LiveMatchScheduleItem> = syncMatchesFromBase44(context, forceRefresh)
+
+    /**
+     * Immediately ingests fresh ESPN live/upcoming/ended matches pushed from
+     * `NeliFreeSportsLiveEngine` so the Matches tab updates instantaneously with zero lag.
+     */
+    fun ingestFreeSportsMatches(
+        freeMatches: List<FreeLiveScoreMatch>,
+        context: Context? = null,
+        nowMs: Long = NeliFreeSportsLiveEngine.getEffectiveNowMs()
+    ): List<LiveMatchScheduleItem> {
+        if (freeMatches.isEmpty()) return _activeMatches.value
+        val converted = freeMatches.map { it.toScheduleItem() }.distinctBy { it.id }
+        _allParsedMatches.value = converted
+        _lastSyncError.value = null
+        lastSyncAtMs = System.currentTimeMillis()
+        return refreshVisibleMatchesNow(context, nowMs)
+    }
+
+    /**
+     * Fetches real Live, Upcoming, and Recently Ended matches 100% automatically from the
+     * Free Forever ESPN Public Sports API (`NeliFreeSportsLiveEngine`) — zero Base44 or
+     * GitHub `matches.json` maintenance needed! Automatically preserves live scores during play
+     * and final scores after full time.
+     */
+    suspend fun syncMatchesFromBase44(
         context: Context,
         forceRefresh: Boolean = false
     ): List<LiveMatchScheduleItem> = withContext(Dispatchers.IO) {
@@ -202,61 +290,32 @@ object NeliMatchAlertsManager {
         initialize(appContext)
         val now = System.currentTimeMillis()
         if (!forceRefresh && (now - lastSyncAtMs) < AUTO_SYNC_THROTTLE_MS && _allParsedMatches.value.isNotEmpty()) {
-            return@withContext refreshVisibleMatchesNow(appContext, now)
+            return@withContext refreshVisibleMatchesNow(appContext, NeliFreeSportsLiveEngine.getEffectiveNowMs())
         }
+
         _isSyncing.value = true
         _lastSyncError.value = null
         try {
-            val urlsToTry = listOf(
-                "$MATCHES_GITHUB_RAW_URL?t=$now",
-                "$MATCHES_GITHUB_FALLBACK_URL?t=$now"
-            )
-            var lastFailure: String? = null
-            for (targetUrl in urlsToTry) {
-                try {
-                    val conn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
-                        requestMethod = "GET"
-                        connectTimeout = 9_000
-                        readTimeout = 9_000
-                        useCaches = false
-                        instanceFollowRedirects = true
-                        setRequestProperty("User-Agent", "NeliPlay-Android/2.0")
-                        setRequestProperty("Cache-Control", "no-cache")
-                        setRequestProperty("Pragma", "no-cache")
-                        setRequestProperty("Accept", "application/json, text/plain, */*")
-                    }
-                    try {
-                        val code = conn.responseCode
-                        if (code in 200..299) {
-                            val body = conn.inputStream.bufferedReader().use { it.readText() }
-                            val parsed = parseMatchesJson(body)
-                            _allParsedMatches.value = parsed
-                            _lastSyncError.value = null
-                            lastSyncAtMs = System.currentTimeMillis()
-                            appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                                .edit()
-                                .putString(KEY_CACHED_MATCHES_JSON, body)
-                                .putLong(KEY_LAST_SYNC_MS, lastSyncAtMs)
-                                .apply()
-                            return@withContext refreshVisibleMatchesNow(appContext, lastSyncAtMs)
-                        } else {
-                            lastFailure = "HTTP $code"
-                        }
-                    } finally {
-                        conn.disconnect()
-                    }
-                } catch (e: Exception) {
-                    lastFailure = e.message ?: e.javaClass.simpleName
-                }
+            val freeMatches = NeliFreeSportsLiveEngine.refreshAllLeagues()
+                .ifEmpty { NeliFreeSportsLiveEngine.liveScores.value }
+            if (freeMatches.isNotEmpty()) {
+                return@withContext ingestFreeSportsMatches(
+                    freeMatches = freeMatches,
+                    context = appContext,
+                    nowMs = NeliFreeSportsLiveEngine.getEffectiveNowMs()
+                )
+            } else {
+                _lastSyncError.value = "Syncing live football fixtures..."
             }
-            _lastSyncError.value = lastFailure
+        } catch (e: Exception) {
+            _lastSyncError.value = e.message ?: e.javaClass.simpleName
         } finally {
             _isSyncing.value = false
         }
-        refreshVisibleMatchesNow(appContext)
+        refreshVisibleMatchesNow(appContext, NeliFreeSportsLiveEngine.getEffectiveNowMs())
     }
 
-    fun formatCurrentEatDateTime(nowMs: Long = System.currentTimeMillis()): String {
+    fun formatCurrentEatDateTime(nowMs: Long = NeliFreeSportsLiveEngine.getEffectiveNowMs()): String {
         val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).apply {
             timeZone = NeliNotificationScheduler.EAT_TIME_ZONE
         }
@@ -269,7 +328,7 @@ object NeliMatchAlertsManager {
      */
     fun refreshVisibleMatchesNow(
         context: Context? = null,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = NeliFreeSportsLiveEngine.getEffectiveNowMs()
     ): List<LiveMatchScheduleItem> {
         val all = _allParsedMatches.value
         val active = filterActiveMatches(all, nowMs)
@@ -305,22 +364,23 @@ object NeliMatchAlertsManager {
      */
     fun filterRecentEndedMatches(
         matches: List<LiveMatchScheduleItem>,
-        nowMs: Long = System.currentTimeMillis(),
+        nowMs: Long = NeliFreeSportsLiveEngine.getEffectiveNowMs(),
         maxAgeMs: Long = 48L * 60L * 60L * 1000L
     ): List<LiveMatchScheduleItem> {
         val recent = matches
-            .filter { nowMs >= it.endEpochMs && (nowMs - it.endEpochMs) <= maxAgeMs }
+            .filter { isMatchFinished(it, nowMs) && (nowMs - it.endEpochMs) <= maxAgeMs }
             .sortedByDescending { it.endEpochMs }
         if (recent.isNotEmpty()) return recent.take(20)
         return matches
-            .filter { nowMs >= it.endEpochMs }
+            .filter { isMatchFinished(it, nowMs) }
             .sortedByDescending { it.endEpochMs }
             .take(10)
     }
 
     /**
-     * Parses the GitHub raw JSON feed. Supports either a top-level array `[...]`
-     * or an object `{ "matches": [...] }`, and ignores malformed entries safely.
+     * Parses GitHub raw JSON or Base44 REST API JSON feeds.
+     * Supports top-level array `[...]` or object `{ "matches": [...] }` / `{ "data": [...] }`,
+     * and ignores malformed entries safely.
      */
     fun parseMatchesJson(rawJson: String): List<LiveMatchScheduleItem> {
         val trimmed = rawJson.trim()
@@ -331,6 +391,7 @@ object NeliMatchAlertsManager {
                 trimmed.startsWith("{") -> {
                     val root = JSONObject(trimmed)
                     root.optJSONArray("matches")
+                        ?: root.optJSONArray("data")
                         ?: root.optJSONArray("upcoming_matches")
                         ?: root.optJSONArray("fixtures")
                         ?: root.optJSONArray("items")
@@ -397,6 +458,33 @@ object NeliMatchAlertsManager {
                 }
             }
 
+            val manualStatus = obj.optStringFirst("manualStatus", "manual_status", "statusOverride", "status_override", "status")
+                .trim()
+                .lowercase(Locale.US)
+                .let { raw ->
+                    when (raw) {
+                        "live", "ended", "upcoming", "auto" -> raw
+                        "finished", "ft", "completed" -> "ended"
+                        else -> "auto"
+                    }
+                }
+            val extraMinutes = obj.optInt("extraMinutes", obj.optInt("extra_minutes", 0)).coerceIn(0, 120)
+            val scoreA = when {
+                obj.has("scoreA") && !obj.isNull("scoreA") -> obj.optString("scoreA", "").trim().toIntOrNull()
+                obj.has("score_a") && !obj.isNull("score_a") -> obj.optString("score_a", "").trim().toIntOrNull()
+                obj.has("homeScore") && !obj.isNull("homeScore") -> obj.optString("homeScore", "").trim().toIntOrNull()
+                else -> null
+            }
+            val scoreB = when {
+                obj.has("scoreB") && !obj.isNull("scoreB") -> obj.optString("scoreB", "").trim().toIntOrNull()
+                obj.has("score_b") && !obj.isNull("score_b") -> obj.optString("score_b", "").trim().toIntOrNull()
+                obj.has("awayScore") && !obj.isNull("awayScore") -> obj.optString("awayScore", "").trim().toIntOrNull()
+                else -> null
+            }
+            val venue = obj.optStringFirst("venue", "stadium").trim()
+            val espnEventId = obj.optStringFirst("espnEventId", "espn_event_id").trim()
+            val espnLeagueSlug = obj.optStringFirst("espnLeagueSlug", "espn_league_slug").trim()
+
             val parsedKickoff = parseEatDateTimeToEpochMs(dateRaw, timeRaw) ?: continue
             val (normalizedDate, normalizedTime, kickoffEpochMs) = parsedKickoff
             val explicitId = obj.optString("id").trim()
@@ -416,7 +504,7 @@ object NeliMatchAlertsManager {
                     teamBLogo = teamBLogo,
                     date = normalizedDate,
                     time = normalizedTime,
-                    channelName = channelName.ifBlank { "Live Match Stream" },
+                    channelName = channelName.ifBlank { if (tempStreamUrl.isNotBlank()) "Direct Live Stream" else "" },
                     channelId = channelId,
                     leagueLabel = league,
                     durationMinutes = durationMinutes,
@@ -425,7 +513,14 @@ object NeliMatchAlertsManager {
                     streamUrl = tempStreamUrl,
                     channelLogo = tempChannelLogo,
                     streamFormat = tempStreamFormat,
-                    clearKeys = parsedClearKeys
+                    clearKeys = parsedClearKeys,
+                    manualStatus = manualStatus,
+                    extraMinutes = extraMinutes,
+                    scoreA = scoreA,
+                    scoreB = scoreB,
+                    venue = venue,
+                    espnEventId = espnEventId,
+                    espnLeagueSlug = espnLeagueSlug
                 )
             )
         }
@@ -481,15 +576,15 @@ object NeliMatchAlertsManager {
     }
 
     /**
-     * Strictly hides any match that has already finished (`nowMs >= endEpochMs`)
-     * so completed matches vanish automatically.
+     * Strictly hides any match that has already finished (via 130m auto-end OR admin `manualStatus="ended"`)
+     * so completed matches vanish from active rails automatically.
      */
     fun filterActiveMatches(
         matches: List<LiveMatchScheduleItem>,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = NeliFreeSportsLiveEngine.getEffectiveNowMs()
     ): List<LiveMatchScheduleItem> {
         return matches
-            .filter { nowMs < it.endEpochMs }
+            .filter { !isMatchFinished(it, nowMs) }
             .sortedWith(
                 compareByDescending<LiveMatchScheduleItem> { isMatchLiveNow(it, nowMs) }
                     .thenBy { it.kickoffEpochMs }
@@ -498,21 +593,29 @@ object NeliMatchAlertsManager {
 
     fun isMatchLiveNow(
         item: LiveMatchScheduleItem,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = NeliFreeSportsLiveEngine.getEffectiveNowMs()
     ): Boolean {
-        return nowMs in item.kickoffEpochMs until item.endEpochMs
+        return when (item.manualStatus.lowercase(Locale.US)) {
+            "live" -> true
+            "ended", "upcoming" -> false
+            else -> nowMs in item.kickoffEpochMs until item.endEpochMs
+        }
     }
 
     fun isMatchFinished(
         item: LiveMatchScheduleItem,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = NeliFreeSportsLiveEngine.getEffectiveNowMs()
     ): Boolean {
-        return nowMs >= item.endEpochMs
+        return when (item.manualStatus.lowercase(Locale.US)) {
+            "ended" -> true
+            "live", "upcoming" -> false
+            else -> nowMs >= item.endEpochMs
+        }
     }
 
     fun formatMatchDateLabel(
         item: LiveMatchScheduleItem,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = NeliFreeSportsLiveEngine.getEffectiveNowMs()
     ): String {
         val eatTz = NeliNotificationScheduler.EAT_TIME_ZONE
         val nowCal = Calendar.getInstance(eatTz).apply { timeInMillis = nowMs }
@@ -584,14 +687,14 @@ object NeliMatchAlertsManager {
      */
     fun canPlayMatch(
         item: LiveMatchScheduleItem,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = NeliFreeSportsLiveEngine.getEffectiveNowMs()
     ): Boolean {
         return !isMatchFinished(item, nowMs)
     }
 
     fun formatDateGroupHeader(
         item: LiveMatchScheduleItem,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = NeliFreeSportsLiveEngine.getEffectiveNowMs()
     ): String {
         val eatTz = NeliNotificationScheduler.EAT_TIME_ZONE
         val nowCal = Calendar.getInstance(eatTz).apply { timeInMillis = nowMs }

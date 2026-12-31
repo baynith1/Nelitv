@@ -1160,12 +1160,32 @@ fun NeliApp(
         }
     }
 
+    val isSamePlayableTarget: (LiveChannel, LiveChannel) -> Boolean = { currentCh, selected ->
+        val cleanCurId = currentCh.id.removePrefix("vod_").removePrefix("ep_").removePrefix("dl_")
+        val cleanSelId = selected.id.removePrefix("vod_").removePrefix("ep_").removePrefix("dl_")
+        val cleanCurEp = currentCh.episodeId.ifBlank { currentCh.id.removePrefix("ep_").removePrefix("dl_") }
+        val cleanSelEp = selected.episodeId.ifBlank { selected.id.removePrefix("ep_").removePrefix("dl_") }
+        val sameEpisode = selected.episodeId.isNotBlank() &&
+            (currentCh.episodeId == selected.episodeId || cleanCurEp == cleanSelEp)
+        val sameMovieId = selected.episodeId.isBlank() &&
+            currentCh.episodeId.isBlank() &&
+            cleanCurId.isNotBlank() &&
+            cleanCurId == cleanSelId
+        val sameUrl = selected.streamUrl.isNotBlank() && (
+            currentCh.streamUrl == selected.streamUrl ||
+                (currentCh.backupStreamUrl.isNotBlank() && currentCh.backupStreamUrl == selected.streamUrl) ||
+                (currentCh.proxyStreamUrl.isNotBlank() && currentCh.proxyStreamUrl == selected.streamUrl) ||
+                (selected.backupStreamUrl.isNotBlank() && currentCh.streamUrl == selected.backupStreamUrl)
+            )
+        currentCh.id == selected.id || sameEpisode || sameMovieId || sameUrl
+    }
+
     val acquireInlinePortraitPlayer: (LiveChannel) -> LivePlayerController = { selected ->
         val existing = sharedPlayerController
         if (existing != null) {
             val currentCh = existing.currentChannel.value
-            val isSameStream = currentCh.id == selected.id ||
-                (selected.streamUrl.isNotBlank() && currentCh.streamUrl == selected.streamUrl)
+            val isSameStream = isSamePlayableTarget(currentCh, selected) ||
+                (selected.seriesId.isNotBlank() && currentCh.seriesId == selected.seriesId && existing.playbackInfo.value.currentPosition > 0L)
             if (!isSameStream) {
                 existing.switchChannel(selected)
             }
@@ -1190,9 +1210,7 @@ fun NeliApp(
             sharedPlayerController = LivePlayerController(context, resolvedSelected)
         } else {
             val currentCh = existing.currentChannel.value
-            val isSameStream = currentCh.id == resolvedSelected.id ||
-                (resolvedSelected.streamUrl.isNotBlank() && currentCh.streamUrl == resolvedSelected.streamUrl)
-            if (!isSameStream) {
+            if (!isSamePlayableTarget(currentCh, resolvedSelected)) {
                 existing.switchChannel(resolvedSelected)
             }
         }
@@ -2135,8 +2153,12 @@ fun NeliApp(
                                     !lastWatchedChannel.isShortDramaChannel &&
                                     resolvedDetailMedia != null &&
                                     !resolvedDetailMedia.isVerticalShortDrama
+                                val isOfflineOrDownloadedChannel = NeliAdManager.isOfflineOrDownloadedSource(
+                                    lastWatchedChannel.id,
+                                    lastWatchedChannel.streamUrl
+                                )
                                 val hostAct = com.example.data.AuthenticationRepository.findActivity(context)
-                                if (hostAct != null && !isReturningToPortraitDetails) {
+                                if (hostAct != null && !isReturningToPortraitDetails && !isOfflineOrDownloadedChannel) {
                                     hostAct.window?.decorView?.post {
                                         if (!hostAct.isFinishing && !hostAct.isDestroyed) {
                                             NeliAdManager.showExitToCatalogInterstitial(hostAct, "player_exit_catalog")

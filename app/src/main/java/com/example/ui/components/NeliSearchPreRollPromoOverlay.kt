@@ -13,10 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -35,17 +31,49 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.ui.theme.NeliGold
 import com.example.ui.theme.NeliLogoButtonBrush
+import java.util.concurrent.ConcurrentHashMap
 
 const val SEARCH_PREROLL_PROMO_DURATION_SEC = 5
 
 /**
+ * Process-wide session tracker ensuring the 5-second New Year pre-roll promo overlay
+ * displays AT MOST ONCE per Movie or Series session:
+ * - For a Series, switching episodes (Ep 1 -> Ep 2 -> Ep 3) or returning from Fullscreen
+ *   to Portrait will NEVER replay the promo overlay.
+ * - For a Movie, expanding to Fullscreen and returning to Portrait at 50% will NEVER
+ *   replay the promo overlay.
+ */
+object NeliPreRollPromoSession {
+    private val shownContentKeys = ConcurrentHashMap.newKeySet<String>()
+
+    fun hasShownForContent(contentKey: String): Boolean {
+        val clean = contentKey.trim()
+        if (clean.isBlank()) return false
+        return shownContentKeys.contains(clean)
+    }
+
+    fun markShownForContent(contentKey: String) {
+        val clean = contentKey.trim()
+        if (clean.isNotBlank()) {
+            shownContentKeys.add(clean)
+        }
+    }
+
+    fun clearForTesting() {
+        shownContentKeys.clear()
+    }
+}
+
+/**
  * Determines whether the 5-second auto-skip 16:9 Happy New Year promo overlay should display
- * when playing any movie or series.
+ * when opening a movie or series.
  *
  * Rules:
  * - Never shown for Live TV channels.
  * - Never shown for Shorts / 9:16 Vertical Short Dramas.
- * - Shown for all regular Movies & Series.
+ * - Never shown for downloaded or offline content.
+ * - Never shown when returning from Fullscreen to Portrait (shared player already active).
+ * - Never shown a second time for the same Movie or Series in the current session (Series shows once only).
  * - Automatically expires after a 2-week campaign window (Jan 15, 2027).
  */
 const val NEW_YEAR_PROMO_EXPIRY_MS = 1800000000000L // approx Jan 15, 2027 23:59:59 UTC
@@ -54,22 +82,28 @@ fun shouldShowSearchPreRollPromoOverlay(
     isLiveBroadcast: Boolean,
     isShortDrama: Boolean,
     startedNeedingBackgroundStreamLookup: Boolean,
-    nowMs: Long = System.currentTimeMillis()
+    nowMs: Long = System.currentTimeMillis(),
+    isOfflineOrDownloaded: Boolean = false,
+    alreadyPlayingInSharedPlayer: Boolean = false,
+    alreadyShownForContent: Boolean = false
 ): Boolean {
-    val isWithinTwoWeeksWindow = nowMs <= NEW_YEAR_PROMO_EXPIRY_MS
-    return !isLiveBroadcast && !isShortDrama && isWithinTwoWeeksWindow
+    if (isLiveBroadcast || isShortDrama) return false
+    if (isOfflineOrDownloaded || alreadyPlayingInSharedPlayer || alreadyShownForContent) return false
+    return nowMs <= NEW_YEAR_PROMO_EXPIRY_MS
 }
 
 /**
  * Clean 16:9 NeliPlay Pre-Roll Promo Overlay with automatic 5-second skip countdown.
- * Displays full 16:9 festive artwork clearly & legibly while streaming links resolve
- * and pre-buffer silently in the background.
+ * Styled cleanly like MovieBox's pre-roll overlay:
+ * - NO back button and NO "Ad" badge covering the NeliPlay logo artwork.
+ * - ONLY a crisp top-right countdown pill ("Auto-skip in Xs") and hairline bottom progress bar.
+ * - The player's clean Back button appears once the actual video content begins.
  */
 @Composable
 fun NeliSearchPreRollPromoOverlay(
     remainingSeconds: Int,
     progressFraction: Float,
-    onBack: () -> Unit,
+    onBack: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val safeRemaining = remainingSeconds.coerceIn(1, SEARCH_PREROLL_PROMO_DURATION_SEC)
@@ -87,83 +121,37 @@ fun NeliSearchPreRollPromoOverlay(
             .background(Color(0xFF040A1E))
             .testTag("search_preroll_promo_overlay")
     ) {
-        // Full 16:9 banner artwork rendered with ContentScale.Fit so every word stays crisp & uncropped
-        AsyncImage(
-            model = R.drawable.img_neli_preroll_promo,
-            contentDescription = "NeliPlay Festive Promotion",
-            placeholder = previewPainter,
-            error = previewPainter,
+        // Full 16:9 banner artwork rendered synchronously so it appears instantaneously on Frame 0 with zero delay
+        androidx.compose.foundation.Image(
+            painter = painterResource(R.drawable.img_neli_preroll_promo),
+            contentDescription = "NeliPlay New Year Promotion",
             contentScale = ContentScale.Fit,
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("search_preroll_promo_image")
         )
 
-        // Subtle top scrim strictly for corner badge readability (leaves artwork clear & bright)
+        // Subtle top-right scrim strictly for countdown pill legibility without darkening the NeliPlay logo
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(52.dp)
+                .height(44.dp)
                 .align(Alignment.TopCenter)
                 .background(
                     Brush.verticalGradient(
-                        listOf(Color.Black.copy(alpha = 0.56f), Color.Transparent)
+                        listOf(Color.Black.copy(alpha = 0.36f), Color.Transparent)
                     )
                 )
         )
 
-        // Top-left: 48dp accessible Back button + subtle "Ad" pill
-        Row(
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(start = 6.dp, top = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            IconButton(
-                onClick = onBack,
-                modifier = Modifier.testTag("search_preroll_back_button")
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.55f))
-                        .border(0.8.dp, Color.White.copy(alpha = 0.25f), CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Back",
-                        tint = Color.White,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(Color.Black.copy(alpha = 0.62f))
-                    .border(0.7.dp, NeliGold.copy(alpha = 0.65f), RoundedCornerShape(6.dp))
-                    .padding(horizontal = 7.dp, vertical = 3.dp)
-            ) {
-                Text(
-                    text = "Ad",
-                    color = NeliGold,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Black
-                )
-            }
-        }
-
-        // Top-right: Crisp 5-second auto-skip countdown badge
+        // Top-right ONLY: Clean frosted countdown pill (no Back button, no "Ad" text anywhere on the artwork)
         Row(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .padding(end = 10.dp, top = 10.dp)
                 .clip(RoundedCornerShape(999.dp))
                 .background(Color(0xCC090E1C))
-                .border(1.dp, Color.White.copy(alpha = 0.26f), RoundedCornerShape(999.dp))
+                .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(999.dp))
                 .padding(horizontal = 11.dp, vertical = 5.dp)
                 .testTag("search_preroll_countdown_badge"),
             verticalAlignment = Alignment.CenterVertically,
@@ -176,7 +164,7 @@ fun NeliSearchPreRollPromoOverlay(
                     .background(NeliGold)
             )
             Text(
-                text = "Auto-skip in ${safeRemaining}s",
+                text = "Skip in ${safeRemaining}s",
                 color = Color.White,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.ExtraBold

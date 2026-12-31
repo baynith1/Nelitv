@@ -780,6 +780,8 @@ fun NeliplayMovieHomeTab(
     onOpenSearchDiscovery: () -> Unit,
     onOpenLiveTv: () -> Unit,
     onChannelSelected: (com.example.model.LiveChannel) -> Unit = { onOpenLiveTv() },
+    onOpenStandaloneMatch: (com.example.data.LiveMatchScheduleItem) -> Unit = {},
+    onOpenTeamProfile: (com.example.data.TeamProfileRequest) -> Unit = {},
     onOpenLibrary: () -> Unit,
     onOpenGenre: (String) -> Unit = { onOpenSearchDiscovery() },
     externalSelectedTopTab: String? = null,
@@ -1396,6 +1398,50 @@ fun NeliplayMovieHomeTab(
             }
         }
 
+        var selectedCategorySortMode by remember(selectedTopTab) { mutableStateOf("Trending & Year") }
+
+        val allCategoryTabItems = remember(
+            selectedTopTab,
+            activeTabCatalog,
+            safeCatalog,
+            matureCatalog,
+            swahiliItems,
+            shortDramas,
+            selectedCategorySortMode
+        ) {
+            val rawTabList = when (selectedTopTab) {
+                "Trending", "Matches" -> emptyList()
+                "ShortTV" -> shortDramas.ifEmpty { activeTabCatalog }
+                "Midnight" -> activeTabCatalog.ifEmpty { matureCatalog }
+                "Swahili" -> activeTabCatalog.ifEmpty { swahiliItems }
+                "Movie" -> activeTabCatalog.ifEmpty {
+                    safeCatalog.filter { !it.isSeries && !it.isShortDrama && !it.isVerticalShortDrama }
+                }
+                "Series", "TV" -> activeTabCatalog.ifEmpty {
+                    safeCatalog.filter { it.isSeries && !it.isShortDrama && !it.isVerticalShortDrama }
+                }
+                "Kids" -> activeTabCatalog.ifEmpty {
+                    safeCatalog.filter {
+                        it.genre.contains("Kids", true) ||
+                            it.genre.contains("Family", true) ||
+                            it.genre.contains("Animation", true) ||
+                            it.genre.contains("Cartoon", true)
+                    }
+                }
+                "Anime" -> activeTabCatalog.ifEmpty {
+                    safeCatalog.filter {
+                        it.genre.contains("Anime", true) || it.genre.contains("Animation", true)
+                    }
+                }
+                else -> activeTabCatalog
+            }
+            sortCatalogByYearAndTrending(rawTabList, selectedCategorySortMode)
+        }
+
+        val allCategoryTabRows = remember(allCategoryTabItems, endlessColumns) {
+            allCategoryTabItems.chunked(endlessColumns.coerceAtLeast(2))
+        }
+
         PullToRefreshBox(
             isRefreshing = isRefreshing,
             onRefresh = {
@@ -1440,7 +1486,9 @@ fun NeliplayMovieHomeTab(
                         com.example.ui.components.NeliMatchesTabPageSection(
                             channels = livePreviewChannels,
                             onSelectChannel = onChannelSelected,
-                            onOpenLiveTvFallback = onOpenLiveTv
+                            onOpenLiveTvFallback = onOpenLiveTv,
+                            onOpenStandaloneMatch = onOpenStandaloneMatch,
+                            onOpenTeamProfile = onOpenTeamProfile
                         )
                     }
                 } else if (selectedTopTab == "ShortTV") {
@@ -1522,9 +1570,82 @@ fun NeliplayMovieHomeTab(
                             )
                         }
                     }
+                    if (allCategoryTabRows.isNotEmpty()) {
+                        item(key = "all_short_tv_header", contentType = "header") {
+                            CategoryAllCatalogHeaderWithSort(
+                                title = "All Short TV",
+                                totalCount = allCategoryTabItems.size,
+                                selectedSort = selectedCategorySortMode,
+                                onSelectSort = { selectedCategorySortMode = it },
+                                onSeeAll = { onOpenGenre("Short Drama") }
+                            )
+                        }
+                        itemsIndexed(
+                            items = allCategoryTabRows,
+                            key = { idx, row -> "cat_all_ShortTV_${selectedCategorySortMode}_${idx}_${row.firstOrNull()?.id.orEmpty()}" },
+                            contentType = { _, _ -> "endless_grid_row" }
+                        ) { rowIdx, rowItems ->
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    rowItems.forEach { media ->
+                                        EndlessHomeFeedCard(
+                                            media = media,
+                                            onClick = { onMediaSelected(media) },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                    repeat(endlessColumns - rowItems.size) {
+                                        Spacer(modifier = Modifier.weight(1f))
+                                    }
+                                }
+                                if (canEmitHomeBannerItem && (rowIdx + 1) % 8 == 0) {
+                                    NeliUnityBannerAd(
+                                        adTag = "home_endless_banner_ShortTV_$rowIdx",
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
+                        item(key = "short_tv_all_footer", contentType = "footer") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 14.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isLoadingMoreEndless) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        CircularProgressIndicator(
+                                            color = NeliMagenta,
+                                            strokeWidth = 2.5.dp,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = "Loading more Short TV...",
+                                            color = NeliTextSecondary,
+                                            fontSize = 12.sp
+                                        )
+                                    }
+                                } else {
+                                    Text(
+                                        text = "${allCategoryTabItems.size} Short TV titles • Sorted by $selectedCategorySortMode",
+                                        color = NeliTextSecondary.copy(alpha = 0.72f),
+                                        fontSize = 11.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
                 } else if (selectedTopTab != "Trending") {
-                    // ── 3. HORIZONTAL CATEGORY SHELVES FOR MOVIE, SERIES, KIDS, ANIME, MIDNIGHT & SWAHILI ──
-                    // Distinct clean horizontal genre rows (never clones the Trending page layout).
+                    // ── 3. HORIZONTAL CATEGORY SHELVES + FULL YEAR & TMDB TRENDING CATALOG FOR EVERY TAB ──
                     if (horizontalCategoryShelves.isNotEmpty()) {
                         itemsIndexed(
                             items = horizontalCategoryShelves,
@@ -1538,6 +1659,111 @@ fun NeliplayMovieHomeTab(
                                 onActionClick = { onOpenGenre(shelf.genreQuery) },
                                 onMediaSelected = onMediaSelected
                             )
+                        }
+
+                        // Unity Banner between horizontal category shelves and the full "All <Tab>" grid (0 ads on Midnight/TV/Offline)
+                        if (canEmitHomeBannerItem && selectedTopTab != "Midnight") {
+                            item(key = "cat_tab_mid_banner_$selectedTopTab", contentType = "ad_banner") {
+                                NeliUnityBannerAd(
+                                    adTag = "home_tab_banner_$selectedTopTab",
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+
+                        if (allCategoryTabRows.isNotEmpty()) {
+                            val allSectionTitle = when (selectedTopTab) {
+                                "Movie" -> "All Movies"
+                                "TV", "Series" -> "All Series"
+                                "Midnight" -> "All Midnight"
+                                "Anime" -> "All Anime"
+                                "Kids" -> "All Kids"
+                                "Swahili" -> "All Swahili"
+                                else -> "All $selectedTopTab"
+                            }
+                            item(key = "cat_all_header_$selectedTopTab", contentType = "header") {
+                                CategoryAllCatalogHeaderWithSort(
+                                    title = allSectionTitle,
+                                    totalCount = allCategoryTabItems.size,
+                                    selectedSort = selectedCategorySortMode,
+                                    onSelectSort = { selectedCategorySortMode = it },
+                                    onSeeAll = { onOpenGenre(selectedTopTab) }
+                                )
+                            }
+                            itemsIndexed(
+                                items = allCategoryTabRows,
+                                key = { idx, row -> "cat_all_${selectedTopTab}_${selectedCategorySortMode}_${idx}_${row.firstOrNull()?.id.orEmpty()}" },
+                                contentType = { _, _ -> "endless_grid_row" }
+                            ) { rowIdx, rowItems ->
+                                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        rowItems.forEach { media ->
+                                            EndlessHomeFeedCard(
+                                                media = media,
+                                                onClick = { onMediaSelected(media) },
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                        repeat(endlessColumns - rowItems.size) {
+                                            Spacer(modifier = Modifier.weight(1f))
+                                        }
+                                    }
+                                    if (canEmitHomeBannerItem && selectedTopTab != "Midnight" && (rowIdx + 1) % 8 == 0) {
+                                        NeliUnityBannerAd(
+                                            adTag = "home_endless_banner_${selectedTopTab}_$rowIdx",
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            item(key = "cat_all_footer_$selectedTopTab", contentType = "footer") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 16.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    when {
+                                        isLoadingMoreEndless -> {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                CircularProgressIndicator(
+                                                    color = NeliMagenta,
+                                                    strokeWidth = 2.5.dp,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Text(
+                                                    text = "Loading more titles...",
+                                                    color = NeliTextSecondary,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Medium
+                                                )
+                                            }
+                                        }
+                                        endlessExhausted -> {
+                                            Text(
+                                                text = "All ${allCategoryTabItems.size} titles shown",
+                                                color = NeliTextSecondary,
+                                                fontSize = 12.sp
+                                            )
+                                        }
+                                        else -> {
+                                            Text(
+                                                text = "${allCategoryTabItems.size} titles • Sorted by $selectedCategorySortMode",
+                                                color = NeliTextSecondary.copy(alpha = 0.72f),
+                                                fontSize = 11.sp
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     } else if (isCatalogLoading) {
                         item(key = "tab_loading_skeleton_1", contentType = "skeleton") {
@@ -1608,7 +1834,8 @@ fun NeliplayMovieHomeTab(
                             onSeeAllMatchesTab = {
                                 setSelectedTopTab("Matches")
                                 categoryTabScope.launch { homeListState.scrollToItem(0) }
-                            }
+                            },
+                            onOpenStandaloneMatch = onOpenStandaloneMatch
                         )
                     }
                 }
@@ -1658,36 +1885,7 @@ fun NeliplayMovieHomeTab(
                     }
                 }
 
-                // ── 1B. Continue Watching Rail (Mobile, Tablet & Android TV — instant resume + Up Next promotion) ──
-                if (continueMovies.isNotEmpty() && (selectedTopTab == "Trending" || selectedTopTab == "Movie" || isSeriesTab)) {
-                    item(key = "home_continue_watching_section", contentType = "continue_watching") {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("home_continue_watching_rail"),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            MovieSectionHeader(
-                                title = "Continue Watching",
-                                actionLabel = "History >",
-                                onActionClick = onOpenLibrary
-                            )
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                itemsIndexed(continueMovies.take(12), key = { _, it -> "cw_${it.id}" }) { idx, entry ->
-                                    ContinueWatchingMovieCard(
-                                        entry = entry,
-                                        floatPhase = idx * 0.85f,
-                                        isScreenActive = isScreenActive,
-                                        onClick = { onResumeContinueWatching(entry) }
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+                // Continue Watching stays exclusively on the Library / Watched page (kept off public Home feed)
 
                 // ── 1C. Netflix-Style Personalized "Because You Watched" Rail ──
                 if (becauseYouWatchedRail != null &&
@@ -4625,7 +4823,7 @@ private fun buildHorizontalCategoryShelvesForTab(
     val usedIds = HashSet<String>()
 
     fun addShelf(title: String, genreQuery: String, candidates: List<MediaContent>, minCount: Int = 2) {
-        val distinct = candidates.distinctBy { it.id }.take(24)
+        val distinct = sortCatalogByYearAndTrending(candidates, "Trending & Year").take(24)
         if (distinct.size >= minCount) {
             shelves.add(HorizontalCategoryShelf(title = title, genreQuery = genreQuery, items = distinct))
             distinct.forEach { usedIds.add(it.id) }
@@ -4697,9 +4895,125 @@ private fun buildHorizontalCategoryShelvesForTab(
     }
 
     if (shelves.isEmpty() && source.isNotEmpty()) {
-        shelves.add(HorizontalCategoryShelf(title = "All $tab", genreQuery = tab, items = source.take(24)))
+        shelves.add(HorizontalCategoryShelf(title = "All $tab", genreQuery = tab, items = sortCatalogByYearAndTrending(source, "Trending & Year").take(24)))
     }
     return shelves
 }
+
+/**
+ * Sorts any category tab's complete catalog cleanly by release year and TMDB trending/popularity signals.
+ * - "Trending & Year" (default): newest years (2026/2025/2024...) + TMDB trending/featured/rating combined rank.
+ * - "Latest Year": strictly newest release year descending, then TMDB rating & recency.
+ * - "Top Rated": highest TMDB rating descending, then newest release year.
+ */
+fun sortCatalogByYearAndTrending(
+    items: List<MediaContent>,
+    sortMode: String = "Trending & Year"
+): List<MediaContent> {
+    if (items.size <= 1) return items.distinctBy { it.id }
+    val distinct = items.distinctBy { it.id }
+    fun parseYear(m: MediaContent): Int {
+        val raw = m.releaseYear.ifBlank { m.releaseDate }.trim()
+        return Regex("(19|20)\\d{2}").find(raw)?.value?.toIntOrNull() ?: 0
+    }
+    fun parseRating(m: MediaContent): Double {
+        return m.rating.trim().toDoubleOrNull() ?: 0.0
+    }
+    fun trendingScore(m: MediaContent): Double {
+        val year = parseYear(m)
+        val rating = parseRating(m)
+        val yearBonus = when {
+            year >= 2027 -> 42.0
+            year == 2026 -> 38.0
+            year == 2025 -> 30.0
+            year == 2024 -> 22.0
+            year >= 2020 -> 14.0
+            year > 0 -> 6.0
+            else -> 0.0
+        }
+        val tmdbBonus = (if (m.tmdbId > 0L) 10.0 else 0.0) +
+            (if (m.tmdbMatchStatus == com.example.model.TmdbMatchStatus.MATCHED) 6.0 else 0.0) +
+            (if (m.featured) 12.0 else 0.0) +
+            (if (m.hasPlayableStream) 8.0 else 0.0)
+        return yearBonus + tmdbBonus + (rating * 3.5)
+    }
+
+    return when (sortMode) {
+        "Latest Year" -> distinct.sortedWith(
+            compareByDescending<MediaContent> { parseYear(it) }
+                .thenByDescending { parseRating(it) }
+                .thenByDescending { it.updatedAtMs }
+        )
+        "Top Rated" -> distinct.sortedWith(
+            compareByDescending<MediaContent> { parseRating(it) }
+                .thenByDescending { parseYear(it) }
+                .thenByDescending { it.featured }
+        )
+        else -> distinct.sortedWith(
+            compareByDescending<MediaContent> { trendingScore(it) }
+                .thenByDescending { parseYear(it) }
+                .thenByDescending { parseRating(it) }
+                .thenByDescending { it.updatedAtMs }
+        )
+    }
+}
+
+@Composable
+private fun CategoryAllCatalogHeaderWithSort(
+    title: String,
+    totalCount: Int,
+    selectedSort: String,
+    onSelectSort: (String) -> Unit,
+    onSeeAll: () -> Unit
+) {
+    val sortOptions = listOf("Trending & Year", "Latest Year", "Top Rated")
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        MovieSectionHeader(
+            title = title,
+            actionLabel = "$totalCount titles >",
+            onActionClick = onSeeAll
+        )
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(sortOptions, key = { "cat_sort_$it" }) { option ->
+                val isSelected = selectedSort == option
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(
+                            if (isSelected) NeliMagenta.copy(alpha = 0.22f)
+                            else Color.White.copy(alpha = 0.06f)
+                        )
+                        .border(
+                            width = 1.dp,
+                            color = if (isSelected) NeliMagenta else Color.White.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(999.dp)
+                        )
+                        .clickable { onSelectSort(option) }
+                        .padding(horizontal = 14.dp, vertical = 9.dp)
+                        .testTag("category_sort_chip_${option.lowercase().replace(" ", "_")}"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = option,
+                        color = if (isSelected) Color.White else NeliTextSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
 
 

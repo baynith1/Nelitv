@@ -63,19 +63,33 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.zIndex
+import coil.compose.AsyncImage
 import com.example.data.ChannelRepository
 import com.example.data.ContinueWatchingEntry
+import com.example.data.FreeLiveScoreMatch
 import com.example.data.MediaContentRepository
+import com.example.data.NeliFreeSportsLiveEngine
+import com.example.data.NeliMatchAlertsManager
 import com.example.data.NeliWatchProgressManager
 import com.example.data.UserLocationManager
 import com.example.model.LiveChannel
 import com.example.model.MediaContent
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import com.example.ui.screens.NeliCinemaArtworkImage
 import com.example.ui.theme.NeliBlackBlueBorder
 import com.example.ui.theme.NeliBlackBlueDeep
 import com.example.ui.theme.NeliBlackBlueElevated
 import com.example.ui.theme.NeliBlackBlueSurface
+import com.example.ui.theme.NeliGold
 import com.example.ui.theme.NeliPink
 import com.example.ui.theme.NeliPinkOrangeBrush
 import com.example.ui.theme.NeliWarmOrange
@@ -136,27 +150,37 @@ fun NeliTvHomePage(
     var isSyncingMidnight by remember { mutableStateOf(false) }
     var isSyncingShorts by remember { mutableStateOf(false) }
 
-    // Partition existing catalog strictly by existing classifications (zero duplicate catalogs)
-    val partitioned = remember(mediaCatalog) {
-        val playable = mediaCatalog.filter { it.published }
-        val allMidnight = playable.filter { it.isAdultContent }.distinctBy { it.id }
-        val realMidnight = allMidnight.filter { !MediaContentRepository.isSeededLocalMidnightId(it.id) }
-        // Hide blank local placeholder adult_* seeds once real provider Midnight items with thumbnails are available
-        val midnight = (if (realMidnight.isNotEmpty()) realMidnight else allMidnight)
-            .sortedByDescending { item ->
-                val hasArt = MediaContentRepository.resolveMediaImageUrlForContent(item, isBackdrop = true).isNotBlank() ||
-                    MediaContentRepository.resolveMediaImageUrlForContent(item, isBackdrop = false).isNotBlank()
-                if (hasArt) 1 else 0
-            }
-        val shorts = playable.filter { !it.isAdultContent && (it.isVerticalShortDrama || it.isShortDrama) }.distinctBy { it.id }
-        val movies = playable.filter { !it.isAdultContent && !it.isVerticalShortDrama && !it.isShortDrama && it.isMovie }.distinctBy { it.id }
-        val series = playable.filter { !it.isAdultContent && !it.isVerticalShortDrama && !it.isShortDrama && it.isSeries }.distinctBy { it.id }
-        TvCatalogPartitions(
-            movies = movies,
-            series = series,
-            shorts = shorts,
-            midnight = midnight
-        )
+    val freeLiveScores by NeliFreeSportsLiveEngine.liveScores.collectAsState()
+    LaunchedEffect(Unit) {
+        NeliFreeSportsLiveEngine.startAutoRefresh()
+    }
+
+    // Offload catalog partitioning to Dispatchers.Default so TV D-pad scrolling stays locked at 60fps
+    // even while thousands of titles hydrate in the background!
+    val partitioned by produceState(
+        initialValue = TvCatalogPartitions(emptyList(), emptyList(), emptyList(), emptyList()),
+        key1 = mediaCatalog
+    ) {
+        value = withContext(Dispatchers.Default) {
+            val playable = mediaCatalog.filter { it.published }
+            val allMidnight = playable.filter { it.isAdultContent }.distinctBy { it.id }
+            val realMidnight = allMidnight.filter { !MediaContentRepository.isSeededLocalMidnightId(it.id) }
+            val midnight = (if (realMidnight.isNotEmpty()) realMidnight else allMidnight)
+                .sortedByDescending { item ->
+                    val hasArt = MediaContentRepository.resolveMediaImageUrlForContent(item, isBackdrop = true).isNotBlank() ||
+                        MediaContentRepository.resolveMediaImageUrlForContent(item, isBackdrop = false).isNotBlank()
+                    if (hasArt) 1 else 0
+                }
+            val shorts = playable.filter { !it.isAdultContent && (it.isVerticalShortDrama || it.isShortDrama) }.distinctBy { it.id }
+            val movies = playable.filter { !it.isAdultContent && !it.isVerticalShortDrama && !it.isShortDrama && it.isMovie }.distinctBy { it.id }
+            val series = playable.filter { !it.isAdultContent && !it.isVerticalShortDrama && !it.isShortDrama && it.isSeries }.distinctBy { it.id }
+            TvCatalogPartitions(
+                movies = movies,
+                series = series,
+                shorts = shorts,
+                midnight = midnight
+            )
+        }
     }
 
     // Automatically hydrate Midnight (with real cover thumbnails) and Short Dramas when entering those tabs or when sparse
@@ -328,21 +352,29 @@ fun NeliTvHomePage(
 
     val countryName = regionInfo.countryName.trim()
 
-    // Compute ONLY the active destination's shelves so Android TV never wastes CPU building hidden tabs
-    val shelvesToRender = remember(selectedDestination, partitioned, isSwahiliRegion, countryName) {
-        when (selectedDestination) {
-            TvNavDestination.MOVIES -> buildMovieDestinationShelves(partitioned.movies, isSwahiliRegion, countryName)
-            TvNavDestination.SERIES -> buildSeriesDestinationShelves(partitioned.series, isSwahiliRegion)
-            TvNavDestination.MIDNIGHT -> buildMidnightShelves(partitioned.midnight)
-            TvNavDestination.HOME -> buildHomeShelves(
-                movies = partitioned.movies,
-                series = partitioned.series,
-                shorts = partitioned.shorts,
-                midnight = partitioned.midnight,
-                isSwahiliRegion = isSwahiliRegion,
-                countryName = countryName
-            )
-            else -> emptyList()
+    // Build ONLY the active destination's shelves off the main thread so TV remote focus never stutters
+    val shelvesToRender by produceState(
+        initialValue = emptyList<TvMediaShelf>(),
+        selectedDestination,
+        partitioned,
+        isSwahiliRegion,
+        countryName
+    ) {
+        value = withContext(Dispatchers.Default) {
+            when (selectedDestination) {
+                TvNavDestination.MOVIES -> buildMovieDestinationShelves(partitioned.movies, isSwahiliRegion, countryName)
+                TvNavDestination.SERIES -> buildSeriesDestinationShelves(partitioned.series, isSwahiliRegion)
+                TvNavDestination.MIDNIGHT -> buildMidnightShelves(partitioned.midnight)
+                TvNavDestination.HOME -> buildHomeShelves(
+                    movies = partitioned.movies,
+                    series = partitioned.series,
+                    shorts = partitioned.shorts,
+                    midnight = partitioned.midnight,
+                    isSwahiliRegion = isSwahiliRegion,
+                    countryName = countryName
+                )
+                else -> emptyList()
+            }
         }
     }
 
@@ -476,6 +508,26 @@ fun NeliTvHomePage(
                                     }
                                 }
 
+                                // REAL-TIME FREE LIVE SCORES & UPCOMING MATCHES SHELF ON ANDROID TV
+                                if (selectedDestination == TvNavDestination.HOME && freeLiveScores.isNotEmpty()) {
+                                    item(key = "tv_home_free_live_scores", contentType = "tv_live_scores_shelf") {
+                                        TvLiveScoresShelfRow(
+                                            matches = freeLiveScores,
+                                            onSelectMatch = { match ->
+                                                val matchedChannel = NeliMatchAlertsManager.resolvePlayableChannelForMatch(
+                                                    channels = orderedChannels,
+                                                    matchItem = match.toScheduleItem()
+                                                ) ?: tvAzamAndSportsChannels.firstOrNull()
+                                                if (matchedChannel != null) {
+                                                    onSelectChannel(matchedChannel)
+                                                } else {
+                                                    onSelectDestination(TvNavDestination.LIVE_TV)
+                                                }
+                                            }
+                                        )
+                                    }
+                                }
+
                                 // Live Movie & Series Channels inside TV MOVIES & SERIES tabs
                                 if ((selectedDestination == TvNavDestination.MOVIES || selectedDestination == TvNavDestination.SERIES) &&
                                     tvMovieLiveChannels.isNotEmpty()
@@ -492,20 +544,6 @@ fun NeliTvHomePage(
                                                 )
                                             },
                                             onSelectChannel = onSelectChannel
-                                        )
-                                    }
-                                }
-
-                                // F. Continue Watching Shelf (on Home)
-                                if (selectedDestination == TvNavDestination.HOME && continueWatchingItems.isNotEmpty()) {
-                                    item(
-                                        key = "tv_shelf_continue_watching",
-                                        contentType = "continue_watching"
-                                    ) {
-                                        TvContinueWatchingShelfRow(
-                                            entries = continueWatchingItems,
-                                            mediaCatalog = mediaCatalog,
-                                            onResume = onResumeContinueWatching
                                         )
                                     }
                                 }
@@ -1109,6 +1147,184 @@ private fun TvLiveChannelShelfRow(
                 )
             }
         }
+    }
+}
+
+private val TvScoreCardShape = RoundedCornerShape(14.dp)
+
+@Composable
+private fun TvLiveScoresShelfRow(
+    matches: List<FreeLiveScoreMatch>,
+    onSelectMatch: (FreeLiveScoreMatch) -> Unit
+) {
+    val visibleMatches = remember(matches) { matches.take(20) }
+    val liveCount = remember(matches) { matches.count { it.isLive } }
+    val shelfTitle = if (liveCount > 0) {
+        "⚽ Live Scores ($liveCount LIVE) & Upcoming"
+    } else {
+        "⚽ Live Scores & Upcoming Matches"
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        TvShelfHeaderRow(
+            title = shelfTitle,
+            count = matches.size,
+            onOpenCategory = null
+        )
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 36.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            modifier = Modifier.testTag("tv_shelf_row_live_scores")
+        ) {
+            items(visibleMatches, key = { "${it.leagueSlug}_${it.eventId}" }) { match ->
+                TvLiveScoreMatchCard(
+                    match = match,
+                    onClick = { onSelectMatch(match) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvLiveScoreMatchCard(
+    match: FreeLiveScoreMatch,
+    onClick: () -> Unit
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(
+        targetValue = if (isFocused) 1.055f else 1.0f,
+        animationSpec = tween(durationMillis = 95, easing = FastOutSlowInEasing),
+        label = "tv_score_card_scale"
+    )
+    val statusColor = when {
+        match.isLive -> NeliPink
+        match.isEnded -> NeliGold
+        else -> NeliWarmOrange
+    }
+
+    Column(
+        modifier = Modifier
+            .width(268.dp)
+            .zIndex(if (isFocused) 14f else 0f)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .onFocusChanged { state ->
+                val focusedNow = state.isFocused || state.hasFocus
+                if (isFocused != focusedNow) isFocused = focusedNow
+            }
+            .focusable()
+            .onKeyEvent { keyEvent ->
+                if (keyEvent.type == KeyEventType.KeyUp &&
+                    (keyEvent.key == Key.DirectionCenter ||
+                        keyEvent.key == Key.Enter ||
+                        keyEvent.key == Key.NumPadEnter)
+                ) {
+                    onClick()
+                    true
+                } else {
+                    false
+                }
+            }
+            .clip(TvScoreCardShape)
+            .background(NeliBlackBlueElevated)
+            .border(
+                width = if (isFocused) 2.5.dp else 1.dp,
+                color = if (isFocused) Color.White else if (match.isLive) NeliPink.copy(alpha = 0.65f) else NeliBlackBlueBorder,
+                shape = TvScoreCardShape
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .testTag("tv_live_score_card_${match.eventId}"),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = match.leagueName,
+                color = Color(0xFFA8B7D8),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(statusColor.copy(alpha = if (match.isLive) 0.24f else 0.16f))
+                    .padding(horizontal = 8.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = if (match.isLive) "● ${match.statusClock}" else match.statusClock,
+                    color = statusColor,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1
+                )
+            }
+        }
+
+        TvLiveScoreTeamRow(
+            logoUrl = match.homeLogo,
+            teamName = match.homeShortName.ifBlank { match.homeTeam },
+            scoreText = match.homeScore?.toString() ?: "-",
+            highlight = match.isLive
+        )
+        TvLiveScoreTeamRow(
+            logoUrl = match.awayLogo,
+            teamName = match.awayShortName.ifBlank { match.awayTeam },
+            scoreText = match.awayScore?.toString() ?: "-",
+            highlight = match.isLive
+        )
+    }
+}
+
+@Composable
+private fun TvLiveScoreTeamRow(
+    logoUrl: String,
+    teamName: String,
+    scoreText: String,
+    highlight: Boolean
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.weight(1f)
+        ) {
+            if (logoUrl.isNotBlank()) {
+                AsyncImage(
+                    model = logoUrl,
+                    contentDescription = teamName,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Text(
+                text = teamName,
+                color = Color.White,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Text(
+            text = scoreText,
+            color = if (highlight) NeliPink else Color.White,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Black
+        )
     }
 }
 
