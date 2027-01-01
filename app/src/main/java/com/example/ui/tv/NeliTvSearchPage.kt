@@ -30,12 +30,16 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SportsSoccer
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -62,6 +66,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -69,15 +74,24 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import coil.compose.AsyncImage
 import com.example.data.ChannelRepository
+import com.example.data.FootballUniversalSearchResult
+import com.example.data.LiveMatchScheduleItem
+import com.example.data.MediaContentRepository
+import com.example.data.NeliFreeSportsLiveEngine
 import com.example.data.NeliSearchCoordinator
+import com.example.data.PlayerProfileRequest
 import com.example.data.SearchUiPhase
+import com.example.data.TeamProfileRequest
 import com.example.model.LiveChannel
 import com.example.model.MediaContent
 import com.example.ui.theme.NeliBlackBlueBorder
 import com.example.ui.theme.NeliBlackBlueDeep
 import com.example.ui.theme.NeliBlackBlueElevated
 import com.example.ui.theme.NeliBlackBlueSurface
+import com.example.ui.theme.NeliGenreCyan
+import com.example.ui.theme.NeliLiveRed
 import com.example.ui.theme.NeliPink
 import com.example.ui.theme.NeliPinkOrangeBrush
 import com.example.ui.theme.NeliWarmOrange
@@ -125,6 +139,8 @@ private enum class TvSearchCategoryFilter(val label: String) {
     MOVIES("Movies"),
     SERIES("Series"),
     SHORTS("Shorts"),
+    SPORTS("Teams & Matches"),
+    MIDNIGHT("18+ Mature"),
     LIVE_TV("Live TV")
 }
 
@@ -139,7 +155,7 @@ private enum class TvSearchFocusZone {
  * PAGE 2 — Dedicated YouTube-TV style Android TV Search Page:
  * - Shares NeliTvGlobalHeader (Search highlighted, zero left sidebar).
  * - Built-in custom on-screen keyboard (A-Z, 0-9 toggle, SPACE, BACKSPACE, CLEAR, SEARCH) — NEVER triggers Android TV IME keyboard.
- * - Live search suggestions column on the left + real-time deduplicated Movies, Series, Shorts & Live TV results below.
+ * - Live search suggestions column on the left + real-time deduplicated Movies, Series, Shorts, 18+ Mature, Sports & Live TV results below.
  * - Strict 5-step BACK hierarchy (Close keyboard -> Close suggestions -> Return from results to search input -> Return to Home -> Home exit guard).
  */
 @Composable
@@ -153,6 +169,9 @@ fun NeliTvSearchPage(
     onSelectMedia: (MediaContent) -> Unit,
     onSelectShortTv: (MediaContent, List<MediaContent>) -> Unit,
     onSelectChannel: (LiveChannel) -> Unit,
+    onOpenStandaloneMatch: (LiveMatchScheduleItem) -> Unit = {},
+    onOpenTeamProfile: (TeamProfileRequest) -> Unit = {},
+    onOpenPlayerProfile: (PlayerProfileRequest) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -190,11 +209,17 @@ fun NeliTvSearchPage(
         coordinator.onCatalogUpdated(mediaCatalog, channels)
     }
 
+    var sportsSearchResult by remember { mutableStateOf(FootballUniversalSearchResult()) }
+    var isSearchingSports by remember { mutableStateOf(false) }
+
     LaunchedEffect(query) {
         onQueryChange(query)
-        if (query.isBlank()) {
+        val trimmed = query.trim()
+        if (trimmed.isBlank()) {
             selectedCategory = TvSearchCategoryFilter.ALL
             coordinator.clear()
+            sportsSearchResult = FootballUniversalSearchResult()
+            isSearchingSports = false
         } else {
             coordinator.updateQuery(
                 rawQuery = query,
@@ -203,6 +228,16 @@ fun NeliTvSearchPage(
                 allowMature = true,
                 immediate = query == initialQuery && initialQuery.isNotBlank()
             )
+            if (trimmed.length >= 2) {
+                isSearchingSports = true
+                sportsSearchResult = runCatching {
+                    NeliFreeSportsLiveEngine.searchSports(trimmed)
+                }.getOrDefault(FootballUniversalSearchResult())
+                isSearchingSports = false
+            } else {
+                sportsSearchResult = FootballUniversalSearchResult()
+                isSearchingSports = false
+            }
         }
     }
 
@@ -270,13 +305,17 @@ fun NeliTvSearchPage(
             .take(16)
     }
 
-    val hasAnyResults = matchedMoviesAndSeries.isNotEmpty() || matchedShorts.isNotEmpty() || matchedChannels.isNotEmpty()
+    val hasAnyResults = matchedMoviesAndSeries.isNotEmpty() ||
+        matchedShorts.isNotEmpty() ||
+        matchedChannels.isNotEmpty() ||
+        !sportsSearchResult.isEmpty
 
     val visibleMoviesAndSeries = remember(matchedMoviesAndSeries, selectedCategory) {
         when (selectedCategory) {
             TvSearchCategoryFilter.ALL -> matchedMoviesAndSeries
             TvSearchCategoryFilter.MOVIES -> matchedMoviesAndSeries.filter { !it.isSeries }
             TvSearchCategoryFilter.SERIES -> matchedMoviesAndSeries.filter { it.isSeries }
+            TvSearchCategoryFilter.MIDNIGHT -> matchedMoviesAndSeries.filter { MediaContentRepository.isMidnightMedia(it) }
             else -> emptyList()
         }
     }
@@ -290,6 +329,10 @@ fun NeliTvSearchPage(
             matchedChannels
         } else emptyList()
     }
+    val showSportsCategory = selectedCategory == TvSearchCategoryFilter.ALL || selectedCategory == TvSearchCategoryFilter.SPORTS
+    val visibleSportsMatches = if (showSportsCategory) sportsSearchResult.matches else emptyList()
+    val visibleSportsTeams = if (showSportsCategory) sportsSearchResult.teams else emptyList()
+    val visibleSportsPlayers = if (showSportsCategory) sportsSearchResult.players else emptyList()
 
     fun commitSearchToResults() {
         val clean = query.trim()
@@ -419,15 +462,15 @@ fun NeliTvSearchPage(
                     modifier = Modifier.size(22.dp)
                 )
                 Text(
-                    text = if (query.isBlank()) "Search movies, series, Shorts, Live TV..." else query,
+                    text = if (query.isBlank()) "Search movies, series, 18+ drama, teams, matches, players, Live TV..." else query,
                     color = if (query.isBlank()) Color(0xFF7D8BAE) else Color.White,
-                    fontSize = 20.sp,
+                    fontSize = 18.sp,
                     fontWeight = if (query.isBlank()) FontWeight.Medium else FontWeight.ExtraBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                if (searchState.phase == SearchUiPhase.LOADING && query.isNotBlank()) {
+                if ((searchState.phase == SearchUiPhase.LOADING || isSearchingSports) && query.isNotBlank()) {
                     CircularProgressIndicator(
                         color = NeliPink,
                         strokeWidth = 2.5.dp,
@@ -703,7 +746,7 @@ fun NeliTvSearchPage(
                         }
                     }
                 }
-            } else if (!hasAnyResults && searchState.phase == SearchUiPhase.EMPTY) {
+            } else if (!hasAnyResults && !isSearchingSports && searchState.phase == SearchUiPhase.EMPTY) {
                 item(key = "tv_search_empty") {
                     Box(
                         modifier = Modifier
@@ -794,6 +837,7 @@ fun NeliTvSearchPage(
                                 text = when (selectedCategory) {
                                     TvSearchCategoryFilter.MOVIES -> "Movies (${visibleMoviesAndSeries.size})"
                                     TvSearchCategoryFilter.SERIES -> "Series (${visibleMoviesAndSeries.size})"
+                                    TvSearchCategoryFilter.MIDNIGHT -> "18+ Mature & Midnight (${visibleMoviesAndSeries.size})"
                                     else -> "Movies & Series (${visibleMoviesAndSeries.size})"
                                 },
                                 color = Color.White,
@@ -821,7 +865,196 @@ fun NeliTvSearchPage(
                     }
                 }
 
-                // 2. Shorts Matches
+                // 2. Football Matches (Live, Upcoming & Ended — tapping opens Live/Final Analytics)
+                if (visibleSportsMatches.isNotEmpty()) {
+                    val useFirstFocus = !assignedFirstResultFocus
+                    assignedFirstResultFocus = true
+                    item(key = "tv_search_results_sports_matches") {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text(
+                                text = "Matches & Scores (${visibleSportsMatches.size})",
+                                color = Color.White,
+                                fontSize = 19.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                modifier = Modifier.padding(horizontal = 40.dp)
+                            )
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 40.dp),
+                                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                modifier = Modifier.testTag("tv_search_results_sports_matches_row")
+                            ) {
+                                itemsIndexed(visibleSportsMatches, key = { _, m -> "tv_match_${m.leagueSlug}_${m.eventId}" }) { idx, m ->
+                                    val cardShape = RoundedCornerShape(16.dp)
+                                    Row(
+                                        modifier = Modifier
+                                            .width(330.dp)
+                                            .then(if (useFirstFocus && idx == 0) Modifier.focusRequester(firstResultFocusRequester) else Modifier)
+                                            .onFocusChanged { if (it.isFocused || it.hasFocus) activeFocusZoneRef.current = TvSearchFocusZone.RESULTS }
+                                            .tvButtonGrow(
+                                                shape = cardShape,
+                                                focusScale = 1.05f,
+                                                onClick = { onOpenStandaloneMatch(m.toScheduleItem()) }
+                                            )
+                                            .clip(cardShape)
+                                            .background(NeliBlackBlueElevated)
+                                            .border(
+                                                1.2.dp,
+                                                if (m.isLive) NeliPink else NeliBlackBlueBorder,
+                                                cardShape
+                                            )
+                                            .clickable { onOpenStandaloneMatch(m.toScheduleItem()) }
+                                            .padding(horizontal = 16.dp, vertical = 14.dp)
+                                            .testTag("tv_search_match_${m.eventId}"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Text(
+                                                text = m.leagueName,
+                                                color = Color(0xFF9AA8C7),
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "${m.homeTeam} vs ${m.awayTeam}",
+                                                color = Color.White,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Column(horizontalAlignment = Alignment.End) {
+                                            Text(
+                                                text = if (m.homeScore != null && m.awayScore != null) "${m.homeScore} - ${m.awayScore}" else "VS",
+                                                color = Color.White,
+                                                fontSize = 16.sp,
+                                                fontWeight = FontWeight.Black
+                                            )
+                                            Text(
+                                                text = when {
+                                                    m.isLive -> "LIVE ${m.statusClock}"
+                                                    m.isEnded -> "FT • Analytics"
+                                                    else -> m.statusClock.ifBlank { "Upcoming" }
+                                                },
+                                                color = when {
+                                                    m.isLive -> NeliLiveRed
+                                                    m.isEnded -> NeliGenreCyan
+                                                    else -> NeliWarmOrange
+                                                },
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.ExtraBold
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 3. Football Teams & Players
+                if (visibleSportsTeams.isNotEmpty() || visibleSportsPlayers.isNotEmpty()) {
+                    val useFirstFocus = !assignedFirstResultFocus
+                    assignedFirstResultFocus = true
+                    item(key = "tv_search_results_teams_players") {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text(
+                                text = "Teams & Players (${visibleSportsTeams.size + visibleSportsPlayers.size})",
+                                color = Color.White,
+                                fontSize = 19.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                modifier = Modifier.padding(horizontal = 40.dp)
+                            )
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 40.dp),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                modifier = Modifier.testTag("tv_search_results_teams_players_row")
+                            ) {
+                                itemsIndexed(visibleSportsTeams, key = { _, t -> "tv_team_${t.teamId}_${t.name}" }) { idx, team ->
+                                    val shape = RoundedCornerShape(14.dp)
+                                    Row(
+                                        modifier = Modifier
+                                            .then(if (useFirstFocus && idx == 0) Modifier.focusRequester(firstResultFocusRequester) else Modifier)
+                                            .onFocusChanged { if (it.isFocused || it.hasFocus) activeFocusZoneRef.current = TvSearchFocusZone.RESULTS }
+                                            .tvButtonGrow(
+                                                shape = shape,
+                                                focusScale = 1.06f,
+                                                onClick = { onOpenTeamProfile(team.toTeamProfileRequest()) }
+                                            )
+                                            .clip(shape)
+                                            .background(NeliBlackBlueElevated)
+                                            .border(1.dp, NeliPink.copy(alpha = 0.55f), shape)
+                                            .clickable { onOpenTeamProfile(team.toTeamProfileRequest()) }
+                                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                                            .testTag("tv_search_team_${team.teamId.ifBlank { team.shortName }}"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        if (team.logoUrl.isNotBlank()) {
+                                            AsyncImage(
+                                                model = team.logoUrl,
+                                                contentDescription = team.name,
+                                                modifier = Modifier.size(32.dp)
+                                            )
+                                        } else {
+                                            Icon(Icons.Default.Groups, contentDescription = team.name, tint = NeliWarmOrange, modifier = Modifier.size(24.dp))
+                                        }
+                                        Column {
+                                            Text(team.name, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                            Text(team.leagueName, color = Color(0xFF9AA8C7), fontSize = 11.5.sp, maxLines = 1)
+                                        }
+                                    }
+                                }
+                                itemsIndexed(visibleSportsPlayers, key = { _, p -> "tv_player_${p.athleteId}_${p.name}" }) { idx, player ->
+                                    val shape = RoundedCornerShape(14.dp)
+                                    Row(
+                                        modifier = Modifier
+                                            .then(if (useFirstFocus && visibleSportsTeams.isEmpty() && idx == 0) Modifier.focusRequester(firstResultFocusRequester) else Modifier)
+                                            .onFocusChanged { if (it.isFocused || it.hasFocus) activeFocusZoneRef.current = TvSearchFocusZone.RESULTS }
+                                            .tvButtonGrow(
+                                                shape = shape,
+                                                focusScale = 1.06f,
+                                                onClick = { onOpenPlayerProfile(player.toPlayerProfileRequest()) }
+                                            )
+                                            .clip(shape)
+                                            .background(NeliBlackBlueElevated)
+                                            .border(1.dp, NeliWarmOrange.copy(alpha = 0.55f), shape)
+                                            .clickable { onOpenPlayerProfile(player.toPlayerProfileRequest()) }
+                                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                                            .testTag("tv_search_player_${player.athleteId.ifBlank { player.name }}"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        if (player.headshotUrl.isNotBlank()) {
+                                            AsyncImage(
+                                                model = player.headshotUrl,
+                                                contentDescription = player.name,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .size(34.dp)
+                                                    .clip(CircleShape)
+                                            )
+                                        } else {
+                                            Icon(Icons.Default.Person, contentDescription = player.name, tint = NeliPink, modifier = Modifier.size(24.dp))
+                                        }
+                                        Column {
+                                            Text(player.name, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                            val sub = listOf(player.position, player.clubName).filter { it.isNotBlank() }.joinToString(" • ")
+                                            if (sub.isNotBlank()) {
+                                                Text(sub, color = Color(0xFF9AA8C7), fontSize = 11.5.sp, maxLines = 1)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 4. Shorts Matches
                 if (visibleShorts.isNotEmpty()) {
                     val useFirstFocus = !assignedFirstResultFocus
                     assignedFirstResultFocus = true
@@ -854,7 +1087,7 @@ fun NeliTvSearchPage(
                     }
                 }
 
-                // 3. Live TV Channel Matches
+                // 5. Live TV Channel Matches
                 if (visibleChannels.isNotEmpty()) {
                     val useFirstFocus = !assignedFirstResultFocus
                     item(key = "tv_search_results_live") {
@@ -888,7 +1121,10 @@ fun NeliTvSearchPage(
                     }
                 }
 
-                if (visibleMoviesAndSeries.isEmpty() && visibleShorts.isEmpty() && visibleChannels.isEmpty() && hasAnyResults) {
+                if (visibleMoviesAndSeries.isEmpty() && visibleShorts.isEmpty() && visibleChannels.isEmpty() &&
+                    visibleSportsMatches.isEmpty() && visibleSportsTeams.isEmpty() && visibleSportsPlayers.isEmpty() &&
+                    hasAnyResults
+                ) {
                     item(key = "tv_search_filtered_empty") {
                         Box(
                             modifier = Modifier

@@ -55,8 +55,10 @@ function createSecureStore({ userDataDir, safeStorage } = {}) {
   const libraryFile = path.join(baseDir, "library.json");
   const sessionFile = path.join(baseDir, "session.bin");
   const subscriptionFile = path.join(baseDir, "subscription.json");
+  const recoveryFile = path.join(baseDir, "recovery.json");
 
-  const defaultDownloadDir = path.join(os.homedir(), "Downloads", "NeliPlay");
+  // Private application storage for in-app offline playback (no external VLC folder required)
+  const defaultDownloadDir = path.join(baseDir, "offline_media");
 
   const defaultSettings = {
     downloadFolder: defaultDownloadDir,
@@ -85,6 +87,7 @@ function createSecureStore({ userDataDir, safeStorage } = {}) {
     watchHistory: [],
     watched: [],
     favorites: [],
+    saved: [],
     episodeProgress: {},
     searchHistory: [],
     downloads: [],
@@ -181,6 +184,8 @@ function createSecureStore({ userDataDir, safeStorage } = {}) {
         continueWatching: cleanContinue,
         watchHistory: Array.isArray(lib.watchHistory) ? lib.watchHistory : [],
         watched: Array.isArray(lib.watched) ? lib.watched : [],
+        favorites: Array.isArray(lib.favorites) ? lib.favorites : [],
+        saved: Array.isArray(lib.saved) ? lib.saved : [],
         episodeProgress: lib.episodeProgress && typeof lib.episodeProgress === "object" ? lib.episodeProgress : {},
       },
     };
@@ -302,29 +307,63 @@ function createSecureStore({ userDataDir, safeStorage } = {}) {
     return saveLibrary(lib);
   }
 
+  function normalizeLibraryEntry(media) {
+    return {
+      id: String(media.id),
+      title: String(media.title || ""),
+      posterUrl: String(media.posterUrl || ""),
+      backdropUrl: String(media.backdropUrl || ""),
+      type: String(media.type || "movie"),
+      genre: String(media.genre || ""),
+      releaseYear: String(media.releaseYear || ""),
+      rating: String(media.rating || ""),
+      streamUrl: String(media.streamUrl || ""),
+      synopsis: String(media.synopsis || ""),
+      isSeries: Boolean(media.isSeries || media.type === "series"),
+      isAdult: isMidnightContentItem(media),
+      savedAtMs: Date.now(),
+    };
+  }
+
   function toggleFavorite(media) {
     if (!media || !media.id) return getLibrary();
     const lib = getLibrary();
-    const exists = lib.favorites.some((f) => f.id === media.id);
+    const targetId = String(media.id);
+    const exists = lib.favorites.some((f) => String(f.id) === targetId);
     if (exists) {
-      lib.favorites = lib.favorites.filter((f) => f.id !== media.id);
+      lib.favorites = lib.favorites.filter((f) => String(f.id) !== targetId);
     } else {
-      lib.favorites = [
-        {
-          id: String(media.id),
-          title: String(media.title || ""),
-          posterUrl: String(media.posterUrl || ""),
-          backdropUrl: String(media.backdropUrl || ""),
-          type: String(media.type || "movie"),
-          genre: String(media.genre || ""),
-          releaseYear: String(media.releaseYear || ""),
-          rating: String(media.rating || ""),
-          isAdult: isMidnightContentItem(media),
-          savedAtMs: Date.now(),
-        },
-        ...lib.favorites,
-      ].slice(0, 200);
+      lib.favorites = [normalizeLibraryEntry(media), ...lib.favorites].slice(0, 200);
     }
+    return saveLibrary(lib);
+  }
+
+  function removeFavorite(id) {
+    if (!id) return getLibrary();
+    const targetId = String(id);
+    const lib = getLibrary();
+    lib.favorites = lib.favorites.filter((f) => String(f.id) !== targetId);
+    return saveLibrary(lib);
+  }
+
+  function toggleSaved(media) {
+    if (!media || !media.id) return getLibrary();
+    const lib = getLibrary();
+    const targetId = String(media.id);
+    const exists = lib.saved.some((s) => String(s.id) === targetId);
+    if (exists) {
+      lib.saved = lib.saved.filter((s) => String(s.id) !== targetId);
+    } else {
+      lib.saved = [normalizeLibraryEntry(media), ...lib.saved].slice(0, 200);
+    }
+    return saveLibrary(lib);
+  }
+
+  function removeSaved(id) {
+    if (!id) return getLibrary();
+    const targetId = String(id);
+    const lib = getLibrary();
+    lib.saved = lib.saved.filter((s) => String(s.id) !== targetId);
     return saveLibrary(lib);
   }
 
@@ -403,6 +442,92 @@ function createSecureStore({ userDataDir, safeStorage } = {}) {
     }
   }
 
+  function getCrashRecoverySnapshot() {
+    const snap = readJson(recoveryFile, null);
+    if (!snap || typeof snap !== "object" || !snap.updatedAtMs) return null;
+    // Ignore stale snapshots older than 24 hours
+    if (Date.now() - Number(snap.updatedAtMs || 0) > 24 * 60 * 60 * 1000) {
+      clearCrashRecoverySnapshot();
+      return null;
+    }
+    return snap;
+  }
+
+  function saveCrashRecoverySnapshot(snapshot) {
+    if (!snapshot || typeof snapshot !== "object") return null;
+    const isMidnightPlayback = snapshot.playback?.item && isMidnightContentItem(snapshot.playback.item);
+    const sanitized = {
+      cleanExit: Boolean(snapshot.cleanExit),
+      route: String(snapshot.route || "home"),
+      libraryTab: String(snapshot.libraryTab || "downloads"),
+      liveTvSubTab: String(snapshot.liveTvSubTab || "channels"),
+      playback:
+        snapshot.playback && snapshot.playback.item && !isMidnightPlayback
+          ? {
+              item: {
+                id: String(snapshot.playback.item.id || ""),
+                title: String(snapshot.playback.item.title || snapshot.playback.item.name || ""),
+                name: String(snapshot.playback.item.name || snapshot.playback.item.title || ""),
+                type: String(snapshot.playback.item.type || "movie"),
+                genre: String(snapshot.playback.item.genre || ""),
+                posterUrl: String(snapshot.playback.item.posterUrl || ""),
+                backdropUrl: String(snapshot.playback.item.backdropUrl || ""),
+                logoUrl: String(snapshot.playback.item.logoUrl || ""),
+                streamUrl: String(snapshot.playback.item.streamUrl || ""),
+                backupStreamUrl: String(snapshot.playback.item.backupStreamUrl || ""),
+                streamFormat: String(snapshot.playback.item.streamFormat || ""),
+                isSeries: Boolean(snapshot.playback.item.isSeries),
+                isLive: Boolean(snapshot.playback.isLive || snapshot.playback.item.isLive),
+                isOffline: Boolean(snapshot.playback.isOffline || snapshot.playback.item.isOffline),
+                clearKeys: snapshot.playback.item.clearKeys || null,
+                playbackSources: Array.isArray(snapshot.playback.item.playbackSources)
+                  ? snapshot.playback.item.playbackSources.slice(0, 6)
+                  : [],
+              },
+              episode: snapshot.playback.episode
+                ? {
+                    id: String(snapshot.playback.episode.id || ""),
+                    title: String(snapshot.playback.episode.title || ""),
+                    seasonNumber: Number(snapshot.playback.episode.seasonNumber || 1),
+                    episodeNumber: Number(snapshot.playback.episode.episodeNumber || 1),
+                    streamUrl: String(snapshot.playback.episode.streamUrl || ""),
+                  }
+                : null,
+              positionSec: Math.max(0, Math.floor(Number(snapshot.playback.positionSec || 0))),
+              durationSec: Math.max(0, Math.floor(Number(snapshot.playback.durationSec || 0))),
+              isLive: Boolean(snapshot.playback.isLive),
+              isOffline: Boolean(snapshot.playback.isOffline),
+            }
+          : null,
+      updatedAtMs: Date.now(),
+    };
+    atomicWriteJson(recoveryFile, sanitized);
+    return sanitized;
+  }
+
+  function markCleanExit() {
+    try {
+      const current = readJson(recoveryFile, null);
+      if (current && typeof current === "object") {
+        atomicWriteJson(recoveryFile, {
+          ...current,
+          cleanExit: true,
+          updatedAtMs: Date.now(),
+        });
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  function clearCrashRecoverySnapshot() {
+    try {
+      if (fs.existsSync(recoveryFile)) fs.unlinkSync(recoveryFile);
+    } catch {
+      // ignore
+    }
+  }
+
   return {
     baseDir,
     defaultDownloadDir,
@@ -418,12 +543,19 @@ function createSecureStore({ userDataDir, safeStorage } = {}) {
     removeContinueWatching,
     clearWatchHistory,
     toggleFavorite,
+    removeFavorite,
+    toggleSaved,
+    removeSaved,
     addSearchHistory,
     clearSearchHistory,
     saveDownloadsList,
     saveSession,
     loadSession,
     clearSession,
+    getCrashRecoverySnapshot,
+    saveCrashRecoverySnapshot,
+    markCleanExit,
+    clearCrashRecoverySnapshot,
   };
 }
 

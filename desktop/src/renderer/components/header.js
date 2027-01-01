@@ -1,20 +1,30 @@
 import { el, clearChildren, safeImageUrl, svgIcon, formatBytes } from "../utils/dom.js";
 import { createDynamicLogoNode } from "./celebrationUi.js";
 
+const QUICK_TOP_TABS = [
+  { id: "home", label: "All" },
+  { id: "movies", label: "Movies" },
+  { id: "series", label: "Series" },
+  { id: "live_tv", label: "Live TV" },
+  { id: "football", label: "Football" },
+];
+
 /**
- * Renders the NeliPlay PC Header:
- * Left: Official NeliPlay wordmark logo + tagline.
- * Center: Quick-search desktop trigger (Ctrl+K).
- * Right: Windows Update badge (independent), "Install Mobile App" QR button (strictly Android APK),
- *        Notifications bell, and User profile chip.
+ * Renders the redesigned NeliPlay PC Header (inspired by Palmtreez & Scryer):
+ * - No duplicate logo when the sidebar is expanded (shows compact mark only when sidebar is collapsed)
+ * - Clean quick-category top tabs (All | Movies | Series | Live TV | Football)
+ * - Sleek pill inline search bar (Ctrl+K) searching Movies, Series, Live TV, Teams, Matches, Players & Midnight
+ * - Offline Mode status indicator + Retry Connection trigger when offline
+ * - Independent Windows Update badge, Download Mobile App QR trigger, Notifications bell, and Profile chip
  */
 export function createHeader(
   mountEl,
   {
     onLogoClick,
+    onQuickNav,
     onQuickSearch,
     onSubmitSearch,
-    onOpenWatchHistory,
+    onRetryConnection,
     onOpenQrPopup,
     onOpenWindowsUpdate,
     onOpenNotifications,
@@ -22,7 +32,11 @@ export function createHeader(
   }
 ) {
   let state = {
-    appInfo: { appName: "NeliPlay", tagline: "Your Home of Swahili Entertainment.", wordmarkDataUrl: "" },
+    appInfo: { appName: "NeliPlay", tagline: "Your Home of Entertainment.", wordmarkDataUrl: "" },
+    activeRoute: "home",
+    liveTvSubTab: "channels",
+    sidebarCollapsed: false,
+    isOffline: false,
     user: null,
     notifications: [],
     unreadNotifications: 0,
@@ -34,42 +48,62 @@ export function createHeader(
   function render() {
     clearChildren(mountEl);
 
-    const logoSrc = safeImageUrl(state.appInfo?.wordmarkDataUrl);
-    const leftGroup = el("div", { className: "header-left" }, [
-      el(
-        "button",
-        {
-          type: "button",
-          className: "header-logo-btn",
-          title: "Go to Home",
-          onClick: onLogoClick,
-        },
-        [
-          state.appInfo?.brandLogoDataUrl
-            ? createDynamicLogoNode({
-                logoUrl: state.appInfo.brandLogoDataUrl,
-                themeId: state.celebrationState?.effectiveLogoId || "default",
-                sizePx: 26,
-              })
-            : null,
-          logoSrc
-            ? el("img", {
-                src: logoSrc,
-                alt: "NeliPlay",
-                className: "header-wordmark",
-              })
-            : el("span", { className: "header-wordmark-fallback", text: "NeliPlay" }),
-        ]
-      ),
-    ]);
+    const activeTopKey =
+      state.activeRoute === "live_tv" && state.liveTvSubTab === "football"
+        ? "football"
+        : state.activeRoute;
 
-    // MovieBox-style live inline search bar
+    const leftChildren = [];
+    if (state.sidebarCollapsed) {
+      leftChildren.push(
+        el(
+          "button",
+          {
+            type: "button",
+            className: "header-logo-btn compact",
+            title: "Go to Home",
+            onClick: onLogoClick,
+          },
+          [
+            state.appInfo?.brandLogoDataUrl
+              ? createDynamicLogoNode({
+                  logoUrl: state.appInfo.brandLogoDataUrl,
+                  themeId: state.celebrationState?.effectiveLogoId || "default",
+                  sizePx: 26,
+                })
+              : null,
+            el("span", { className: "header-wordmark-fallback", text: "NeliPlay" }),
+          ]
+        )
+      );
+    }
+
+    leftChildren.push(
+      el(
+        "nav",
+        { className: "header-quick-tabs", "aria-label": "Quick sections" },
+        QUICK_TOP_TABS.map((tab) =>
+          el("button", {
+            type: "button",
+            className: `header-quick-tab${activeTopKey === tab.id ? " active" : ""}`,
+            text: tab.label,
+            onClick: () => {
+              if (onQuickNav) onQuickNav(tab.id);
+            },
+          })
+        )
+      )
+    );
+
+    const leftGroup = el("div", { className: "header-left" }, leftChildren);
+
+    // Sleek Palmtreez-inspired pill search bar
     const searchInput = el("input", {
       type: "search",
       className: "header-search-input",
-      placeholder: "Search movies, TV shows, Live TV...",
+      placeholder: "Search movies, teams, matches, players, Midnight...",
       value: state.searchQuery || "",
-      "aria-label": "Search movies, series, and Live TV",
+      "aria-label": "Search NeliPlay catalog, teams, matches, and players",
     });
 
     const searchForm = el(
@@ -100,23 +134,38 @@ export function createHeader(
     const userAvatarSrc = safeImageUrl(state.user?.photoUrl);
 
     const rightGroup = el("div", { className: "header-right" }, [
+      state.isOffline
+        ? el(
+            "button",
+            {
+              type: "button",
+              className: "header-pill-btn offline-pill",
+              title: "You are offline. Click to retry internet connection.",
+              onClick: () => (onRetryConnection ? onRetryConnection() : null),
+            },
+            [
+              el("span", { className: "offline-dot" }),
+              el("span", { text: "Offline • Retry" }),
+            ]
+          )
+        : null,
+
       state.windowsUpdate?.updateAvailable
         ? el(
             "button",
             {
               type: "button",
               className: "header-pill-btn accent",
-              title: "New NeliPlay Windows update available",
+              title: "New NeliPlay Windows desktop update available",
               onClick: onOpenWindowsUpdate,
             },
             [
               svgIcon("update", 14),
-              el("span", { text: `Update v${state.windowsUpdate.latestVersion}` }),
+              el("span", { text: `PC Update v${state.windowsUpdate.latestVersion}` }),
             ]
           )
         : null,
 
-      // MovieBox-style vibrant Download Mobile App button
       el(
         "button",
         {
@@ -127,22 +176,7 @@ export function createHeader(
         },
         [
           svgIcon("qr", 15),
-          el("span", { text: "Download App" }),
-        ]
-      ),
-
-      // MovieBox-style Watch History quick button
-      el(
-        "button",
-        {
-          type: "button",
-          className: "header-pill-btn",
-          title: "Open Watch History",
-          onClick: () => (onOpenWatchHistory ? onOpenWatchHistory() : null),
-        },
-        [
-          svgIcon("history", 15),
-          el("span", { text: "Watch history" }),
+          el("span", { text: "Mobile App" }),
         ]
       ),
 
@@ -241,7 +275,7 @@ export function renderAndroidInstallQrModal({ qrInfo, isLoading, onRetry, onOpen
     cardChildren.push(
       el("p", {
         className: "modal-desc",
-        text: "Download NeliPlay on your Android phone to watch Swahili entertainment anywhere.",
+        text: "Download NeliPlay on your Android phone or tablet to watch entertainment anywhere.",
       }),
       el("div", { className: "qr-box" }, [
         qrSrc

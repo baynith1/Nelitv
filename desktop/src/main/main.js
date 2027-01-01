@@ -10,20 +10,26 @@ const {
   Notification,
   dialog,
   ipcMain,
+  net,
   safeStorage,
   shell,
   nativeImage,
   screen,
 } = require("electron");
 
-const { APP_IDENTITY, resolveResourceFile } = require("./platformConfig");
+const { APP_IDENTITY, loadTmdbConfig, resolveResourceFile } = require("./platformConfig");
 const { createSecureStore } = require("./secureStore");
 const { createAuthService } = require("./authService");
 const { createLocationService } = require("./locationService");
 const { createNotificationService } = require("./notificationService");
 const { createPaymentService } = require("./paymentService");
 const { createCatalogService } = require("./catalogService");
-const { createDownloadManager, resolveSafeChildPath } = require("./downloadManager");
+const { createFootballService } = require("./footballService");
+const {
+  createDownloadManager,
+  resolveSafeChildPath,
+  resolveSafeNestedPath,
+} = require("./downloadManager");
 const { createUpdateAndReleaseService } = require("./updateAndReleaseService");
 const { createCelebrationService } = require("./celebrationService");
 
@@ -44,6 +50,7 @@ let locationService = null;
 let notificationService = null;
 let paymentService = null;
 let catalogService = null;
+let footballService = null;
 let downloadManager = null;
 let releaseService = null;
 let celebrationService = null;
@@ -126,7 +133,7 @@ function syncSystemTray(enabled) {
   const iconPath = resolveBrandIconPath();
   const iconImg = iconPath ? nativeImage.createFromPath(iconPath) : nativeImage.createEmpty();
   tray = new Tray(iconImg);
-  tray.setToolTip("NeliPlay — Your Home of Swahili Entertainment.");
+  tray.setToolTip("NeliPlay — Your Home of Entertainment.");
 
   const contextMenu = Menu.buildFromTemplate([
     {
@@ -147,6 +154,9 @@ function syncSystemTray(enabled) {
 
 function performCleanExit() {
   isQuitting = true;
+  if (store) {
+    store.markCleanExit();
+  }
   if (downloadManager) {
     downloadManager.pauseAllActive();
   }
@@ -183,6 +193,7 @@ function createMainWindow() {
   const settings = store.getSettings();
   const bounds = getSafeRestoredBounds(settings.windowBounds);
   const iconPath = resolveBrandIconPath();
+  const windowIcon = iconPath ? nativeImage.createFromPath(iconPath) : undefined;
 
   mainWindow = new BrowserWindow({
     title: "NeliPlay",
@@ -192,8 +203,8 @@ function createMainWindow() {
     y: bounds.y,
     minWidth: 1024,
     minHeight: 640,
-    backgroundColor: "#040712",
-    icon: iconPath,
+    backgroundColor: "#06080f",
+    icon: windowIcon && !windowIcon.isEmpty() ? windowIcon : iconPath,
     show: false,
     autoHideMenuBar: true,
     webPreferences: {
@@ -300,19 +311,52 @@ function registerIpcHandlers() {
         brandLogoDataUrl = "";
       }
     }
+    const tmdbInfo = loadTmdbConfig();
     return {
       ...APP_IDENTITY,
       osPlatform: process.platform,
       arch: process.arch,
       electronVersion: process.versions.electron,
       isPackaged: app.isPackaged,
+      tmdbConfigured: Boolean(tmdbInfo.isConfigured),
+      tmdbMode: tmdbInfo.mode,
       notificationsSupported: notificationService ? notificationService.isSupported() : false,
       wordmarkDataUrl,
       brandLogoDataUrl,
     };
   });
 
+  ipcMain.handle("app:network-status", async () => {
+    const basicOnline = typeof net?.isOnline === "function" ? net.isOnline() : true;
+    if (!basicOnline) {
+      return { online: false, checkedAt: Date.now() };
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
+    try {
+      const res = await fetch(APP_IDENTITY.cdnCatalogUrl, {
+        method: "HEAD",
+        signal: controller.signal,
+      });
+      return { online: res.ok || res.status < 500, checkedAt: Date.now() };
+    } catch {
+      return { online: false, checkedAt: Date.now() };
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
   ipcMain.handle("app:open-external", (_e, url) => openExternalSafe(url));
+
+  // Session & Crash Recovery (restores user to active playback/route after an unexpected shutdown)
+  ipcMain.handle("recovery:get-snapshot", () => store.getCrashRecoverySnapshot());
+  ipcMain.handle("recovery:save-snapshot", (_e, snapshot) =>
+    store.saveCrashRecoverySnapshot(snapshot)
+  );
+  ipcMain.handle("recovery:clear-snapshot", () => {
+    store.clearCrashRecoverySnapshot();
+    return { ok: true };
+  });
 
   ipcMain.handle("window:action", (_e, action) => {
     if (!mainWindow || mainWindow.isDestroyed()) return { ok: false };
@@ -351,7 +395,19 @@ function registerIpcHandlers() {
     return { ok: true };
   });
 
-  // Catalog & Search (region-aware)
+  // Catalog & Search (region-aware + instant startup cache)
+  ipcMain.handle("catalog:instant-cache", () => {
+    const snap = catalogService.getInstantCachedSnapshot();
+    const shelves = catalogService.buildHomeShelves(snap.catalog, snap.channels);
+    return {
+      catalog: snap.catalog,
+      channels: snap.channels,
+      region: snap.region,
+      shelves,
+      fromCache: true,
+    };
+  });
+
   ipcMain.handle("catalog:sync", async (_e, { force } = {}) => {
     const result = await catalogService.syncAll({ force: Boolean(force) });
     const shelves = catalogService.buildHomeShelves(result.catalog, result.channels);
@@ -365,12 +421,18 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle("catalog:home-shelves", async () => {
-    const result = await catalogService.syncAll({ force: false });
-    return catalogService.buildHomeShelves(result.catalog, result.channels);
+    const snap = catalogService.getInstantCachedSnapshot();
+    return catalogService.buildHomeShelves(snap.catalog, snap.channels);
   });
 
   ipcMain.handle("catalog:search", (_e, params) => catalogService.searchCatalog(params || {}));
   ipcMain.handle("catalog:details", (_e, item) => catalogService.fetchMediaDetails(item));
+
+  // Live Football Scores, Standings, Match Analytics & Search (Real ESPN API)
+  ipcMain.handle("football:scoreboard", (_e, params) => footballService.getScoreboard(params || {}));
+  ipcMain.handle("football:standings", (_e, params) => footballService.getLeagueStandings(params || {}));
+  ipcMain.handle("football:analytics", (_e, params) => footballService.getMatchAnalytics(params || {}));
+  ipcMain.handle("football:search", (_e, params) => footballService.searchFootball(params || {}));
 
   // Library (Midnight strictly excluded from Continue Watching ONLY; Watch History preserved)
   ipcMain.handle("library:get", () => store.getLibrary());
@@ -378,10 +440,13 @@ function registerIpcHandlers() {
   ipcMain.handle("library:remove-continue", (_e, id) => store.removeContinueWatching(id));
   ipcMain.handle("library:clear-history", () => store.clearWatchHistory());
   ipcMain.handle("library:toggle-favorite", (_e, media) => store.toggleFavorite(media));
+  ipcMain.handle("library:remove-favorite", (_e, id) => store.removeFavorite(id));
+  ipcMain.handle("library:toggle-saved", (_e, media) => store.toggleSaved(media));
+  ipcMain.handle("library:remove-saved", (_e, id) => store.removeSaved(id));
   ipcMain.handle("library:add-search-history", (_e, query) => store.addSearchHistory(query));
   ipcMain.handle("library:clear-search-history", () => store.clearSearchHistory());
 
-  // Downloads & Native Windows Folder Picker
+  // Downloads & Private Offline Storage
   ipcMain.handle("downloads:list", () => downloadManager.listDownloads());
   ipcMain.handle("downloads:start", (_e, media) => downloadManager.startDownload(media));
   ipcMain.handle("downloads:start-batch", (_e, mediaList) => downloadManager.startBatchDownload(mediaList));
@@ -401,7 +466,9 @@ function registerIpcHandlers() {
     if (!item || !item.filePath || !item.folderPath) {
       return { ok: false, error: "Downloaded file not found." };
     }
-    const safePath = resolveSafeChildPath(item.folderPath, path.basename(item.filePath));
+    const safePath = item.bundleDir
+      ? resolveSafeNestedPath(item.folderPath, item.filePath)
+      : resolveSafeChildPath(item.folderPath, path.basename(item.filePath));
     if (!fs.existsSync(safePath)) {
       return { ok: false, error: "The file no longer exists on disk." };
     }
@@ -413,7 +480,9 @@ function registerIpcHandlers() {
     if (!item || !item.filePath || !item.folderPath) {
       return { ok: false, error: "Downloaded file not found." };
     }
-    const safePath = resolveSafeChildPath(item.folderPath, path.basename(item.filePath));
+    const safePath = item.bundleDir
+      ? resolveSafeNestedPath(item.folderPath, item.filePath)
+      : resolveSafeChildPath(item.folderPath, path.basename(item.filePath));
     if (fs.existsSync(safePath)) {
       shell.showItemInFolder(safePath);
       return { ok: true };
@@ -426,11 +495,17 @@ function registerIpcHandlers() {
       return { ok: false, error: "Downloaded file not found." };
     }
     try {
-      const safePath = resolveSafeChildPath(item.folderPath, path.basename(item.filePath));
+      const safePath = item.bundleDir
+        ? resolveSafeNestedPath(item.folderPath, item.filePath)
+        : resolveSafeChildPath(item.folderPath, path.basename(item.filePath));
       if (!fs.existsSync(safePath)) {
-        return { ok: false, error: "The downloaded file no longer exists on disk." };
+        return { ok: false, error: "The downloaded file no longer exists in private storage." };
       }
-      return { ok: true, fileUrl: pathToFileURL(safePath).href };
+      return {
+        ok: true,
+        fileUrl: pathToFileURL(safePath).href,
+        streamFormat: item.isHls ? "hls" : "mp4",
+      };
     } catch (err) {
       return { ok: false, error: err?.message || "Invalid downloaded file path." };
     }
@@ -717,6 +792,8 @@ app.whenReady().then(() => {
     onNotify: (payload) => notificationService.notify(payload),
   });
 
+  footballService = createFootballService();
+
   catalogService = createCatalogService({
     store,
     locationService,
@@ -730,6 +807,9 @@ app.whenReady().then(() => {
       });
     },
   });
+
+  // Hydrate instant disk cache before opening window so Home renders populated immediately
+  catalogService.getInstantCachedSnapshot();
 
   downloadManager = createDownloadManager({
     store,
@@ -776,6 +856,23 @@ app.whenReady().then(() => {
   createMainWindow();
   syncSystemTray(Boolean(store.getSettings().systemTrayEnabled));
 
+  // Startup Preloading & Background Sync: begins immediately during app initialization without blocking UI
+  catalogService
+    .syncAll({ force: false })
+    .then((result) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        const shelves = catalogService.buildHomeShelves(result.catalog, result.channels);
+        mainWindow.webContents.send("catalog:updated", {
+          catalog: result.catalog,
+          channels: result.channels,
+          region: result.region,
+          shelves,
+          syncedRemote: result.syncedRemote,
+        });
+      }
+    })
+    .catch(() => {});
+
   // Non-blocking startup tasks: resolve region, sync celebration server time, subscription & Windows updates
   locationService
     .resolveRegion({ forceRefresh: false })
@@ -812,6 +909,12 @@ app.whenReady().then(() => {
   setTimeout(() => {
     releaseService.checkForWindowsUpdate({ notifyIfAvailable: true }).catch(() => {});
   }, 8000);
+});
+
+app.on("before-quit", () => {
+  if (store && isQuitting) {
+    store.markCleanExit();
+  }
 });
 
 app.on("window-all-closed", () => {

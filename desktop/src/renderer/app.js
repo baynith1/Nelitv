@@ -8,6 +8,7 @@ import {
   renderLiveTvPage,
   renderContentDetailsModal,
 } from "./pages/homeAndCatalog.js";
+import { renderFootballAnalyticsModal } from "./pages/footballPage.js";
 import { renderSearchPage } from "./pages/searchPage.js";
 import { renderLibraryPage } from "./pages/libraryPage.js";
 import { renderMeAndSettingsPage } from "./pages/meAndSettingsPage.js";
@@ -20,14 +21,16 @@ import {
 const api = window.neliDesktop;
 
 const state = {
-  route: "home", // Launch into Home by default
+  route: "home",
   appInfo: {
     appName: "NeliPlay",
-    version: "5.9.2",
-    tagline: "Your Home of Swahili Entertainment.",
+    version: "1.0.0",
+    tagline: "Your Home of Entertainment.",
     adsEnabled: false,
     forceUpdateEnabled: false,
   },
+  isOffline: typeof navigator !== "undefined" ? !navigator.onLine : false,
+  sidebarCollapsed: window.innerWidth < 1100,
   catalog: [],
   channels: [],
   shelves: null,
@@ -37,8 +40,21 @@ const state = {
   selectedGenreByRoute: {},
   categoryFiltersByRoute: {},
   selectedLiveCategory: "All",
+  liveTvSubTab: "channels", // "channels" | "football"
 
-  // Search state
+  // Live Football Scores, Standings & Analytics state (Real ESPN API)
+  football: {
+    selectedLeague: "all",
+    activeTab: "live", // "live" | "upcoming" | "completed" | "standings"
+    scoreboard: null,
+    standings: null,
+    leagues: [],
+    isLoading: false,
+    isLoadingStandings: false,
+    error: "",
+  },
+
+  // Universal Search state (Movies, Series, Short TV, Midnight 18+, Live TV, Football Teams/Matches/Players)
   searchQuery: "",
   searchFilter: "all",
   searchGenre: "All",
@@ -46,16 +62,18 @@ const state = {
   searchSort: "relevance",
   searchAvailableGenres: ["All"],
   searchResults: [],
+  searchFootballResults: { matches: [], teams: [], players: [] },
   searchSuggestions: [],
   isSearching: false,
 
-  // Library & Downloads
+  // Library & Private In-App Downloads
   libraryTab: "downloads",
   library: {
     continueWatching: [],
     watchHistory: [],
     watched: [],
     favorites: [],
+    saved: [],
     episodeProgress: {},
     searchHistory: [],
     downloads: [],
@@ -102,7 +120,7 @@ const state = {
   celebrationStudioData: null,
 
   // Active modal
-  activeModal: null, // null | { type: "qr" | "details" | "close" | "notifications" | "windows_update" | "celebration" | "super_thanks", ... }
+  activeModal: null, // null | { type: "qr" | "details" | "football_analytics" | "close" | "notifications" | "windows_update" | "celebration" | "super_thanks", ... }
 };
 
 const sidebarMount = document.getElementById("sidebar-mount");
@@ -120,23 +138,74 @@ function showToast(message, kind = "info") {
   }, 4200);
 }
 
-function navigateTo(routeId, { libraryTab = "" } = {}) {
+function saveRecoveryState(playback = undefined) {
+  if (!api?.saveRecoverySnapshot) return;
+  const activePlayback =
+    playback !== undefined
+      ? playback
+      : player.isOpen()
+      ? (() => {
+          const s = player.getActiveSession();
+          return s
+            ? {
+                item: s.item,
+                episode: s.episode,
+                positionSec: s.resumeAtSec || 0,
+                isLive: s.isLive,
+                isOffline: s.isOffline,
+              }
+            : null;
+        })()
+      : null;
+  api
+    .saveRecoverySnapshot({
+      cleanExit: false,
+      route: state.route,
+      libraryTab: state.libraryTab,
+      liveTvSubTab: state.liveTvSubTab,
+      playback: activePlayback,
+    })
+    .catch(() => {});
+}
+
+function navigateTo(routeId, { libraryTab = "", liveTvSubTab = "" } = {}) {
   state.route = routeId || "home";
   if (routeId === "library" && libraryTab) {
     state.libraryTab = libraryTab;
   }
+  if (routeId === "live_tv" && liveTvSubTab) {
+    state.liveTvSubTab = liveTvSubTab;
+    if (liveTvSubTab === "football" && !state.football.scoreboard) {
+      loadFootballScoreboard(false);
+    }
+  }
   sidebar.setActive(state.route);
+  syncHeader();
   renderCurrentPage();
   pageMount.scrollTo({ top: 0 });
+  saveRecoveryState();
 }
 
 const sidebar = createSidebar(sidebarMount, {
   onNavigate: (routeId) => navigateTo(routeId),
   onOpenQrPopup: openAndroidInstallQrPopup,
+  onCollapseChange: (collapsed) => {
+    state.sidebarCollapsed = collapsed;
+    syncHeader();
+  },
 });
 
 const header = createHeader(headerMount, {
   onLogoClick: () => navigateTo("home"),
+  onQuickNav: (tabId) => {
+    if (tabId === "football") {
+      navigateTo("live_tv", { liveTvSubTab: "football" });
+    } else if (tabId === "live_tv") {
+      navigateTo("live_tv", { liveTvSubTab: "channels" });
+    } else {
+      navigateTo(tabId);
+    }
+  },
   onQuickSearch: () => navigateTo("search"),
   onSubmitSearch: (q) => {
     navigateTo("search");
@@ -144,7 +213,7 @@ const header = createHeader(headerMount, {
       scheduleSearch(q, state.searchFilter, false);
     }
   },
-  onOpenWatchHistory: () => navigateTo("library", { libraryTab: "history" }),
+  onRetryConnection: () => retryConnection(),
   onOpenQrPopup: openAndroidInstallQrPopup,
   onOpenWindowsUpdate: () => openWindowsUpdateModal(),
   onOpenNotifications: () => {
@@ -159,12 +228,16 @@ const header = createHeader(headerMount, {
 const player = createDesktopPlayer(playerRoot, {
   getLiveChannels: () => state.channels || [],
   getEpisodeProgressMap: () => state.library?.episodeProgress || {},
+  onPlaybackSnapshot: (snap) => {
+    saveRecoveryState(snap);
+  },
   onRecordProgress: async (payload) => {
     const updatedLib = await api.recordWatchProgress(payload);
     state.library = updatedLib;
     state.shelves = await api.getHomeShelves();
   },
   onClose: async () => {
+    saveRecoveryState(null);
     state.library = await api.getLibrary();
     state.shelves = await api.getHomeShelves();
     if (state.route === "home" || state.route === "library") {
@@ -176,16 +249,153 @@ const player = createDesktopPlayer(playerRoot, {
 function syncHeader() {
   header.update({
     appInfo: state.appInfo,
+    activeRoute: state.route,
+    liveTvSubTab: state.liveTvSubTab,
+    sidebarCollapsed: state.sidebarCollapsed,
+    isOffline: state.isOffline,
     user: state.user,
     notifications: state.notifications,
     unreadNotifications: state.unreadNotifications,
     windowsUpdate: state.windowsUpdate,
     celebrationState: state.celebrationState,
+    searchQuery: state.searchQuery,
   });
   sidebar.setBrandBranding({
     logoUrl: state.appInfo?.brandLogoDataUrl || "",
     themeId: state.celebrationState?.effectiveLogoId || "default",
   });
+}
+
+async function checkOfflineStatus() {
+  const browserOnline = typeof navigator === "undefined" ? true : navigator.onLine !== false;
+  let mainOnline = true;
+  try {
+    const net = await api.getNetworkStatus();
+    if (net && typeof net.online === "boolean") mainOnline = net.online;
+  } catch {
+    mainOnline = browserOnline;
+  }
+  state.isOffline = !(browserOnline && mainOnline);
+  syncHeader();
+  return state.isOffline;
+}
+
+async function retryConnection() {
+  const stillOffline = await checkOfflineStatus();
+  if (stillOffline) {
+    showToast("Still offline. Your downloaded videos are ready in Library → Downloads.", "error");
+    renderCurrentPage();
+    return;
+  }
+  showToast("Back online! Syncing NeliPlay catalog...", "success");
+  await loadCatalog(true);
+  if (state.route === "live_tv" && state.liveTvSubTab === "football") {
+    loadFootballScoreboard(true);
+  }
+}
+
+async function loadFootballScoreboard(force = false) {
+  state.football.isLoading = true;
+  state.football.error = "";
+  if (state.route === "live_tv" && state.liveTvSubTab === "football") {
+    renderCurrentPage();
+  }
+  try {
+    const res = await api.getFootballScoreboard({
+      leagueCode: state.football.selectedLeague,
+      force,
+    });
+    if (res && res.ok) {
+      state.football.scoreboard = res;
+      state.football.leagues = res.leagues || state.football.leagues;
+      if (state.football.activeTab === "live" && (!res.live || res.live.length === 0)) {
+        if (res.completed && res.completed.length > 0) {
+          state.football.activeTab = "completed";
+        } else if (res.upcoming && res.upcoming.length > 0) {
+          state.football.activeTab = "upcoming";
+        }
+      }
+    } else {
+      state.football.error = res?.error || "Unable to load live football scores right now.";
+    }
+  } catch (err) {
+    state.football.error = err?.message || "Football scores temporarily unavailable.";
+  } finally {
+    state.football.isLoading = false;
+    if (state.route === "live_tv" && state.liveTvSubTab === "football") {
+      renderCurrentPage();
+    }
+  }
+}
+
+async function loadFootballStandings(force = false) {
+  state.football.isLoadingStandings = true;
+  if (state.route === "live_tv" && state.liveTvSubTab === "football") {
+    renderCurrentPage();
+  }
+  try {
+    const targetLeague =
+      state.football.selectedLeague === "all" ? "eng.1" : state.football.selectedLeague;
+    const res = await api.getFootballStandings({ leagueCode: targetLeague, force });
+    state.football.standings = res;
+  } catch (err) {
+    state.football.standings = { ok: false, rows: [], error: err?.message || "Unable to load standings." };
+  } finally {
+    state.football.isLoadingStandings = false;
+    if (state.route === "live_tv" && state.liveTvSubTab === "football") {
+      renderCurrentPage();
+    }
+  }
+}
+
+async function openFootballMatchAnalytics(match, force = false) {
+  if (!match || !match.id) return;
+  state.activeModal = {
+    type: "football_analytics",
+    match,
+    analytics: null,
+    isLoading: true,
+    error: "",
+  };
+  renderModal();
+  try {
+    const res = await api.getFootballAnalytics({
+      leagueCode: match.leagueCode || "eng.1",
+      eventId: match.id,
+      force,
+    });
+    if (state.activeModal?.type === "football_analytics" && state.activeModal.match?.id === match.id) {
+      if (res && res.ok) {
+        state.activeModal = {
+          type: "football_analytics",
+          match,
+          analytics: res,
+          isLoading: false,
+          error: "",
+        };
+      } else {
+        state.activeModal = {
+          type: "football_analytics",
+          match,
+          analytics: null,
+          isLoading: false,
+          error: res?.error || "Could not load match analytics right now.",
+        };
+      }
+      renderModal();
+    }
+  } catch (err) {
+    if (state.activeModal?.type === "football_analytics" && state.activeModal.match?.id === match.id) {
+      state.activeModal = {
+        type: "football_analytics",
+        match,
+        analytics: null,
+        isLoading: false,
+        error: err?.message || "Could not load match analytics.",
+      };
+      renderModal();
+    }
+  }
 }
 
 async function refreshCelebrationState({ allowOpenModal = false } = {}) {
@@ -229,11 +439,15 @@ function openWindowsUpdateModal() {
 }
 
 async function openDetailsModal(item) {
-  state.activeModal = { type: "details", item };
+  state.activeModal = { type: "details", item, isDetailsLoading: true };
   renderModal();
   const hydrated = await api.getMediaDetails(item).catch(() => item);
   if (state.activeModal?.type === "details" && state.activeModal.item?.id === item.id) {
-    state.activeModal = { type: "details", item: hydrated || item };
+    state.activeModal = {
+      type: "details",
+      item: hydrated || item,
+      isDetailsLoading: false,
+    };
     renderModal();
   }
 }
@@ -244,9 +458,13 @@ async function playVodItem(item, episode = null) {
       !episode && !item.streamUrl ? await api.getMediaDetails(item).catch(() => item) : item;
     const epToPlay = episode || hydrated.episodes?.[0] || null;
     const savedContinue = (state.library.continueWatching || []).find((c) => c.id === hydrated.id);
+    const savedHistory = (state.library.watchHistory || []).find(
+      (h) => h.id === hydrated.id && !h.isAdult && Number(h.progressPercent || 0) < 92
+    );
     const savedEp = epToPlay ? state.library.episodeProgress?.[epToPlay.id] : null;
-    // Midnight is excluded from Continue Watching so it always starts cleanly at 0
-    const resumeAtSec = hydrated.isAdult ? 0 : savedEp?.positionSec || savedContinue?.positionSec || 0;
+    const resumeAtSec = hydrated.isAdult
+      ? 0
+      : savedEp?.positionSec || savedContinue?.positionSec || savedHistory?.positionSec || Number(item.positionSec || 0) || 0;
     state.activeModal = null;
     renderModal();
     await player.open({ item: hydrated, episode: epToPlay, resumeAtSec, isLive: false });
@@ -268,7 +486,7 @@ async function playLiveChannel(channel) {
 async function handleStartDownload(media) {
   const res = await api.startDownload(media);
   if (res.ok) {
-    showToast(`Started downloading "${media.title}"`, "success");
+    showToast(`Started downloading "${media.title}" for in-app offline playback`, "success");
     state.downloads = await api.listDownloads();
     sidebar.setActiveDownloadCount(
       state.downloads.filter((d) => d.status === "downloading" || d.status === "queued").length
@@ -312,6 +530,7 @@ function scheduleSearch(
   const trimmed = String(query || "").trim();
   if (!trimmed) {
     state.searchResults = [];
+    state.searchFootballResults = { matches: [], teams: [], players: [] };
     state.searchSuggestions = [];
     state.searchAvailableGenres = ["All"];
     state.isSearching = false;
@@ -319,51 +538,66 @@ function scheduleSearch(
     return;
   }
 
-  // Stage 1 (Instant <30ms): show local catalog + Live TV hits immediately with zero waiting
   state.isSearching = true;
-  api
-    .searchCatalog({
-      query,
-      filter,
-      genre: state.searchGenre,
-      year: state.searchYear,
-      sortBy: state.searchSort,
-      includeRemote: false,
-    })
-    .then((localRes) => {
-      if (seq !== searchRequestSeq || state.searchQuery !== query) return;
-      const localItems = localRes?.results || [];
-      state.searchResults = localItems;
-      state.searchSuggestions = localRes?.suggestions || [];
-      state.searchAvailableGenres = localRes?.availableGenres || ["All"];
-      // Clear spinner immediately as soon as local hits are visible (or for 1-char prefixes)
-      if (localItems.length > 0 || trimmed.length < 2) {
-        state.isSearching = false;
-      }
-      renderCurrentPage();
-    })
-    .catch(() => {});
-
-  if (trimmed.length < 2) {
-    return;
-  }
-
-  // Stage 2 (Fast remote <=1.6s): enrich with Cloudflare Edge, Hongniu & IMDb suggestions
-  const delayMs = saveHistory ? 0 : 60;
-  searchDebounceTimer = setTimeout(async () => {
-    try {
-      const res = await api.searchCatalog({
+  if (filter !== "football") {
+    api
+      .searchCatalog({
         query,
         filter,
         genre: state.searchGenre,
         year: state.searchYear,
         sortBy: state.searchSort,
-        includeRemote: true,
-      });
+        includeRemote: false,
+      })
+      .then((localRes) => {
+        if (seq !== searchRequestSeq || state.searchQuery !== query) return;
+        const localItems = localRes?.results || [];
+        state.searchResults = localItems;
+        state.searchSuggestions = localRes?.suggestions || [];
+        state.searchAvailableGenres = localRes?.availableGenres || ["All"];
+        if (localItems.length > 0 || trimmed.length < 2) {
+          state.isSearching = false;
+        }
+        renderCurrentPage();
+      })
+      .catch(() => {});
+  }
+
+  if (trimmed.length < 2) {
+    return;
+  }
+
+  const delayMs = saveHistory ? 0 : 75;
+  searchDebounceTimer = setTimeout(async () => {
+    try {
+      const wantFootball = filter === "all" || filter === "football";
+      const wantCatalog = filter !== "football";
+
+      const [catRes, fbRes] = await Promise.all([
+        wantCatalog
+          ? api.searchCatalog({
+              query,
+              filter,
+              genre: state.searchGenre,
+              year: state.searchYear,
+              sortBy: state.searchSort,
+              includeRemote: true,
+            })
+          : Promise.resolve({ results: [], suggestions: [], availableGenres: ["All"] }),
+        wantFootball
+          ? api.searchFootball({ query }).catch(() => ({ matches: [], teams: [], players: [] }))
+          : Promise.resolve({ matches: [], teams: [], players: [] }),
+      ]);
+
       if (seq !== searchRequestSeq || state.searchQuery !== query) return;
-      state.searchResults = res.results || [];
-      state.searchSuggestions = res.suggestions || [];
-      state.searchAvailableGenres = res.availableGenres || ["All"];
+      state.searchResults = catRes?.results || [];
+      state.searchFootballResults = {
+        matches: fbRes?.matches || [],
+        teams: fbRes?.teams || [],
+        players: fbRes?.players || [],
+      };
+      state.searchSuggestions = catRes?.suggestions || [];
+      state.searchAvailableGenres = catRes?.availableGenres || ["All"];
       state.isSearching = false;
       if (saveHistory && trimmed.length >= 2) {
         state.library.searchHistory = await api.addSearchHistory(trimmed);
@@ -410,26 +644,34 @@ function renderModal() {
     return;
   }
 
+  if (modal.type === "football_analytics") {
+    modalRoot.appendChild(
+      renderFootballAnalyticsModal({
+        match: modal.match,
+        analytics: modal.analytics,
+        isLoading: modal.isLoading,
+        error: modal.error,
+        onRetry: () => openFootballMatchAnalytics(modal.match, true),
+        onClose: () => {
+          state.activeModal = null;
+          renderModal();
+        },
+      })
+    );
+    return;
+  }
+
   if (modal.type === "details") {
     const isFavorite = (state.library.favorites || []).some((f) => f.id === modal.item.id);
-    const targetGenre = String(modal.item.genre || "").toLowerCase();
-    const relatedItems = (state.catalog || [])
-      .filter((c) => {
-        if (!c || c.id === modal.item.id) return false;
-        if (!modal.item.isAdult && c.isAdult) return false;
-        return (
-          (targetGenre && String(c.genre || "").toLowerCase() === targetGenre) ||
-          c.type === modal.item.type
-        );
-      })
-      .slice(0, 6);
+    const isSaved = (state.library.saved || []).some((s) => s.id === modal.item.id);
 
     modalRoot.appendChild(
       renderContentDetailsModal({
         item: modal.item,
+        isDetailsLoading: Boolean(modal.isDetailsLoading),
         isFavorite,
+        isSaved,
         episodeProgress: state.library.episodeProgress || {},
-        relatedItems,
         onPlay: (item) => playVodItem(item),
         onPlayEpisode: (item, ep) => playVodItem(item, ep),
         onDownload: handleStartDownload,
@@ -437,8 +679,18 @@ function renderModal() {
         onToggleFavorite: async (item) => {
           state.library = await api.toggleFavorite(item);
           renderModal();
+          if (state.route === "library") renderCurrentPage();
           showToast(
-            isFavorite ? `Removed "${item.title}" from Library` : `Saved "${item.title}" to Library`,
+            isFavorite ? `Removed "${item.title}" from Favorites` : `Added "${item.title}" to Favorites`,
+            "success"
+          );
+        },
+        onToggleSaved: async (item) => {
+          state.library = await api.toggleSaved(item);
+          renderModal();
+          if (state.route === "library") renderCurrentPage();
+          showToast(
+            isSaved ? `Removed "${item.title}" from Saved` : `Saved "${item.title}" to Library`,
             "success"
           );
         },
@@ -518,7 +770,7 @@ function renderModal() {
     return;
   }
 
-  // Independent Windows PC Auto-Update Approval Modal (user-approved only; never forced!)
+  // Independent Windows PC Auto-Update Approval Modal
   if (modal.type === "windows_update") {
     const u = state.windowsUpdate;
     const upState = state.updaterState || {};
@@ -567,15 +819,15 @@ function renderModal() {
                     text: `Version ${targetVersion} for Windows ${
                       state.appInfo?.arch || "x64"
                     } is available (current: v${
-                      u?.currentVersion || state.appInfo?.version || "5.7.0"
-                    }). Your settings, encrypted session, and download metadata are preserved.`,
+                      u?.currentVersion || state.appInfo?.version || "1.0.0"
+                    }). Your settings, encrypted session, and offline library are preserved.`,
                   }),
                   upState.error
                     ? el("div", { className: "alert-box error", text: upState.error })
                     : null,
                   el("div", {
                     style:
-                      "background:#060b19;border:1px solid var(--border-subtle);border-radius:12px;padding:14px;font-size:13px;color:var(--text-secondary);white-space:pre-wrap;max-height:220px;overflow-y:auto;margin-bottom:16px;",
+                      "background:#070912;border:1px solid var(--border-subtle);border-radius:12px;padding:14px;font-size:13px;color:var(--text-secondary);white-space:pre-wrap;max-height:220px;overflow-y:auto;margin-bottom:16px;",
                     text: u?.releaseNotes || upState.releaseNotes || "Performance and stability improvements.",
                   }),
                   isDownloading
@@ -658,7 +910,7 @@ function renderModal() {
                   text:
                     upState.statusMessage ||
                     u?.statusMessage ||
-                    "You are running the latest NeliPlay Desktop version.",
+                    "You are running the latest NeliPlay Windows Desktop version.",
                 }),
           ]),
         ]
@@ -708,7 +960,7 @@ function renderModal() {
                       {
                         type: "button",
                         style:
-                          "text-align:left;width:100%;cursor:pointer;padding:12px 14px;border-radius:12px;background:#060b19;border:1px solid var(--border-subtle);color:var(--text-primary);",
+                          "text-align:left;width:100%;cursor:pointer;padding:12px 14px;border-radius:12px;background:#070912;border:1px solid var(--border-subtle);color:var(--text-primary);",
                         onClick: () =>
                           handleNotificationRoute({
                             route: n.targetRoute,
@@ -790,6 +1042,7 @@ function renderCurrentPage() {
         shelves: state.shelves,
         heroIndex: state.heroIndex,
         isLoading: state.isLoadingCatalog,
+        isOffline: state.isOffline,
         error: state.catalogError,
         onSelectHeroIndex: (idx) => {
           state.heroIndex = idx;
@@ -799,7 +1052,7 @@ function renderCurrentPage() {
         onPlayItem: (item) => playVodItem(item),
         onPlayLive: playLiveChannel,
         onNavigate: (dest) => navigateTo(dest),
-        onRetry: () => loadCatalog(true),
+        onRetry: () => retryConnection(),
       })
     );
     return;
@@ -810,12 +1063,43 @@ function renderCurrentPage() {
       renderLiveTvPage({
         channels: state.channels,
         selectedCategory: state.selectedLiveCategory,
+        subTab: state.liveTvSubTab,
+        footballState: state.football,
+        onSelectSubTab: (tab) => {
+          state.liveTvSubTab = tab;
+          syncHeader();
+          if (tab === "football" && !state.football.scoreboard) {
+            loadFootballScoreboard(false);
+          }
+          renderCurrentPage();
+        },
         onSelectCategory: (cat) => {
           state.selectedLiveCategory = cat;
           renderCurrentPage();
         },
         onPlayLive: playLiveChannel,
         onRefresh: () => loadCatalog(true),
+        onSelectFootballLeague: (leagueCode) => {
+          state.football.selectedLeague = leagueCode;
+          loadFootballScoreboard(false);
+          if (state.football.activeTab === "standings") {
+            loadFootballStandings(false);
+          }
+        },
+        onSelectFootballTab: (fbTab) => {
+          state.football.activeTab = fbTab;
+          if (fbTab === "standings") {
+            loadFootballStandings(false);
+          }
+          renderCurrentPage();
+        },
+        onRefreshFootball: () => {
+          loadFootballScoreboard(true);
+          if (state.football.activeTab === "standings") {
+            loadFootballStandings(true);
+          }
+        },
+        onOpenMatchAnalytics: (match) => openFootballMatchAnalytics(match, false),
       })
     );
     return;
@@ -833,12 +1117,12 @@ function renderCurrentPage() {
     const metaByRoute = {
       movies: {
         title: "Movies",
-        subtitle: "Swahili narrated cinema and global HD blockbusters.",
+        subtitle: "Curated HD cinema, global blockbusters, and award-winning films.",
         items: state.catalog.filter((i) => i.type === "movie" && !i.isAdult),
       },
       series: {
         title: "Series",
-        subtitle: "Full multi-season shows and narrated dramas with TV-style episode switching.",
+        subtitle: "Full multi-season shows and dramas with seamless episode switching.",
         items: state.catalog.filter((i) => i.type === "series" && !i.isAdult),
       },
       short_tv: {
@@ -895,6 +1179,7 @@ function renderCurrentPage() {
         sortBy: state.searchSort,
         availableGenres: state.searchAvailableGenres,
         results: state.searchResults,
+        footballResults: state.searchFootballResults,
         suggestions: state.searchSuggestions,
         history: state.library.searchHistory || [],
         isSearching: state.isSearching,
@@ -914,6 +1199,7 @@ function renderCurrentPage() {
         },
         onOpenDetails: openDetailsModal,
         onPlayLive: playLiveChannel,
+        onOpenMatchAnalytics: (match) => openFootballMatchAnalytics(match, false),
       })
     );
     return;
@@ -926,15 +1212,19 @@ function renderCurrentPage() {
         library: state.library,
         downloads: state.downloads,
         downloadFolder: state.settings?.downloadFolder,
+        isOffline: state.isOffline,
+        onRetryConnection: () => retryConnection(),
         onSelectTab: (tab) => {
           state.libraryTab = tab;
           renderCurrentPage();
+          saveRecoveryState();
         },
+        onNavigate: (route) => navigateTo(route),
         onChooseDownloadFolder: async () => {
           const res = await api.chooseDownloadFolder();
           if (!res.cancelled && res.settings) {
             state.settings = res.settings;
-            showToast(`Download folder updated: ${res.downloadFolder}`, "success");
+            showToast(`Offline storage folder updated: ${res.downloadFolder}`, "success");
             renderCurrentPage();
           }
         },
@@ -959,18 +1249,10 @@ function renderCurrentPage() {
           const res = await api.clearCompletedDownloads();
           showToast(`Cleared ${res?.clearedCount || 0} completed item(s) from queue list.`, "info");
         },
-        onOpenDownloadedFile: async (id) => {
-          const res = await api.openDownloadedFile(id);
-          if (!res.ok) showToast(res.error || "Could not open file.", "error");
-        },
-        onShowInFolder: async (id) => {
-          const res = await api.showDownloadInFolder(id);
-          if (!res.ok) showToast(res.error || "File not found on disk.", "error");
-        },
         onPlayLocalDownload: async (d) => {
           const urlRes = await api.getDownloadPlayableUrl(d.id);
           if (!urlRes || !urlRes.ok || !urlRes.fileUrl) {
-            showToast(urlRes?.error || "Downloaded file could not be opened for playback.", "error");
+            showToast(urlRes?.error || "Downloaded file could not be opened for in-app playback.", "error");
             return;
           }
           player
@@ -978,15 +1260,27 @@ function renderCurrentPage() {
               item: {
                 id: d.mediaId || d.id,
                 title: d.title,
-                genre: d.subtitle || "Downloaded",
+                genre: d.subtitle || "Offline Download",
                 posterUrl: d.posterUrl,
                 streamUrl: urlRes.fileUrl,
+                streamFormat: urlRes.streamFormat || "mp4",
                 type: d.type || "movie",
                 isAdult: false,
+                isOffline: true,
               },
               isLive: false,
             })
             .catch((e) => showToast(e.message, "error"));
+        },
+        onRemoveFavorite: async (id) => {
+          state.library = await api.removeFavorite(id);
+          showToast("Removed from Favorites.", "success");
+          renderCurrentPage();
+        },
+        onRemoveSaved: async (id) => {
+          state.library = await api.removeSaved(id);
+          showToast("Removed from Saved.", "success");
+          renderCurrentPage();
         },
         onOpenDetails: openDetailsModal,
         onPlayItem: (item) => playVodItem(item),
@@ -1268,7 +1562,7 @@ function renderCurrentPage() {
           const res = await api.chooseDownloadFolder();
           if (!res.cancelled && res.settings) {
             state.settings = res.settings;
-            showToast(`Download folder set to ${res.downloadFolder}`, "success");
+            showToast(`Offline storage folder set to ${res.downloadFolder}`, "success");
             renderCurrentPage();
           }
         },
@@ -1292,7 +1586,7 @@ function renderCurrentPage() {
           if (state.windowsUpdate?.updateAvailable) {
             openWindowsUpdateModal();
           } else {
-            showToast(state.windowsUpdate?.statusMessage || "Checked for updates.", "info");
+            showToast(state.windowsUpdate?.statusMessage || "Checked for Windows updates.", "info");
           }
         },
         onOpenWindowsUpdateModal: openWindowsUpdateModal,
@@ -1385,9 +1679,11 @@ function renderCurrentPage() {
 }
 
 async function loadCatalog(force = false) {
-  state.isLoadingCatalog = true;
-  state.catalogError = "";
-  renderCurrentPage();
+  if (!state.shelves || force) {
+    state.isLoadingCatalog = true;
+    state.catalogError = "";
+    renderCurrentPage();
+  }
   try {
     const res = await api.syncCatalog(force);
     state.catalog = res.catalog || [];
@@ -1395,7 +1691,9 @@ async function loadCatalog(force = false) {
     state.shelves = res.shelves || null;
     if (res.region) state.region = res.region;
   } catch (err) {
-    state.catalogError = err?.message || "Failed to load catalog.";
+    if (!state.shelves) {
+      state.catalogError = err?.message || "Failed to load catalog.";
+    }
   } finally {
     state.isLoadingCatalog = false;
     renderCurrentPage();
@@ -1405,7 +1703,9 @@ async function loadCatalog(force = false) {
 async function bootstrap() {
   sidebar.setActive("home");
 
+  // 1. Instant Startup Preload: hydrate cached catalog + library + network status in parallel (<50ms)
   const [
+    instantCache,
     appInfo,
     settings,
     library,
@@ -1420,6 +1720,7 @@ async function bootstrap() {
     notifHistory,
     updaterState,
   ] = await Promise.all([
+    api.getInstantCatalogCache().catch(() => null),
     api.getAppInfo(),
     api.getSettings(),
     api.getLibrary(),
@@ -1434,6 +1735,13 @@ async function bootstrap() {
     api.getNotificationHistory(),
     api.getUpdaterState(),
   ]);
+
+  if (instantCache && (instantCache.catalog?.length || instantCache.channels?.length)) {
+    state.catalog = instantCache.catalog || [];
+    state.channels = instantCache.channels || [];
+    state.shelves = instantCache.shelves || null;
+    state.isLoadingCatalog = false;
+  }
 
   state.appInfo = appInfo || state.appInfo;
   state.settings = settings;
@@ -1452,9 +1760,93 @@ async function bootstrap() {
   sidebar.setActiveDownloadCount(
     state.downloads.filter((d) => d.status === "downloading" || d.status === "queued").length
   );
-  syncHeader();
 
-  // Subscribe to main-process push events
+  // 2. Detect Offline Launch & Auto-Route to Library -> Downloads immediately (no endless spinner)
+  const offlineAtBoot = await checkOfflineStatus();
+  const recoverySnapshot = await api.getRecoverySnapshot().catch(() => null);
+
+  if (offlineAtBoot) {
+    state.route = "library";
+    state.libraryTab = "downloads";
+    state.isLoadingCatalog = false;
+    sidebar.setActive("library");
+  } else if (recoverySnapshot && recoverySnapshot.cleanExit === false) {
+    // Crash Recovery: restore user cleanly back to their previous route / active stream
+    if (recoverySnapshot.route) {
+      state.route = recoverySnapshot.route;
+      if (recoverySnapshot.libraryTab) state.libraryTab = recoverySnapshot.libraryTab;
+      if (recoverySnapshot.liveTvSubTab) state.liveTvSubTab = recoverySnapshot.liveTvSubTab;
+      sidebar.setActive(state.route);
+    }
+  }
+
+  syncHeader();
+  renderCurrentPage();
+
+  // If app closed unexpectedly while user was watching a video/channel, restore playback automatically!
+  if (
+    recoverySnapshot &&
+    recoverySnapshot.cleanExit === false &&
+    recoverySnapshot.playback &&
+    recoverySnapshot.playback.item &&
+    recoverySnapshot.playback.item.streamUrl &&
+    (!offlineAtBoot || recoverySnapshot.playback.isOffline)
+  ) {
+    const pb = recoverySnapshot.playback;
+    api.clearRecoverySnapshot().catch(() => {});
+    setTimeout(() => {
+      player
+        .open({
+          item: pb.item,
+          episode: pb.episode || null,
+          resumeAtSec: pb.isLive ? 0 : Number(pb.positionSec || 0),
+          isLive: Boolean(pb.isLive),
+        })
+        .then(() => {
+          showToast(
+            `Session restored — resuming "${pb.item.title || pb.item.name}" where you left off.`,
+            "success"
+          );
+        })
+        .catch(() => {});
+    }, 350);
+  } else {
+    saveRecoveryState(null);
+  }
+
+  // Monitor live network transitions
+  window.addEventListener("offline", () => {
+    state.isOffline = true;
+    syncHeader();
+    showToast("Offline Mode enabled. Downloaded videos remain playable in Library → Downloads.", "info");
+    renderCurrentPage();
+  });
+  window.addEventListener("online", () => {
+    state.isOffline = false;
+    syncHeader();
+    showToast("Connection restored! Refreshing catalog...", "success");
+    loadCatalog(true);
+  });
+
+  // Subscribe to background startup sync push updates
+  api.onCatalogUpdated((payload) => {
+    if (!payload) return;
+    state.catalog = payload.catalog || state.catalog;
+    state.channels = payload.channels || state.channels;
+    state.shelves = payload.shelves || state.shelves;
+    state.isLoadingCatalog = false;
+    if (
+      state.route === "home" ||
+      state.route === "live_tv" ||
+      state.route === "movies" ||
+      state.route === "series" ||
+      state.route === "short_tv" ||
+      state.route === "midnight"
+    ) {
+      renderCurrentPage();
+    }
+  });
+
   api.onDownloadsUpdated((items) => {
     state.downloads = items || [];
     sidebar.setActiveDownloadCount(
@@ -1521,8 +1913,18 @@ async function bootstrap() {
     }
   });
 
-  await loadCatalog(false);
-  await refreshCelebrationState({ allowOpenModal: true });
+  if (!offlineAtBoot) {
+    loadCatalog(false);
+    refreshCelebrationState({ allowOpenModal: true });
+    // Silent independent Windows update check
+    api
+      .checkWindowsUpdate()
+      .then((u) => {
+        state.windowsUpdate = u;
+        syncHeader();
+      })
+      .catch(() => {});
+  }
 
   // Rotate hero banner gently on Home
   setInterval(() => {
@@ -1561,15 +1963,6 @@ async function bootstrap() {
       renderModal();
     }
   });
-
-  // Silent independent Windows update check (only shows header badge; NEVER pops up a force-update dialog)
-  api
-    .checkWindowsUpdate()
-    .then((u) => {
-      state.windowsUpdate = u;
-      syncHeader();
-    })
-    .catch(() => {});
 }
 
 bootstrap();

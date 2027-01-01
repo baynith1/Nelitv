@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -37,12 +38,15 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SportsSoccer
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Tv
 import com.example.ai.NeliVoiceActionType
@@ -91,7 +95,12 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
+import com.example.data.FootballUniversalSearchResult
+import com.example.data.LiveMatchScheduleItem
 import com.example.data.MediaContentRepository
+import com.example.data.NeliFreeSportsLiveEngine
+import com.example.data.PlayerProfileRequest
+import com.example.data.TeamProfileRequest
 import com.example.data.TmdbRepository
 import com.example.model.LiveChannel
 import com.example.model.MediaContent
@@ -101,9 +110,11 @@ import com.example.ui.components.SelectedCastTarget
 import com.example.ui.theme.NeliBackground
 import com.example.ui.theme.NeliGenreCyan
 import com.example.ui.theme.NeliGold
+import com.example.ui.theme.NeliLiveRed
 import com.example.ui.theme.NeliLogoButtonBrush
 import com.example.ui.theme.NeliMagenta
 import com.example.ui.theme.NeliNeonCyan
+import com.example.ui.theme.NeliPink
 import com.example.ui.theme.NeliSurface
 import com.example.ui.theme.NeliTextPrimary
 import com.example.ui.theme.NeliTextSecondary
@@ -181,6 +192,9 @@ fun NeliplayInstagramDiscoveryScreen(
     onMediaSelected: (MediaContent) -> Unit,
     onChannelSelected: (LiveChannel) -> Unit,
     onOpenGenre: (String) -> Unit = {},
+    onOpenStandaloneMatch: (LiveMatchScheduleItem) -> Unit = {},
+    onOpenTeamProfile: (TeamProfileRequest) -> Unit = {},
+    onOpenPlayerProfile: (PlayerProfileRequest) -> Unit = {},
     networkRestoredTick: Long = 0L,
     modifier: Modifier = Modifier
 ) {
@@ -273,8 +287,29 @@ fun NeliplayInstagramDiscoveryScreen(
     var completedRemoteQuery by remember { mutableStateOf("") }
     var remoteResultsState by remember { mutableStateOf("" to emptyList<MediaContent>()) }
     var tmdbBridgeState by remember { mutableStateOf("" to com.example.data.TmdbSearchBridgeResult()) }
+    var sportsSearchState by remember { mutableStateOf("" to FootballUniversalSearchResult()) }
+    var isSearchingSports by remember { mutableStateOf(false) }
     var remoteUpdateTick by remember { mutableStateOf(0) }
     var bridgeUpdateTick by remember { mutableStateOf(0) }
+
+    LaunchedEffect(cleanQuery, searchTriggerTick, networkRestoredTick) {
+        val targetKey = cleanQuery.lowercase()
+        if (cleanQuery.length >= 2) {
+            isSearchingSports = true
+            try {
+                val res = NeliFreeSportsLiveEngine.searchSports(cleanQuery)
+                sportsSearchState = targetKey to res
+            } catch (_: Exception) {
+                sportsSearchState = targetKey to FootballUniversalSearchResult()
+            } finally {
+                isSearchingSports = false
+            }
+        } else {
+            isSearchingSports = false
+            sportsSearchState = "" to FootballUniversalSearchResult()
+        }
+    }
+    val sportsSearchResult = if (sportsSearchState.first == queryLower) sportsSearchState.second else FootballUniversalSearchResult()
 
     val cachedBridgeSync = remember(cleanQuery) {
         if (cleanQuery.length >= 2) TmdbRepository.getCachedFastSearchSync(cleanQuery) else null
@@ -503,7 +538,8 @@ fun NeliplayInstagramDiscoveryScreen(
                 val matchesTab = when (resultFilterTab) {
                     "Movie" -> media.isMovie && !media.isSeries
                     "Series" -> media.isSeries
-                    "Live TV" -> false
+                    "Midnight 18+" -> isMatureItem
+                    "Live TV", "Matches & Teams" -> false
                     else -> true
                 }
                 if (!matchesTab) return 0
@@ -748,7 +784,7 @@ fun NeliplayInstagramDiscoveryScreen(
     }
 
     val searchResultsLive = remember(allSearchableLiveChannels, queryLower, resultFilterTab, regionInfo.countryCode, regionInfo.isTanzania) {
-        if (queryLower.isBlank() || resultFilterTab == "Movie" || resultFilterTab == "Series") {
+        if (queryLower.isBlank() || resultFilterTab == "Movie" || resultFilterTab == "Series" || resultFilterTab == "Matches & Teams" || resultFilterTab == "Midnight 18+") {
             emptyList()
         } else {
             allSearchableLiveChannels.filter { ch ->
@@ -940,9 +976,9 @@ fun NeliplayInstagramDiscoveryScreen(
                 ) {
                     if (draftQuery.isEmpty()) {
                         Text(
-                            text = "Search Movie / Series / Live TV / Country",
+                            text = "Search Movie, Series, Teams, Matches, Players, 18+...",
                             color = NeliTextSecondary,
-                            fontSize = 13.5.sp,
+                            fontSize = 13.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -1401,33 +1437,50 @@ fun NeliplayInstagramDiscoveryScreen(
                     }
                 }
             } else {
-                // ── ACTIVE SEARCH POSTER & LIVE TV RESULTS VIEW ──
+                // ── ACTIVE SEARCH POSTER, SPORTS & LIVE TV RESULTS VIEW ──
+                val showSportsResults = resultFilterTab == "All" || resultFilterTab == "Matches & Teams"
+                val hasVisibleSportsResults = showSportsResults && !sportsSearchResult.isEmpty
+                val availableFilterTabs = remember(isFamilyMode) {
+                    buildList {
+                        add("All")
+                        add("Movie")
+                        add("Series")
+                        add("Matches & Teams")
+                        add("Live TV")
+                        if (!isFamilyMode) add("Midnight 18+")
+                    }
+                }
                 Column(modifier = Modifier.fillMaxSize()) {
-                    // Underlined Filter Tabs: All / Movie / Series / Live TV
-                    Row(
+                    // Horizontally Scrollable Underlined Filter Tabs
+                    androidx.compose.foundation.lazy.LazyRow(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(20.dp)
+                            .padding(vertical = 4.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(18.dp)
                     ) {
-                        listOf("All", "Movie", "Series", "Live TV").forEach { tab ->
+                        items(availableFilterTabs, key = { "search_tab_$it" }) { tab ->
                             val selected = resultFilterTab == tab
                             Column(
                                 modifier = Modifier
+                                    .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(8.dp))
                                     .tvGeminiFocusable(
                                         shape = RoundedCornerShape(8.dp),
                                         onClick = { resultFilterTab = tab }
                                     )
                                     .clickable { resultFilterTab = tab }
-                                    .padding(horizontal = 6.dp, vertical = 4.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
+                                    .padding(horizontal = 6.dp, vertical = 6.dp)
+                                    .testTag("search_filter_tab_${tab.lowercase().replace(Regex("[^a-z0-9]+"), "_")}"),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
                             ) {
                                 Text(
                                     text = tab,
                                     color = if (selected) NeliTextPrimary else NeliTextSecondary,
-                                    fontSize = 15.sp,
-                                    fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium
+                                    fontSize = 14.5.sp,
+                                    fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium,
+                                    maxLines = 1
                                 )
                                 Spacer(modifier = Modifier.height(5.dp))
                                 Box(
@@ -1448,6 +1501,299 @@ fun NeliplayInstagramDiscoveryScreen(
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
+                        // Matching Football Matches (Live, Upcoming & Ended — tapping opens Live/Final Analytics Player)
+                        if (showSportsResults && sportsSearchResult.matches.isNotEmpty()) {
+                            item(key = "search_sports_matches_header") {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.SportsSoccer,
+                                        contentDescription = null,
+                                        tint = NeliWarmOrange,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Matches (${sportsSearchResult.matches.size})",
+                                        color = NeliGenreCyan,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                }
+                            }
+                            items(sportsSearchResult.matches, key = { "sports_match_${it.leagueSlug}_${it.eventId}" }) { m ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 64.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(Color(0xFF151722))
+                                        .border(
+                                            1.dp,
+                                            if (m.isLive) NeliPink.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.08f),
+                                            RoundedCornerShape(12.dp)
+                                        )
+                                        .tvGeminiFocusable(
+                                            shape = RoundedCornerShape(12.dp),
+                                            onClick = {
+                                                recentSearches = saveRecentSearch(context, cleanQuery)
+                                                onOpenStandaloneMatch(m.toScheduleItem())
+                                            }
+                                        )
+                                        .clickable {
+                                            recentSearches = saveRecentSearch(context, cleanQuery)
+                                            onOpenStandaloneMatch(m.toScheduleItem())
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                                        .testTag("search_sports_match_${m.eventId}"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(
+                                            text = m.leagueName,
+                                            color = NeliTextSecondary,
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            if (m.homeLogo.isNotBlank()) {
+                                                AsyncImage(
+                                                    model = m.homeLogo,
+                                                    contentDescription = m.homeTeam,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                            Text(
+                                                text = m.homeTeam,
+                                                color = NeliTextPrimary,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            Text(
+                                                text = "vs",
+                                                color = NeliTextSecondary,
+                                                fontSize = 11.sp
+                                            )
+                                            Text(
+                                                text = m.awayTeam,
+                                                color = NeliTextPrimary,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            if (m.awayLogo.isNotBlank()) {
+                                                AsyncImage(
+                                                    model = m.awayLogo,
+                                                    contentDescription = m.awayTeam,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = if (m.homeScore != null && m.awayScore != null) "${m.homeScore} - ${m.awayScore}" else "VS",
+                                            color = NeliTextPrimary,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Black
+                                        )
+                                        Text(
+                                            text = when {
+                                                m.isLive -> "LIVE ${m.statusClock}"
+                                                m.isEnded -> "FT • Stats"
+                                                else -> m.statusClock.ifBlank { "Upcoming" }
+                                            },
+                                            color = when {
+                                                m.isLive -> NeliLiveRed
+                                                m.isEnded -> NeliGenreCyan
+                                                else -> NeliWarmOrange
+                                            },
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Matching Football Teams & Clubs
+                        if (showSportsResults && sportsSearchResult.teams.isNotEmpty()) {
+                            item(key = "search_sports_teams_row") {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Groups,
+                                            contentDescription = null,
+                                            tint = NeliMagenta,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = "Football Teams (${sportsSearchResult.teams.size})",
+                                            color = NeliGenreCyan,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                    }
+                                    androidx.compose.foundation.lazy.LazyRow(
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        items(sportsSearchResult.teams, key = { "sports_team_${it.teamId}_${it.name}" }) { team ->
+                                            Row(
+                                                modifier = Modifier
+                                                    .heightIn(min = 52.dp)
+                                                    .clip(RoundedCornerShape(14.dp))
+                                                    .background(Color(0xFF1A1B27))
+                                                    .border(0.9.dp, NeliMagenta.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+                                                    .clickable {
+                                                        recentSearches = saveRecentSearch(context, cleanQuery)
+                                                        onOpenTeamProfile(team.toTeamProfileRequest())
+                                                    }
+                                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                                                    .testTag("search_sports_team_${team.teamId.ifBlank { team.shortName }}"),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                if (team.logoUrl.isNotBlank()) {
+                                                    AsyncImage(
+                                                        model = team.logoUrl,
+                                                        contentDescription = team.name,
+                                                        modifier = Modifier.size(28.dp)
+                                                    )
+                                                } else {
+                                                    Icon(
+                                                        imageVector = Icons.Default.SportsSoccer,
+                                                        contentDescription = team.name,
+                                                        tint = NeliWarmOrange,
+                                                        modifier = Modifier.size(22.dp)
+                                                    )
+                                                }
+                                                Column {
+                                                    Text(
+                                                        text = team.name,
+                                                        color = NeliTextPrimary,
+                                                        fontSize = 12.5.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        maxLines = 1
+                                                    )
+                                                    Text(
+                                                        text = team.leagueName,
+                                                        color = NeliTextSecondary,
+                                                        fontSize = 10.5.sp,
+                                                        maxLines = 1
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Matching Football Players
+                        if (showSportsResults && sportsSearchResult.players.isNotEmpty()) {
+                            item(key = "search_sports_players_row") {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Person,
+                                            contentDescription = null,
+                                            tint = NeliGold,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = "Football Players (${sportsSearchResult.players.size})",
+                                            color = NeliGenreCyan,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                    }
+                                    androidx.compose.foundation.lazy.LazyRow(
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        items(sportsSearchResult.players, key = { "sports_player_${it.athleteId}_${it.name}" }) { player ->
+                                            Row(
+                                                modifier = Modifier
+                                                    .heightIn(min = 52.dp)
+                                                    .clip(RoundedCornerShape(14.dp))
+                                                    .background(Color(0xFF1A1B27))
+                                                    .border(0.9.dp, NeliWarmOrange.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                                                    .clickable {
+                                                        recentSearches = saveRecentSearch(context, cleanQuery)
+                                                        onOpenPlayerProfile(player.toPlayerProfileRequest())
+                                                    }
+                                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                                                    .testTag("search_sports_player_${player.athleteId.ifBlank { player.name }}"),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                if (player.headshotUrl.isNotBlank()) {
+                                                    AsyncImage(
+                                                        model = player.headshotUrl,
+                                                        contentDescription = player.name,
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier
+                                                            .size(30.dp)
+                                                            .clip(CircleShape)
+                                                    )
+                                                } else {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(30.dp)
+                                                            .clip(CircleShape)
+                                                            .background(NeliLogoButtonBrush),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.Person,
+                                                            contentDescription = player.name,
+                                                            tint = Color.White,
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                    }
+                                                }
+                                                Column {
+                                                    Text(
+                                                        text = player.name,
+                                                        color = NeliTextPrimary,
+                                                        fontSize = 12.5.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        maxLines = 1
+                                                    )
+                                                    val sub = listOf(player.position, player.clubName).filter { it.isNotBlank() }.joinToString(" • ")
+                                                    if (sub.isNotBlank()) {
+                                                        Text(
+                                                            text = sub,
+                                                            color = NeliTextSecondary,
+                                                            fontSize = 10.5.sp,
+                                                            maxLines = 1
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         // Matching Live TV channels
                         if (searchResultsLive.isNotEmpty()) {
                             items(searchResultsLive, key = { "live_res_${it.id}" }) { ch ->
@@ -1587,7 +1933,7 @@ fun NeliplayInstagramDiscoveryScreen(
                             }
                         }
 
-                        if (isSearchPending && searchResultsMedia.isEmpty() && searchResultsLive.isEmpty()) {
+                        if ((isSearchPending || isSearchingSports) && searchResultsMedia.isEmpty() && searchResultsLive.isEmpty() && !hasVisibleSportsResults) {
                             item(key = "search_remote_loading") {
                                 Row(
                                     modifier = Modifier
@@ -1612,8 +1958,8 @@ fun NeliplayInstagramDiscoveryScreen(
                             }
                         }
 
-                        // Show compact fallback suggestions ONLY when both local scoring AND remote search completely finished with 0 results
-                        if (!isSearchPending && !isSearchingRemote && completedRemoteQuery == cleanQuery && searchResultsMedia.isEmpty() && searchResultsLive.isEmpty()) {
+                        // Show compact fallback suggestions ONLY when both local scoring AND remote/sports search completely finished with 0 results
+                        if (!isSearchPending && !isSearchingRemote && !isSearchingSports && completedRemoteQuery == cleanQuery && searchResultsMedia.isEmpty() && searchResultsLive.isEmpty() && !hasVisibleSportsResults) {
                             if (relatedMediaItems.isNotEmpty()) {
                                 item(key = "search_related_notice") {
                                     Column(

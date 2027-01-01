@@ -975,6 +975,16 @@ fun HomeScreen(
                         onOpenGenre = { genre ->
                             neliViewModel.openGenrePage(genre)
                         },
+                        onOpenStandaloneMatch = { matchItem ->
+                            activeStandaloneMatch = matchItem
+                        },
+                        onOpenTeamProfile = { teamReq ->
+                            activeSportsPlayer = null
+                            activeSportsTeam = teamReq
+                        },
+                        onOpenPlayerProfile = { playerReq ->
+                            activeSportsPlayer = playerReq
+                        },
                         networkRestoredTick = networkRestoredTick
                     )
                 }

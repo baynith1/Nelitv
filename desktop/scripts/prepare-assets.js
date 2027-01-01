@@ -83,23 +83,44 @@ async function run() {
   }
 
   const pngTarget = path.join(buildDir, "icon.png");
-  const logoPngSource = path.join(assetsDir, "neli_logo.png");
-  if (!fs.existsSync(pngTarget) && fs.existsSync(logoPngSource)) {
+  const logoPngSource = fs.existsSync(path.join(assetsDir, "neli_logo.png"))
+    ? path.join(assetsDir, "neli_logo.png")
+    : path.join(assetsDir, "ic_launcher.png");
+  if (fs.existsSync(logoPngSource)) {
     fs.copyFileSync(logoPngSource, pngTarget);
-    console.log(`[prepare-assets] Copied 512x512 PNG icon: ${pngTarget}`);
+    console.log(`[prepare-assets] Synced official PNG icon: ${pngTarget}`);
   }
 
   const icoTarget = path.join(buildDir, "icon.ico");
-  if (isValidIcoFile(icoTarget)) {
-    console.log(`[prepare-assets] Using verified multi-size Windows icon: ${icoTarget}`);
-  } else {
-    const iconSourcePng = fs.existsSync(path.join(assetsDir, "ic_launcher.png"))
-      ? path.join(assetsDir, "ic_launcher.png")
-      : path.join(assetsDir, "neli_logo.png");
-    if (fs.existsSync(iconSourcePng)) {
+  const iconSourcePng = fs.existsSync(path.join(assetsDir, "neli_logo.png"))
+    ? path.join(assetsDir, "neli_logo.png")
+    : path.join(assetsDir, "ic_launcher.png");
+
+  let builtMultiResIco = false;
+  if (fs.existsSync(iconSourcePng)) {
+    try {
+      const { execFileSync } = require("child_process");
+      execFileSync(
+        "convert",
+        [iconSourcePng, "-define", "icon:auto-resize=256,128,64,48,32,16", icoTarget],
+        { stdio: "ignore", timeout: 10000 }
+      );
+      if (isValidIcoFile(icoTarget)) {
+        builtMultiResIco = true;
+        console.log(`[prepare-assets] Built multi-resolution Windows icon (16-256px): ${icoTarget}`);
+      }
+    } catch {
+      // Fall back to zero-dependency Vista+ PNG-in-ICO builder below
+    }
+  }
+
+  if (!builtMultiResIco) {
+    if (isValidIcoFile(icoTarget)) {
+      console.log(`[prepare-assets] Using verified multi-size Windows icon: ${icoTarget}`);
+    } else if (fs.existsSync(iconSourcePng)) {
       const pngBytes = fs.readFileSync(iconSourcePng);
       fs.writeFileSync(icoTarget, buildPngWrappedIco(pngBytes));
-      console.log(`[prepare-assets] Generated fallback Windows icon: ${icoTarget}`);
+      console.log(`[prepare-assets] Generated official Windows icon: ${icoTarget}`);
     } else {
       throw new Error("Unable to locate source PNG to generate desktop/build/icon.ico");
     }
@@ -123,6 +144,24 @@ async function run() {
     fs.writeFileSync(installerNshTarget, nshContent, "utf8");
     console.log(`[prepare-assets] Generated NSIS script: ${installerNshTarget}`);
   }
+
+  // Generate non-secret desktop runtime config (endpoint URLs & release channel metadata only).
+  // Sensitive API keys (such as TMDB_API_KEY) remain in .env / host environment or server-side proxy.
+  const runtimeConfigPath = path.join(buildDir, "runtime-config.json");
+  const runtimeConfig = {
+    platform: "windows_pc",
+    releaseChannel: "windows",
+    releaseTagPrefix: "win-v",
+    catalogApiBase: (process.env.NELIPLAY_CATALOG_API_BASE || "").trim(),
+    cdnCatalogUrl: (
+      process.env.NELIPLAY_CDN_CATALOG_URL ||
+      "https://neliplay-catalog.aibaynith.workers.dev/catalog.json"
+    ).trim(),
+    paymentBackendUrl: (process.env.NELIPLAY_PAYMENT_BACKEND_URL || "").trim(),
+    builtAt: new Date().toISOString(),
+  };
+  fs.writeFileSync(runtimeConfigPath, JSON.stringify(runtimeConfig, null, 2), "utf8");
+  console.log(`[prepare-assets] Wrote desktop runtime config: ${runtimeConfigPath}`);
 
   // Ensure desktop/build/google-services.json always exists for electron-builder extraResources
   // Priority: 1) repo app/google-services.json, 2) CI GOOGLE_SERVICES_JSON_B64 secret,

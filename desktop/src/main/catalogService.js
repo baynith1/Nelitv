@@ -1,11 +1,43 @@
+const fs = require("fs");
+const path = require("path");
 const {
   APP_IDENTITY,
   getBundledCatalogPaths,
   getCdnBaseUrl,
+  loadTmdbConfig,
   readJsonFileSafe,
 } = require("./platformConfig");
 const { isMidnightContentItem } = require("./secureStore");
 const { ANDROID_EMBEDDED_LIVE_CHANNELS } = require("./androidLiveChannels");
+
+/**
+ * PC-only presentation filter: hides Swahili movie entries on Windows Desktop
+ * without deleting or modifying any global movie.json / backend records (Mobile & TV stay intact).
+ */
+function isSwahiliMovieForPcExclusion(item) {
+  if (!item || typeof item !== "object") return false;
+  if (item.isLive || item.type === "live_tv") return false;
+  if (item.isAdult || item.type === "adult") return false;
+  const isMovie = item.type === "movie" && !item.isSeries && !item.isShortTv;
+  if (!isMovie) return false;
+  const source = String(item.source || "").toLowerCase();
+  const lang = String(item.language || "").toLowerCase();
+  const genre = String(item.genre || "").toLowerCase();
+  const id = String(item.id || "").toLowerCase();
+  if (source === "swahili_catalog" || id.startsWith("sw_movie_")) return true;
+  if (item.narrated === true && (!lang || lang === "swahili")) return true;
+  if (lang === "swahili" || genre.includes("swahili")) return true;
+  return false;
+}
+
+function cleanTitleForTmdbLookup(rawTitle) {
+  return String(rawTitle || "")
+    .replace(/\[[^\]]*\]/g, " ")
+    .replace(/\((?:19|20)\d{2}\)/g, " ")
+    .replace(/\b(?:swahili|dj\s+\w+|hd|cam|ts|subbed|dubbed|full\s+movie)\b/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
 
 const STREAMZONE_CHANNELS_API_URL = "https://streamzone.fun/api/channels";
 const SPIDERMAN_BRAND_NEW_DAY_POSTER = "../../assets/img_spiderman_brand_new_day.jpg";
@@ -829,12 +861,56 @@ function scoreSearchMatch(item, queryNorm, queryCompact) {
   return 0;
 }
 
-function createCatalogService({ fetchImpl = global.fetch, store, locationService = null, onAnnouncement = () => {} } = {}) {
+function createCatalogService({
+  fetchImpl = global.fetch,
+  store,
+  locationService = null,
+  onAnnouncement = () => {},
+  excludeSwahiliMoviesOnPc = APP_IDENTITY.pcExcludeSwahiliMovies !== false,
+} = {}) {
   let cachedCatalog = null;
   let cachedChannels = null;
   let lastSyncMs = 0;
   const remoteSearchCache = new Map();
+  const tmdbDetailCache = new Map();
   const REMOTE_SEARCH_CACHE_TTL_MS = 5 * 60 * 1000;
+  const TMDB_CACHE_TTL_MS = 30 * 60 * 1000;
+  const diskCachePath = store?.baseDir ? path.join(store.baseDir, "catalog-cache.json") : null;
+
+  function filterCatalogForPcPresentation(items) {
+    if (!Array.isArray(items)) return [];
+    if (!excludeSwahiliMoviesOnPc) return items;
+    return items.filter((item) => !isSwahiliMovieForPcExclusion(item));
+  }
+
+  function readDiskCache() {
+    if (!diskCachePath || !fs.existsSync(diskCachePath)) return null;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(diskCachePath, "utf8"));
+      if (parsed && Array.isArray(parsed.catalog) && Array.isArray(parsed.channels)) {
+        return parsed;
+      }
+    } catch {
+      // Ignore corrupt cache
+    }
+    return null;
+  }
+
+  function writeDiskCache(catalog, channels) {
+    if (!diskCachePath) return;
+    try {
+      const payload = {
+        savedAtMs: Date.now(),
+        catalog: (catalog || []).slice(0, 1200),
+        channels: (channels || []).slice(0, 250),
+      };
+      const tmp = `${diskCachePath}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(payload), "utf8");
+      fs.renameSync(tmp, diskCachePath);
+    } catch {
+      // Ignore disk cache write errors safely
+    }
+  }
 
   function loadBundledLocalData() {
     const paths = getBundledCatalogPaths();
@@ -860,6 +936,28 @@ function createCatalogService({ fetchImpl = global.fetch, store, locationService
     return { localMovies, localSeries, localChannels, token };
   }
 
+  /**
+   * Returns disk-cached (or bundled) catalog instantaneously (<20ms) for zero-delay startup.
+   */
+  function getInstantCachedSnapshot() {
+    if (cachedCatalog && cachedChannels) {
+      return applyRegionViews(cachedCatalog, cachedChannels, true, false);
+    }
+    const disk = readDiskCache();
+    if (disk && disk.catalog.length > 0) {
+      cachedCatalog = filterCatalogForPcPresentation(disk.catalog);
+      cachedChannels = disk.channels;
+      return applyRegionViews(cachedCatalog, cachedChannels, true, false);
+    }
+    const { localMovies, localSeries, localChannels } = loadBundledLocalData();
+    const initialCatalog = filterCatalogForPcPresentation(
+      mergeDuplicateItems([...localMovies, ...localSeries])
+    );
+    cachedCatalog = initialCatalog;
+    cachedChannels = localChannels;
+    return applyRegionViews(cachedCatalog, cachedChannels, true, false);
+  }
+
   async function checkBackendContentAnnouncements() {
     const urls = APP_IDENTITY.webBackendConfigUrls || [];
     for (const url of urls) {
@@ -880,15 +978,9 @@ function createCatalogService({ fetchImpl = global.fetch, store, locationService
     }
   }
 
-  /**
-   * Hydrates Short TV (short_drama) and Midnight (mature_romance) directly from NeliPlay's
-   * Hongniu MacCMS JSON endpoints (mirroring Android's HongniuApiService.kt) when Cloudflare
-   * catalog.json doesn't populate them.
-   */
   async function fetchHongniuCategoryFeeds() {
     const results = [];
     try {
-      // Discover dynamic category IDs (especially Mature/Midnight & Short Drama)
       const [shortDramaRes, aiDramaRes, listMetaRes] = await Promise.all([
         fetchHongniuJson(fetchImpl, { ac: "detail", t: "30", pg: "1" }, HONGNIU_TIMEOUT_MS).catch(() => null),
         fetchHongniuJson(fetchImpl, { ac: "detail", t: "51", pg: "1" }, HONGNIU_TIMEOUT_MS).catch(() => null),
@@ -908,7 +1000,6 @@ function createCatalogService({ fetchImpl = global.fetch, store, locationService
       addHongniuList(shortDramaRes, "short_tv");
       addHongniuList(aiDramaRes, "short_tv");
 
-      // Discover dynamic Mature / Short Drama type IDs from provider's `class` list
       const classes = Array.isArray(listMetaRes?.class) ? listMetaRes.class : [];
       const matureClass = classes.find((c) => {
         const n = String(c?.type_name || "");
@@ -993,21 +1084,22 @@ function createCatalogService({ fetchImpl = global.fetch, store, locationService
       addBatch(remoteCdn.items || remoteCdn.catalog, "movie");
     }
 
-    const mergedRaw = mergeDuplicateItems([
-      ...localMovies,
-      ...localSeries,
-      ...remoteItems,
-      ...(Array.isArray(hongniuCategoryItems) ? hongniuCategoryItems : []),
-    ]);
+    const mergedRaw = filterCatalogForPcPresentation(
+      mergeDuplicateItems([
+        ...localMovies,
+        ...localSeries,
+        ...remoteItems,
+        ...(Array.isArray(hongniuCategoryItems) ? hongniuCategoryItems : []),
+      ])
+    );
 
-    // Guarantee Short TV is NEVER empty even offline or when Hongniu is unreachable:
-    // synthesize curated playable Quick Watch / Short Drama entries from Swahili series/movies if < 8 short_tv items exist.
+    // Keep Short TV populated using non-Swahili playable catalog candidates if provider feed is sparse
     const existingShorts = mergedRaw.filter((i) => i.type === "short_tv" && !i.isAdult);
     const synthesizedShorts = [];
     if (existingShorts.length < 8) {
       const needed = 12 - existingShorts.length;
-      const candidates = [...localSeries, ...localMovies].filter(
-        (i) => !i.isAdult && (i.streamUrl || (Array.isArray(i.episodes) && i.episodes.length > 0))
+      const candidates = mergedRaw.filter(
+        (i) => !i.isAdult && i.type !== "short_tv" && (i.streamUrl || (Array.isArray(i.episodes) && i.episodes.length > 0))
       );
       for (const src of candidates) {
         if (synthesizedShorts.length >= needed) break;
@@ -1046,31 +1138,31 @@ function createCatalogService({ fetchImpl = global.fetch, store, locationService
       .map((c, i) => normalizeLiveChannel(c, i, activeToken))
       .filter(Boolean);
 
-    // Merge remote GitHub Azam channels + live StreamZone channels + ALL Android embedded channels
     const mergedChannels = mergeLiveChannels(
       remoteGithubChannels.length > 0 ? remoteGithubChannels : localChannels,
       [...streamZoneChannels, ...ANDROID_EMBEDDED_LIVE_CHANNELS, ...localChannels],
       activeToken
     );
 
+    const syncedRemote = Boolean(remoteCdn || (hongniuCategoryItems && hongniuCategoryItems.length > 0));
     cachedCatalog = merged;
     cachedChannels = mergedChannels.length > 0 ? mergedChannels : localChannels;
     lastSyncMs = Date.now();
 
-    return applyRegionViews(
-      cachedCatalog,
-      cachedChannels,
-      false,
-      Boolean(remoteCdn || (hongniuCategoryItems && hongniuCategoryItems.length > 0))
-    );
+    if (syncedRemote || merged.length > 0) {
+      writeDiskCache(cachedCatalog, cachedChannels);
+    }
+
+    return applyRegionViews(cachedCatalog, cachedChannels, false, syncedRemote);
   }
 
   function applyRegionViews(catalogList, channelsList, fromCache, syncedRemote) {
+    const pcFiltered = filterCatalogForPcPresentation(catalogList);
     const region = locationService ? locationService.getCurrentRegion() : null;
     const regionalCatalog =
       locationService && region
-        ? locationService.applyRegionalCatalogRules(catalogList, region)
-        : catalogList;
+        ? locationService.applyRegionalCatalogRules(pcFiltered, region)
+        : pcFiltered;
     const regionalChannels =
       locationService && region
         ? locationService.filterChannelsForRegion(channelsList, region)
@@ -1085,37 +1177,31 @@ function createCatalogService({ fetchImpl = global.fetch, store, locationService
   }
 
   function buildHomeShelves(catalog, channels) {
-    const movies = catalog.filter((i) => i.type === "movie" && !i.isAdult);
-    const series = catalog.filter((i) => i.type === "series" && !i.isAdult);
-    const shortTv = catalog.filter((i) => i.type === "short_tv" && !i.isAdult);
-    const midnight = catalog.filter((i) => i.isAdult);
+    const safeCatalog = filterCatalogForPcPresentation(catalog || []);
+    const movies = safeCatalog.filter((i) => i.type === "movie" && !i.isAdult);
+    const series = safeCatalog.filter((i) => i.type === "series" && !i.isAdult);
+    const shortTv = safeCatalog.filter((i) => i.type === "short_tv" && !i.isAdult);
+    const midnight = safeCatalog.filter((i) => i.isAdult);
 
     // CRITICAL MIDNIGHT RULE: Continue Watching strictly excludes Midnight content
     const continueWatching = store ? store.getHomeContinueWatching() : [];
     const safeContinue = continueWatching.filter((c) => !isMidnightContentItem(c));
 
-    // Featured Hero: pick top movies/series with crisp backdrops (never Midnight)
+    // Featured Hero: top movies/series with crisp artwork (never Midnight)
     const featured = [...movies, ...series]
       .filter((i) => i.backdropUrl || i.posterUrl)
       .slice(0, 6);
 
-    // Top 10 Trending on NeliPlay: ranked blend of top rating, recency, Swahili availability, and artwork
     const topTenTrending = [...movies, ...series]
       .filter((i) => !i.isAdult && (i.posterUrl || i.backdropUrl))
       .sort((a, b) => {
         const score = (x) =>
           Number(x.rating || 7.5) * 10 +
           (Number(x.releaseYear || 2020) >= 2025 ? 8 : 0) +
-          (x.narrated ? 4 : 0) +
           (x.isSeries ? 2 : 0);
         return score(b) - score(a);
       })
       .slice(0, 10);
-
-    // Curated Discovery Shelves
-    const swahiliOriginals = [...movies, ...series]
-      .filter((i) => !i.isAdult && i.narrated)
-      .slice(0, 20);
 
     const actionAndThriller = [...movies, ...series]
       .filter((i) => {
@@ -1131,7 +1217,6 @@ function createCatalogService({ fetchImpl = global.fetch, store, locationService
       })
       .slice(0, 20);
 
-    // Recommended for You: personalized by favorite/watched genres (excluding Midnight)
     const library = store ? store.getLibrary() : { watchHistory: [], favorites: [] };
     const preferredGenres = new Set(
       [...(library.watchHistory || []), ...(library.favorites || [])]
@@ -1159,7 +1244,6 @@ function createCatalogService({ fetchImpl = global.fetch, store, locationService
       continueWatching: safeContinue,
       topTenTrending,
       recommended,
-      swahiliOriginals,
       actionAndThriller,
       recentlyAdded,
       movies: movies.slice(0, 24),
@@ -1311,7 +1395,9 @@ function createCatalogService({ fetchImpl = global.fetch, store, locationService
       }
     }
 
-    const combinedItems = mergeDuplicateItems([...localPool, ...remoteSearchItems]);
+    const combinedItems = filterCatalogForPcPresentation(
+      mergeDuplicateItems([...localPool, ...remoteSearchItems])
+    );
     // Score against both the user's raw query and hyphen/space normalized variants
     const variantNorms = buildSearchQueryVariants(clean, suggestions).map((v) => ({
       norm: normalizeText(v),
@@ -1339,23 +1425,22 @@ function createCatalogService({ fetchImpl = global.fetch, store, locationService
       .map((entry) => entry.ch);
 
     const localSuggestions = scoredItems
-      .filter((i) => (filter === "midnight" ? i.isAdult : !i.isAdult))
       .map((i) => i.title)
       .slice(0, 6);
     const mergedSuggestions = Array.from(new Set([...localSuggestions, ...suggestions])).slice(0, 8);
 
     const baseFiltered =
       filter === "movies"
-        ? scoredItems.filter((i) => i.type === "movie")
+        ? scoredItems.filter((i) => i.type === "movie" && !i.isAdult)
         : filter === "series"
-        ? scoredItems.filter((i) => i.type === "series")
+        ? scoredItems.filter((i) => i.type === "series" && !i.isAdult)
         : filter === "short_tv"
-        ? scoredItems.filter((i) => i.type === "short_tv")
+        ? scoredItems.filter((i) => i.type === "short_tv" && !i.isAdult)
         : filter === "midnight"
         ? scoredItems.filter((i) => i.isAdult)
         : filter === "live_tv"
         ? liveMatches
-        : [...scoredItems.filter((i) => !i.isAdult), ...liveMatches];
+        : [...scoredItems, ...liveMatches];
 
     const availableGenres = [
       "All",
@@ -1410,49 +1495,337 @@ function createCatalogService({ fetchImpl = global.fetch, store, locationService
     };
   }
 
-  async function fetchMediaDetails(item) {
-    if (!item || !item.id) return item;
-    if (item.streamUrl && (!item.isSeries || (item.episodes && item.episodes.length > 0))) {
-      return item;
-    }
+  async function fetchTmdbJson(endpointPath, params = {}) {
+    const tmdb = loadTmdbConfig();
+    if (!tmdb.isConfigured) return null;
 
-    // Hydrate Hongniu item directly by vod_id if applicable
-    if (item.vodId || String(item.id).startsWith("hn_")) {
-      const vodId = item.vodId || String(item.id).replace(/^hn_/, "");
-      const hnDetail = await fetchHongniuJson(fetchImpl, { ac: "detail", ids: vodId }, 7000).catch(
-        () => null
-      );
-      const first = Array.isArray(hnDetail?.list) ? hnDetail.list[0] : null;
-      if (first) {
-        const normalized = normalizeRemoteCatalogItem(first, 0, item.type);
-        if (normalized) return { ...item, ...normalized, id: item.id };
+    const query = new URLSearchParams();
+    for (const [k, v] of Object.entries(params || {})) {
+      if (v !== undefined && v !== null && String(v).trim() !== "") {
+        query.set(k, String(v));
       }
     }
 
-    // Hydrate full episodes / playable sources from Cloudflare Edge /api/detail
-    const cdnBase = getCdnBaseUrl();
-    const detailRes = await fetchJsonWithTimeout(
-      fetchImpl,
-      `${cdnBase}/api/detail?id=${encodeURIComponent(item.id)}`,
-      {},
-      8000
-    ).catch(() => null);
-    if (!detailRes || typeof detailRes !== "object") return item;
+    let targetUrl = "";
+    const headers = { Accept: "application/json" };
 
-    const normalized = normalizeRemoteCatalogItem(
-      { ...item, ...detailRes, id: item.id },
-      0,
-      item.type
+    if (tmdb.mode === "backend_proxy") {
+      const qs = query.toString();
+      targetUrl = `${tmdb.proxyBaseUrl}/api/v1/tmdb${endpointPath}${qs ? `?${qs}` : ""}`;
+    } else if (tmdb.mode === "tmdb_bearer") {
+      const qs = query.toString();
+      targetUrl = `https://api.themoviedb.org/3${endpointPath}${qs ? `?${qs}` : ""}`;
+      headers.Authorization = `Bearer ${tmdb.readToken}`;
+    } else {
+      query.set("api_key", tmdb.apiKey);
+      targetUrl = `https://api.themoviedb.org/3${endpointPath}?${query.toString()}`;
+    }
+
+    return fetchJsonWithTimeout(fetchImpl, targetUrl, { headers }, 6500).catch(() => null);
+  }
+
+  function mapTmdbRecommendationItem(rawRec, mediaType, catalogPool) {
+    if (!rawRec) return null;
+    const title = String(rawRec.title || rawRec.name || "").trim();
+    const posterPath = String(rawRec.poster_path || "").trim();
+    if (!title || !posterPath) return null;
+
+    const normRec = compactText(title);
+    const catalogMatch = (catalogPool || []).find(
+      (c) =>
+        !c.isAdult &&
+        !isSwahiliMovieForPcExclusion(c) &&
+        (compactText(c.title) === normRec || compactText(c.originalTitle) === normRec)
     );
-    return normalized ? { ...item, ...normalized } : item;
+    if (catalogMatch) return catalogMatch;
+
+    const yearStr = String(rawRec.release_date || rawRec.first_air_date || "").slice(0, 4);
+    const vote = Number(rawRec.vote_average || 0);
+    return {
+      id: `tmdb_${mediaType}_${rawRec.id}`,
+      tmdbId: String(rawRec.id || ""),
+      title,
+      originalTitle: String(rawRec.original_title || rawRec.original_name || title),
+      posterUrl: `https://image.tmdb.org/t/p/w500${posterPath}`,
+      backdropUrl: rawRec.backdrop_path
+        ? `https://image.tmdb.org/t/p/w1280${rawRec.backdrop_path}`
+        : `https://image.tmdb.org/t/p/w500${posterPath}`,
+      genre: mediaType === "tv" ? "Series" : "Movie",
+      releaseYear: yearStr,
+      rating: vote > 0 ? vote.toFixed(1) : "",
+      synopsis: String(rawRec.overview || "").trim(),
+      type: mediaType === "tv" ? "series" : "movie",
+      isSeries: mediaType === "tv",
+      isAdult: Boolean(rawRec.adult),
+      isTmdbDiscovery: true,
+      streamUrl: "",
+      downloadEnabled: false,
+    };
+  }
+
+  function deduplicateRecommendations(list, excludeItem) {
+    const seen = new Set();
+    const exId = String(excludeItem?.id || "");
+    const exCompact = compactText(excludeItem?.title || "");
+    const out = [];
+    for (const candidate of list || []) {
+      if (!candidate || !candidate.title) continue;
+      if (candidate.isAdult && !excludeItem?.isAdult) continue;
+      if (excludeSwahiliMoviesOnPc && isSwahiliMovieForPcExclusion(candidate)) continue;
+      if (!candidate.posterUrl && !candidate.backdropUrl) continue;
+      const cid = String(candidate.id || "");
+      const comp = compactText(candidate.title);
+      if (cid === exId || comp === exCompact) continue;
+      if (seen.has(comp) || (cid && seen.has(cid))) continue;
+      seen.add(comp);
+      if (cid) seen.add(cid);
+      out.push(candidate);
+    }
+    return out;
+  }
+
+  function buildCatalogGenreRecommendations(item, limit = 12) {
+    const pool = filterCatalogForPcPresentation(cachedCatalog || []);
+    const itemGenres = String(item.genre || "")
+      .toLowerCase()
+      .split(/[,/|•]/)
+      .map((g) => g.trim())
+      .filter((g) => g.length >= 3 && g !== "entertainment" && g !== "movie" && g !== "series");
+
+    const scored = pool
+      .filter(
+        (c) =>
+          c &&
+          c.id !== item.id &&
+          Boolean(c.isAdult) === Boolean(item.isAdult) &&
+          (c.posterUrl || c.backdropUrl)
+      )
+      .map((c) => {
+        const gLower = String(c.genre || "").toLowerCase();
+        let score = 0;
+        for (const g of itemGenres) {
+          if (gLower.includes(g)) score += 30;
+        }
+        if (c.type === item.type) score += 15;
+        if (c.country && item.country && c.country === item.country) score += 8;
+        score += Math.min(10, Number(c.rating || 0));
+        return { item: c, score };
+      })
+      .filter((e) => e.score >= 18)
+      .sort((a, b) => b.score - a.score)
+      .map((e) => e.item);
+
+    return deduplicateRecommendations(scored, item).slice(0, limit);
+  }
+
+  async function enrichWithTmdbMetadata(item) {
+    if (!item || !item.title || item.isAdult) return item;
+    const tmdb = loadTmdbConfig();
+    if (!tmdb.isConfigured) {
+      return {
+        ...item,
+        tmdbConfigured: false,
+        similarItems: buildCatalogGenreRecommendations(item, 10),
+        recommendedItems: [],
+      };
+    }
+
+    const mediaType = item.isSeries || item.type === "series" ? "tv" : "movie";
+    const cleanTitle = cleanTitleForTmdbLookup(item.title);
+    const cacheKey = `${mediaType}::${item.tmdbId || compactText(cleanTitle)}::${item.releaseYear || ""}`;
+    const cached = tmdbDetailCache.get(cacheKey);
+    if (cached && Date.now() - cached.ts < TMDB_CACHE_TTL_MS) {
+      return { ...item, ...cached.patch };
+    }
+
+    let tmdbId = item.tmdbId ? String(item.tmdbId) : "";
+    if (!tmdbId && cleanTitle.length >= 2) {
+      const searchParams = { query: cleanTitle, language: "en-US", include_adult: "false" };
+      const yr = String(item.releaseYear || "").slice(0, 4);
+      if (/^(19|20)\d{2}$/.test(yr)) {
+        if (mediaType === "movie") searchParams.year = yr;
+        else searchParams.first_air_date_year = yr;
+      }
+      const searchRes = await fetchTmdbJson(`/search/${mediaType}`, searchParams);
+      const firstHit = Array.isArray(searchRes?.results) ? searchRes.results[0] : null;
+      if (firstHit?.id) {
+        tmdbId = String(firstHit.id);
+      }
+    }
+
+    if (!tmdbId) {
+      return {
+        ...item,
+        tmdbConfigured: true,
+        similarItems: buildCatalogGenreRecommendations(item, 10),
+        recommendedItems: [],
+      };
+    }
+
+    const detailRes = await fetchTmdbJson(`/${mediaType}/${encodeURIComponent(tmdbId)}`, {
+      language: "en-US",
+      append_to_response: "credits,similar,recommendations",
+    });
+
+    if (!detailRes || typeof detailRes !== "object" || !detailRes.id) {
+      return {
+        ...item,
+        tmdbConfigured: true,
+        similarItems: buildCatalogGenreRecommendations(item, 10),
+        recommendedItems: [],
+      };
+    }
+
+    const exemptPoster = resolveExemptPoster(item.title, item.originalTitle, tmdbId);
+    const runtimeMin =
+      mediaType === "movie"
+        ? Number(detailRes.runtime || 0)
+        : Number(Array.isArray(detailRes.episode_run_time) ? detailRes.episode_run_time[0] : 0);
+    const formattedRuntime =
+      runtimeMin > 0
+        ? runtimeMin >= 60
+          ? `${Math.floor(runtimeMin / 60)}h ${runtimeMin % 60}m`
+          : `${runtimeMin} min`
+        : item.duration || "";
+
+    const genresList = Array.isArray(detailRes.genres)
+      ? detailRes.genres.map((g) => String(g.name || "").trim()).filter(Boolean)
+      : [];
+
+    const spokenLanguages = Array.isArray(detailRes.spoken_languages)
+      ? detailRes.spoken_languages
+          .map((l) => String(l.english_name || l.name || "").trim())
+          .filter(Boolean)
+      : [];
+
+    const cast = Array.isArray(detailRes.credits?.cast)
+      ? detailRes.credits.cast.slice(0, 8).map((c) => ({
+          name: String(c.name || ""),
+          character: String(c.character || ""),
+          profileUrl: c.profile_path ? `https://image.tmdb.org/t/p/w185${c.profile_path}` : "",
+        }))
+      : [];
+
+    const catalogPool = filterCatalogForPcPresentation(cachedCatalog || []);
+    const similarRaw = (detailRes.similar?.results || [])
+      .map((r) => mapTmdbRecommendationItem(r, mediaType, catalogPool))
+      .filter(Boolean);
+    const recRaw = (detailRes.recommendations?.results || [])
+      .map((r) => mapTmdbRecommendationItem(r, mediaType, catalogPool))
+      .filter(Boolean);
+
+    const similarItems = deduplicateRecommendations(
+      similarRaw.length > 0 ? similarRaw : buildCatalogGenreRecommendations(item, 10),
+      item
+    ).slice(0, 10);
+    const recommendedItems = deduplicateRecommendations(recRaw, item).slice(0, 10);
+
+    const patch = {
+      tmdbId,
+      tmdbConfigured: true,
+      tmdbEnriched: true,
+      synopsis: String(detailRes.overview || item.synopsis || "").trim(),
+      runtime: formattedRuntime,
+      duration: formattedRuntime || item.duration,
+      genre: genresList.length > 0 ? genresList.slice(0, 3).join(", ") : item.genre,
+      genresList,
+      availableLanguages: spokenLanguages,
+      releaseYear:
+        String(detailRes.release_date || detailRes.first_air_date || "").slice(0, 4) ||
+        item.releaseYear,
+      rating:
+        Number(detailRes.vote_average || 0) > 0
+          ? Number(detailRes.vote_average).toFixed(1)
+          : item.rating,
+      backdropUrl:
+        exemptPoster ||
+        (detailRes.backdrop_path
+          ? `https://image.tmdb.org/t/p/w1280${detailRes.backdrop_path}`
+          : item.backdropUrl),
+      posterUrl:
+        exemptPoster ||
+        (detailRes.poster_path
+          ? `https://image.tmdb.org/t/p/w500${detailRes.poster_path}`
+          : item.posterUrl),
+      cast,
+      similarItems,
+      recommendedItems,
+    };
+
+    if (tmdbDetailCache.size >= 120) {
+      const oldest = tmdbDetailCache.keys().next().value;
+      if (oldest !== undefined) tmdbDetailCache.delete(oldest);
+    }
+    tmdbDetailCache.set(cacheKey, { ts: Date.now(), patch });
+
+    return { ...item, ...patch };
+  }
+
+  async function fetchMediaDetails(item) {
+    if (!item || !item.id) return item;
+    let hydrated = { ...item };
+
+    // If clicked from a TMDB discovery card without streamUrl, try resolving playable stream via catalog search
+    if (hydrated.isTmdbDiscovery && !hydrated.streamUrl) {
+      const searchRes = await searchCatalog({
+        query: hydrated.title,
+        filter: hydrated.isSeries ? "series" : "movies",
+        includeRemote: true,
+      }).catch(() => null);
+      const exactMatch = (searchRes?.results || []).find(
+        (r) => !r.isLive && compactText(r.title) === compactText(hydrated.title) && (r.streamUrl || r.episodes?.length)
+      );
+      if (exactMatch) {
+        hydrated = { ...hydrated, ...exactMatch, tmdbId: hydrated.tmdbId };
+      }
+    }
+
+    if (!hydrated.streamUrl || (hydrated.isSeries && (!hydrated.episodes || hydrated.episodes.length === 0))) {
+      // Hydrate Hongniu item directly by vod_id if applicable
+      if (hydrated.vodId || String(hydrated.id).startsWith("hn_")) {
+        const vodId = hydrated.vodId || String(hydrated.id).replace(/^hn_/, "");
+        const hnDetail = await fetchHongniuJson(fetchImpl, { ac: "detail", ids: vodId }, 7000).catch(
+          () => null
+        );
+        const first = Array.isArray(hnDetail?.list) ? hnDetail.list[0] : null;
+        if (first) {
+          const normalized = normalizeRemoteCatalogItem(first, 0, hydrated.type);
+          if (normalized) hydrated = { ...hydrated, ...normalized, id: hydrated.id };
+        }
+      } else if (!hydrated.isTmdbDiscovery) {
+        // Hydrate full episodes / playable sources from Cloudflare Edge /api/detail
+        const cdnBase = getCdnBaseUrl();
+        const detailRes = await fetchJsonWithTimeout(
+          fetchImpl,
+          `${cdnBase}/api/detail?id=${encodeURIComponent(hydrated.id)}`,
+          {},
+          8000
+        ).catch(() => null);
+        if (detailRes && typeof detailRes === "object") {
+          const normalized = normalizeRemoteCatalogItem(
+            { ...hydrated, ...detailRes, id: hydrated.id },
+            0,
+            hydrated.type
+          );
+          if (normalized) hydrated = { ...hydrated, ...normalized };
+        }
+      }
+    }
+
+    // Enrich with real TMDB metadata & recommendations (overview, runtime, languages, cast, similar, recommended)
+    return enrichWithTmdbMetadata(hydrated);
   }
 
   return {
     loadBundledLocalData,
+    getInstantCachedSnapshot,
+    getCachedCatalog: () => cachedCatalog || [],
+    getCachedChannels: () => cachedChannels || [],
     syncAll,
     buildHomeShelves,
     searchCatalog,
     fetchMediaDetails,
+    buildCatalogGenreRecommendations,
   };
 }
 
@@ -1461,6 +1834,8 @@ module.exports = {
   SPIDERMAN_BRAND_NEW_DAY_POSTER,
   isSpiderManBrandNewDay,
   resolveExemptPoster,
+  isSwahiliMovieForPcExclusion,
+  cleanTitleForTmdbLookup,
   normalizeText,
   compactText,
   resolveChannelLogo,

@@ -1,12 +1,15 @@
-import { el, svgIcon } from "../utils/dom.js";
+import { el, safeImageUrl, svgIcon } from "../utils/dom.js";
 import { createPosterCard, createLiveChannelCard } from "./homeAndCatalog.js";
+import { createFootballMatchCard } from "./footballPage.js";
 
 const SEARCH_FILTERS = [
   { id: "all", label: "All" },
   { id: "movies", label: "Movies" },
   { id: "series", label: "Series" },
   { id: "short_tv", label: "Short TV" },
+  { id: "midnight", label: "Midnight 18+" },
   { id: "live_tv", label: "Live TV" },
+  { id: "football", label: "Teams, Matches & Players" },
 ];
 
 const YEAR_OPTIONS = [
@@ -24,21 +27,20 @@ const SORT_OPTIONS = [
 ];
 
 const TRENDING_QUICK_SEARCHES = [
+  "Arsenal",
+  "Real Madrid",
+  "Haaland",
   "Spider-Man",
-  "Swahili",
   "Action",
   "Drama",
   "Azam",
-  "2026",
-  "Comedy",
   "Short Drama",
 ];
 
 /**
- * Keyboard-first Desktop Search Page (NO on-screen TV keyboard):
- * - Direct typing in search input with instant debounce & Enter support
- * - Category, Genre, Release Year, and Sort filters
- * - Live suggestions, trending quick-search pills, & recent searches
+ * Keyboard-first Universal Desktop Search Page:
+ * Searches Movies, Series, Short TV, Midnight 18+ (Adult/Mature Drama),
+ * Live TV channels, and Football Teams, Matches (Live & Ended), and Players.
  */
 export function renderSearchPage({
   query,
@@ -48,6 +50,7 @@ export function renderSearchPage({
   sortBy = "relevance",
   availableGenres = ["All"],
   results,
+  footballResults = { matches: [], teams: [], players: [] },
   suggestions,
   history,
   isSearching,
@@ -62,6 +65,7 @@ export function renderSearchPage({
   onClearHistory,
   onOpenDetails,
   onPlayLive,
+  onOpenMatchAnalytics,
 }) {
   const wrapper = el("div");
 
@@ -71,7 +75,7 @@ export function renderSearchPage({
         el("h1", { className: "page-title", text: "Search" }),
         el("p", {
           className: "page-subtitle",
-          text: "Search Swahili movies, series, Short TV, and live channels with genre, year, and rating filters.",
+          text: "Search movies, series, Short TV, Midnight 18+ dramas, Live TV channels, football teams, matches, and players.",
         }),
       ]),
     ])
@@ -80,10 +84,10 @@ export function renderSearchPage({
   const inputEl = el("input", {
     type: "search",
     className: "search-input",
-    placeholder: "Search movies, series, Short TV, or Live TV channels...",
+    placeholder: "Search movies, teams, matches, players, Midnight 18+, or Live TV...",
     value: query || "",
     autocomplete: "off",
-    "aria-label": "Search NeliPlay catalog",
+    "aria-label": "Search NeliPlay catalog, teams, matches, and players",
   });
 
   inputEl.addEventListener("input", (e) => {
@@ -136,8 +140,8 @@ export function renderSearchPage({
     )
   );
 
-  // Secondary Refinement Controls (Genre, Year, Sort) when searching non-live results
-  if (query && filter !== "live_tv") {
+  // Secondary Refinement Controls (Genre, Year, Sort) when searching VOD results
+  if (query && filter !== "live_tv" && filter !== "football") {
     const genreList =
       Array.isArray(availableGenres) && availableGenres.length > 0 ? availableGenres : ["All"];
     const genreSelect = el(
@@ -279,47 +283,123 @@ export function renderSearchPage({
 
     wrapper.appendChild(
       el("div", { className: "state-card" }, [
-        el("h3", { text: "Start typing to search" }),
+        el("h3", { text: "Universal Search Ready" }),
         el("p", {
-          text: "Search across Swahili narrated movies, multi-season series, Short TV dramas, and Tanzania Live TV channels.",
+          text: "Find movies, multi-season series, Short TV, Midnight 18+ dramas, Live TV channels, football teams, live or ended matches, and players.",
         }),
       ])
     );
     return wrapper;
   }
 
-  if (isSearching) {
+  const fbMatches = filter === "all" || filter === "football" ? footballResults?.matches || [] : [];
+  const fbTeams = filter === "all" || filter === "football" ? footballResults?.teams || [] : [];
+  const fbPlayers = filter === "all" || filter === "football" ? footballResults?.players || [] : [];
+  const catalogList = filter === "football" ? [] : results || [];
+  const totalCount = catalogList.length + fbMatches.length + fbTeams.length + fbPlayers.length;
+
+  if (isSearching && totalCount === 0) {
     wrapper.appendChild(
       el("div", { className: "state-card" }, [
         el("div", { className: "spinner" }),
         el("h3", { text: `Searching for "${query}"...` }),
-        el("p", { text: "Checking local catalog, Swahili library, and remote NeliPlay index." }),
+        el("p", { text: "Checking Movies, Series, Midnight 18+, Live TV, and Live Football feeds..." }),
       ])
     );
     return wrapper;
   }
 
-  if (!results || results.length === 0) {
+  if (totalCount === 0) {
     wrapper.appendChild(
       el("div", { className: "state-card" }, [
         el("h3", { text: `No matches found for "${query}"` }),
         el("p", {
-          text: "Try a shorter partial word, reset your genre/year filters, or switch to the All filter.",
+          text: "Try another movie title, team name, player name, or reset your filters.",
         }),
       ])
     );
     return wrapper;
   }
 
-  const liveResults = results.filter((r) => r.isLive);
-  const mediaResults = results.filter((r) => !r.isLive);
+  const liveResults = catalogList.filter((r) => r.isLive);
+  const mediaResults = catalogList.filter((r) => !r.isLive);
 
   wrapper.appendChild(
-    el("div", { style: "margin-bottom:14px;display:flex;align-items:center;gap:10px;" }, [
-      el("span", { className: "badge pink", text: `${results.length} results` }),
+    el("div", { style: "margin-bottom:16px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;" }, [
+      el("span", { className: "badge pink", text: `${totalCount} results` }),
       el("span", { style: "font-size:13px;color:var(--text-muted);", text: `Showing matches for "${query}"` }),
     ])
   );
+
+  // Football Matches (Live, Upcoming & Ended — tappable for Analytics)
+  if (fbMatches.length > 0) {
+    wrapper.appendChild(
+      el("div", { style: "margin-bottom:24px;" }, [
+        el("h2", { className: "shelf-title", style: "margin-bottom:12px;", text: "Football Matches" }),
+        el(
+          "div",
+          { className: "fb-match-grid" },
+          fbMatches.map((m) => createFootballMatchCard(m, { onOpenMatchAnalytics }))
+        ),
+      ])
+    );
+  }
+
+  // Football Teams & Players
+  if (fbTeams.length > 0 || fbPlayers.length > 0) {
+    const entityCards = [
+      ...fbTeams.map((t) => {
+        const logo = safeImageUrl(t.logoUrl);
+        return el(
+          "button",
+          {
+            type: "button",
+            className: "fb-entity-card",
+            onClick: () => onSubmitSearch && onSubmitSearch(t.name),
+          },
+          [
+            logo
+              ? el("img", { src: logo, alt: t.name, className: "fb-entity-avatar" })
+              : el("div", { className: "fb-entity-avatar-fallback", text: (t.abbreviation || t.name || "FC").slice(0, 3) }),
+            el("div", { className: "fb-entity-copy" }, [
+              el("div", { className: "fb-entity-name", text: t.name }),
+              el("div", { className: "fb-entity-sub", text: `Team • ${t.league || "Football"}` }),
+            ]),
+          ]
+        );
+      }),
+      ...fbPlayers.map((p) => {
+        const photo = safeImageUrl(p.imageUrl);
+        return el(
+          "button",
+          {
+            type: "button",
+            className: "fb-entity-card",
+            onClick: () => onSubmitSearch && onSubmitSearch(p.team || p.name),
+          },
+          [
+            photo
+              ? el("img", { src: photo, alt: p.name, className: "fb-entity-avatar round" })
+              : el("div", { className: "fb-entity-avatar-fallback round", text: (p.name || "PL").slice(0, 2).toUpperCase() }),
+            el("div", { className: "fb-entity-copy" }, [
+              el("div", { className: "fb-entity-name", text: p.name }),
+              el("div", {
+                className: "fb-entity-sub",
+                text: ["Player", p.position, p.team].filter(Boolean).join(" • "),
+              }),
+            ]),
+          ]
+        );
+      }),
+    ];
+
+    wrapper.appendChild(
+      el("div", { style: "margin-bottom:24px;" }, [
+        el("h2", { className: "shelf-title", style: "margin-bottom:12px;", text: "Teams & Players" }),
+        el("div", { className: "fb-entity-grid" }, entityCards),
+      ])
+    );
+  }
 
   if (liveResults.length > 0) {
     wrapper.appendChild(

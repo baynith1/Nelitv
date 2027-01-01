@@ -10,29 +10,46 @@ function subscribe(channel, callback) {
 contextBridge.exposeInMainWorld("neliDesktop", {
   // Identity & platform (adsEnabled: false, forceUpdateEnabled: false)
   getAppInfo: () => ipcRenderer.invoke("app:get-info"),
+  getNetworkStatus: () => ipcRenderer.invoke("app:network-status"),
   openExternalUrl: (url) => ipcRenderer.invoke("app:open-external", url),
+
+  // Session & Crash Recovery (restores user to last watching state after unexpected shutdown)
+  getRecoverySnapshot: () => ipcRenderer.invoke("recovery:get-snapshot"),
+  saveRecoverySnapshot: (snapshot) => ipcRenderer.invoke("recovery:save-snapshot", snapshot),
+  clearRecoverySnapshot: () => ipcRenderer.invoke("recovery:clear-snapshot"),
 
   // Native window & close dialog choices
   windowAction: (action) => ipcRenderer.invoke("window:action", action),
   resolveCloseAction: (choice) => ipcRenderer.invoke("window:close-choice", choice),
   onCloseRequested: (cb) => subscribe("window:close-requested", cb),
 
-  // Catalog, Home, Content & Search (region-aware)
+  // Catalog, Home, Content & Search (region-aware + startup preloading)
+  getInstantCatalogCache: () => ipcRenderer.invoke("catalog:instant-cache"),
   syncCatalog: (force = false) => ipcRenderer.invoke("catalog:sync", { force }),
   getHomeShelves: () => ipcRenderer.invoke("catalog:home-shelves"),
   searchCatalog: (params) => ipcRenderer.invoke("catalog:search", params),
   getMediaDetails: (item) => ipcRenderer.invoke("catalog:details", item),
+  onCatalogUpdated: (cb) => subscribe("catalog:updated", cb),
 
-  // Library, Watch Progress (Midnight excluded from Continue Watching only), Favorites, Search History
+  // Live Football Scores, Standings, Match Analytics & Search (Real ESPN API)
+  getFootballScoreboard: (params) => ipcRenderer.invoke("football:scoreboard", params || {}),
+  getFootballStandings: (params) => ipcRenderer.invoke("football:standings", params || {}),
+  getFootballAnalytics: (params) => ipcRenderer.invoke("football:analytics", params || {}),
+  searchFootball: (params) => ipcRenderer.invoke("football:search", params || {}),
+
+  // Library, Watch Progress (Midnight excluded from Continue Watching only), Favorites, Saved, Search History
   getLibrary: () => ipcRenderer.invoke("library:get"),
   recordWatchProgress: (payload) => ipcRenderer.invoke("library:record-progress", payload),
   removeContinueWatching: (id) => ipcRenderer.invoke("library:remove-continue", id),
   clearWatchHistory: () => ipcRenderer.invoke("library:clear-history"),
   toggleFavorite: (media) => ipcRenderer.invoke("library:toggle-favorite", media),
+  removeFavorite: (id) => ipcRenderer.invoke("library:remove-favorite", id),
+  toggleSaved: (media) => ipcRenderer.invoke("library:toggle-saved", media),
+  removeSaved: (id) => ipcRenderer.invoke("library:remove-saved", id),
   addSearchHistory: (query) => ipcRenderer.invoke("library:add-search-history", query),
   clearSearchHistory: () => ipcRenderer.invoke("library:clear-search-history"),
 
-  // Download Manager & Windows Folder Picker
+  // Download Manager & Private Offline Storage
   listDownloads: () => ipcRenderer.invoke("downloads:list"),
   startDownload: (media) => ipcRenderer.invoke("downloads:start", media),
   startBatchDownload: (mediaList) => ipcRenderer.invoke("downloads:start-batch", mediaList),

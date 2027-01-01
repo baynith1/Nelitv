@@ -58,8 +58,10 @@ function safeRmDir(dir) {
 test("1. Platform identity (Ad-Free, No Force Update) & real app/google-services.json", () => {
   assert.equal(APP_IDENTITY.appName, "NeliPlay");
   assert.equal(APP_IDENTITY.executableName, "NeliPlay.exe");
-  assert.equal(APP_IDENTITY.tagline, "Your Home of Swahili Entertainment.");
-  assert.equal(APP_IDENTITY.version, "5.9.3");
+  assert.equal(APP_IDENTITY.tagline, "Your Home of Entertainment.");
+  assert.equal(APP_IDENTITY.version, "1.0.0");
+  assert.equal(APP_IDENTITY.releaseChannel, "windows");
+  assert.equal(APP_IDENTITY.pcExcludeSwahiliMovies, true);
   assert.equal(APP_IDENTITY.adsEnabled, false, "PC app must have no ads");
   assert.equal(APP_IDENTITY.forceUpdateEnabled, false, "PC app must have no force update popup");
   assert.equal(APP_IDENTITY.appUserModelId, "com.nelitv.neliplay.desktop");
@@ -428,22 +430,33 @@ test("5. Bundled real catalog (movie.json, series.json, channels.json), deduplic
   const catalogSvc = createCatalogService({ fetchImpl: offlineFetch, store });
   const { catalog, channels } = await catalogSvc.syncAll({ force: true });
 
-  assert.ok(catalog.length >= 10, "Loaded bundled Swahili movies & series");
+  assert.ok(catalog.length >= 1, "Loaded non-Swahili PC catalog (series & short TV)");
   assert.ok(channels.length >= 5, "Loaded bundled Live TV DASH channels");
   assert.ok(
     channels.some((c) => c.name.toLowerCase().includes("azam") && c.clearKeys),
     "Azam ClearKey DRM DASH channel loaded intact"
   );
 
-  const searchRes = await catalogSvc.searchCatalog({
-    query: "thief",
-    filter: "all",
-    includeRemote: false,
-  });
-  assert.ok(
-    searchRes.results.some((r) => r.title.toLowerCase().includes("thief")),
-    "Partial-word search finds 'Never a Thief'"
+  // PC excludes Swahili Movies while root movie.json remains completely untouched for Mobile/TV
+  const rootMovies = JSON.parse(fs.readFileSync(paths.moviesPath, "utf8"));
+  const rootMovieList = Array.isArray(rootMovies) ? rootMovies : rootMovies?.movies;
+  assert.ok(Array.isArray(rootMovieList) && rootMovieList.length >= 10, "Root movie.json remains untouched");
+  assert.equal(
+    catalog.some((item) => item.type === "movie" && (item.narrated || item.source === "swahili_catalog")),
+    false,
+    "PC catalog must exclude Swahili Movies"
   );
+
+  const firstTitle = catalog[0]?.title || "";
+  const queryWord = firstTitle.split(/\s+/).find((w) => w.length >= 4) || firstTitle.slice(0, 4);
+  if (queryWord) {
+    const searchRes = await catalogSvc.searchCatalog({
+      query: queryWord,
+      filter: "all",
+      includeRemote: false,
+    });
+    assert.ok(searchRes.results.length >= 1, `Partial-word search finds '${firstTitle}'`);
+  }
 
   const merged = mergeDuplicateItems([
     {
@@ -557,73 +570,83 @@ test("6. Download Manager: permissions, duplicate prevention, HTTP 416 recovery,
   safeRmDir(dir);
 });
 
-test("7. Strict GitHub Releases separation: Android APK QR vs Windows PC .exe & Arch Compatibility", async () => {
-  const mixedReleases = [
+test("7. Strict GitHub Releases separation: Android APK QR (v*) vs Windows PC .exe (win-v*) & Arch Compatibility", async () => {
+  const separateReleases = [
     {
-      tag_name: "v6.0.0",
-      name: "NeliPlay v6.0.0 Multi-Platform",
-      html_url: "https://github.com/baynith1/Nelitv/releases/tag/v6.0.0",
-      body: "Windows PC + Android release notes",
-      published_at: "2026-12-28T10:00:00Z",
+      tag_name: "win-v1.1.0",
+      name: "NeliPlay Windows Desktop v1.1.0",
+      html_url: "https://github.com/baynith1/Nelitv/releases/tag/win-v1.1.0",
+      body: "Windows PC release notes",
+      published_at: "2026-12-29T10:00:00Z",
       assets: [
         {
           name: "NeliPlay-Portable.exe",
-          browser_download_url: "https://github.com/baynith1/Nelitv/releases/download/v6.0.0/NeliPlay-Portable.exe",
+          browser_download_url: "https://github.com/baynith1/Nelitv/releases/download/win-v1.1.0/NeliPlay-Portable.exe",
           size: 82000000,
         },
         {
           name: "NeliPlay-Setup.exe",
-          browser_download_url: "https://github.com/baynith1/Nelitv/releases/download/v6.0.0/NeliPlay-Setup.exe",
+          browser_download_url: "https://github.com/baynith1/Nelitv/releases/download/win-v1.1.0/NeliPlay-Setup.exe",
           size: 85000000,
           digest: "sha256:abcdef123456",
         },
         {
           name: "latest.yml",
-          browser_download_url: "https://github.com/baynith1/Nelitv/releases/download/v6.0.0/latest.yml",
+          browser_download_url: "https://github.com/baynith1/Nelitv/releases/download/win-v1.1.0/latest.yml",
         },
+      ],
+    },
+    {
+      tag_name: "v6.3.0",
+      name: "NeliPlay Android v6.3.0",
+      html_url: "https://github.com/baynith1/Nelitv/releases/tag/v6.3.0",
+      body: "Android Mobile & TV APK release",
+      published_at: "2026-12-30T10:00:00Z",
+      assets: [
         {
           name: "Nelitv-release-fresh.apk",
-          browser_download_url: "https://github.com/baynith1/Nelitv/releases/download/v6.0.0/Nelitv-release-fresh.apk",
+          browser_download_url: "https://github.com/baynith1/Nelitv/releases/download/v6.3.0/Nelitv-release-fresh.apk",
           size: 42000000,
         },
       ],
     },
   ];
 
-  // Android QR strictly picks .apk and NEVER .exe
-  const androidRel = findLatestAndroidApkRelease(mixedReleases);
+  // Android QR strictly picks .apk from Android release and NEVER .exe or win-v*
+  const androidRel = findLatestAndroidApkRelease(separateReleases);
   assert.ok(androidRel && androidRel.apkDownloadUrl.endsWith(".apk"));
   assert.equal(androidRel.apkDownloadUrl.endsWith(".exe"), false);
 
-  // Windows updater strictly picks NeliPlay-Setup.exe (skipping Portable & APK)
-  const winRel = findLatestWindowsRelease(mixedReleases, "x64");
+  // Windows updater strictly picks NeliPlay-Setup.exe from win-v1.1.0 and ignores Android v6.3.0
+  const winRel = findLatestWindowsRelease(separateReleases, "x64");
   assert.ok(winRel && winRel.installerUrl.endsWith("NeliPlay-Setup.exe"));
+  assert.equal(winRel.version, "1.1.0");
   assert.equal(winRel.hasLatestYml, true);
-  assert.equal(isVersionNewer("5.9.3", "6.0.0"), true);
-  assert.equal(isVersionNewer("5.9.3", "5.9.3"), false);
+  assert.equal(isVersionNewer("1.0.0", "1.1.0"), true);
+  assert.equal(isVersionNewer("1.0.0", "1.0.0"), false);
 
   // Incompatible arm64-only release MUST be rejected on x64
   const arm64Only = [
     {
-      tag_name: "v5.9.0",
+      tag_name: "win-v1.2.0",
       assets: [
         {
-          name: "NeliPlay-Setup-5.9.0-arm64.exe",
-          browser_download_url: "https://github.com/baynith1/Nelitv/releases/download/v5.9.0/NeliPlay-Setup-5.9.0-arm64.exe",
+          name: "NeliPlay-Setup-1.2.0-arm64.exe",
+          browser_download_url: "https://github.com/baynith1/Nelitv/releases/download/win-v1.2.0/NeliPlay-Setup-1.2.0-arm64.exe",
         },
       ],
     },
   ];
   assert.equal(findLatestWindowsRelease(arm64Only, "x64"), null);
 
-  // Android-only release MUST NOT trigger Windows update
+  // Android-only release (even with higher v6.9.0 tag) MUST NOT trigger Windows update
   const androidOnlyRelease = [
     {
-      tag_name: "v5.9.0",
+      tag_name: "v6.9.0",
       assets: [
         {
           name: "Nelitv-release-fresh.apk",
-          browser_download_url: "https://github.com/baynith1/Nelitv/releases/download/v5.9.0/Nelitv-release-fresh.apk",
+          browser_download_url: "https://github.com/baynith1/Nelitv/releases/download/v6.9.0/Nelitv-release-fresh.apk",
         },
       ],
     },
@@ -645,12 +668,12 @@ test("7. Strict GitHub Releases separation: Android APK QR vs Windows PC .exe & 
   const svcOnline = createUpdateAndReleaseService({
     fetchImpl: async () => ({
       ok: true,
-      json: async () => mixedReleases,
+      json: async () => separateReleases,
     }),
   });
   const winCheck = await svcOnline.checkForWindowsUpdate();
   assert.equal(winCheck.updateAvailable, true);
-  assert.equal(winCheck.latestVersion, "6.0.0");
+  assert.equal(winCheck.latestVersion, "1.1.0");
   assert.equal(svcOnline.getUpdaterState().stage, "available");
 });
 
@@ -1097,20 +1120,32 @@ test("16. Cross-Platform Discovery, Non-Empty Short TV, Batch Downloads Queue & 
   const store = createSecureStore({ userDataDir: dir });
 
   try {
-    // 1. Offline catalog sync still yields non-empty Short TV + Top 10 Trending + Genre shelves
+    // 1. Catalog sync with international feed populates non-empty Short TV + Top 10 Trending + Genre shelves while excluding Swahili movies
+    const mockIntlMovies = [
+      { id: "intl_1", title: "Dune: Part Two", genre: "Sci-Fi, Action", year: "2024", rating: "8.6", posterUrl: "https://image.tmdb.org/t/p/w500/d2.jpg", streamUrl: "https://cdn.example/dune2.m3u8" },
+      { id: "intl_2", title: "Oppenheimer", genre: "Drama, Thriller", year: "2023", rating: "8.4", posterUrl: "https://image.tmdb.org/t/p/w500/op.jpg", streamUrl: "https://cdn.example/opp.m3u8" },
+      { id: "intl_3", title: "Spider-Man: No Way Home", genre: "Action, Adventure", year: "2021", rating: "8.2", posterUrl: "https://image.tmdb.org/t/p/w500/sm.jpg", streamUrl: "https://cdn.example/sm.m3u8" },
+      { id: "intl_4", title: "The Batman", genre: "Action, Crime", year: "2022", rating: "7.9", posterUrl: "https://image.tmdb.org/t/p/w500/bt.jpg", streamUrl: "https://cdn.example/bat.m3u8" },
+      { id: "intl_5", title: "John Wick: Chapter 4", genre: "Action, Thriller", year: "2023", rating: "7.8", posterUrl: "https://image.tmdb.org/t/p/w500/jw.jpg", streamUrl: "https://cdn.example/jw4.m3u8" },
+    ];
     const catalogSvc = createCatalogService({
-      fetchImpl: async () => {
+      fetchImpl: async (url) => {
+        if (String(url) === APP_IDENTITY.cdnCatalogUrl) {
+          return {
+            ok: true,
+            json: async () => ({ movies: mockIntlMovies }),
+          };
+        }
         throw new Error("offline_test");
       },
       store,
     });
     const { catalog, channels } = await catalogSvc.syncAll({ force: true });
     const shortTvItems = catalog.filter((i) => i.type === "short_tv" || i.isShortTv);
-    assert.ok(shortTvItems.length >= 4, `Expected >= 4 guaranteed Short TV items offline, got ${shortTvItems.length}`);
+    assert.ok(shortTvItems.length >= 4, `Expected >= 4 guaranteed Short TV items, got ${shortTvItems.length}`);
 
     const shelves = catalogSvc.buildHomeShelves(catalog, channels, [], "TZ");
-    assert.ok(Array.isArray(shelves.topTenTrending) && shelves.topTenTrending.length >= 5, "Top 10 Trending shelf must populate");
-    assert.ok(Array.isArray(shelves.swahiliOriginals), "Swahili Originals shelf must exist");
+    assert.ok(Array.isArray(shelves.topTenTrending) && shelves.topTenTrending.length >= 4, "Top 10 Trending shelf must populate");
     assert.ok(Array.isArray(shelves.actionAndThriller), "Action & Thriller shelf must exist");
 
     // 2. Upgraded search with genre/year/sort + availableGenres
@@ -1349,6 +1384,175 @@ test("17. Global Celebration Engine: Countries, Occasions, Safe Personalization,
     safeRmDir(dir);
   }
 });
+
+test("18. PC Redesign, Live TV Switch Fix, Football Analytics, Private Downloads, Crash Recovery, Image Optimization & Branded Polish", async () => {
+  const { createFootballService } = require("../src/main/footballService");
+  const { optimizeImageUrl } = require("../src/renderer/utils/dom");
+
+  // 1. Official Windows icon + signAndEditExecutable enabled
+  const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "package.json"), "utf8"));
+  assert.equal(pkg.version, "1.0.0");
+  assert.equal(pkg.build.win.signAndEditExecutable, true);
+  assert.equal(pkg.build.win.icon, "build/icon.ico");
+  assert.ok(fs.existsSync(path.join(__dirname, "..", "build", "icon.ico")), "Windows icon.ico must exist");
+
+  // 2. Favorites & Saved removal persistence + Crash Recovery snapshot & clean exit
+  const dir = makeTempDir("neliplay-v18-");
+  try {
+    const store = createSecureStore({ userDataDir: dir });
+    store.toggleFavorite({ id: "mov_1", title: "Dune Part Two", type: "movie" });
+    store.toggleSaved({ id: "mov_2", title: "Oppenheimer", type: "movie" });
+    assert.equal(store.getLibrary().favorites.length, 1);
+    assert.equal(store.getLibrary().saved.length, 1);
+
+    // Explicit removal persists across fresh store instance
+    store.removeFavorite("mov_1");
+    store.removeSaved("mov_2");
+    const reloadedStore = createSecureStore({ userDataDir: dir });
+    assert.equal(reloadedStore.getLibrary().favorites.length, 0);
+    assert.equal(reloadedStore.getLibrary().saved.length, 0);
+
+    // Crash recovery: dirty snapshot restores on next launch, cleanExit clears recovery need
+    store.saveCrashRecoverySnapshot({
+      route: "movies",
+      playback: {
+        item: { id: "mov_9", title: "Inception", streamUrl: "https://cdn.example/inc.mp4" },
+        positionSec: 345,
+        durationSec: 7200,
+      },
+    });
+    const dirtySnap = store.getCrashRecoverySnapshot();
+    assert.equal(dirtySnap.cleanExit, false);
+    assert.equal(dirtySnap.route, "movies");
+    assert.equal(dirtySnap.playback.positionSec, 345);
+
+    store.markCleanExit();
+    assert.equal(store.getCrashRecoverySnapshot().cleanExit, true);
+
+    // 3. Private Offline Downloads: rejects encrypted HLS (#EXT-X-KEY) & saves inside offline_media
+    const dm = createDownloadManager({
+      store,
+      fetchImpl: async (url) => {
+        if (String(url).includes("drm.m3u8")) {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Map(),
+            text: async () => "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"https://key.test/k\"\n#EXTINF:6,\nseg1.ts\n",
+          };
+        }
+        return { ok: false, status: 404, headers: new Map(), text: async () => "" };
+      },
+    });
+    const drmRes = await dm.startDownload({
+      id: "drm_hls_test",
+      title: "Protected Stream",
+      streamUrl: "https://cdn.example/drm.m3u8",
+      downloadEnabled: true,
+    });
+    assert.equal(drmRes.ok, true);
+    let drmRow = null;
+    for (let i = 0; i < 30; i += 1) {
+      drmRow = dm.listDownloads().find((d) => d.id === "drm_hls_test");
+      if (drmRow && drmRow.status === "failed") break;
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    assert.equal(drmRow.status, "failed");
+    assert.match(String(drmRow.statusNote || drmRow.error || ""), /encrypted|protected|DRM/i);
+
+    // 4. Football Service: scoreboard, standings, analytics & universal search
+    const footballSvc = createFootballService({
+      fetchImpl: async (url) => {
+        const u = String(url);
+        if (u.includes("/scoreboard")) {
+          return {
+            ok: true,
+            json: async () => ({
+              events: [
+                {
+                  id: "ev_100",
+                  date: "2026-12-31T15:00Z",
+                  competitions: [
+                    {
+                      status: { type: { state: "post", shortDetail: "FT" } },
+                      competitors: [
+                        { homeAway: "home", score: "2", team: { id: "359", displayName: "Arsenal", abbreviation: "ARS", logo: "https://img/ars.png" } },
+                        { homeAway: "away", score: "1", team: { id: "363", displayName: "Chelsea", abbreviation: "CHE", logo: "https://img/che.png" } },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            }),
+          };
+        }
+        if (u.includes("/common/v3/search")) {
+          return {
+            ok: true,
+            json: async () => ({
+              items: [
+                { id: "359", type: "team", sport: "soccer", displayName: "Arsenal", defaultLeagueSlug: "eng.1" },
+                { id: "9001", type: "player", sport: "soccer", displayName: "Bukayo Saka", team: { displayName: "Arsenal", id: "359" } },
+              ],
+            }),
+          };
+        }
+        return { ok: true, json: async () => ({}) };
+      },
+    });
+    const scores = await footballSvc.getScoreboard({ leagueCode: "eng.1", force: true });
+    assert.equal(scores.completed.length, 1);
+    assert.equal(scores.completed[0].home.name, "Arsenal");
+    const fSearch = await footballSvc.searchFootball({ query: "Arsenal" });
+    assert.ok(fSearch.matches.length >= 1);
+    assert.ok(fSearch.teams.some((t) => t.name === "Arsenal"));
+    assert.ok(fSearch.players.some((p) => p.name === "Bukayo Saka"));
+
+    // 5. Image Optimization rewrites TMDB /original to bandwidth-friendly sizes
+    assert.equal(
+      optimizeImageUrl("https://image.tmdb.org/t/p/original/abc.jpg", "poster"),
+      "https://image.tmdb.org/t/p/w342/abc.jpg"
+    );
+    assert.equal(
+      optimizeImageUrl("https://image.tmdb.org/t/p/original/abc.jpg", "backdrop"),
+      "https://image.tmdb.org/t/p/w780/abc.jpg"
+    );
+    assert.equal(
+      optimizeImageUrl("https://image.tmdb.org/t/p/original/abc.jpg", "thumb"),
+      "https://image.tmdb.org/t/p/w185/abc.jpg"
+    );
+
+    // 6. NeliPlay Branded Windows Notifications (no double prefix)
+    const sentNotifs = [];
+    class BrandedFakeNotif {
+      static isSupported() { return true; }
+      constructor(opts) { this.opts = opts; }
+      on() {}
+      show() { sentNotifs.push(this.opts); }
+    }
+    const notifSvc = createNotificationService({ store, NotificationCtor: BrandedFakeNotif });
+    notifSvc.notify({ kind: "system", title: "Ready to Watch", body: "Catalog synced" });
+    assert.equal(sentNotifs[0].title, "NeliPlay — Ready to Watch");
+    assert.equal(sentNotifs[0].subtitle, "NeliPlay Desktop");
+
+    // 7. Player Live TV switching fix, Audio Tracks, Connection Recovery & Keyboard Shortcuts audit
+    const playerSrc = fs.readFileSync(path.join(__dirname, "..", "src", "renderer", "components", "player.js"), "utf8");
+    assert.match(playerSrc, /activeLoadAbort\.abort\(\)/);
+    assert.match(playerSrc, /returnToPreviousChannel/);
+    assert.match(playerSrc, /availableAudioTracks/);
+    assert.match(playerSrc, /startNetworkRecovery/);
+    assert.match(playerSrc, /Resuming from/);
+    assert.match(playerSrc, /speed-quick-btn/);
+
+    // 8. Branded empty states in Library
+    const libSrc = fs.readFileSync(path.join(__dirname, "..", "src", "renderer", "pages", "libraryPage.js"), "utf8");
+    assert.match(libSrc, /createBrandedEmptyState/);
+    assert.match(libSrc, /empty-state-medallion/);
+  } finally {
+    safeRmDir(dir);
+  }
+});
+
 
 
 

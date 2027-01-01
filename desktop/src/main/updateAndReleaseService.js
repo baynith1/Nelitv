@@ -27,10 +27,16 @@ function isVersionNewer(currentVersion, remoteVersion) {
   return false;
 }
 
+function isWindowsReleaseTag(tagName) {
+  const tag = String(tagName || "").trim().toLowerCase();
+  const prefixes = APP_IDENTITY.windowsReleaseTagPrefixes || ["win-v", "desktop-v", "pc-v"];
+  return prefixes.some((p) => tag.startsWith(p));
+}
+
 /**
  * Strictly selects ONLY verified Android .apk assets from GitHub Releases.
  * Exclusively for the PC Header "Install Mobile App" QR popup.
- * NEVER selects Windows .exe/.msi/.yml installers or invents fake URLs.
+ * NEVER selects Windows-only releases or .exe/.msi/.yml installers.
  */
 function findLatestAndroidApkRelease(releasesArray) {
   const list = Array.isArray(releasesArray)
@@ -41,6 +47,7 @@ function findLatestAndroidApkRelease(releasesArray) {
 
   for (const rel of list) {
     if (!rel || rel.draft) continue;
+    if (isWindowsReleaseTag(rel.tag_name)) continue;
     const assets = Array.isArray(rel.assets) ? rel.assets : [];
     const apkAsset = assets.find((a) => {
       const name = String(a?.name || "").toLowerCase();
@@ -70,8 +77,9 @@ function findLatestAndroidApkRelease(releasesArray) {
 }
 
 /**
- * Strictly selects ONLY compatible Windows x64 installer assets (.exe / latest.yml) from GitHub Releases.
- * NEVER selects Android .apk assets as a Windows update.
+ * Strictly selects ONLY independent Windows PC releases (`win-v*` / `desktop-v*` / `pc-v*`
+ * or dedicated Windows-only releases containing `windows-latest.yml` / `.exe` without Android `.apk`).
+ * Publishing Android Mobile or Android TV APK releases (e.g. `v6.3.0`, `v6.4.1`) MUST NEVER trigger PC updates!
  */
 function findLatestWindowsRelease(releasesArray, targetArch = "x64") {
   const list = Array.isArray(releasesArray)
@@ -83,6 +91,33 @@ function findLatestWindowsRelease(releasesArray, targetArch = "x64") {
   for (const rel of list) {
     if (!rel || rel.draft) continue;
     const assets = Array.isArray(rel.assets) ? rel.assets : [];
+    const tagStr = String(rel.tag_name || "").trim();
+    const hasApkAsset = assets.some((a) =>
+      String(a?.name || "").toLowerCase().endsWith(".apk")
+    );
+    const ymlAsset = assets.find((a) => {
+      const n = String(a?.name || "").toLowerCase();
+      return n === "windows-latest.yml" || n === "windows.yml" || n === "latest.yml";
+    });
+    const isExplicitWinTag = isWindowsReleaseTag(tagStr);
+    const hasDedicatedWinYml = assets.some((a) => {
+      const n = String(a?.name || "").toLowerCase();
+      return n === "windows-latest.yml" || n === "windows.yml";
+    });
+
+    // Strict separation: ignore mixed or Android-versioned `v6.*` releases that carry an APK
+    // unless the release uses an explicit Windows tag (`win-v*` / `desktop-v*`) or dedicated `windows-latest.yml`.
+    if (!isExplicitWinTag && !hasDedicatedWinYml) {
+      if (hasApkAsset) continue;
+      const semver = extractSemver(tagStr);
+      const major = semver ? Number(semver.split(".")[0]) : 0;
+      const relTitleLower = String(rel.name || "").toLowerCase();
+      const mentionsWindows =
+        relTitleLower.includes("windows") || relTitleLower.includes("desktop") || relTitleLower.includes("pc");
+      // Reject legacy/Android 5.x/6.x tags that do not explicitly target Windows Desktop
+      if (major >= 5 && !mentionsWindows) continue;
+    }
+
     const exeAssets = assets.filter((a) => {
       const name = String(a?.name || "").toLowerCase();
       const url = String(a?.browser_download_url || "").toLowerCase();
@@ -117,12 +152,12 @@ function findLatestWindowsRelease(releasesArray, targetArch = "x64") {
 
     if (!matchedExe) continue;
 
-    const ymlAsset = assets.find((a) => String(a?.name || "").toLowerCase() === "latest.yml");
     return {
       verified: true,
-      tagName: String(rel.tag_name || ""),
-      version: extractSemver(rel.tag_name) || extractSemver(rel.name) || String(rel.tag_name || ""),
-      releaseName: String(rel.name || `NeliPlay ${rel.tag_name || ""}`).trim(),
+      channel: "windows",
+      tagName: tagStr,
+      version: extractSemver(tagStr) || extractSemver(rel.name) || tagStr,
+      releaseName: String(rel.name || `NeliPlay Desktop ${tagStr}`).trim(),
       releaseNotes: String(rel.body || "Stability, security, and playback improvements."),
       releasePageUrl: String(rel.html_url || ""),
       installerUrl: String(matchedExe.browser_download_url),
@@ -582,6 +617,7 @@ function createUpdateAndReleaseService({
 module.exports = {
   extractSemver,
   isVersionNewer,
+  isWindowsReleaseTag,
   findLatestAndroidApkRelease,
   findLatestWindowsRelease,
   generateQrDataUrl,

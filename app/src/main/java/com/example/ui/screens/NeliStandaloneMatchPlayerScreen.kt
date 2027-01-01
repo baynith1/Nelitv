@@ -118,8 +118,8 @@ import com.example.ui.theme.NeliWarmOrange
 import kotlinx.coroutines.delay
 
 private enum class MatchDetailTab(val label: String) {
+    STATS("Analytics"),
     LINEUP("Line-Up"),
-    STATS("Stats"),
     TABLE("Table"),
     MORE("Matches")
 }
@@ -154,7 +154,12 @@ fun NeliStandaloneMatchPlayerScreen(
 
     var isLandscapeFullscreen by remember(match.id) { mutableStateOf(false) }
     var showPlayerControls by remember { mutableStateOf(true) }
-    var selectedTab by remember(match.id) { mutableStateOf(MatchDetailTab.LINEUP) }
+    var selectedTab by remember(match.id) {
+        mutableStateOf(
+            if (match.manualStatus.equals("ended", ignoreCase = true)) MatchDetailTab.STATS
+            else MatchDetailTab.STATS
+        )
+    }
     var selectedLineupSide by remember(match.id) { mutableIntStateOf(0) }
 
     var clockNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -261,6 +266,11 @@ fun NeliStandaloneMatchPlayerScreen(
             else -> false
         }
     }
+    LaunchedEffect(match.id, isEnded) {
+        if (isEnded) {
+            selectedTab = MatchDetailTab.STATS
+        }
+    }
 
     val playableChannel: LiveChannel? = remember(match, allChannels, isLiveNow, isEnded) {
         if (!isLiveNow || isEnded) null
@@ -340,229 +350,426 @@ fun NeliStandaloneMatchPlayerScreen(
                 )
             }
         } else {
-            Column(
+            val combinedOtherMatches = remember(allMatches, freeLiveScores, match.id) {
+                buildList {
+                    addAll(allMatches.filter { it.id != match.id })
+                    freeLiveScores.forEach { espn ->
+                        val converted = espn.toScheduleItem()
+                        if (converted.id != match.id &&
+                            none {
+                                it.teamA.equals(converted.teamA, true) &&
+                                    it.teamB.equals(converted.teamB, true)
+                            }
+                        ) {
+                            add(converted)
+                        }
+                    }
+                }.take(18)
+            }
+
+            val openEventPlayerProfile: (String, String) -> Unit = { playerName, teamName ->
+                val isHome = teamName.equals(match.teamA, ignoreCase = true)
+                onOpenPlayerProfile(
+                    PlayerProfileRequest(
+                        playerName = playerName,
+                        clubName = teamName.ifBlank { if (isHome) match.teamA else match.teamB },
+                        clubId = if (isHome) effectiveTeamAId else effectiveTeamBId,
+                        clubLogo = if (isHome) match.teamALogo else match.teamBLogo,
+                        leagueSlug = effectiveLeagueSlug
+                    )
+                )
+            }
+
+            val openLineupPlayerProfile: (MatchPlayerLineupEntry, Int) -> Unit = { player, side ->
+                val isHome = side == 0
+                onOpenPlayerProfile(
+                    PlayerProfileRequest(
+                        playerName = player.name,
+                        jersey = player.jersey,
+                        position = player.position,
+                        headshotUrl = player.headshotUrl,
+                        age = player.age,
+                        height = player.height,
+                        nationality = player.nationality,
+                        clubName = if (isHome) match.teamA else match.teamB,
+                        clubId = if (isHome) effectiveTeamAId else effectiveTeamBId,
+                        clubLogo = if (isHome) match.teamALogo else match.teamBLogo,
+                        leagueSlug = effectiveLeagueSlug
+                    )
+                )
+            }
+
+            val onTapOtherMatch: (LiveMatchScheduleItem, Boolean) -> Unit = { other, otherLive ->
+                if (!other.usesStandaloneMatchPlayer && otherLive) {
+                    val ch = NeliMatchAlertsManager.resolvePlayableChannelForMatch(allChannels, other)
+                    if (ch != null) onSelectLiveChannel(ch)
+                    else onSelectAnotherMatch(other)
+                } else {
+                    onSelectAnotherMatch(other)
+                }
+            }
+
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
                     .navigationBarsPadding()
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(16f / 9f)
-                        .background(NeliBlackBlueDeep)
-                        .clickable { showPlayerControls = !showPlayerControls }
-                        .testTag("standalone_match_player_stage")
-                ) {
-                    MatchPlayerStageContent(
-                        match = match,
-                        playableChannel = playableChannel,
-                        playerController = playerController,
-                        isLiveNow = isLiveNow,
-                        isEnded = isEnded,
-                        displayScoreA = displayScoreA,
-                        displayScoreB = displayScoreB,
-                        displayClockLabel = displayClockLabel,
-                        isReminded = match.id in remindedIds,
-                        isFullscreen = false,
-                        showControls = showPlayerControls,
-                        onToggleControls = { showPlayerControls = !showPlayerControls },
-                        onToggleFullscreen = { isLandscapeFullscreen = true },
-                        onBack = onBack,
-                        onToggleReminder = { NeliMatchAlertsManager.toggleMatchReminder(context, match) },
-                        onTapTeamA = openTeamA,
-                        onTapTeamB = openTeamB
-                    )
-                }
+                val isWideTabletLayout = maxWidth >= 680.dp
 
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    item(key = "match_scoreboard_card") {
-                        MatchCenterScoreboardCard(
-                            match = match,
-                            isLiveNow = isLiveNow,
-                            isEnded = isEnded,
-                            scoreA = displayScoreA,
-                            scoreB = displayScoreB,
-                            clockLabel = displayClockLabel,
-                            supportStats = supportStats,
-                            onVoteA = { NeliMatchAlertsManager.voteForMatchTeam(context, match.id, true) },
-                            onVoteB = { NeliMatchAlertsManager.voteForMatchTeam(context, match.id, false) },
-                            onTapTeamA = openTeamA,
-                            onTapTeamB = openTeamB
-                        )
-                    }
-
-                    // 4 NeliPlay-Themed Tabs: Line-Up | Stats | Table | Matches
-                    item(key = "match_center_tabs") {
-                        Row(
+                if (isWideTabletLayout) {
+                    // Tablet / Foldable / TV Adaptive 2-Pane Sports Hub Layout
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        // Left Pane: 16:9 Stage + Live/Final Scoreboard Card
+                        LazyColumn(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(NeliSurface)
-                                .border(1.dp, NeliBorder, RoundedCornerShape(14.dp))
-                                .padding(4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                .weight(0.47f)
+                                .fillMaxHeight(),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            MatchDetailTab.entries.forEach { tab ->
-                                val selected = selectedTab == tab
+                            item(key = "tablet_match_stage") {
                                 Box(
                                     modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 48.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .then(if (selected) Modifier.background(NeliLogoButtonBrush) else Modifier)
-                                        .clickable { selectedTab = tab }
-                                        .testTag("match_tab_${tab.name.lowercase()}"),
-                                    contentAlignment = Alignment.Center
+                                        .fillMaxWidth()
+                                        .aspectRatio(16f / 9f)
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .background(NeliBlackBlueDeep)
+                                        .border(1.dp, NeliBorder, RoundedCornerShape(18.dp))
+                                        .clickable { showPlayerControls = !showPlayerControls }
+                                        .testTag("standalone_match_player_stage")
                                 ) {
-                                    Text(
-                                        text = tab.label,
-                                        color = if (selected) Color.White else NeliTextSecondary,
-                                        fontSize = 12.sp,
-                                        fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                        maxLines = 1
+                                    MatchPlayerStageContent(
+                                        match = match,
+                                        playableChannel = playableChannel,
+                                        playerController = playerController,
+                                        isLiveNow = isLiveNow,
+                                        isEnded = isEnded,
+                                        displayScoreA = displayScoreA,
+                                        displayScoreB = displayScoreB,
+                                        displayClockLabel = displayClockLabel,
+                                        isReminded = match.id in remindedIds,
+                                        isFullscreen = false,
+                                        showControls = showPlayerControls,
+                                        onToggleControls = { showPlayerControls = !showPlayerControls },
+                                        onToggleFullscreen = { isLandscapeFullscreen = true },
+                                        onBack = onBack,
+                                        onToggleReminder = { NeliMatchAlertsManager.toggleMatchReminder(context, match) },
+                                        onTapTeamA = openTeamA,
+                                        onTapTeamB = openTeamB
                                     )
                                 }
                             }
-                        }
-                    }
-
-                    when (selectedTab) {
-                        MatchDetailTab.LINEUP -> {
-                            item(key = "match_lineup_panel") {
-                                MatchPitchLineupPanel(
+                            item(key = "tablet_match_scoreboard_card") {
+                                MatchCenterScoreboardCard(
                                     match = match,
-                                    summary = matchSummary,
-                                    isLoading = isLoadingSummary,
-                                    selectedSide = selectedLineupSide,
-                                    onSelectSide = { selectedLineupSide = it },
-                                    onOpenPlayer = { player, side ->
-                                        val isHome = side == 0
-                                        onOpenPlayerProfile(
-                                            PlayerProfileRequest(
-                                                playerName = player.name,
-                                                jersey = player.jersey,
-                                                position = player.position,
-                                                headshotUrl = player.headshotUrl,
-                                                age = player.age,
-                                                height = player.height,
-                                                nationality = player.nationality,
-                                                clubName = if (isHome) match.teamA else match.teamB,
-                                                clubId = if (isHome) effectiveTeamAId else effectiveTeamBId,
-                                                clubLogo = if (isHome) match.teamALogo else match.teamBLogo,
-                                                leagueSlug = effectiveLeagueSlug
-                                            )
-                                        )
-                                    }
-                                )
-                            }
-                        }
-
-                        MatchDetailTab.STATS -> {
-                            item(key = "match_stats_panel") {
-                                MatchStatsAndInfoPanel(
-                                    match = match,
-                                    summary = matchSummary,
                                     isLiveNow = isLiveNow,
                                     isEnded = isEnded,
-                                    onOpenEventPlayer = { playerName, teamName ->
-                                        val isHome = teamName.equals(match.teamA, ignoreCase = true)
-                                        onOpenPlayerProfile(
-                                            PlayerProfileRequest(
-                                                playerName = playerName,
-                                                clubName = teamName.ifBlank { if (isHome) match.teamA else match.teamB },
-                                                clubId = if (isHome) effectiveTeamAId else effectiveTeamBId,
-                                                clubLogo = if (isHome) match.teamALogo else match.teamBLogo,
-                                                leagueSlug = effectiveLeagueSlug
-                                            )
-                                        )
-                                    }
+                                    scoreA = displayScoreA,
+                                    scoreB = displayScoreB,
+                                    clockLabel = displayClockLabel,
+                                    supportStats = supportStats,
+                                    onVoteA = { NeliMatchAlertsManager.voteForMatchTeam(context, match.id, true) },
+                                    onVoteB = { NeliMatchAlertsManager.voteForMatchTeam(context, match.id, false) },
+                                    onTapTeamA = openTeamA,
+                                    onTapTeamB = openTeamB
                                 )
                             }
                         }
 
-                        MatchDetailTab.TABLE -> {
-                            item(key = "match_league_table_panel") {
-                                NeliLeagueStandingsSection(
-                                    initialLeagueSlug = effectiveLeagueSlug,
-                                    showLeagueSelector = true,
-                                    highlightTeamIds = setOfNotNull(
-                                        effectiveTeamAId.takeIf { it.isNotBlank() },
-                                        effectiveTeamBId.takeIf { it.isNotBlank() }
-                                    ),
-                                    highlightTeamNames = setOf(match.teamA, match.teamB),
-                                    onOpenTeamProfile = onOpenTeamProfile
-                                )
-                            }
-                        }
-
-                        MatchDetailTab.MORE -> {
-                            val combinedOthers = buildList {
-                                addAll(allMatches.filter { it.id != match.id })
-                                freeLiveScores.forEach { espn ->
-                                    val converted = espn.toScheduleItem()
-                                    if (converted.id != match.id &&
-                                        none {
-                                            it.teamA.equals(converted.teamA, true) &&
-                                                it.teamB.equals(converted.teamB, true)
-                                        }
-                                    ) {
-                                        add(converted)
-                                    }
-                                }
-                            }.take(18)
-
-                            if (combinedOthers.isEmpty()) {
-                                item(key = "no_more_matches") {
+                        // Right Pane: Pinned Tabs + Independent Scrollable Analytics / Line-Up / Table / Matches
+                        Column(
+                            modifier = Modifier
+                                .weight(0.53f)
+                                .fillMaxHeight(),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(NeliSurface)
+                                    .border(1.dp, NeliBorder, RoundedCornerShape(14.dp))
+                                    .padding(4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                MatchDetailTab.entries.forEach { tab ->
+                                    val selected = selectedTab == tab
                                     Box(
                                         modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(16.dp))
-                                            .background(NeliSurface)
-                                            .border(1.dp, NeliBorder, RoundedCornerShape(16.dp))
-                                            .padding(20.dp),
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .then(if (selected) Modifier.background(NeliLogoButtonBrush) else Modifier)
+                                            .clickable { selectedTab = tab }
+                                            .testTag("match_tab_${tab.name.lowercase()}"),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text(
-                                            text = "No other matches scheduled right now.",
-                                            color = NeliTextSecondary,
-                                            fontSize = 13.sp
+                                            text = tab.label,
+                                            color = if (selected) Color.White else NeliTextSecondary,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                            maxLines = 1
                                         )
                                     }
                                 }
-                            } else {
-                                items(combinedOthers, key = { "other_${it.id}" }) { other ->
-                                    val otherLive = NeliMatchAlertsManager.isMatchLiveNow(other, clockNowMs)
-                                    val otherEnded = NeliMatchAlertsManager.isMatchFinished(other, clockNowMs)
-                                    val otherEspn = NeliFreeSportsLiveEngine.findMatchingLiveScoreForSchedule(
-                                        other,
-                                        freeLiveScores
-                                    )
-                                    CompactOtherMatchRow(
-                                        item = other,
-                                        isLive = otherLive || otherEspn?.isLive == true,
-                                        isEnded = otherEnded,
-                                        scoreA = other.scoreA ?: otherEspn?.homeScore,
-                                        scoreB = other.scoreB ?: otherEspn?.awayScore,
-                                        onClick = {
-                                            if (!other.usesStandaloneMatchPlayer && otherLive) {
-                                                val ch = NeliMatchAlertsManager.resolvePlayableChannelForMatch(
-                                                    allChannels,
-                                                    other
+                            }
+
+                            LazyColumn(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                when (selectedTab) {
+                                    MatchDetailTab.STATS -> {
+                                        item(key = "tablet_match_stats_panel") {
+                                            MatchStatsAndInfoPanel(
+                                                match = match,
+                                                summary = matchSummary,
+                                                isLoading = isLoadingSummary,
+                                                isLiveNow = isLiveNow,
+                                                isEnded = isEnded,
+                                                onOpenEventPlayer = openEventPlayerProfile
+                                            )
+                                        }
+                                    }
+                                    MatchDetailTab.LINEUP -> {
+                                        item(key = "tablet_match_lineup_panel") {
+                                            MatchPitchLineupPanel(
+                                                match = match,
+                                                summary = matchSummary,
+                                                isLoading = isLoadingSummary,
+                                                selectedSide = selectedLineupSide,
+                                                onSelectSide = { selectedLineupSide = it },
+                                                onOpenPlayer = openLineupPlayerProfile
+                                            )
+                                        }
+                                    }
+                                    MatchDetailTab.TABLE -> {
+                                        item(key = "tablet_match_league_table_panel") {
+                                            NeliLeagueStandingsSection(
+                                                initialLeagueSlug = effectiveLeagueSlug,
+                                                showLeagueSelector = true,
+                                                highlightTeamIds = setOfNotNull(
+                                                    effectiveTeamAId.takeIf { it.isNotBlank() },
+                                                    effectiveTeamBId.takeIf { it.isNotBlank() }
+                                                ),
+                                                highlightTeamNames = setOf(match.teamA, match.teamB),
+                                                onOpenTeamProfile = onOpenTeamProfile
+                                            )
+                                        }
+                                    }
+                                    MatchDetailTab.MORE -> {
+                                        if (combinedOtherMatches.isEmpty()) {
+                                            item(key = "tablet_no_more_matches") {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clip(RoundedCornerShape(16.dp))
+                                                        .background(NeliSurface)
+                                                        .border(1.dp, NeliBorder, RoundedCornerShape(16.dp))
+                                                        .padding(20.dp),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Text(
+                                                        text = "No other matches scheduled right now.",
+                                                        color = NeliTextSecondary,
+                                                        fontSize = 13.sp
+                                                    )
+                                                }
+                                            }
+                                        } else {
+                                            items(combinedOtherMatches, key = { "tablet_other_${it.id}" }) { other ->
+                                                val otherLive = NeliMatchAlertsManager.isMatchLiveNow(other, clockNowMs)
+                                                val otherEnded = NeliMatchAlertsManager.isMatchFinished(other, clockNowMs)
+                                                val otherEspn = NeliFreeSportsLiveEngine.findMatchingLiveScoreForSchedule(other, freeLiveScores)
+                                                CompactOtherMatchRow(
+                                                    item = other,
+                                                    isLive = otherLive || otherEspn?.isLive == true,
+                                                    isEnded = otherEnded,
+                                                    scoreA = other.scoreA ?: otherEspn?.homeScore,
+                                                    scoreB = other.scoreB ?: otherEspn?.awayScore,
+                                                    onClick = { onTapOtherMatch(other, otherLive) }
                                                 )
-                                                if (ch != null) onSelectLiveChannel(ch)
-                                                else onSelectAnotherMatch(other)
-                                            } else {
-                                                onSelectAnotherMatch(other)
                                             }
                                         }
-                                    )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // Phone Compact Vertical Layout
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(16f / 9f)
+                                .background(NeliBlackBlueDeep)
+                                .clickable { showPlayerControls = !showPlayerControls }
+                                .testTag("standalone_match_player_stage")
+                        ) {
+                            MatchPlayerStageContent(
+                                match = match,
+                                playableChannel = playableChannel,
+                                playerController = playerController,
+                                isLiveNow = isLiveNow,
+                                isEnded = isEnded,
+                                displayScoreA = displayScoreA,
+                                displayScoreB = displayScoreB,
+                                displayClockLabel = displayClockLabel,
+                                isReminded = match.id in remindedIds,
+                                isFullscreen = false,
+                                showControls = showPlayerControls,
+                                onToggleControls = { showPlayerControls = !showPlayerControls },
+                                onToggleFullscreen = { isLandscapeFullscreen = true },
+                                onBack = onBack,
+                                onToggleReminder = { NeliMatchAlertsManager.toggleMatchReminder(context, match) },
+                                onTapTeamA = openTeamA,
+                                onTapTeamB = openTeamB
+                            )
+                        }
+
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            item(key = "match_scoreboard_card") {
+                                MatchCenterScoreboardCard(
+                                    match = match,
+                                    isLiveNow = isLiveNow,
+                                    isEnded = isEnded,
+                                    scoreA = displayScoreA,
+                                    scoreB = displayScoreB,
+                                    clockLabel = displayClockLabel,
+                                    supportStats = supportStats,
+                                    onVoteA = { NeliMatchAlertsManager.voteForMatchTeam(context, match.id, true) },
+                                    onVoteB = { NeliMatchAlertsManager.voteForMatchTeam(context, match.id, false) },
+                                    onTapTeamA = openTeamA,
+                                    onTapTeamB = openTeamB
+                                )
+                            }
+
+                            // 4 NeliPlay-Themed Tabs: Analytics | Line-Up | Table | Matches
+                            item(key = "match_center_tabs") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(NeliSurface)
+                                        .border(1.dp, NeliBorder, RoundedCornerShape(14.dp))
+                                        .padding(4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    MatchDetailTab.entries.forEach { tab ->
+                                        val selected = selectedTab == tab
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 48.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .then(if (selected) Modifier.background(NeliLogoButtonBrush) else Modifier)
+                                                .clickable { selectedTab = tab }
+                                                .testTag("match_tab_${tab.name.lowercase()}"),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = tab.label,
+                                                color = if (selected) Color.White else NeliTextSecondary,
+                                                fontSize = 12.sp,
+                                                fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            when (selectedTab) {
+                                MatchDetailTab.STATS -> {
+                                    item(key = "match_stats_panel") {
+                                        MatchStatsAndInfoPanel(
+                                            match = match,
+                                            summary = matchSummary,
+                                            isLoading = isLoadingSummary,
+                                            isLiveNow = isLiveNow,
+                                            isEnded = isEnded,
+                                            onOpenEventPlayer = openEventPlayerProfile
+                                        )
+                                    }
+                                }
+
+                                MatchDetailTab.LINEUP -> {
+                                    item(key = "match_lineup_panel") {
+                                        MatchPitchLineupPanel(
+                                            match = match,
+                                            summary = matchSummary,
+                                            isLoading = isLoadingSummary,
+                                            selectedSide = selectedLineupSide,
+                                            onSelectSide = { selectedLineupSide = it },
+                                            onOpenPlayer = openLineupPlayerProfile
+                                        )
+                                    }
+                                }
+
+                                MatchDetailTab.TABLE -> {
+                                    item(key = "match_league_table_panel") {
+                                        NeliLeagueStandingsSection(
+                                            initialLeagueSlug = effectiveLeagueSlug,
+                                            showLeagueSelector = true,
+                                            highlightTeamIds = setOfNotNull(
+                                                effectiveTeamAId.takeIf { it.isNotBlank() },
+                                                effectiveTeamBId.takeIf { it.isNotBlank() }
+                                            ),
+                                            highlightTeamNames = setOf(match.teamA, match.teamB),
+                                            onOpenTeamProfile = onOpenTeamProfile
+                                        )
+                                    }
+                                }
+
+                                MatchDetailTab.MORE -> {
+                                    if (combinedOtherMatches.isEmpty()) {
+                                        item(key = "no_more_matches") {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(16.dp))
+                                                    .background(NeliSurface)
+                                                    .border(1.dp, NeliBorder, RoundedCornerShape(16.dp))
+                                                    .padding(20.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = "No other matches scheduled right now.",
+                                                    color = NeliTextSecondary,
+                                                    fontSize = 13.sp
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        items(combinedOtherMatches, key = { "other_${it.id}" }) { other ->
+                                            val otherLive = NeliMatchAlertsManager.isMatchLiveNow(other, clockNowMs)
+                                            val otherEnded = NeliMatchAlertsManager.isMatchFinished(other, clockNowMs)
+                                            val otherEspn = NeliFreeSportsLiveEngine.findMatchingLiveScoreForSchedule(other, freeLiveScores)
+                                            CompactOtherMatchRow(
+                                                item = other,
+                                                isLive = otherLive || otherEspn?.isLive == true,
+                                                isEnded = otherEnded,
+                                                scoreA = other.scoreA ?: otherEspn?.homeScore,
+                                                scoreB = other.scoreB ?: otherEspn?.awayScore,
+                                                onClick = { onTapOtherMatch(other, otherLive) }
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1555,10 +1762,25 @@ private fun FootballPitchFormationCanvas(
 private fun MatchStatsAndInfoPanel(
     match: LiveMatchScheduleItem,
     summary: MatchDetailSummaryData?,
+    isLoading: Boolean = false,
     isLiveNow: Boolean,
     isEnded: Boolean,
     onOpenEventPlayer: (String, String) -> Unit
 ) {
+    val goalEvents = remember(summary) {
+        summary?.keyEvents.orEmpty().filter { it.type.contains("Goal", ignoreCase = true) }
+    }
+    val cardEvents = remember(summary) {
+        summary?.keyEvents.orEmpty().filter {
+            it.type.contains("Card", ignoreCase = true)
+        }
+    }
+    val otherEvents = remember(summary) {
+        summary?.keyEvents.orEmpty().filterNot {
+            it.type.contains("Goal", ignoreCase = true) || it.type.contains("Card", ignoreCase = true)
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1568,6 +1790,238 @@ private fun MatchStatsAndInfoPanel(
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // Section 1: Loading State when fetching match telemetry
+        if (isLoading && summary == null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(NeliSurfaceVariant)
+                    .padding(horizontal = 14.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                CircularProgressIndicator(
+                    color = NeliPink,
+                    strokeWidth = 2.5.dp,
+                    modifier = Modifier.size(20.dp)
+                )
+                Text(
+                    text = if (isEnded) "Loading final match stats, goal scorers & cards..."
+                    else "Loading live match analytics & timeline...",
+                    color = NeliTextSecondary,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+
+        // Section 2: Goal Scorers (Wafungaji)
+        if (goalEvents.isNotEmpty()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(3.5.dp)
+                        .height(16.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(NeliLogoVerticalBarBrush)
+                )
+                Text(
+                    text = "Goal Scorers (${goalEvents.size})",
+                    color = NeliTextPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+            }
+            goalEvents.forEach { ev ->
+                MatchEventAnalyticsRow(
+                    minute = ev.minute,
+                    badge = "⚽",
+                    playerName = ev.playerName,
+                    teamName = ev.teamName,
+                    accentColor = NeliAccentGreen,
+                    onClick = { onOpenEventPlayer(ev.playerName, ev.teamName) }
+                )
+            }
+        }
+
+        // Section 3: Cards & Discipline (Kadi za Njano & Nyekundu)
+        if (cardEvents.isNotEmpty()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(3.5.dp)
+                        .height(16.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(NeliLogoVerticalBarBrush)
+                )
+                Text(
+                    text = "Cards & Discipline (${cardEvents.size})",
+                    color = NeliTextPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+            }
+            cardEvents.forEach { ev ->
+                val isRed = ev.type.contains("Red", ignoreCase = true)
+                MatchEventAnalyticsRow(
+                    minute = ev.minute,
+                    badge = if (isRed) "🟥" else "🟨",
+                    playerName = ev.playerName,
+                    teamName = ev.teamName,
+                    accentColor = if (isRed) NeliLiveRed else NeliGold,
+                    onClick = { onOpenEventPlayer(ev.playerName, ev.teamName) }
+                )
+            }
+        }
+
+        // Section 4: Visual Dual-Side Match Analytics Comparison Bars
+        if (summary != null && summary.stats.isNotEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(3.5.dp)
+                            .height(16.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(NeliLogoVerticalBarBrush)
+                    )
+                    Text(
+                        text = if (isEnded) "Full-Time Match Analytics" else "Live Match Analytics",
+                        color = NeliTextPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = match.teamA,
+                    color = NeliPink,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = match.teamB,
+                    color = NeliWarmOrange,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.End,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            summary.stats.forEach { stat ->
+                val homeNum = stat.homeValue.replace("%", "").trim().toFloatOrNull() ?: 0f
+                val awayNum = stat.awayValue.replace("%", "").trim().toFloatOrNull() ?: 0f
+                val total = (homeNum + awayNum).coerceAtLeast(0.001f)
+                val homeRatio = if (homeNum == 0f && awayNum == 0f) 0.5f else (homeNum / total).coerceIn(0.06f, 0.94f)
+                val awayRatio = (1f - homeRatio).coerceIn(0.06f, 0.94f)
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(NeliSurfaceVariant)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(stat.homeValue, color = NeliPink, fontSize = 13.sp, fontWeight = FontWeight.Black)
+                        Text(stat.label, color = NeliTextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text(stat.awayValue, color = NeliWarmOrange, fontSize = 13.sp, fontWeight = FontWeight.Black)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(CircleShape)
+                            .background(NeliSurfaceHighlight),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(homeRatio)
+                                .fillMaxHeight()
+                                .clip(CircleShape)
+                                .background(NeliPink)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .weight(awayRatio)
+                                .fillMaxHeight()
+                                .clip(CircleShape)
+                                .background(NeliWarmOrange)
+                        )
+                    }
+                }
+            }
+        } else if (!isLoading && goalEvents.isEmpty() && cardEvents.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(NeliSurfaceVariant)
+                    .padding(horizontal = 14.dp, vertical = 12.dp)
+            ) {
+                Text(
+                    text = if (isEnded) "Detailed box-score statistics are not published for this fixture yet. Final score & match info are shown below."
+                    else "Live match stats, goal scorers & cards will populate here automatically once kickoff telemetry begins.",
+                    color = NeliTextSecondary,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp
+                )
+            }
+        }
+
+        // Section 5: Other Key Events (Subs / Highlights)
+        if (otherEvents.isNotEmpty()) {
+            Text(
+                text = "Match Timeline",
+                color = NeliTextPrimary,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.ExtraBold
+            )
+            otherEvents.take(8).forEach { ev ->
+                MatchEventAnalyticsRow(
+                    minute = ev.minute,
+                    badge = "•",
+                    playerName = ev.playerName,
+                    teamName = ev.teamName,
+                    accentColor = NeliWarmOrange,
+                    onClick = { onOpenEventPlayer(ev.playerName, ev.teamName) }
+                )
+            }
+        }
+
+        // Section 6: Match Information
+        Spacer(modifier = Modifier.height(2.dp))
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1590,7 +2044,7 @@ private fun MatchStatsAndInfoPanel(
         InfoKeyValueRow("Kickoff (EAT)", "${match.date} • ${match.kickoffLabelEat}")
         InfoKeyValueRow(
             "Match Status",
-            if (isEnded) "Ended (Final Score)" else if (isLiveNow) "Live Now" else "Upcoming • Auto-Start Armed"
+            if (isEnded) "Full Time (Final Score)" else if (isLiveNow) "Live Now" else "Upcoming • Auto-Start Armed"
         )
         if (match.venue.isNotBlank()) {
             InfoKeyValueRow("Stadium", match.venue)
@@ -1598,85 +2052,53 @@ private fun MatchStatsAndInfoPanel(
         if (match.channelName.isNotBlank()) {
             InfoKeyValueRow("Broadcast Source", match.channelName)
         }
+    }
+}
 
-        if (summary != null && summary.stats.isNotEmpty()) {
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = "Live Match Stats",
-                color = NeliTextPrimary,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.ExtraBold
-            )
-            summary.stats.forEach { stat ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(NeliSurfaceVariant)
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(stat.homeValue, color = NeliPink, fontSize = 12.5.sp, fontWeight = FontWeight.Black)
-                    Text(stat.label, color = NeliTextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    Text(stat.awayValue, color = NeliWarmOrange, fontSize = 12.5.sp, fontWeight = FontWeight.Black)
-                }
+@Composable
+private fun MatchEventAnalyticsRow(
+    minute: String,
+    badge: String,
+    playerName: String,
+    teamName: String,
+    accentColor: Color,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(NeliSurfaceVariant)
+            .border(0.8.dp, accentColor.copy(alpha = 0.25f), RoundedCornerShape(10.dp))
+            .clickable(enabled = playerName.isNotBlank(), onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = minute,
+            color = NeliGold,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Black,
+            modifier = Modifier.width(38.dp)
+        )
+        Text(
+            text = badge,
+            fontSize = 13.sp
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(playerName, color = NeliTextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+            if (teamName.isNotBlank()) {
+                Text(teamName, color = NeliTextMuted, fontSize = 10.5.sp)
             }
         }
-
-        if (summary != null && summary.keyEvents.isNotEmpty()) {
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = "Key Match Events (Tap player for Bio)",
-                color = NeliTextPrimary,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.ExtraBold
-            )
-            summary.keyEvents.take(12).forEach { ev ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(NeliSurfaceVariant)
-                        .clickable(enabled = ev.playerName.isNotBlank()) {
-                            onOpenEventPlayer(ev.playerName, ev.teamName)
-                        }
-                        .padding(horizontal = 10.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = ev.minute,
-                        color = NeliGold,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Black,
-                        modifier = Modifier.width(38.dp)
-                    )
-                    Text(
-                        text = when (ev.type) {
-                            "Goal" -> "⚽"
-                            "Yellow Card" -> "🟨"
-                            "Red Card" -> "🟥"
-                            else -> "•"
-                        },
-                        fontSize = 12.sp
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(ev.playerName, color = NeliTextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
-                        if (ev.teamName.isNotBlank()) {
-                            Text(ev.teamName, color = NeliTextMuted, fontSize = 10.5.sp)
-                        }
-                    }
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                        contentDescription = "Open player bio",
-                        tint = NeliWarmOrange,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-            }
-        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = "Open player bio",
+            tint = accentColor,
+            modifier = Modifier.size(16.dp)
+        )
     }
 }
 

@@ -224,6 +224,50 @@ data class PlayerProfileData(
     val fetchedAtMs: Long = System.currentTimeMillis()
 )
 
+data class FootballTeamSearchHit(
+    val teamId: String,
+    val name: String,
+    val shortName: String,
+    val logoUrl: String,
+    val leagueSlug: String,
+    val leagueName: String
+) {
+    fun toTeamProfileRequest(): TeamProfileRequest = TeamProfileRequest(
+        leagueSlug = leagueSlug.ifBlank { "eng.1" },
+        teamId = teamId,
+        teamName = name,
+        teamLogo = logoUrl
+    )
+}
+
+data class FootballPlayerSearchHit(
+    val athleteId: String,
+    val name: String,
+    val clubName: String,
+    val clubId: String,
+    val leagueSlug: String,
+    val position: String,
+    val headshotUrl: String
+) {
+    fun toPlayerProfileRequest(): PlayerProfileRequest = PlayerProfileRequest(
+        playerName = name,
+        position = position,
+        headshotUrl = headshotUrl,
+        clubName = clubName,
+        clubId = clubId,
+        leagueSlug = leagueSlug.ifBlank { "eng.1" }
+    )
+}
+
+data class FootballUniversalSearchResult(
+    val matches: List<FreeLiveScoreMatch> = emptyList(),
+    val teams: List<FootballTeamSearchHit> = emptyList(),
+    val players: List<FootballPlayerSearchHit> = emptyList()
+) {
+    val isEmpty: Boolean get() = matches.isEmpty() && teams.isEmpty() && players.isEmpty()
+    val totalCount: Int get() = matches.size + teams.size + players.size
+}
+
 /**
  * 100% Free Forever, Zero-API-Key Live Football Scores, Auto-Scroll Ticker & Pitch Line-Ups Engine.
  * Powered directly by ESPN's public open JSON sports endpoints (`site.api.espn.com`) —
@@ -1309,6 +1353,193 @@ object NeliFreeSportsLiveEngine {
         } catch (_: Exception) {
             null
         }
+    }
+
+    private val sportsSearchCache = ConcurrentHashMap<String, Pair<Long, FootballUniversalSearchResult>>()
+
+    /**
+     * Universal free Football search across Live/Upcoming/Ended Matches, Clubs/Teams, and Players.
+     * Combines live ESPN scoreboard matches with ESPN's public zero-key common search endpoint.
+     */
+    suspend fun searchSports(query: String): FootballUniversalSearchResult = withContext(Dispatchers.IO) {
+        val clean = query.trim()
+        if (clean.length < 2) return@withContext FootballUniversalSearchResult()
+        val cacheKey = clean.lowercase(Locale.ROOT)
+        sportsSearchCache[cacheKey]?.let { (ts, cached) ->
+            if (System.currentTimeMillis() - ts < 90_000L) return@withContext cached
+        }
+
+        if (_liveScores.value.isEmpty()) {
+            runCatching { refreshAllLeagues() }
+        }
+        val scoresSnapshot = _liveScores.value
+        val qLower = cacheKey
+        val qTokens = qLower.split(Regex("\\s+")).filter { it.length >= 2 }
+
+        fun matchesText(text: String): Boolean {
+            if (text.isBlank()) return false
+            val low = text.lowercase(Locale.ROOT)
+            if (low.contains(qLower)) return true
+            return qTokens.isNotEmpty() && qTokens.all { low.contains(it) }
+        }
+
+        val matchedMatches = scoresSnapshot.filter { m ->
+            matchesText(m.homeTeam) ||
+                matchesText(m.awayTeam) ||
+                matchesText(m.homeShortName) ||
+                matchesText(m.awayShortName) ||
+                matchesText(m.leagueName) ||
+                matchesText("${m.homeTeam} vs ${m.awayTeam}")
+        }.sortedWith(
+            compareBy<FreeLiveScoreMatch>(
+                { when { it.isLive -> 0; it.isUpcoming -> 1; else -> 2 } },
+                { it.kickoffEpochMs }
+            )
+        ).take(12)
+
+        val encoded = URLEncoder.encode(clean, StandardCharsets.UTF_8.name())
+        val searchUrl = "https://site.web.api.espn.com/apis/common/v3/search?query=$encoded&limit=16&sport=soccer"
+        val rawJson = httpGetString(searchUrl)
+        val parsed = if (!rawJson.isNullOrBlank()) {
+            parseEspnUniversalSearchJson(rawJson)
+        } else {
+            FootballUniversalSearchResult()
+        }
+
+        // Merge any teams found in current scoreboard matches so local fixtures always surface clubs too
+        val fallbackTeams = mutableListOf<FootballTeamSearchHit>()
+        scoresSnapshot.forEach { m ->
+            if (matchesText(m.homeTeam) || matchesText(m.homeShortName)) {
+                fallbackTeams.add(
+                    FootballTeamSearchHit(
+                        teamId = m.homeTeamId,
+                        name = m.homeTeam,
+                        shortName = m.homeShortName.ifBlank { m.homeTeam.take(3).uppercase(Locale.ROOT) },
+                        logoUrl = m.homeLogo,
+                        leagueSlug = m.leagueSlug,
+                        leagueName = m.leagueName
+                    )
+                )
+            }
+            if (matchesText(m.awayTeam) || matchesText(m.awayShortName)) {
+                fallbackTeams.add(
+                    FootballTeamSearchHit(
+                        teamId = m.awayTeamId,
+                        name = m.awayTeam,
+                        shortName = m.awayShortName.ifBlank { m.awayTeam.take(3).uppercase(Locale.ROOT) },
+                        logoUrl = m.awayLogo,
+                        leagueSlug = m.leagueSlug,
+                        leagueName = m.leagueName
+                    )
+                )
+            }
+        }
+
+        val mergedTeams = (parsed.teams + fallbackTeams)
+            .distinctBy { (it.teamId.ifBlank { it.name.lowercase(Locale.ROOT) }) }
+            .take(10)
+
+        val finalResult = FootballUniversalSearchResult(
+            matches = matchedMatches,
+            teams = mergedTeams,
+            players = parsed.players.take(10)
+        )
+        sportsSearchCache[cacheKey] = System.currentTimeMillis() to finalResult
+        finalResult
+    }
+
+    /**
+     * Pure JSON parser for ESPN's public `/apis/common/v3/search` response (soccer teams & players).
+     */
+    fun parseEspnUniversalSearchJson(rawJson: String): FootballUniversalSearchResult {
+        val teams = mutableListOf<FootballTeamSearchHit>()
+        val players = mutableListOf<FootballPlayerSearchHit>()
+        try {
+            val root = JSONObject(rawJson)
+            val allItems = mutableListOf<JSONObject>()
+            root.optJSONArray("items")?.let { arr ->
+                for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { allItems.add(it) }
+            }
+            root.optJSONArray("results")?.let { groups ->
+                for (i in 0 until groups.length()) {
+                    val g = groups.optJSONObject(i) ?: continue
+                    val gType = g.optString("type", "")
+                    val contents = g.optJSONArray("contents") ?: continue
+                    for (j in 0 until contents.length()) {
+                        val c = contents.optJSONObject(j) ?: continue
+                        if (!c.has("type") && gType.isNotBlank()) {
+                            c.put("type", gType)
+                        }
+                        allItems.add(c)
+                    }
+                }
+            }
+
+            for (item in allItems) {
+                val sport = item.optString("sport", "").lowercase(Locale.ROOT)
+                if (sport.isNotBlank() && sport != "soccer" && sport != "football") continue
+                val type = item.optString("type", "").lowercase(Locale.ROOT)
+                val id = item.optString("id", "").trim()
+                val name = item.optString("displayName", "").trim()
+                    .ifBlank { item.optString("name", "").trim() }
+                if (name.isBlank()) continue
+
+                val img = item.optString("image", "").trim()
+                    .ifBlank { item.optJSONObject("images")?.optString("default", "")?.trim().orEmpty() }
+                    .ifBlank { item.optJSONArray("images")?.optJSONObject(0)?.optString("url", "")?.trim().orEmpty() }
+                val leagueSlug = item.optString("defaultLeagueSlug", "").trim()
+                    .ifBlank { item.optString("league", "").trim() }
+                    .ifBlank { "eng.1" }
+                val subtitle = item.optString("subtitle", "").trim()
+                    .ifBlank { item.optString("description", "").trim() }
+
+                when {
+                    type == "team" -> {
+                        teams.add(
+                            FootballTeamSearchHit(
+                                teamId = id,
+                                name = name,
+                                shortName = item.optString("abbreviation", "").trim()
+                                    .ifBlank { name.take(3).uppercase(Locale.ROOT) },
+                                logoUrl = img,
+                                leagueSlug = leagueSlug,
+                                leagueName = subtitle.ifBlank {
+                                    SUPPORTED_LEAGUES.firstOrNull { it.slug == leagueSlug }?.displayName ?: "Football"
+                                }
+                            )
+                        )
+                    }
+                    type == "player" || type == "athlete" -> {
+                        val teamObj = item.optJSONObject("team")
+                        val clubName = teamObj?.optString("displayName", "")?.trim()
+                            ?.ifBlank { teamObj.optString("name", "").trim() }
+                            .orEmpty()
+                            .ifBlank { subtitle }
+                        val clubId = teamObj?.optString("id", "")?.trim().orEmpty()
+                        val pos = item.optJSONObject("position")?.optString("displayName", "")?.trim()
+                            ?.ifBlank { item.optString("position", "").trim() }
+                            .orEmpty()
+                        players.add(
+                            FootballPlayerSearchHit(
+                                athleteId = id,
+                                name = name,
+                                clubName = clubName,
+                                clubId = clubId,
+                                leagueSlug = leagueSlug,
+                                position = pos,
+                                headshotUrl = img
+                            )
+                        )
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed parsing ESPN universal search JSON: ${e.message}")
+        }
+        return FootballUniversalSearchResult(
+            teams = teams.distinctBy { it.teamId.ifBlank { it.name.lowercase(Locale.ROOT) } },
+            players = players.distinctBy { it.athleteId.ifBlank { it.name.lowercase(Locale.ROOT) } }
+        )
     }
 
     private fun httpGetString(

@@ -92,8 +92,12 @@ function createNotificationService({
     }
 
     try {
+      const cleanTitle = record.title.startsWith("NeliPlay")
+        ? record.title
+        : `NeliPlay — ${record.title}`;
       const nativeNotif = new NotificationCtor({
-        title: `NeliPlay — ${record.title}`,
+        title: cleanTitle,
+        subtitle: "NeliPlay Desktop",
         body: record.body,
         icon: resolveIcon(),
         silent: false,

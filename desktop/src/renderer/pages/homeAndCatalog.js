@@ -1,4 +1,5 @@
 import { el, safeImageUrl, svgIcon } from "../utils/dom.js";
+import { renderFootballDashboard } from "./footballPage.js";
 
 function channelThemeClass(channel) {
   const cat = String(channel.category || "").toLowerCase();
@@ -27,11 +28,12 @@ export function createPosterCard(
   item,
   { onOpenDetails, onPlay, progressPercent = 0, isContinue = false, isShortCard = false }
 ) {
-  const thumbSrc = safeImageUrl(isContinue ? item.backdropUrl || item.posterUrl : item.posterUrl);
+  const thumbSrc = safeImageUrl(
+    isContinue ? item.backdropUrl || item.posterUrl : item.posterUrl,
+    isContinue ? "backdrop" : "poster"
+  );
   const tagText = item.isAdult
     ? "18+ MIDNIGHT"
-    : item.narrated
-    ? "SWAHILI"
     : item.isShortTv
     ? "SHORT TV"
     : item.isSeries
@@ -66,7 +68,7 @@ export function createPosterCard(
           el("div", { className: "poster-play-bubble" }, [svgIcon("play", 20)]),
         ]),
         el("span", {
-          className: `poster-top-tag${item.narrated ? " swahili" : ""}`,
+          className: `poster-top-tag${item.isAdult ? " mature" : ""}`,
           text: tagText,
         }),
         item.rating && !isContinue
@@ -100,7 +102,7 @@ export function createPosterCard(
 export function createLiveChannelCard(channel, { onPlayLive, staggerIndex = 0 }) {
   const logoSrc = safeImageUrl(channel.logoUrl);
   const themeClass = channelThemeClass(channel);
-  const delayMs = Math.min(Math.max(0, Number(staggerIndex) || 0), 12) * 32;
+  const delayMs = Math.min(Math.max(0, Number(staggerIndex) || 0), 12) * 28;
   let logoNode;
   if (logoSrc) {
     const img = el("img", {
@@ -139,7 +141,7 @@ export function createLiveChannelCard(channel, { onPlayLive, staggerIndex = 0 })
             text: `HD • ${String(channel.streamFormat || "LIVE").toUpperCase()}`,
           }),
         ]),
-        logoNode,
+        el("div", { className: "live-logo-center-wrap" }, [logoNode]),
       ]),
       el("div", { className: "live-card-body" }, [
         el("div", { style: "min-width:0;" }, [
@@ -179,7 +181,7 @@ function buildHorizontalShelf(title, items, renderCard, { badgeText = "", onSeeA
           ? el("button", {
               type: "button",
               className: "shelf-more-link",
-              text: "More ›",
+              text: "See all ›",
               onClick: onSeeAll,
             })
           : null,
@@ -213,6 +215,7 @@ export function renderHomePage({
   shelves,
   heroIndex,
   isLoading,
+  isOffline = false,
   error,
   onSelectHeroIndex,
   onOpenDetails,
@@ -223,12 +226,43 @@ export function renderHomePage({
 }) {
   const wrapper = el("div");
 
+  if (isOffline) {
+    wrapper.appendChild(
+      el("div", { className: "offline-banner" }, [
+        el("div", { className: "offline-banner-copy" }, [
+          el("span", { className: "offline-dot large" }),
+          el("div", {}, [
+            el("div", { className: "offline-banner-title", text: "You are in Offline Mode" }),
+            el("div", {
+              className: "offline-banner-sub",
+              text: "Browse cached titles or switch to Library → Downloads to watch saved videos offline.",
+            }),
+          ]),
+        ]),
+        el("div", { style: "display:flex;gap:8px;flex-wrap:wrap;" }, [
+          el("button", {
+            type: "button",
+            className: "btn btn-secondary btn-sm",
+            text: "Open Offline Downloads",
+            onClick: () => onNavigate("library"),
+          }),
+          el("button", {
+            type: "button",
+            className: "btn btn-primary btn-sm",
+            text: "Retry Connection",
+            onClick: onRetry,
+          }),
+        ]),
+      ])
+    );
+  }
+
   if (isLoading && (!shelves || !shelves.featured?.length)) {
     wrapper.appendChild(
       el("div", { className: "state-card" }, [
         el("div", { className: "spinner" }),
         el("h3", { text: "Loading NeliPlay Catalog" }),
-        el("p", { text: "Syncing Swahili movies, multi-season series, Short TV, and Live TV channels..." }),
+        el("p", { text: "Syncing HD movies, multi-season series, Short TV, and Live TV channels..." }),
       ])
     );
     return wrapper;
@@ -266,9 +300,6 @@ export function renderHomePage({
           el("div", { className: "hero-content" }, [
             el("div", { className: "hero-badges" }, [
               el("span", { className: "badge pink", text: "FEATURED ON NELIPLAY" }),
-              activeHero.narrated
-                ? el("span", { className: "badge cyan", text: "SWAHILI NARRATED" })
-                : null,
               activeHero.rating
                 ? el("span", { className: "badge gold", text: `★ ${activeHero.rating}` })
                 : null,
@@ -292,7 +323,7 @@ export function renderHomePage({
               className: "hero-synopsis",
               text:
                 activeHero.synopsis ||
-                "Stream Swahili narrated movies, multi-season dramas, and live East African channels on Windows.",
+                "Stream HD movies, multi-season series, Short TV, and live channels on NeliPlay for Windows.",
             }),
             el("div", { className: "hero-actions" }, [
               el(
@@ -311,7 +342,7 @@ export function renderHomePage({
                   className: "btn btn-glass btn-lg",
                   onClick: () => onOpenDetails(activeHero),
                 },
-                [svgIcon("info", 17), "More Info"]
+                [svgIcon("info", 17), "Details"]
               ),
             ]),
           ]),
@@ -353,7 +384,7 @@ export function renderHomePage({
             progressPercent: entry.progressPercent || 10,
             isContinue: true,
           }),
-        { badgeText: "Resume on PC" }
+        { badgeText: "Resume on PC", onSeeAll: () => onNavigate("library") }
       )
     );
   }
@@ -383,13 +414,7 @@ export function renderHomePage({
       "Live TV Now",
       shelves?.liveTvPreview,
       (ch, idx) => createLiveChannelCard(ch, { onPlayLive, staggerIndex: idx }),
-      { badgeText: "Azam & Tanzania Live", onSeeAll: () => onNavigate("live_tv") }
-    ),
-    buildHorizontalShelf(
-      "Swahili Narrated Spotlight",
-      shelves?.swahiliOriginals,
-      (item) => createPosterCard(item, { onOpenDetails }),
-      { badgeText: "DJ Narrated", onSeeAll: () => onNavigate("movies") }
+      { badgeText: "Sports & Live Broadcasts", onSeeAll: () => onNavigate("live_tv") }
     ),
     buildHorizontalShelf(
       "Action & Thriller",
@@ -465,7 +490,7 @@ export function renderCategoryPage({
   }
   const genres = ["All", ...Array.from(genreSet).slice(0, 14)];
   const years = ["All", "2026", "2025", "2024", "2023", "2022", "2021", "2020", "2010s", "Classic"];
-  const regions = ["All", "Swahili", "America", "Korea", "China", "Africa", "Europe"];
+  const regions = ["All", "America", "Korea", "China", "Africa", "Europe"];
   const sorts = [
     { id: "popularity", label: "Popularity" },
     { id: "latest", label: "Latest" },
@@ -500,16 +525,14 @@ export function renderCategoryPage({
       const country = String(item.country || "").toLowerCase();
       const lang = String(item.language || "").toLowerCase();
       const titleAndGenre = `${item.title || ""} ${item.genre || ""}`.toLowerCase();
-      if (r === "swahili") {
-        if (!item.narrated && !lang.includes("swahili") && !country.includes("tanzania")) return false;
-      } else if (r === "america") {
+      if (r === "america") {
         if (!country.includes("united states") && !country.includes("usa") && !country.includes("america") && !lang.includes("english")) return false;
       } else if (r === "korea") {
         if (!country.includes("korea") && !lang.includes("korean") && !titleAndGenre.includes("k-drama")) return false;
       } else if (r === "china") {
         if (!country.includes("china") && !lang.includes("chinese") && !lang.includes("mandarin") && !titleAndGenre.includes("c-drama")) return false;
       } else if (r === "africa") {
-        if (!item.narrated && !country.includes("tanzania") && !country.includes("nigeria") && !country.includes("kenya") && !country.includes("south africa") && !country.includes("africa")) return false;
+        if (!country.includes("tanzania") && !country.includes("nigeria") && !country.includes("kenya") && !country.includes("south africa") && !country.includes("africa")) return false;
       } else if (r === "europe") {
         if (!country.includes("united kingdom") && !country.includes("uk") && !country.includes("france") && !country.includes("spain") && !country.includes("germany") && !country.includes("italy")) return false;
       }
@@ -561,7 +584,6 @@ export function renderCategoryPage({
     );
   }
 
-  // MovieBox-Style Multi-Row Inline Filter Matrix
   if (!filtersCollapsed) {
     const buildFilterRow = (label, options, activeVal, onPick) =>
       el("div", { className: "mb-filter-row" }, [
@@ -635,7 +657,20 @@ export function renderCategoryPage({
   return wrapper;
 }
 
-export function renderLiveTvPage({ channels, selectedCategory, onSelectCategory, onPlayLive, onRefresh }) {
+export function renderLiveTvPage({
+  channels,
+  selectedCategory,
+  subTab = "channels",
+  footballState,
+  onSelectSubTab,
+  onSelectCategory,
+  onPlayLive,
+  onRefresh,
+  onSelectFootballLeague,
+  onSelectFootballTab,
+  onRefreshFootball,
+  onOpenMatchAnalytics,
+}) {
   const wrapper = el("div");
   const categories = [
     "All",
@@ -646,18 +681,45 @@ export function renderLiveTvPage({ channels, selectedCategory, onSelectCategory,
       ? channels || []
       : (channels || []).filter((c) => c.category === selectedCategory);
 
+  const liveMatchCount = footballState?.scoreboard?.live?.length || 0;
+
   wrapper.appendChild(
     el("div", { className: "page-header" }, [
       el("div", {}, [
-        el("h1", { className: "page-title", text: "Live TV" }),
+        el("h1", { className: "page-title", text: subTab === "football" ? "Football Center & Live Analytics" : "Live TV" }),
         el("p", {
           className: "page-subtitle",
-          text: "All NeliPlay Live TV channels — Tanzania, East Africa & International sports, movies, kids, music, and news.",
+          text:
+            subTab === "football"
+              ? "Real-time football scores, match clocks, standings, scorers, cards, and lineups."
+              : "All NeliPlay Live TV channels — Sports, entertainment, movies, kids, music, and news.",
         }),
       ]),
-      el("div", { style: "display:flex;align-items:center;gap:10px;" }, [
-        el("span", { className: "badge live", text: `${filtered.length} LIVE CHANNELS` }),
-        onRefresh
+      el("div", { className: "live-header-controls" }, [
+        el("div", { className: "segmented-switch", role: "tablist" }, [
+          el(
+            "button",
+            {
+              type: "button",
+              className: `segmented-btn${subTab !== "football" ? " active" : ""}`,
+              onClick: () => (onSelectSubTab ? onSelectSubTab("channels") : null),
+            },
+            [svgIcon("live", 14), el("span", { text: `Live Channels (${(channels || []).length})` })]
+          ),
+          el(
+            "button",
+            {
+              type: "button",
+              className: `segmented-btn${subTab === "football" ? " active" : ""}`,
+              onClick: () => (onSelectSubTab ? onSelectSubTab("football") : null),
+            },
+            [
+              el("span", { className: "live-pulse-dot" }),
+              el("span", { text: liveMatchCount > 0 ? `Football Center (${liveMatchCount} Live)` : "Football Center" }),
+            ]
+          ),
+        ]),
+        subTab !== "football" && onRefresh
           ? el(
               "button",
               {
@@ -671,6 +733,19 @@ export function renderLiveTvPage({ channels, selectedCategory, onSelectCategory,
       ]),
     ])
   );
+
+  if (subTab === "football") {
+    wrapper.appendChild(
+      renderFootballDashboard({
+        footballState,
+        onSelectLeague: onSelectFootballLeague,
+        onSelectSubTab: onSelectFootballTab,
+        onRefresh: onRefreshFootball,
+        onOpenMatchAnalytics,
+      })
+    );
+    return wrapper;
+  }
 
   wrapper.appendChild(
     el(
@@ -707,20 +782,25 @@ export function renderLiveTvPage({ channels, selectedCategory, onSelectCategory,
 }
 
 /**
- * Cinematic Movie & Series Details Modal:
- * Backdrop hero, overlapping poster, audio/language switcher, Watch Now + Download + Save,
- * Season tabs & Episode cards with progress bars, and Related Content recommendations.
+ * Redesigned Editorial Movie & Series Details Modal (inspired by Watch It):
+ * - Crisp split-column hero with large poster + ambient backdrop, full metadata (year, runtime, rating, genres, languages)
+ * - Real TMDB overview & cast list
+ * - Watch Now, Favorite, Save to Library, and Download (with clear DRM note when unavailable)
+ * - Seasons & Episodes grid with per-episode progress
+ * - Real Similar Titles & Recommended For You carousels (strictly hidden when loading or empty — zero fake fillers)
  */
 export function renderContentDetailsModal({
   item,
-  isFavorite,
+  isDetailsLoading = false,
+  isFavorite = false,
+  isSaved = false,
   episodeProgress,
-  relatedItems = [],
   onPlay,
   onPlayEpisode,
   onDownload,
   onDownloadBatch,
   onToggleFavorite,
+  onToggleSaved,
   onOpenRelated,
   onClose,
 }) {
@@ -730,13 +810,36 @@ export function renderContentDetailsModal({
   let selectedSourceIdx = 0;
 
   const sources = Array.isArray(item.playbackSources) ? item.playbackSources : [];
-
   const seasons =
     Array.isArray(item.seasons) && item.seasons.length > 0
       ? item.seasons
       : Array.isArray(item.episodes) && item.episodes.length > 0
       ? [{ seasonNumber: 1, title: "Season 1", episodes: item.episodes }]
       : [];
+
+  const genresList = Array.isArray(item.genresList) && item.genresList.length > 0
+    ? item.genresList
+    : String(item.genre || "")
+        .split(/[,/|•]/)
+        .map((g) => g.trim())
+        .filter(Boolean);
+
+  const availableLanguages = Array.isArray(item.availableLanguages) && item.availableLanguages.length > 0
+    ? item.availableLanguages
+    : item.language
+    ? [item.language]
+    : [];
+
+  const castList = Array.isArray(item.cast) ? item.cast.slice(0, 8) : [];
+  const similarItems = Array.isArray(item.similarItems) ? item.similarItems : [];
+  const recommendedItems = Array.isArray(item.recommendedItems) ? item.recommendedItems : [];
+
+  const isDrmProtected = Boolean(
+    item.drmLicenseUrl ||
+      item.drmClearKey ||
+      /\.mpd(\?|$)/i.test(String(item.streamUrl || ""))
+  );
+  const canDownloadMovie = Boolean(item.downloadEnabled && !item.isAdult && !seasons.length && !isDrmProtected);
 
   const episodesContainer = el("div");
   const sourceChipBar = el("div");
@@ -745,10 +848,10 @@ export function renderContentDetailsModal({
     while (sourceChipBar.firstChild) sourceChipBar.removeChild(sourceChipBar.firstChild);
     if (sources.length <= 1) return;
     sourceChipBar.appendChild(
-      el("div", { style: "margin-bottom:16px;" }, [
+      el("div", { style: "margin-bottom:14px;" }, [
         el("div", {
-          style: "font-size:11.5px;font-weight:800;letter-spacing:0.06em;color:var(--text-muted);text-transform:uppercase;margin-bottom:8px;",
-          text: "Audio / Language Version",
+          className: "details-meta-label",
+          text: "AUDIO / STREAM VERSION",
         }),
         el(
           "div",
@@ -805,7 +908,9 @@ export function renderContentDetailsModal({
       );
     }
 
-    const downloadableEps = (activeSeason.episodes || []).filter((ep) => Boolean(ep?.streamUrl));
+    const downloadableEps = (activeSeason.episodes || []).filter(
+      (ep) => Boolean(ep?.streamUrl) && !/\.mpd(\?|$)/i.test(String(ep.streamUrl || ""))
+    );
     if (item.downloadEnabled && !item.isAdult && downloadableEps.length > 1 && onDownloadBatch) {
       seasonHeaderRow.appendChild(
         el(
@@ -879,13 +984,13 @@ export function renderContentDetailsModal({
                 },
                 [svgIcon("play", 13), pct > 0 && !epProg?.completed ? "Resume" : "Play"]
               ),
-              item.downloadEnabled && !item.isAdult
+              item.downloadEnabled && !item.isAdult && !/\.mpd(\?|$)/i.test(String(ep.streamUrl || ""))
                 ? el(
                     "button",
                     {
                       type: "button",
                       className: "btn btn-secondary btn-sm",
-                      title: "Download episode",
+                      title: "Download episode for offline in-app playback",
                       "aria-label": `Download ${ep.title}`,
                       onClick: () =>
                         onDownload({
@@ -909,7 +1014,6 @@ export function renderContentDetailsModal({
   renderSourceSwitcher();
   renderSeasonEpisodes();
 
-  // Pick first incomplete episode for smart "Resume / Play" button on Series
   const allEpisodes = seasons.flatMap((s) => s.episodes || []);
   const resumeEp =
     allEpisodes.find((ep) => {
@@ -930,6 +1034,13 @@ export function renderContentDetailsModal({
       onPlay(item);
     }
   };
+
+  const metaLineParts = [
+    item.country,
+    item.releaseYear,
+    item.runtime || (item.duration && item.duration !== "HD" ? item.duration : ""),
+    seasons.length > 0 ? `${seasons.length} Season${seasons.length === 1 ? "" : "s"}` : "",
+  ].filter(Boolean);
 
   return el(
     "div",
@@ -957,37 +1068,58 @@ export function renderContentDetailsModal({
               },
               [svgIcon("close", 18)]
             ),
-            el("div", { className: "details-hero-inner" }, [
+            el("div", { className: "details-hero-inner editorial" }, [
               posterSrc || backdropSrc
                 ? el("img", {
                     src: posterSrc || backdropSrc,
                     alt: item.title,
-                    className: "details-poster",
+                    className: "details-poster editorial",
                   })
                 : null,
               el("div", { className: "details-info" }, [
+                el("div", { className: "details-title-row" }, [
+                  el("h2", { className: "details-title", text: item.title }),
+                  item.isAdult ? el("span", { className: "badge live", text: "18+" }) : null,
+                ]),
+                metaLineParts.length > 0
+                  ? el("div", { className: "details-meta-line", text: metaLineParts.join("  •  ") })
+                  : null,
                 el("div", { className: "hero-badges" }, [
-                  item.narrated ? el("span", { className: "badge pink", text: "SWAHILI NARRATED" }) : null,
-                  item.isAdult ? el("span", { className: "badge live", text: "MIDNIGHT 18+" }) : null,
+                  ...genresList.slice(0, 4).map((g) => el("span", { className: "badge", text: g })),
                   item.isShortTv ? el("span", { className: "badge cyan", text: "SHORT TV" }) : null,
-                  el("span", { className: "badge", text: item.genre || "Entertainment" }),
-                  item.releaseYear
-                    ? el("span", { className: "badge muted", text: item.releaseYear })
-                    : null,
                   item.rating ? el("span", { className: "badge gold", text: `★ ${item.rating}` }) : null,
                 ]),
-                el("h2", { className: "details-title", text: item.title }),
-                el("p", {
-                  className: "details-synopsis",
-                  text: item.synopsis || "Stream in HD on NeliPlay for Windows.",
-                }),
+                item.synopsis
+                  ? el("p", { className: "details-synopsis", text: item.synopsis })
+                  : isDetailsLoading
+                  ? el("p", { className: "details-synopsis muted", text: "Loading full overview & cast details..." })
+                  : null,
+
+                availableLanguages.length > 0
+                  ? el("div", { className: "details-meta-block" }, [
+                      el("div", { className: "details-meta-label", text: "LANGUAGES" }),
+                      el("div", { className: "details-meta-value", text: availableLanguages.join(", ") }),
+                    ])
+                  : null,
+
+                castList.length > 0
+                  ? el("div", { className: "details-meta-block" }, [
+                      el("div", { className: "details-meta-label", text: "CAST" }),
+                      el("div", {
+                        className: "details-meta-value",
+                        text: castList.map((c) => (typeof c === "string" ? c : c.name)).filter(Boolean).join(", "),
+                      }),
+                    ])
+                  : null,
+
                 sourceChipBar,
-                el("div", { style: "display:flex;gap:10px;flex-wrap:wrap;" }, [
+
+                el("div", { className: "details-action-bar" }, [
                   el(
                     "button",
                     {
                       type: "button",
-                      className: "btn btn-primary",
+                      className: "btn btn-primary btn-lg",
                       onClick: playSelectedItem,
                     },
                     [
@@ -997,7 +1129,25 @@ export function renderContentDetailsModal({
                         : "Watch Now",
                     ]
                   ),
-                  item.downloadEnabled && !item.isAdult && !seasons.length
+                  el(
+                    "button",
+                    {
+                      type: "button",
+                      className: `btn ${isFavorite ? "btn-accent-outline" : "btn-secondary"}`,
+                      onClick: () => onToggleFavorite && onToggleFavorite(item),
+                    },
+                    [svgIcon("heart", 16), isFavorite ? "Favorited" : "Favorite"]
+                  ),
+                  el(
+                    "button",
+                    {
+                      type: "button",
+                      className: `btn ${isSaved ? "btn-accent-outline" : "btn-secondary"}`,
+                      onClick: () => (onToggleSaved ? onToggleSaved(item) : onToggleFavorite && onToggleFavorite(item)),
+                    },
+                    [svgIcon("bookmark", 16), isSaved ? "Saved" : "Save to Library"]
+                  ),
+                  canDownloadMovie
                     ? el(
                         "button",
                         {
@@ -1007,20 +1157,18 @@ export function renderContentDetailsModal({
                         },
                         [svgIcon("download", 16), "Download"]
                       )
+                    : isDrmProtected && !seasons.length
+                    ? el("span", {
+                        className: "badge muted",
+                        title: "DRM-protected streams can only be streamed online.",
+                        text: "Stream Only (DRM)",
+                      })
                     : null,
-                  el(
-                    "button",
-                    {
-                      type: "button",
-                      className: "btn btn-secondary",
-                      onClick: () => onToggleFavorite(item),
-                    },
-                    [svgIcon("heart", 16), isFavorite ? "Saved in Library" : "Save to Library"]
-                  ),
                 ]),
               ]),
             ]),
           ]),
+
           el("div", { className: "details-body" }, [
             seasons.length > 0
               ? el("div", { style: "margin-bottom:26px;" }, [
@@ -1031,13 +1179,36 @@ export function renderContentDetailsModal({
                   episodesContainer,
                 ])
               : null,
-            relatedItems.length > 0
-              ? el("div", {}, [
-                  el("h3", { className: "details-section-title", text: "More Like This" }),
+
+            isDetailsLoading && similarItems.length === 0 && recommendedItems.length === 0
+              ? el("div", { className: "details-loading-row" }, [
+                  el("div", { className: "spinner small" }),
+                  el("span", { text: "Loading related & recommended titles..." }),
+                ])
+              : null,
+
+            similarItems.length > 0
+              ? el("div", { style: "margin-bottom:24px;" }, [
+                  el("h3", { className: "details-section-title", text: "People Also Watch" }),
                   el(
                     "div",
                     { className: "related-row" },
-                    relatedItems.slice(0, 6).map((rel) =>
+                    similarItems.slice(0, 8).map((rel) =>
+                      createPosterCard(rel, {
+                        onOpenDetails: (chosen) => (onOpenRelated ? onOpenRelated(chosen) : null),
+                      })
+                    )
+                  ),
+                ])
+              : null,
+
+            recommendedItems.length > 0
+              ? el("div", {}, [
+                  el("h3", { className: "details-section-title", text: "Recommended For You" }),
+                  el(
+                    "div",
+                    { className: "related-row" },
+                    recommendedItems.slice(0, 8).map((rel) =>
                       createPosterCard(rel, {
                         onOpenDetails: (chosen) => (onOpenRelated ? onOpenRelated(chosen) : null),
                       })

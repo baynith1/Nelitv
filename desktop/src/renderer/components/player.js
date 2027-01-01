@@ -12,34 +12,52 @@ const ASPECT_OPTIONS = [
   { id: "fill", label: "Fill Screen" },
   { id: "zoom", label: "Zoom 16:9" },
 ];
+const STREAM_LOAD_TIMEOUT_MS = 15_000;
+const BACKUP_FAILOVER_TIMEOUT_MS = 10_000;
 
 /**
- * NeliPlay TV-Style Windows Desktop Video Player
- * Mirrors NeliTvPlayerPage.kt:
- * - Clean auto-hiding top/bottom gradient overlays (zero overlapping text)
- * - Custom YouTube-TV / NeliPlay TV timeline with buffered track & hover seek preview
- * - Full Series support: Prev Ep, Next Ep, Restart, Slide-over Episodes Drawer (with seasons & progress),
- *   and Auto-Next Episode 15-second countdown overlay
- * - Live TV Slide-over Channels Drawer for instant channel zapping
- * - Slide-over Settings Drawer (Audio/Language, Quality, Subtitles/CC, Speed, Aspect Ratio, Auto-Next)
- * - Native Desktop PiP, Volume slider, Fullscreen & keyboard shortcuts
+ * NeliPlay Windows Desktop Cinematic Video Player
+ *
+ * Production hardening:
+ * - Monotonic loadToken + AbortController channel-switching state machine
+ * - Cancels previous pending stream request immediately before starting a new channel
+ * - Prevents simultaneous playback requests / race conditions
+ * - Guaranteed 15s loading timeout (even on single-source live channels)
+ * - Interactive Cancel, Back to Previous Channel, Switch Channel, and Retry controls
+ * - Responsive top bar & channel drawer during loading (never traps the user)
+ * - Supports HLS (online & private offline bundles), MPEG-DASH (ClearKey), and MP4
  */
 export function createDesktopPlayer(
   mountEl,
   {
     onRecordProgress,
     onClose,
+    onPlaybackSnapshot = () => {},
     getLiveChannels = () => [],
     getEpisodeProgressMap = () => ({}),
   }
 ) {
   let activeSession = null;
+  let previousLiveChannel = null;
+  let lastPlayingLiveChannel = null;
+
   let videoEl = null;
   let hlsInstance = null;
   let shakaInstance = null;
   let hideControlsTimer = null;
   let progressSaveTimer = null;
   let feedbackTimer = null;
+  let loadingTimeoutTimer = null;
+  let startupStallTimer = null;
+  let reconnectTimer = null;
+  let reconnectAttempts = 0;
+  let isRecoveringNetwork = false;
+  let activeOnlineHandler = null;
+  let activeOfflineHandler = null;
+  let activeLoadAbort = null;
+  let activeLoadToken = 0;
+  let isLoadingStream = false;
+  let activeScrubMouseUpHandler = null;
 
   let currentVolume = 0.9;
   let isMuted = false;
@@ -66,6 +84,10 @@ export function createDesktopPlayer(
   let selectedSubtitle = "-1";
   let onSubtitleSelectFn = null;
 
+  let availableAudioTracks = [{ value: "0", label: "Default Audio" }];
+  let selectedAudioTrack = "0";
+  let onAudioTrackSelectFn = null;
+
   function showFeedback(message) {
     if (!feedbackPillEl) return;
     feedbackPillEl.textContent = message;
@@ -73,7 +95,22 @@ export function createDesktopPlayer(
     clearTimeout(feedbackTimer);
     feedbackTimer = setTimeout(() => {
       if (feedbackPillEl) feedbackPillEl.classList.remove("visible");
-    }, 1500);
+    }, 1700);
+  }
+
+  function clearStreamTimers() {
+    if (loadingTimeoutTimer) {
+      clearTimeout(loadingTimeoutTimer);
+      loadingTimeoutTimer = null;
+    }
+    if (startupStallTimer) {
+      clearTimeout(startupStallTimer);
+      startupStallTimer = null;
+    }
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
   }
 
   function getFlatEpisodes(item) {
@@ -107,6 +144,31 @@ export function createDesktopPlayer(
   }
 
   async function destroyEngines() {
+    // Invalidate any pending async load immediately
+    if (activeLoadAbort) {
+      try {
+        activeLoadAbort.abort();
+      } catch {
+        // ignore
+      }
+      activeLoadAbort = null;
+    }
+    isLoadingStream = false;
+    isRecoveringNetwork = false;
+    clearStreamTimers();
+
+    if (activeOnlineHandler) {
+      window.removeEventListener("online", activeOnlineHandler);
+      activeOnlineHandler = null;
+    }
+    if (activeOfflineHandler) {
+      window.removeEventListener("offline", activeOfflineHandler);
+      activeOfflineHandler = null;
+    }
+    if (activeScrubMouseUpHandler) {
+      window.removeEventListener("mouseup", activeScrubMouseUpHandler);
+      activeScrubMouseUpHandler = null;
+    }
     if (progressSaveTimer) {
       clearInterval(progressSaveTimer);
       progressSaveTimer = null;
@@ -120,20 +182,31 @@ export function createDesktopPlayer(
       feedbackTimer = null;
     }
     if (hlsInstance) {
+      const oldHls = hlsInstance;
+      hlsInstance = null;
       try {
-        hlsInstance.destroy();
+        oldHls.stopLoad?.();
+        oldHls.detachMedia?.();
+        oldHls.destroy();
       } catch {
         // ignore
       }
-      hlsInstance = null;
     }
     if (shakaInstance) {
+      const oldShaka = shakaInstance;
+      shakaInstance = null;
       try {
-        await shakaInstance.destroy();
+        await Promise.race([
+          oldShaka.unload?.().catch(() => {}),
+          new Promise((r) => setTimeout(r, 600)),
+        ]);
+        await Promise.race([
+          oldShaka.destroy().catch(() => {}),
+          new Promise((r) => setTimeout(r, 900)),
+        ]);
       } catch {
         // ignore
       }
-      shakaInstance = null;
     }
     if (document.pictureInPictureElement && videoEl && document.pictureInPictureElement === videoEl) {
       await document.exitPictureInPicture().catch(() => {});
@@ -149,8 +222,27 @@ export function createDesktopPlayer(
     }
   }
 
+  function emitCrashRecoverySnapshot() {
+    if (!activeSession) return;
+    const pos = videoEl && Number.isFinite(videoEl.currentTime) ? Math.floor(videoEl.currentTime) : activeSession.resumeAtSec || 0;
+    const dur = videoEl && Number.isFinite(videoEl.duration) ? Math.floor(videoEl.duration) : 0;
+    try {
+      onPlaybackSnapshot({
+        item: activeSession.item,
+        episode: activeSession.episode,
+        positionSec: activeSession.isLive ? 0 : pos,
+        durationSec: activeSession.isLive ? 0 : dur,
+        isLive: Boolean(activeSession.isLive),
+        isOffline: Boolean(activeSession.isOffline),
+      });
+    } catch {
+      // ignore
+    }
+  }
+
   function persistCurrentProgress() {
     if (!activeSession || !videoEl) return;
+    emitCrashRecoverySnapshot();
     if (activeSession.isLive) return;
 
     const pos = Math.floor(videoEl.currentTime || 0);
@@ -197,16 +289,41 @@ export function createDesktopPlayer(
 
   async function switchToLiveChannel(ch) {
     if (!ch || !ch.streamUrl) return;
+    // Preserve previous working or active live channel so user can return immediately if new channel fails
+    if (activeSession?.isLive && activeSession.item && activeSession.item.id !== ch.id) {
+      previousLiveChannel = lastPlayingLiveChannel && lastPlayingLiveChannel.id !== ch.id
+        ? lastPlayingLiveChannel
+        : activeSession.item;
+    }
     openDrawerType = null;
     await open({
       item: ch,
       episode: null,
       resumeAtSec: 0,
       isLive: true,
+      preservePreviousLive: true,
+    });
+  }
+
+  async function returnToPreviousChannel() {
+    if (!previousLiveChannel) {
+      await closePlayer();
+      return;
+    }
+    const target = previousLiveChannel;
+    previousLiveChannel = null;
+    openDrawerType = null;
+    await open({
+      item: target,
+      episode: null,
+      resumeAtSec: 0,
+      isLive: true,
+      preservePreviousLive: true,
     });
   }
 
   async function closePlayer() {
+    activeLoadToken += 1;
     persistCurrentProgress();
     if (document.pictureInPictureElement) {
       await document.exitPictureInPicture().catch(() => {});
@@ -216,7 +333,14 @@ export function createDesktopPlayer(
     }
     await destroyEngines();
     activeSession = null;
+    previousLiveChannel = null;
+    lastPlayingLiveChannel = null;
     openDrawerType = null;
+    try {
+      onPlaybackSnapshot(null);
+    } catch {
+      // ignore
+    }
     mountEl.classList.add("hidden");
     clearChildren(mountEl);
     onClose();
@@ -382,7 +506,7 @@ export function createDesktopPlayer(
                 }),
               ]),
               isCurrent
-                ? el("span", { className: "badge live", text: "ON AIR" })
+                ? el("span", { className: "badge live", text: isLoadingStream ? "LOADING" : "ON AIR" })
                 : svgIcon("play", 15),
             ]
           )
@@ -391,7 +515,6 @@ export function createDesktopPlayer(
     } else if (openDrawerType === "settings") {
       drawerTitle = "Playback Settings";
 
-      // 1. Audio / Language Sources
       if (activeSession.sources.length > 0) {
         panelBody.appendChild(el("div", { className: "tv-drawer-section-label", text: "Audio & Language Source" }));
         panelBody.appendChild(
@@ -405,13 +528,14 @@ export function createDesktopPlayer(
                 text: src.label || src.language || `Source ${idx + 1}`,
                 onClick: async () => {
                   if (idx === activeSession.selectedSourceIndex) return;
+                  activeLoadToken += 1;
                   activeSession.selectedSourceIndex = idx;
                   activeSession.streamUrl = src.streamUrl;
                   activeSession.clearKeys = src.clearKeys || activeSession.item.clearKeys || null;
                   activeSession.resumeAtSec = Math.floor(videoEl?.currentTime || 0);
                   openDrawerType = null;
                   await destroyEngines();
-                  renderAndLoadStream();
+                  renderAndLoadStream(activeLoadToken);
                 },
               })
             )
@@ -419,7 +543,27 @@ export function createDesktopPlayer(
         );
       }
 
-      // 2. Video Quality
+      panelBody.appendChild(el("div", { className: "tv-drawer-section-label", text: "Audio Track" }));
+      panelBody.appendChild(
+        el(
+          "div",
+          { className: "tv-setting-chips" },
+          availableAudioTracks.map((tr) =>
+            el("button", {
+              type: "button",
+              className: `tv-setting-chip${selectedAudioTrack === tr.value ? " active" : ""}`,
+              text: tr.label,
+              onClick: () => {
+                selectedAudioTrack = tr.value;
+                if (onAudioTrackSelectFn) onAudioTrackSelectFn(tr.value);
+                showFeedback(`Audio: ${tr.label}`);
+                renderDrawer();
+              },
+            })
+          )
+        )
+      );
+
       panelBody.appendChild(el("div", { className: "tv-drawer-section-label", text: "Video Quality" }));
       panelBody.appendChild(
         el(
@@ -441,7 +585,6 @@ export function createDesktopPlayer(
         )
       );
 
-      // 3. Subtitles / CC
       panelBody.appendChild(el("div", { className: "tv-drawer-section-label", text: "Subtitles / Captions" }));
       panelBody.appendChild(
         el(
@@ -463,7 +606,6 @@ export function createDesktopPlayer(
         )
       );
 
-      // 4. Playback Speed (VOD only)
       if (!activeSession.isLive) {
         panelBody.appendChild(el("div", { className: "tv-drawer-section-label", text: "Playback Speed" }));
         panelBody.appendChild(
@@ -487,7 +629,6 @@ export function createDesktopPlayer(
         );
       }
 
-      // 5. Screen Aspect Ratio
       panelBody.appendChild(el("div", { className: "tv-drawer-section-label", text: "Screen Fit / Aspect Ratio" }));
       panelBody.appendChild(
         el(
@@ -509,7 +650,6 @@ export function createDesktopPlayer(
         )
       );
 
-      // 6. Auto-Next Episode toggle (Series only)
       if (!activeSession.isLive && getFlatEpisodes(activeSession.item).length > 1) {
         panelBody.appendChild(el("div", { className: "tv-drawer-section-label", text: "Series Playback" }));
         panelBody.appendChild(
@@ -529,13 +669,12 @@ export function createDesktopPlayer(
         );
       }
 
-      // 7. Keyboard shortcuts quick reference (cleanly tucked inside Settings instead of cluttering video)
       panelBody.appendChild(el("div", { className: "tv-drawer-section-label", text: "Keyboard Shortcuts" }));
       panelBody.appendChild(
         el("div", {
           style:
             "font-size:12px;color:var(--text-muted);line-height:1.7;padding:12px;border-radius:12px;background:rgba(255,255,255,0.03);border:1px solid var(--border-subtle);",
-          text: "Space: Play/Pause • ←/→: Seek 10s • ↑/↓: Volume • M: Mute • N / B: Next / Prev Episode • E: Episodes • C: Live Channels • S: Settings • P: PiP • F: Fullscreen • Esc: Back",
+          text: "Space: Play/Pause • ←/→: Seek 10s • ↑/↓: Volume • M: Mute • N / B: Next / Prev Episode • E: Episodes • C: Live Channels • S: Settings • P: PiP • F: Fullscreen • Esc: Cancel / Back",
         })
       );
     }
@@ -687,11 +826,32 @@ export function createDesktopPlayer(
     } else if (e.key === "p" || e.key === "P") {
       e.preventDefault();
       togglePictureInPicture();
+    } else if ((e.key === ">" || e.key === ".") && e.shiftKey && !activeSession.isLive && videoEl) {
+      e.preventDefault();
+      const idx = SPEED_OPTIONS.indexOf(playbackSpeed);
+      const nextSpd = SPEED_OPTIONS[Math.min(SPEED_OPTIONS.length - 1, idx + 1)];
+      playbackSpeed = nextSpd;
+      videoEl.playbackRate = nextSpd;
+      showFeedback(`Speed ${nextSpd}x`);
+    } else if ((e.key === "<" || e.key === ",") && e.shiftKey && !activeSession.isLive && videoEl) {
+      e.preventDefault();
+      const idx = SPEED_OPTIONS.indexOf(playbackSpeed);
+      const prevSpd = SPEED_OPTIONS[Math.max(0, idx - 1)];
+      playbackSpeed = prevSpd;
+      videoEl.playbackRate = prevSpd;
+      showFeedback(`Speed ${prevSpd}x`);
+    } else if (/^[0-9]$/.test(e.key) && !activeSession.isLive && videoEl && Number.isFinite(videoEl.duration)) {
+      e.preventDefault();
+      const pct = Number(e.key) * 10;
+      videoEl.currentTime = (pct / 100) * videoEl.duration;
+      showFeedback(`Jumped to ${pct}%`);
     } else if (e.key === "Escape") {
       e.preventDefault();
       if (openDrawerType) {
         openDrawerType = null;
         renderDrawer();
+      } else if (isLoadingStream && activeSession.isLive && previousLiveChannel) {
+        returnToPreviousChannel();
       } else if (document.fullscreenElement) {
         document.exitFullscreen().catch(() => {});
       } else {
@@ -702,8 +862,23 @@ export function createDesktopPlayer(
 
   window.addEventListener("keydown", handleKeyDown);
 
-  async function open({ item, episode = null, resumeAtSec = 0, isLive = false }) {
+  async function open({
+    item,
+    episode = null,
+    resumeAtSec = 0,
+    isLive = false,
+    preservePreviousLive = false,
+  }) {
+    // Strictly increment load token BEFORE tearing down previous engine so any in-flight load cancels immediately
+    const myToken = ++activeLoadToken;
+    if (!preservePreviousLive) {
+      previousLiveChannel = null;
+      lastPlayingLiveChannel = null;
+    }
+
     await destroyEngines();
+    // Another newer switch arrived while destroying previous engine — abort this stale request!
+    if (myToken !== activeLoadToken) return;
 
     const sources = [];
     if (episode?.streamUrl) {
@@ -746,8 +921,11 @@ export function createDesktopPlayer(
     availableSubtitles = [{ value: "-1", label: "Off" }];
     selectedSubtitle = "-1";
     onSubtitleSelectFn = null;
+    availableAudioTracks = [{ value: "0", label: "Default Audio" }];
+    selectedAudioTrack = "0";
+    onAudioTrackSelectFn = null;
+    reconnectAttempts = 0;
 
-    // Sync default season tab in Episodes drawer to currently playing episode's season
     if (episode && Array.isArray(item.seasons)) {
       const sIdx = item.seasons.findIndex((s) => s.seasonNumber === episode.seasonNumber);
       selectedDrawerSeasonIdx = sIdx >= 0 ? sIdx : 0;
@@ -759,21 +937,29 @@ export function createDesktopPlayer(
       item,
       episode,
       isLive: Boolean(isLive || item.isLive),
+      isOffline: Boolean(item.isOffline || String(activeSource.streamUrl || "").startsWith("file://")),
       sources,
       selectedSourceIndex: 0,
       streamUrl: activeSource.streamUrl,
       clearKeys: activeSource.clearKeys || item.clearKeys || null,
       resumeAtSec: item.isAdult ? 0 : Math.max(0, Number(resumeAtSec || 0)),
+      failedSourceUrls: new Set(),
     };
 
+    emitCrashRecoverySnapshot();
     mountEl.classList.remove("hidden");
-    renderAndLoadStream();
+    renderAndLoadStream(myToken);
   }
 
-  async function renderAndLoadStream() {
+  async function renderAndLoadStream(loadToken = activeLoadToken) {
+    if (loadToken !== activeLoadToken) return;
     clearChildren(mountEl);
     const session = activeSession;
     if (!session) return;
+
+    isLoadingStream = true;
+    activeLoadAbort = new AbortController();
+    const abortSignal = activeLoadAbort.signal;
 
     const { prev: prevEp, next: nextEp, all: allEpisodes } = getAdjacentEpisodes();
     const hasEpisodes = !session.isLive && allEpisodes.length > 1;
@@ -790,19 +976,170 @@ export function createDesktopPlayer(
     videoEl.playbackRate = session.isLive ? 1.0 : playbackSpeed;
     applyAspectClass();
 
-    const statusOverlay = el("div", { className: "player-status-overlay" }, [
-      el("div", { className: "spinner" }),
-      el("div", {
-        style: "font-weight:700;font-size:15px;",
-        text: session.episode
-          ? `Loading ${session.item.title} • S${session.episode.seasonNumber || 1}E${session.episode.episodeNumber || 1}...`
-          : `Loading ${session.item.title || session.item.name}...`,
-      }),
-    ]);
+    const statusOverlay = el("div", { className: "player-status-overlay" });
+
+    const renderLoadingOverlay = (detailText = "") => {
+      clearChildren(statusOverlay);
+      statusOverlay.classList.remove("hidden");
+      const titleLabel = session.episode
+        ? `Loading ${session.item.title} • S${session.episode.seasonNumber || 1}E${session.episode.episodeNumber || 1}...`
+        : `Loading ${session.item.title || session.item.name}...`;
+
+      const actionButtons = [];
+      if (session.isLive && previousLiveChannel) {
+        actionButtons.push(
+          el(
+            "button",
+            {
+              type: "button",
+              className: "btn btn-primary btn-sm",
+              onClick: () => returnToPreviousChannel(),
+            },
+            [svgIcon("back", 14), `Back to ${previousLiveChannel.name || previousLiveChannel.title}`]
+          )
+        );
+      }
+      if (session.isLive && liveChannels.length > 1) {
+        actionButtons.push(
+          el(
+            "button",
+            {
+              type: "button",
+              className: "btn btn-secondary btn-sm",
+              onClick: () => {
+                openDrawerType = "channels";
+                renderDrawer();
+              },
+            },
+            [svgIcon("live", 14), "Switch Channel"]
+          )
+        );
+      }
+      actionButtons.push(
+        el(
+          "button",
+          {
+            type: "button",
+            className: "btn btn-secondary btn-sm",
+            onClick: () => {
+              if (session.isLive && previousLiveChannel) {
+                returnToPreviousChannel();
+              } else {
+                closePlayer();
+              }
+            },
+          },
+          [svgIcon("close", 14), "Cancel"]
+        )
+      );
+
+      statusOverlay.appendChild(
+        el("div", { className: "player-status-card" }, [
+          el("div", { className: "spinner" }),
+          el("div", { className: "player-status-title", text: titleLabel }),
+          el("div", {
+            className: "player-status-sub",
+            text:
+              detailText ||
+              (session.isLive
+                ? "Connecting to live broadcast stream. You can cancel or switch channels anytime."
+                : "Preparing stream..."),
+          }),
+          el("div", { className: "player-status-actions" }, actionButtons),
+        ])
+      );
+    };
+
+    const showPlayerError = (msg) => {
+      if (loadToken !== activeLoadToken) return;
+      isLoadingStream = false;
+      clearStreamTimers();
+      clearChildren(statusOverlay);
+      statusOverlay.classList.remove("hidden");
+      if (stageEl) stageEl.classList.remove("controls-hidden");
+
+      const errorActions = [
+        el(
+          "button",
+          {
+            type: "button",
+            className: "btn btn-primary btn-sm",
+            onClick: async () => {
+              if (!activeSession) return;
+              const nextToken = ++activeLoadToken;
+              activeSession.failedSourceUrls = new Set();
+              activeSession.selectedSourceIndex = 0;
+              const first = activeSession.sources[0];
+              if (first) {
+                activeSession.streamUrl = first.streamUrl;
+                activeSession.clearKeys = first.clearKeys || activeSession.item.clearKeys || null;
+              }
+              await destroyEngines();
+              if (nextToken === activeLoadToken) {
+                renderAndLoadStream(nextToken);
+              }
+            },
+          },
+          [svgIcon("refresh", 14), "Retry"]
+        ),
+      ];
+
+      if (session.isLive && previousLiveChannel) {
+        errorActions.push(
+          el(
+            "button",
+            {
+              type: "button",
+              className: "btn btn-secondary btn-sm",
+              onClick: () => returnToPreviousChannel(),
+            },
+            [svgIcon("back", 14), `Back to ${previousLiveChannel.name || previousLiveChannel.title}`]
+          )
+        );
+      }
+
+      if (session.isLive && liveChannels.length > 1) {
+        errorActions.push(
+          el(
+            "button",
+            {
+              type: "button",
+              className: "btn btn-secondary btn-sm",
+              onClick: () => {
+                openDrawerType = "channels";
+                renderDrawer();
+              },
+            },
+            [svgIcon("live", 14), "Choose Channel"]
+          )
+        );
+      }
+
+      errorActions.push(
+        el(
+          "button",
+          {
+            type: "button",
+            className: "btn btn-secondary btn-sm",
+            onClick: closePlayer,
+          },
+          [svgIcon("close", 14), "Close Player"]
+        )
+      );
+
+      statusOverlay.appendChild(
+        el("div", { className: "player-status-card error" }, [
+          el("div", { className: "player-status-title error", text: session.isLive ? "Channel Unavailable" : "Playback Error" }),
+          el("div", { className: "player-status-sub", text: msg }),
+          el("div", { className: "player-status-actions" }, errorActions),
+        ])
+      );
+    };
+
+    renderLoadingOverlay();
 
     feedbackPillEl = el("div", { className: "tv-player-feedback-pill" });
 
-    // Clean Top Bar (NO overlapping shortcut text!)
     const subParts = [];
     if (session.isLive) {
       subParts.push(
@@ -812,6 +1149,9 @@ export function createDesktopPlayer(
         subParts.push(el("span", { text: session.item.category }));
       }
     } else {
+      if (session.isOffline) {
+        subParts.push(el("span", { className: "badge cyan", text: "OFFLINE" }));
+      }
       if (session.episode) {
         subParts.push(
           el("span", {
@@ -850,6 +1190,33 @@ export function createDesktopPlayer(
         ]),
       ]),
       el("div", { className: "tv-player-top-right" }, [
+        session.isLive && previousLiveChannel
+          ? el(
+              "button",
+              {
+                type: "button",
+                className: "btn btn-secondary btn-sm",
+                title: `Return to ${previousLiveChannel.name}`,
+                onClick: () => returnToPreviousChannel(),
+              },
+              [svgIcon("back", 14), previousLiveChannel.name]
+            )
+          : null,
+        session.isLive && liveChannels.length > 1
+          ? el(
+              "button",
+              {
+                type: "button",
+                className: "btn btn-secondary btn-sm",
+                title: "Switch Live Channel (C)",
+                onClick: () => {
+                  openDrawerType = openDrawerType === "channels" ? null : "channels";
+                  renderDrawer();
+                },
+              },
+              [svgIcon("live", 14), "Channels"]
+            )
+          : null,
         el(
           "button",
           {
@@ -864,7 +1231,6 @@ export function createDesktopPlayer(
       ]),
     ]);
 
-    // Custom YouTube-TV / NeliPlay TV Interactive Timeline
     const curTimeEl = el("span", { className: "tv-time-text", text: session.isLive ? "LIVE" : "0:00" });
     const durTimeEl = el("span", { className: "tv-time-text right", text: session.isLive ? "HD" : "0:00" });
     const bufferedBar = el("div", { className: "tv-scrub-buffered" });
@@ -898,15 +1264,15 @@ export function createDesktopPlayer(
         isDragging = true;
         seekFromPointer(e.clientX);
       });
-      window.addEventListener("mouseup", () => {
+      activeScrubMouseUpHandler = () => {
         isDragging = false;
-      });
+      };
+      window.addEventListener("mouseup", activeScrubMouseUpHandler);
     } else {
       playedBar.style.width = "100%";
       scrubTrack.style.cursor = "default";
     }
 
-    // Bottom Icon-Only Controls (Mirrors NeliTvPlayerPage.kt — sleek buttons, zero word clutter)
     const playPauseBtn = el(
       "button",
       {
@@ -1114,6 +1480,22 @@ export function createDesktopPlayer(
             ]
           )
         : null,
+      !session.isLive
+        ? el("button", {
+            type: "button",
+            className: "tv-pill-btn speed-quick-btn",
+            title: "Cycle Playback Speed (Shift + < / >)",
+            text: `${playbackSpeed}x`,
+            onClick: (e) => {
+              const curIdx = SPEED_OPTIONS.indexOf(playbackSpeed);
+              const nextSpd = SPEED_OPTIONS[(curIdx + 1) % SPEED_OPTIONS.length];
+              playbackSpeed = nextSpd;
+              if (videoEl) videoEl.playbackRate = nextSpd;
+              e.currentTarget.textContent = `${nextSpd}x`;
+              showFeedback(`Speed ${nextSpd}x`);
+            },
+          })
+        : null,
       ccBtn,
       pipBtn,
       el(
@@ -1121,7 +1503,7 @@ export function createDesktopPlayer(
         {
           type: "button",
           className: "tv-pill-btn icon-only",
-          title: "Playback Settings (S)",
+          title: "Audio, Subtitles, Quality & Settings (S)",
           "aria-label": "Playback Settings",
           onClick: () => {
             openDrawerType = openDrawerType === "settings" ? null : "settings";
@@ -1174,11 +1556,85 @@ export function createDesktopPlayer(
       stageEl.classList.remove("controls-hidden");
       clearTimeout(hideControlsTimer);
       hideControlsTimer = setTimeout(() => {
-        if (videoEl && !videoEl.paused && !openDrawerType && stageEl) {
+        if (videoEl && !videoEl.paused && !openDrawerType && !isLoadingStream && stageEl) {
           stageEl.classList.add("controls-hidden");
         }
       }, 3200);
     };
+
+    const markStreamReady = () => {
+      if (loadToken !== activeLoadToken) return;
+      isLoadingStream = false;
+      isRecoveringNetwork = false;
+      reconnectAttempts = 0;
+      clearStreamTimers();
+      statusOverlay.classList.add("hidden");
+      if (session.isLive) {
+        lastPlayingLiveChannel = session.item;
+      }
+      resetControlsAutoHide();
+    };
+
+    const startNetworkRecovery = (reasonText = "Internet connection lost. Waiting to reconnect...") => {
+      if (loadToken !== activeLoadToken || session.isOffline) return;
+      if (!session.isLive && videoEl && Number.isFinite(videoEl.currentTime) && videoEl.currentTime > 3) {
+        session.resumeAtSec = Math.floor(videoEl.currentTime);
+        persistCurrentProgress();
+      }
+      isRecoveringNetwork = true;
+      isLoadingStream = true;
+      clearStreamTimers();
+      reconnectAttempts += 1;
+      const retryDelayMs = Math.min(10_000, 2500 + reconnectAttempts * 1500);
+      renderLoadingOverlay(
+        `${reasonText} (Attempt ${reconnectAttempts} — automatic recovery armed)`
+      );
+      if (navigator.onLine) {
+        reconnectTimer = setTimeout(async () => {
+          if (loadToken !== activeLoadToken || !activeSession || activeSession !== session) return;
+          if (!navigator.onLine) {
+            renderLoadingOverlay("Waiting for internet connection to return...");
+            return;
+          }
+          if (hlsInstance) {
+            try {
+              hlsInstance.startLoad();
+              videoEl?.play().catch(() => {});
+              return;
+            } catch {
+              // fall through to clean reload
+            }
+          }
+          const nextToken = ++activeLoadToken;
+          await destroyEngines();
+          if (nextToken === activeLoadToken && activeSession === session) {
+            renderAndLoadStream(nextToken);
+          }
+        }, retryDelayMs);
+      }
+    };
+
+    if (!session.isOffline) {
+      activeOfflineHandler = () => {
+        if (loadToken !== activeLoadToken) return;
+        startNetworkRecovery("Connection interrupted — will resume automatically once back online.");
+      };
+      activeOnlineHandler = async () => {
+        if (loadToken !== activeLoadToken || !activeSession || activeSession !== session) return;
+        if (!isRecoveringNetwork && videoEl && !videoEl.paused && videoEl.readyState >= 3) return;
+        showFeedback("Connection restored — resuming playback...");
+        if (!session.isLive && videoEl && Number.isFinite(videoEl.currentTime) && videoEl.currentTime > 3) {
+          session.resumeAtSec = Math.floor(videoEl.currentTime);
+        }
+        const nextToken = ++activeLoadToken;
+        await destroyEngines();
+        if (nextToken === activeLoadToken && activeSession === session) {
+          renderAndLoadStream(nextToken);
+        }
+      };
+      window.addEventListener("offline", activeOfflineHandler);
+      window.addEventListener("online", activeOnlineHandler);
+    }
 
     stageEl.addEventListener("mousemove", resetControlsAutoHide);
     videoEl.addEventListener("click", () => {
@@ -1194,8 +1650,11 @@ export function createDesktopPlayer(
 
     videoEl.addEventListener("play", () => {
       playPauseBtn.replaceChildren(svgIcon("pause", 18));
-      statusOverlay.classList.add("hidden");
-      resetControlsAutoHide();
+      markStreamReady();
+    });
+    videoEl.addEventListener("playing", markStreamReady);
+    videoEl.addEventListener("seeked", () => {
+      persistCurrentProgress();
     });
     videoEl.addEventListener("pause", () => {
       playPauseBtn.replaceChildren(svgIcon("play", 18));
@@ -1203,11 +1662,15 @@ export function createDesktopPlayer(
       persistCurrentProgress();
     });
     videoEl.addEventListener("waiting", () => {
-      statusOverlay.classList.remove("hidden");
+      if (loadToken !== activeLoadToken) return;
+      if (!navigator.onLine && !session.isOffline) {
+        startNetworkRecovery("Connection lost while buffering.");
+        return;
+      }
+      isLoadingStream = true;
+      renderLoadingOverlay("Buffering stream...");
     });
-    videoEl.addEventListener("playing", () => {
-      statusOverlay.classList.add("hidden");
-    });
+
     if (pipBtn) {
       videoEl.addEventListener("enterpictureinpicture", () => {
         pipBtn.replaceChildren(svgIcon("pip", 17));
@@ -1249,55 +1712,13 @@ export function createDesktopPlayer(
       }
     });
 
-    const showPlayerError = (msg) => {
-      clearTimeout(startupStallTimer);
-      clearChildren(statusOverlay);
-      statusOverlay.classList.remove("hidden");
-      statusOverlay.appendChild(
-        el("div", { style: "font-size:18px;font-weight:800;color:#fca5a5;", text: "Playback Error" })
-      );
-      statusOverlay.appendChild(
-        el("div", { style: "max-width:460px;color:var(--text-secondary);font-size:13.5px;", text: msg })
-      );
-      statusOverlay.appendChild(
-        el("div", { style: "display:flex;gap:10px;margin-top:8px;" }, [
-          el("button", {
-            type: "button",
-            className: "btn btn-primary btn-sm",
-            text: "Retry Playback",
-            onClick: async () => {
-              if (activeSession) {
-                activeSession.failedSourceUrls = new Set();
-                activeSession.selectedSourceIndex = 0;
-                const first = activeSession.sources[0];
-                if (first) {
-                  activeSession.streamUrl = first.streamUrl;
-                  activeSession.clearKeys = first.clearKeys || activeSession.item.clearKeys || null;
-                }
-              }
-              await destroyEngines();
-              renderAndLoadStream();
-            },
-          }),
-          el("button", {
-            type: "button",
-            className: "btn btn-secondary btn-sm",
-            text: "Close Player",
-            onClick: closePlayer,
-          }),
-        ])
-      );
-    };
-
-    if (!session.failedSourceUrls) {
-      session.failedSourceUrls = new Set();
-    }
     let failoverInFlight = false;
-    let startupStallTimer = null;
 
     const tryAutomaticFailover = async (reasonMsg) => {
-      if (failoverInFlight || !activeSession || activeSession !== session) return false;
-      clearTimeout(startupStallTimer);
+      if (failoverInFlight || loadToken !== activeLoadToken || !activeSession || activeSession !== session) {
+        return false;
+      }
+      clearStreamTimers();
       session.failedSourceUrls.add(session.streamUrl);
 
       const nextIndex = session.sources.findIndex(
@@ -1320,14 +1741,15 @@ export function createDesktopPlayer(
       if (resumePos > 3) {
         session.resumeAtSec = resumePos;
       }
+      const nextToken = ++activeLoadToken;
       session.selectedSourceIndex = nextIndex;
       session.streamUrl = nextSrc.streamUrl;
       session.clearKeys = nextSrc.clearKeys || session.item.clearKeys || null;
 
       showFeedback(`Switching to backup stream (${nextSrc.label || `Source ${nextIndex + 1}`})...`);
       await destroyEngines();
-      if (activeSession === session) {
-        renderAndLoadStream();
+      if (nextToken === activeLoadToken && activeSession === session) {
+        renderAndLoadStream(nextToken);
       }
       return true;
     };
@@ -1336,47 +1758,79 @@ export function createDesktopPlayer(
     const isDash = /\.mpd(\?|$)/i.test(url) || session.item?.streamFormat === "dash";
     const isHls = /\.m3u8(\?|$)/i.test(url) || session.item?.streamFormat === "hls";
 
-    // Fast startup watchdog: if a stream fails to start within 12s and a backup source exists, auto-failover
     const hasUntriedBackup = session.sources.some(
       (s, i) => i !== session.selectedSourceIndex && s?.streamUrl && !session.failedSourceUrls.has(s.streamUrl)
     );
+
+    // Guaranteed loading timeout for ALL channels & streams — prevents endless loading traps!
+    loadingTimeoutTimer = setTimeout(async () => {
+      if (loadToken !== activeLoadToken || !isLoadingStream) return;
+      if (hasUntriedBackup) {
+        await tryAutomaticFailover("Primary stream timed out while connecting.");
+      } else {
+        await destroyEngines();
+        showPlayerError(
+          session.isLive
+            ? `"${session.item.name || session.item.title}" took too long to respond. The broadcast stream may be temporarily offline or geo-restricted.`
+            : "This video stream timed out while loading. Please check your connection and retry."
+        );
+      }
+    }, hasUntriedBackup ? BACKUP_FAILOVER_TIMEOUT_MS : STREAM_LOAD_TIMEOUT_MS);
+
     if (hasUntriedBackup) {
       startupStallTimer = setTimeout(() => {
-        if (activeSession === session && videoEl && videoEl.readyState < 2 && videoEl.paused) {
-          tryAutomaticFailover("Primary stream timed out while buffering.");
+        if (loadToken === activeLoadToken && activeSession === session && videoEl && videoEl.readyState < 2) {
+          tryAutomaticFailover("Primary stream stalled before playback began.");
         }
-      }, 12_000);
-      videoEl.addEventListener("playing", () => clearTimeout(startupStallTimer), { once: true });
-      videoEl.addEventListener("loadeddata", () => clearTimeout(startupStallTimer), { once: true });
+      }, BACKUP_FAILOVER_TIMEOUT_MS);
     }
 
     try {
       if (isDash && window.shaka) {
         window.shaka.polyfill.installAll();
-        shakaInstance = new window.shaka.Player();
-        await shakaInstance.attach(videoEl);
+        const playerInst = new window.shaka.Player();
+        shakaInstance = playerInst;
+        await playerInst.attach(videoEl);
+        if (abortSignal.aborted || loadToken !== activeLoadToken) {
+          await playerInst.destroy().catch(() => {});
+          return;
+        }
         const shakaConfig = {
           streaming: {
             bufferingGoal: session.isLive ? 10 : 18,
             rebufferingGoal: 1.5,
             retryParameters: {
-              timeout: 10_000,
+              timeout: 9_000,
               maxAttempts: 2,
-              baseDelay: 400,
+              baseDelay: 350,
+            },
+          },
+          manifest: {
+            retryParameters: {
+              timeout: 9_000,
+              maxAttempts: 2,
+              baseDelay: 350,
             },
           },
         };
         if (session.clearKeys && Object.keys(session.clearKeys).length > 0) {
           shakaConfig.drm = { clearKeys: session.clearKeys };
         }
-        shakaInstance.configure(shakaConfig);
-        shakaInstance.addEventListener("error", (ev) => {
+        playerInst.configure(shakaConfig);
+        playerInst.addEventListener("error", (ev) => {
+          if (loadToken !== activeLoadToken) return;
           tryAutomaticFailover(
-            `DASH stream error: ${ev?.detail?.message || ev?.detail?.code || "Unable to play stream"}`
+            `Broadcast stream unavailable (DASH error ${ev?.detail?.code || "network"}).`
           );
         });
-        await shakaInstance.load(url);
-        const tracks = shakaInstance.getVariantTracks?.() || [];
+
+        await playerInst.load(url);
+        if (abortSignal.aborted || loadToken !== activeLoadToken) {
+          await playerInst.destroy().catch(() => {});
+          return;
+        }
+
+        const tracks = playerInst.getVariantTracks?.() || [];
         const uniqueHeights = Array.from(new Set(tracks.map((t) => t.height).filter(Boolean))).sort(
           (a, b) => b - a
         );
@@ -1385,6 +1839,7 @@ export function createDesktopPlayer(
           ...uniqueHeights.map((h) => ({ value: String(h), label: `${h}p` })),
         ];
         onQualitySelectFn = (valStr) => {
+          if (!shakaInstance) return;
           const val = Number(valStr);
           if (val < 0) {
             shakaInstance.configure({ abr: { enabled: true } });
@@ -1396,20 +1851,41 @@ export function createDesktopPlayer(
             }
           }
         };
+        const shakaAudio = playerInst.getAudioLanguagesAndRoles?.() || [];
+        if (shakaAudio.length > 0) {
+          availableAudioTracks = shakaAudio.map((a, idx) => ({
+            value: String(idx),
+            label: a.language ? a.language.toUpperCase() : `Audio ${idx + 1}`,
+          }));
+          selectedAudioTrack = "0";
+          onAudioTrackSelectFn = (valStr) => {
+            const picked = shakaAudio[Number(valStr)];
+            if (picked && shakaInstance) {
+              shakaInstance.selectAudioLanguage(picked.language, picked.role || "");
+            }
+          };
+        }
+        if (session.resumeAtSec > 5 && !session.isLive) {
+          videoEl.currentTime = session.resumeAtSec;
+          showFeedback(`Resuming from ${formatDuration(session.resumeAtSec)}`);
+        }
+        videoEl.play().catch(() => {});
       } else if (isHls && window.Hls && window.Hls.isSupported()) {
-        hlsInstance = new window.Hls({
+        const hlsInst = new window.Hls({
           enableWorker: true,
           lowLatencyMode: session.isLive,
           startFragPrefetch: true,
-          maxBufferLength: session.isLive ? 12 : 20,
+          maxBufferLength: session.isLive ? 12 : 24,
           maxMaxBufferLength: 45,
           manifestLoadingTimeOut: 8000,
           levelLoadingTimeOut: 8000,
           fragLoadingTimeOut: 10000,
         });
-        hlsInstance.loadSource(url);
-        hlsInstance.attachMedia(videoEl);
-        hlsInstance.on(window.Hls.Events.MANIFEST_PARSED, (_e, data) => {
+        hlsInstance = hlsInst;
+        hlsInst.loadSource(url);
+        hlsInst.attachMedia(videoEl);
+        hlsInst.on(window.Hls.Events.MANIFEST_PARSED, (_e, data) => {
+          if (loadToken !== activeLoadToken) return;
           const levels = data.levels || [];
           availableQualities = [
             { value: "-1", label: "Auto" },
@@ -1419,14 +1895,30 @@ export function createDesktopPlayer(
             })),
           ];
           onQualitySelectFn = (valStr) => {
-            hlsInstance.currentLevel = Number(valStr);
+            if (hlsInstance) hlsInstance.currentLevel = Number(valStr);
           };
           if (session.resumeAtSec > 5 && !session.isLive) {
             videoEl.currentTime = session.resumeAtSec;
+            showFeedback(`Resuming from ${formatDuration(session.resumeAtSec)}`);
           }
           videoEl.play().catch(() => {});
         });
-        hlsInstance.on(window.Hls.Events.SUBTITLE_TRACKS_UPDATED, () => {
+        hlsInst.on(window.Hls.Events.AUDIO_TRACKS_UPDATED, () => {
+          if (loadToken !== activeLoadToken || !hlsInstance) return;
+          const audioList = hlsInstance.audioTracks || [];
+          if (audioList.length > 0) {
+            availableAudioTracks = audioList.map((tr, idx) => ({
+              value: String(idx),
+              label: tr.name || (tr.lang ? tr.lang.toUpperCase() : `Audio ${idx + 1}`),
+            }));
+            selectedAudioTrack = String(Math.max(0, hlsInstance.audioTrack || 0));
+            onAudioTrackSelectFn = (valStr) => {
+              if (hlsInstance) hlsInstance.audioTrack = Number(valStr);
+            };
+          }
+        });
+        hlsInst.on(window.Hls.Events.SUBTITLE_TRACKS_UPDATED, () => {
+          if (loadToken !== activeLoadToken || !hlsInstance) return;
           availableSubtitles = [
             { value: "-1", label: "Off" },
             ...(hlsInstance.subtitleTracks || []).map((tr, idx) => ({
@@ -1435,21 +1927,26 @@ export function createDesktopPlayer(
             })),
           ];
           onSubtitleSelectFn = (valStr) => {
-            hlsInstance.subtitleTrack = Number(valStr);
+            if (hlsInstance) hlsInstance.subtitleTrack = Number(valStr);
           };
         });
-        hlsInstance.on(window.Hls.Events.ERROR, (_e, data) => {
+        hlsInst.on(window.Hls.Events.ERROR, (_e, data) => {
+          if (loadToken !== activeLoadToken) return;
           if (data?.fatal) {
+            if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR && !session.isOffline && (!navigator.onLine || reconnectAttempts < 2)) {
+              startNetworkRecovery("Network hiccup detected — recovering stream...");
+              return;
+            }
             if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR && !session.recoveredHlsMediaOnce) {
               session.recoveredHlsMediaOnce = true;
               try {
-                hlsInstance.recoverMediaError();
+                hlsInst.recoverMediaError();
                 return;
               } catch {
                 // fall through to automatic backup failover
               }
             }
-            tryAutomaticFailover(`HLS playback failed (${data.details || "network error"}).`);
+            tryAutomaticFailover(`Stream could not be loaded (${data.details || "network error"}).`);
           }
         });
       } else {
@@ -1457,22 +1954,61 @@ export function createDesktopPlayer(
         videoEl.addEventListener(
           "loadedmetadata",
           () => {
+            if (loadToken !== activeLoadToken) return;
+            if (videoEl.audioTracks && videoEl.audioTracks.length > 0) {
+              const nativeAudio = Array.from(videoEl.audioTracks);
+              availableAudioTracks = nativeAudio.map((tr, idx) => ({
+                value: String(idx),
+                label: tr.label || (tr.language ? tr.language.toUpperCase() : `Audio ${idx + 1}`),
+              }));
+              onAudioTrackSelectFn = (valStr) => {
+                const targetIdx = Number(valStr);
+                nativeAudio.forEach((tr, i) => {
+                  tr.enabled = i === targetIdx;
+                });
+              };
+            }
+            if (videoEl.textTracks && videoEl.textTracks.length > 0) {
+              const nativeSubs = Array.from(videoEl.textTracks);
+              availableSubtitles = [
+                { value: "-1", label: "Off" },
+                ...nativeSubs.map((tr, idx) => ({
+                  value: String(idx),
+                  label: tr.label || (tr.language ? tr.language.toUpperCase() : `Subtitle ${idx + 1}`),
+                })),
+              ];
+              onSubtitleSelectFn = (valStr) => {
+                const targetIdx = Number(valStr);
+                nativeSubs.forEach((tr, i) => {
+                  tr.mode = i === targetIdx ? "showing" : "disabled";
+                });
+              };
+            }
             if (session.resumeAtSec > 5 && !session.isLive) {
               videoEl.currentTime = session.resumeAtSec;
+              showFeedback(`Resuming from ${formatDuration(session.resumeAtSec)}`);
             }
             videoEl.play().catch(() => {});
           },
           { once: true }
         );
         videoEl.addEventListener("error", () => {
-          tryAutomaticFailover("Could not load this video stream. Please retry or select another source.");
+          if (loadToken !== activeLoadToken) return;
+          if (!navigator.onLine && !session.isOffline) {
+            startNetworkRecovery("Connection dropped — waiting for internet to resume playback.");
+            return;
+          }
+          tryAutomaticFailover(
+            session.isOffline
+              ? "This downloaded video file could not be decoded. Please re-download or verify the file."
+              : "Could not load this video stream. Please retry or select another source."
+          );
         });
       }
 
-      if (!session.isLive) {
-        progressSaveTimer = setInterval(persistCurrentProgress, 10_000);
-      }
+      progressSaveTimer = setInterval(persistCurrentProgress, 5_000);
     } catch (err) {
+      if (abortSignal.aborted || loadToken !== activeLoadToken) return;
       await tryAutomaticFailover(err?.message || "Failed to initialize playback engine.");
     }
   }
@@ -1481,5 +2017,6 @@ export function createDesktopPlayer(
     open,
     close: closePlayer,
     isOpen: () => Boolean(activeSession),
+    getActiveSession: () => activeSession,
   };
 }

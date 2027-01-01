@@ -1,8 +1,8 @@
 {
   "name": "neliplay-desktop",
   "productName": "NeliPlay",
-  "version": "5.9.3",
-  "description": "NeliPlay for Windows — Your Home of Swahili Entertainment.",
+  "version": "1.0.0",
+  "description": "NeliPlay for Windows — Your Home of Entertainment.",
   "author": "NeliPlay",
   "license": "UNLICENSED",
   "private": true,
@@ -62,6 +62,10 @@
       {
         "from": "build/google-services.json",
         "to": "config/google-services.json"
+      },
+      {
+        "from": "build/runtime-config.json",
+        "to": "config/runtime-config.json"
       }
     ],
     "win": {
@@ -80,9 +84,9 @@
         }
       ],
       "executableName": "NeliPlay",
-      "icon": "build/icon.png",
+      "icon": "build/icon.ico",
       "requestedExecutionLevel": "asInvoker",
-      "signAndEditExecutable": false
+      "signAndEditExecutable": true
     },
     "nsis": {
       "artifactName": "NeliPlay-Setup.exe",
@@ -108,7 +112,8 @@
         "provider": "github",
         "owner": "baynith1",
         "repo": "Nelitv",
-        "releaseType": "release"
+        "releaseType": "release",
+        "channel": "windows"
       }
     ]
   }

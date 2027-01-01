@@ -40,14 +40,42 @@ export function clearChildren(node) {
   }
 }
 
-export function safeImageUrl(url) {
+/**
+ * Optimizes image URLs to avoid wasting desktop bandwidth on oversized multi-MB originals.
+ * - TMDB posters default to w342 (crisp on desktop cards, ~70% smaller than original/w780)
+ * - Backdrops / Hero banners use w780 or w1280
+ * - Thumbnails use w185
+ */
+export function optimizeImageUrl(url, variant = "poster") {
+  const s = String(url || "").trim();
+  if (!s) return "";
+  if (/^https?:\/\/image\.tmdb\.org\/t\/p\/(original|w\d+)\//i.test(s)) {
+    const targetSize =
+      variant === "hero"
+        ? "w1280"
+        : variant === "backdrop"
+        ? "w780"
+        : variant === "detail"
+        ? "w500"
+        : variant === "thumb"
+        ? "w185"
+        : "w342";
+    return s.replace(
+      /^(https?:\/\/image\.tmdb\.org\/t\/p\/)(original|w\d+)(\/)/i,
+      `$1${targetSize}$3`
+    );
+  }
+  return s;
+}
+
+export function safeImageUrl(url, variant = "poster") {
   const s = String(url || "").trim();
   if (
     /^https?:\/\//i.test(s) ||
     /^data:image\/(png|jpeg|webp|svg\+xml);base64,/i.test(s) ||
     /^\.\.\/\.\.\/assets\/[a-zA-Z0-9._-]+\.(?:png|jpe?g|webp)$/i.test(s)
   ) {
-    return s;
+    return optimizeImageUrl(s, variant);
   }
   return "";
 }

@@ -3,17 +3,77 @@ import { createPosterCard } from "./homeAndCatalog.js";
 
 const LIBRARY_TABS = [
   { id: "downloads", label: "Downloads" },
+  { id: "favorites", label: "Favorites" },
+  { id: "saved", label: "Saved" },
   { id: "watched", label: "Watched" },
   { id: "history", label: "Watch History" },
-  { id: "saved", label: "Saved / Favorites" },
 ];
+
+function createRemovableLibraryCard(item, { onOpenDetails, onRemove, removeLabel }) {
+  return el("div", { className: "library-card-wrap" }, [
+    createPosterCard(item, { onOpenDetails }),
+    el(
+      "button",
+      {
+        type: "button",
+        className: "library-remove-btn",
+        title: removeLabel,
+        "aria-label": `${removeLabel} ${item.title || ""}`.trim(),
+        onClick: (e) => {
+          e.stopPropagation();
+          if (onRemove) onRemove(item.id);
+        },
+      },
+      [svgIcon("close", 13), el("span", { text: "Remove" })]
+    ),
+  ]);
+}
+
+function createBrandedEmptyState({ icon, title, subtitle, primaryAction, secondaryAction }) {
+  const actions = [];
+  if (primaryAction) {
+    actions.push(
+      el(
+        "button",
+        {
+          type: "button",
+          className: "btn btn-primary btn-sm",
+          onClick: primaryAction.onClick,
+        },
+        [primaryAction.icon ? svgIcon(primaryAction.icon, 15) : null, primaryAction.label]
+      )
+    );
+  }
+  if (secondaryAction) {
+    actions.push(
+      el(
+        "button",
+        {
+          type: "button",
+          className: "btn btn-secondary btn-sm",
+          onClick: secondaryAction.onClick,
+        },
+        [secondaryAction.icon ? svgIcon(secondaryAction.icon, 15) : null, secondaryAction.label]
+      )
+    );
+  }
+  return el("div", { className: "state-card empty-state-rich" }, [
+    el("div", { className: "empty-state-medallion" }, [svgIcon(icon || "library", 30)]),
+    el("h3", { className: "empty-state-title", text: title }),
+    el("p", { className: "empty-state-sub", text: subtitle }),
+    actions.length > 0 ? el("div", { className: "empty-state-actions" }, actions) : null,
+  ]);
+}
 
 export function renderLibraryPage({
   activeTab,
   library,
   downloads,
   downloadFolder,
+  isOffline = false,
+  onRetryConnection,
   onSelectTab,
+  onNavigate,
   onChooseDownloadFolder,
   onPauseDownload,
   onResumeDownload,
@@ -24,11 +84,11 @@ export function renderLibraryPage({
   onResumeAllDownloads,
   onRetryAllDownloads,
   onClearCompletedDownloads,
-  onOpenDownloadedFile,
-  onShowInFolder,
   onPlayLocalDownload,
   onOpenDetails,
   onPlayItem,
+  onRemoveFavorite,
+  onRemoveSaved,
   onClearHistory,
 }) {
   const wrapper = el("div");
@@ -39,13 +99,39 @@ export function renderLibraryPage({
         el("h1", { className: "page-title", text: "Library" }),
         el("p", {
           className: "page-subtitle",
-          text: "Your offline Downloads, Watched titles, Watch History, and Saved Favorites on Windows.",
+          text: "Your in-app Offline Downloads, Favorites, Saved titles, Watched history, and Watch History.",
         }),
       ]),
     ])
   );
 
-  // Internal tabs (Downloads and Watched live inside Library, not as separate sidebar items)
+  if (isOffline) {
+    wrapper.appendChild(
+      el("div", { className: "offline-banner" }, [
+        el("div", { className: "offline-banner-copy" }, [
+          el("span", { className: "offline-dot large" }),
+          el("div", {}, [
+            el("div", { className: "offline-banner-title", text: "Offline Mode — Playing from Private In-App Storage" }),
+            el("div", {
+              className: "offline-banner-sub",
+              text: "Your downloaded movies and episodes are ready to play inside NeliPlay without an internet connection.",
+            }),
+          ]),
+        ]),
+        el(
+          "button",
+          {
+            type: "button",
+            className: "btn btn-primary btn-sm",
+            onClick: () => (onRetryConnection ? onRetryConnection() : null),
+          },
+          [svgIcon("refresh", 14), "Retry Connection"]
+        ),
+      ])
+    );
+  }
+
+  // Internal tabs (Downloads, Favorites, Saved, Watched, Watch History)
   wrapper.appendChild(
     el(
       "div",
@@ -54,11 +140,13 @@ export function renderLibraryPage({
         const count =
           t.id === "downloads"
             ? (downloads || []).length
+            : t.id === "favorites"
+            ? (library?.favorites || []).length
+            : t.id === "saved"
+            ? (library?.saved || []).length
             : t.id === "watched"
             ? (library?.watched || []).length
-            : t.id === "history"
-            ? (library?.watchHistory || []).length
-            : (library?.favorites || []).length;
+            : (library?.watchHistory || []).length;
         return el("button", {
           type: "button",
           className: `chip${(activeTab || "downloads") === t.id ? " active" : ""}`,
@@ -79,15 +167,15 @@ export function renderLibraryPage({
           el("div", { style: "min-width:0;" }, [
             el("div", {
               style: "font-size:11px;font-weight:800;letter-spacing:0.06em;color:var(--text-muted);margin-bottom:3px;",
-              text: "ACTIVE DOWNLOAD FOLDER",
+              text: "PRIVATE IN-APP OFFLINE STORAGE (PLAYS DIRECTLY INSIDE NELIPLAY)",
             }),
-            el("div", { className: "folder-path", text: downloadFolder || "Default Downloads/NeliPlay" }),
+            el("div", { className: "folder-path", text: downloadFolder || "App Private Storage / offline_media" }),
           ]),
         ]),
         el("button", {
           type: "button",
           className: "btn btn-secondary btn-sm",
-          text: "Change Download Folder",
+          text: "Change Storage Folder",
           onClick: onChooseDownloadFolder,
         }),
       ])
@@ -95,12 +183,18 @@ export function renderLibraryPage({
 
     if (!downloads || downloads.length === 0) {
       wrapper.appendChild(
-        el("div", { className: "state-card" }, [
-          el("h3", { text: "No offline downloads yet" }),
-          el("p", {
-            text: "Open any downloadable movie or series and click Download or Download Season to save it for offline playback on your Windows PC.",
-          }),
-        ])
+        createBrandedEmptyState({
+          icon: "download",
+          title: "No Offline Downloads Yet",
+          subtitle:
+            "Save movies and episodes privately inside NeliPlay so you can watch them smoothly even when you have no internet connection.",
+          primaryAction: onNavigate
+            ? { label: "Explore Movies", icon: "movies", onClick: () => onNavigate("movies") }
+            : null,
+          secondaryAction: onNavigate
+            ? { label: "Browse Series", icon: "series", onClick: () => onNavigate("series") }
+            : null,
+        })
       );
       return wrapper;
     }
@@ -117,7 +211,7 @@ export function renderLibraryPage({
       el("div", { className: "download-queue-bar" }, [
         el("div", { className: "download-queue-stats" }, [
           activeCount > 0 ? el("span", { className: "badge pink", text: `${activeCount} Active` }) : null,
-          el("span", { className: "badge cyan", text: `${completedCount} Completed` }),
+          el("span", { className: "badge cyan", text: `${completedCount} Ready Offline` }),
           pausedCount > 0 ? el("span", { className: "badge gold", text: `${pausedCount} Paused` }) : null,
           failedCount > 0 ? el("span", { className: "badge live", text: `${failedCount} Failed` }) : null,
           el("span", {
@@ -167,7 +261,7 @@ export function renderLibraryPage({
         "div",
         { className: "download-list" },
         downloads.map((d) => {
-          const posterSrc = safeImageUrl(d.posterUrl);
+          const posterSrc = safeImageUrl(d.posterUrl, "thumb");
           const speedText = d.speedBps > 0 ? ` • ${formatBytes(d.speedBps)}/s` : "";
           const sizeText =
             d.totalBytes > 0
@@ -182,7 +276,7 @@ export function renderLibraryPage({
 
           return el("div", { className: "download-card" }, [
             posterSrc
-              ? el("img", { src: posterSrc, alt: d.title, className: "download-poster" })
+              ? el("img", { src: posterSrc, alt: d.title, className: "download-poster", loading: "lazy", decoding: "async" })
               : el("div", { className: "download-poster" }),
             el("div", { className: "download-info" }, [
               el("div", { style: "display:flex;align-items:center;gap:10px;flex-wrap:wrap;" }, [
@@ -237,24 +331,8 @@ export function renderLibraryPage({
                       className: "btn btn-primary btn-sm",
                       onClick: () => onPlayLocalDownload(d),
                     },
-                    [svgIcon("play", 14), "Play Offline"]
+                    [svgIcon("play", 14), "Play in NeliPlay"]
                   )
-                : null,
-              d.status === "completed"
-                ? el("button", {
-                    type: "button",
-                    className: "btn btn-secondary btn-sm",
-                    text: "Open File",
-                    onClick: () => onOpenDownloadedFile(d.id),
-                  })
-                : null,
-              d.status === "completed"
-                ? el("button", {
-                    type: "button",
-                    className: "btn btn-secondary btn-sm",
-                    text: "Show in Folder",
-                    onClick: () => onShowInFolder(d.id),
-                  })
                 : null,
               d.status === "downloading" || d.status === "queued" || d.status === "paused"
                 ? el("button", {
@@ -266,7 +344,7 @@ export function renderLibraryPage({
                 : el("button", {
                     type: "button",
                     className: "btn btn-danger btn-sm",
-                    text: "Remove",
+                    text: "Delete",
                     onClick: () => onRemoveDownload(d.id),
                   }),
             ]),
@@ -277,14 +355,89 @@ export function renderLibraryPage({
     return wrapper;
   }
 
+  if (tab === "favorites") {
+    const favs = library?.favorites || [];
+    if (favs.length === 0) {
+      wrapper.appendChild(
+        createBrandedEmptyState({
+          icon: "heart",
+          title: "Your Favorites List Is Empty",
+          subtitle:
+            "Tap Favorite on any movie or series you love to keep it one click away. You can add or remove titles anytime.",
+          primaryAction: onNavigate
+            ? { label: "Discover Movies", icon: "movies", onClick: () => onNavigate("movies") }
+            : null,
+          secondaryAction: onNavigate
+            ? { label: "Search Catalog", icon: "search", onClick: () => onNavigate("search") }
+            : null,
+        })
+      );
+      return wrapper;
+    }
+    wrapper.appendChild(
+      el(
+        "div",
+        { className: "poster-grid" },
+        favs.map((item) =>
+          createRemovableLibraryCard(item, {
+            onOpenDetails,
+            onRemove: onRemoveFavorite,
+            removeLabel: "Remove from Favorites",
+          })
+        )
+      )
+    );
+    return wrapper;
+  }
+
+  if (tab === "saved") {
+    const savedItems = library?.saved || [];
+    if (savedItems.length === 0) {
+      wrapper.appendChild(
+        createBrandedEmptyState({
+          icon: "bookmark",
+          title: "No Saved Titles Yet",
+          subtitle:
+            "Click Save to Library on movies and series you want to watch later — your personal desktop watchlist lives here.",
+          primaryAction: onNavigate
+            ? { label: "Browse Home", icon: "home", onClick: () => onNavigate("home") }
+            : null,
+          secondaryAction: onNavigate
+            ? { label: "Explore Series", icon: "series", onClick: () => onNavigate("series") }
+            : null,
+        })
+      );
+      return wrapper;
+    }
+    wrapper.appendChild(
+      el(
+        "div",
+        { className: "poster-grid" },
+        savedItems.map((item) =>
+          createRemovableLibraryCard(item, {
+            onOpenDetails,
+            onRemove: onRemoveSaved,
+            removeLabel: "Remove from Saved",
+          })
+        )
+      )
+    );
+    return wrapper;
+  }
+
   if (tab === "watched") {
     const items = library?.watched || [];
     if (items.length === 0) {
       wrapper.appendChild(
-        el("div", { className: "state-card" }, [
-          el("h3", { text: "No completed titles yet" }),
-          el("p", { text: "Movies and episodes you finish watching will appear here automatically." }),
-        ])
+        createBrandedEmptyState({
+          icon: "check",
+          title: "No Completed Titles Yet",
+          subtitle:
+            "Movies and episodes you finish watching appear here automatically so you can always revisit your favorites.",
+          primaryAction: onNavigate
+            ? { label: "Start Watching", icon: "play", onClick: () => onNavigate("home") }
+            : null,
+        })
       );
       return wrapper;
     }
@@ -298,68 +451,55 @@ export function renderLibraryPage({
     return wrapper;
   }
 
-  if (tab === "history") {
-    const items = library?.watchHistory || [];
-    wrapper.appendChild(
-      el("div", { style: "display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;gap:12px;flex-wrap:wrap;" }, [
-        el("span", {
-          style: "font-size:13px;color:var(--text-muted);",
-          text: "Your watched titles on this PC. Midnight titles are excluded from Continue Watching only.",
-        }),
-        items.length > 0
-          ? el("button", {
-              type: "button",
-              className: "btn btn-danger btn-sm",
-              text: "Clear Watch History",
-              onClick: onClearHistory,
-            })
-          : null,
-      ])
-    );
-
-    if (items.length === 0) {
-      wrapper.appendChild(
-        el("div", { className: "state-card" }, [
-          el("h3", { text: "Your watch history is empty" }),
-          el("p", { text: "Start watching Movies, Series, Short TV, or Midnight titles to track them here." }),
-        ])
-      );
-      return wrapper;
-    }
-
-    wrapper.appendChild(
-      el(
-        "div",
-        { className: "poster-grid" },
-        items.map((item) =>
-          createPosterCard(item, {
-            onOpenDetails,
-            onPlay: onPlayItem,
-            progressPercent: item.isAdult ? 0 : item.progressPercent || 0,
-            isContinue: !item.isAdult,
+  // Watch History
+  const items = library?.watchHistory || [];
+  wrapper.appendChild(
+    el("div", { style: "display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;gap:12px;flex-wrap:wrap;" }, [
+      el("span", {
+        style: "font-size:13px;color:var(--text-muted);",
+        text: "Your watched titles on this PC. Midnight titles are excluded from Continue Watching only.",
+      }),
+      items.length > 0
+        ? el("button", {
+            type: "button",
+            className: "btn btn-danger btn-sm",
+            text: "Clear Watch History",
+            onClick: onClearHistory,
           })
-        )
-      )
+        : null,
+    ])
+  );
+
+  if (items.length === 0) {
+    wrapper.appendChild(
+      createBrandedEmptyState({
+        icon: "history",
+        title: "Your Watch History Is Empty",
+        subtitle:
+          "Start watching Movies, Series, Short TV, or Live TV and your viewing progress will automatically continue where you left off.",
+        primaryAction: onNavigate
+          ? { label: "Explore Home", icon: "home", onClick: () => onNavigate("home") }
+          : null,
+        secondaryAction: onNavigate
+          ? { label: "Watch Live TV", icon: "live", onClick: () => onNavigate("live_tv") }
+          : null,
+      })
     );
     return wrapper;
   }
 
-  // Saved / Favorites
-  const favs = library?.favorites || [];
-  if (favs.length === 0) {
-    wrapper.appendChild(
-      el("div", { className: "state-card" }, [
-        el("h3", { text: "No saved favorites yet" }),
-        el("p", { text: "Click Save to Library on any movie or series to bookmark it here." }),
-      ])
-    );
-    return wrapper;
-  }
   wrapper.appendChild(
     el(
       "div",
       { className: "poster-grid" },
-      favs.map((item) => createPosterCard(item, { onOpenDetails }))
+      items.map((item) =>
+        createPosterCard(item, {
+          onOpenDetails,
+          onPlay: onPlayItem,
+          progressPercent: item.isAdult ? 0 : item.progressPercent || 0,
+          isContinue: !item.isAdult,
+        })
+      )
     )
   );
   return wrapper;

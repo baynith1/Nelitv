@@ -35,11 +35,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.ChannelRepository
 import com.example.data.ContinueWatchingEntry
+import com.example.data.LiveMatchScheduleItem
 import com.example.data.MediaContentRepository
 import com.example.data.NeliWatchProgressManager
+import com.example.data.PlayerProfileRequest
+import com.example.data.TeamProfileRequest
 import com.example.model.LiveChannel
 import com.example.model.MediaContent
 import com.example.model.rankPlaybackSourcesPreferEnglish
+import com.example.ui.screens.NeliPlayerProfileScreen
+import com.example.ui.screens.NeliStandaloneMatchPlayerScreen
+import com.example.ui.screens.NeliTeamProfileScreen
 import com.example.ui.theme.NeliBlackBlueDeep
 import com.example.ui.theme.NeliBlackBlueElevated
 import com.example.ui.theme.NeliPink
@@ -136,6 +142,9 @@ fun NeliTvAppRoot(
     var resolvingTitle by remember { mutableStateOf<String?>(null) }
     var tvNoticeBanner by remember { mutableStateOf<String?>(null) }
     var showQrInstallPopup by remember { mutableStateOf(false) }
+    var activeTvMatch by remember { mutableStateOf<LiveMatchScheduleItem?>(null) }
+    var activeTvTeam by remember { mutableStateOf<TeamProfileRequest?>(null) }
+    var activeTvPlayer by remember { mutableStateOf<PlayerProfileRequest?>(null) }
     var tvVoicePlaybackCmd by remember {
         mutableStateOf<com.example.voice.NeliVoiceNavigationEvent.PlaybackControl?>(null)
     }
@@ -958,7 +967,13 @@ fun NeliTvAppRoot(
                         },
                         onSelectMedia = { media -> openMediaInTvPlayer(media) },
                         onSelectShortTv = openShortTvInPlayer,
-                        onSelectChannel = openChannelInTvPlayer
+                        onSelectChannel = openChannelInTvPlayer,
+                        onOpenStandaloneMatch = { m -> activeTvMatch = m },
+                        onOpenTeamProfile = { t ->
+                            activeTvPlayer = null
+                            activeTvTeam = t
+                        },
+                        onOpenPlayerProfile = { p -> activeTvPlayer = p }
                     )
                 }
                 TvPrimaryPage.PLAYER -> {
@@ -1057,6 +1072,54 @@ fun NeliTvAppRoot(
         // Preserve existing QR Install Popup (unchanged functionality)
         if (showQrInstallPopup) {
             NeliTvQrInstallPopup(onDismiss = { showQrInstallPopup = false })
+        }
+
+        // Sports Match Analytics, Team Profile & Player Profile overlays from TV Universal Search
+        val tvMatch = activeTvMatch
+        if (tvMatch != null) {
+            NeliStandaloneMatchPlayerScreen(
+                match = tvMatch,
+                allChannels = orderedChannels,
+                allMatches = emptyList(),
+                onSelectAnotherMatch = { next -> activeTvMatch = next },
+                onSelectLiveChannel = { ch ->
+                    activeTvMatch = null
+                    activeTvTeam = null
+                    activeTvPlayer = null
+                    openChannelInTvPlayer(ch)
+                },
+                onOpenTeamProfile = { t ->
+                    activeTvPlayer = null
+                    activeTvTeam = t
+                },
+                onOpenPlayerProfile = { p -> activeTvPlayer = p },
+                onBack = { activeTvMatch = null }
+            )
+        }
+        val tvTeam = activeTvTeam
+        if (tvTeam != null) {
+            NeliTeamProfileScreen(
+                request = tvTeam,
+                onOpenPlayer = { p -> activeTvPlayer = p },
+                onOpenMatch = { m ->
+                    activeTvTeam = null
+                    activeTvPlayer = null
+                    activeTvMatch = m
+                },
+                onOpenAnotherTeam = { t -> activeTvTeam = t },
+                onBack = { activeTvTeam = null }
+            )
+        }
+        val tvPlayer = activeTvPlayer
+        if (tvPlayer != null) {
+            NeliPlayerProfileScreen(
+                request = tvPlayer,
+                onOpenClub = { t ->
+                    activeTvPlayer = null
+                    activeTvTeam = t
+                },
+                onBack = { activeTvPlayer = null }
+            )
         }
 
         // Dedicated Android TV Upper-Screen Celebration Popup with large D-pad CLOSE button below content

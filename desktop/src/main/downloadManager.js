@@ -13,11 +13,11 @@ function sanitizeFileName(rawName) {
 }
 
 /**
- * Strictly confines a target file path inside baseDir to prevent path traversal.
+ * Strictly confines a target file or directory path inside baseDir to prevent path traversal.
  */
-function resolveSafeChildPath(baseDir, fileName) {
+function resolveSafeChildPath(baseDir, childName) {
   const resolvedBase = path.resolve(baseDir);
-  const safeName = path.basename(String(fileName || ""));
+  const safeName = path.basename(String(childName || ""));
   if (!safeName || safeName === "." || safeName === "..") {
     throw new Error("Invalid download file name.");
   }
@@ -27,6 +27,19 @@ function resolveSafeChildPath(baseDir, fileName) {
     throw new Error("Path traversal blocked: download path escapes configured folder.");
   }
   return target;
+}
+
+/**
+ * Confines a nested path (e.g. `<bundleDir>/playlist.m3u8`) strictly inside baseDir.
+ */
+function resolveSafeNestedPath(baseDir, targetPath) {
+  const resolvedBase = path.resolve(baseDir);
+  const resolvedTarget = path.resolve(targetPath);
+  const prefix = resolvedBase.endsWith(path.sep) ? resolvedBase : `${resolvedBase}${path.sep}`;
+  if (!resolvedTarget.startsWith(prefix)) {
+    throw new Error("Path traversal blocked: target escapes private offline storage.");
+  }
+  return resolvedTarget;
 }
 
 function resolveUrl(baseUrl, relative) {
@@ -39,6 +52,32 @@ function resolveUrl(baseUrl, relative) {
 
 function isHlsStreamUrl(url) {
   return /\.m3u8(\?|$)/i.test(String(url || ""));
+}
+
+/**
+ * Validates that a downloaded MP4 file is non-empty and not an HTML error page.
+ */
+function validateDownloadedMp4(filePath) {
+  if (!filePath || !fs.existsSync(filePath)) {
+    return { valid: false, reason: "Downloaded media file is missing on disk." };
+  }
+  const stat = fs.statSync(filePath);
+  if (stat.size < 16) {
+    return { valid: false, reason: "Downloaded file is empty or incomplete." };
+  }
+  try {
+    const fd = fs.openSync(filePath, "r");
+    const head = Buffer.alloc(Math.min(256, stat.size));
+    fs.readSync(fd, head, 0, head.length, 0);
+    fs.closeSync(fd);
+    const snippet = head.toString("utf8").trimStart().toLowerCase();
+    if (snippet.startsWith("<!doctype html") || snippet.startsWith("<html") || snippet.startsWith("<?xml")) {
+      return { valid: false, reason: "Server returned an error webpage instead of a playable video file." };
+    }
+  } catch {
+    return { valid: false, reason: "Could not read downloaded file to verify playback compatibility." };
+  }
+  return { valid: true };
 }
 
 function createDownloadManager({
@@ -72,7 +111,7 @@ function createDownloadManager({
         return {
           ...item,
           status: "missing",
-          statusNote: "File moved or deleted on disk",
+          statusNote: "Offline media file was moved or removed from storage",
         };
       }
       return item;
@@ -111,12 +150,15 @@ function createDownloadManager({
   function isDownloadAllowed(media) {
     if (!media || typeof media !== "object") return { allowed: false, reason: "Invalid media item." };
     if (media.isLive || media.type === "live_tv") {
-      return { allowed: false, reason: "Live TV broadcasts cannot be downloaded." };
+      return { allowed: false, reason: "Live TV broadcasts cannot be downloaded for offline playback." };
+    }
+    if (media.isAdult) {
+      return { allowed: false, reason: "Midnight 18+ titles are stream-only and cannot be downloaded." };
     }
     if (media.downloadEnabled === false) {
       return {
         allowed: false,
-        reason: "Downloading is not permitted for this title.",
+        reason: "Offline downloading is not permitted for this title.",
       };
     }
     const url = String(media.streamUrl || "").trim();
@@ -126,7 +168,7 @@ function createDownloadManager({
     if (/\.mpd(\?|$)/i.test(url) || media.clearKeys) {
       return {
         allowed: false,
-        reason: "DRM-protected DASH streams cannot be downloaded offline.",
+        reason: "DRM-protected DASH streams cannot be downloaded for offline playback.",
       };
     }
     return { allowed: true };
@@ -150,22 +192,34 @@ function createDownloadManager({
         return {
           ok: false,
           duplicate: true,
-          error: "This title is already downloaded in your Library.",
+          error: "This title is already saved for offline playback in your Library.",
           item: existing,
         };
       }
-      // Resume or retry existing entry
       return resumeDownload(downloadId);
     }
 
     const folder = getDownloadFolder();
     const isHls = isHlsStreamUrl(media.streamUrl);
-    const ext = isHls ? ".ts" : ".mp4";
     const safeTitle = sanitizeFileName(
       media.episodeLabel ? `${media.title} - ${media.episodeLabel}` : media.title
     );
-    const fileName = `${safeTitle} [${sanitizeFileName(downloadId).slice(0, 16)}]${ext}`;
-    const targetPath = resolveSafeChildPath(folder, fileName);
+    const idSuffix = sanitizeFileName(downloadId).slice(0, 16);
+
+    let fileName = "";
+    let targetPath = "";
+    let bundleDir = "";
+
+    if (isHls) {
+      // Self-contained private HLS offline bundle playable directly in NeliPlay's in-app hls.js engine (zero VLC!)
+      const bundleName = `${safeTitle} [${idSuffix}]_hls`;
+      bundleDir = resolveSafeChildPath(folder, bundleName);
+      fileName = "playlist.m3u8";
+      targetPath = path.join(bundleDir, fileName);
+    } else {
+      fileName = `${safeTitle} [${idSuffix}].mp4`;
+      targetPath = resolveSafeChildPath(folder, fileName);
+    }
 
     const record = {
       id: downloadId,
@@ -176,11 +230,13 @@ function createDownloadManager({
       type: String(media.type || "movie"),
       streamUrl: String(media.streamUrl),
       isHls,
+      streamFormat: isHls ? "hls" : "mp4",
       fileName,
       filePath: targetPath,
+      bundleDir,
       folderPath: folder,
       status: "queued",
-      statusNote: "Queued for download",
+      statusNote: "Queued for offline download",
       bytesDownloaded: 0,
       totalBytes: 0,
       percent: 0,
@@ -209,6 +265,23 @@ function createDownloadManager({
     }
   }
 
+  function cleanupItemFiles(item) {
+    if (!item || !item.folderPath) return;
+    try {
+      if (item.bundleDir) {
+        const safeDir = resolveSafeNestedPath(item.folderPath, item.bundleDir);
+        if (fs.existsSync(safeDir)) {
+          fs.rmSync(safeDir, { recursive: true, force: true });
+        }
+      } else if (item.filePath) {
+        const safePath = resolveSafeChildPath(item.folderPath, path.basename(item.filePath));
+        if (fs.existsSync(safePath)) fs.unlinkSync(safePath);
+      }
+    } catch {
+      // ignore cleanup error
+    }
+  }
+
   async function executeDownload(id) {
     const item = downloads.find((d) => d.id === id);
     if (!item) return;
@@ -221,19 +294,25 @@ function createDownloadManager({
       updateItem(id, { status: "downloading", statusNote: "Connecting...", speedBps: 0 });
 
       if (item.isHls) {
-        await downloadHlsStream(id, controller.signal);
+        await downloadHlsBundle(id, controller.signal);
       } else {
         await downloadDirectHttpFile(id, controller.signal);
+        const validation = validateDownloadedMp4(item.filePath);
+        if (!validation.valid) {
+          cleanupItemFiles(item);
+          throw new Error(validation.reason);
+        }
       }
 
       const finalItem = downloads.find((d) => d.id === id);
       if (finalItem && finalItem.status === "downloading") {
-        const finalSize = fs.existsSync(finalItem.filePath)
-          ? fs.statSync(finalItem.filePath).size
-          : finalItem.bytesDownloaded;
+        let finalSize = finalItem.bytesDownloaded;
+        if (!finalItem.isHls && fs.existsSync(finalItem.filePath)) {
+          finalSize = fs.statSync(finalItem.filePath).size;
+        }
         const completed = updateItem(id, {
           status: "completed",
-          statusNote: "Ready for offline playback",
+          statusNote: "Ready for in-app offline playback",
           bytesDownloaded: finalSize,
           totalBytes: Math.max(finalSize, finalItem.totalBytes || 0),
           percent: 100,
@@ -242,14 +321,13 @@ function createDownloadManager({
         onNotify({
           kind: "download_completed",
           title: "Download Complete",
-          body: `${completed.title} is ready to watch offline.`,
+          body: `${completed.title} is ready to watch offline inside NeliPlay.`,
         });
       }
     } catch (err) {
       const current = downloads.find((d) => d.id === id);
       if (!current) return;
       if (err?.name === "AbortError" || current.status === "paused" || current.status === "cancelled") {
-        // Intentional pause or cancel
         return;
       }
       const failed = updateItem(id, {
@@ -274,13 +352,12 @@ function createDownloadManager({
 
     const existingBytes =
       !forceRestart && fs.existsSync(item.filePath) ? fs.statSync(item.filePath).size : 0;
-    const headers = { "User-Agent": "NeliPlay-Desktop/5.7.0" };
+    const headers = { "User-Agent": "NeliPlay-Desktop/1.0.0" };
     if (existingBytes > 0) {
       headers.Range = `bytes=${existingBytes}-`;
     }
 
     const res = await fetchImpl(item.streamUrl, { headers, signal });
-    // Handle HTTP 416 Range Not Satisfiable (stale partial file) cleanly by restarting once from byte 0
     if (res.status === 416 && existingBytes > 0 && !forceRestart) {
       try {
         if (fs.existsSync(item.filePath)) fs.unlinkSync(item.filePath);
@@ -292,6 +369,11 @@ function createDownloadManager({
 
     if (!res.ok && res.status !== 206) {
       throw new Error(`Server returned HTTP ${res.status}`);
+    }
+
+    const contentType = String(res.headers?.get?.("content-type") || "").toLowerCase();
+    if (contentType.includes("text/html")) {
+      throw new Error("Stream link returned a webpage instead of a downloadable video file.");
     }
 
     const isResumed = res.status === 206 && existingBytes > 0;
@@ -319,7 +401,7 @@ function createDownloadManager({
         totalBytes: Math.max(bytesWritten, totalBytes),
         percent: 99,
         speedBps: 0,
-        statusNote: "Finalizing download...",
+        statusNote: "Verifying video file...",
       });
       return;
     }
@@ -350,9 +432,9 @@ function createDownloadManager({
     await pipeline(bodyStream, writeStream, { signal });
   }
 
-  async function resolveHlsSegments(playlistUrl, signal) {
+  async function resolveHlsPlaylist(playlistUrl, signal) {
     const res = await fetchImpl(playlistUrl, {
-      headers: { "User-Agent": "NeliPlay-Desktop/5.7.0" },
+      headers: { "User-Agent": "NeliPlay-Desktop/1.0.0" },
       signal,
     });
     if (!res.ok) throw new Error(`Failed to fetch HLS playlist (HTTP ${res.status})`);
@@ -378,73 +460,119 @@ function createDownloadManager({
         }
       }
       if (bestUrl) {
-        return resolveHlsSegments(bestUrl, signal);
+        return resolveHlsPlaylist(bestUrl, signal);
       }
     }
 
+    // Strict DRM / encryption validation: reject encrypted HLS streams clearly instead of saving broken media!
+    const hasEncryptionKey = lines.some(
+      (l) => l.startsWith("#EXT-X-KEY:") && !/METHOD=NONE/i.test(l)
+    );
+    if (hasEncryptionKey) {
+      throw new Error("This stream is DRM/encrypted and cannot be saved for offline playback.");
+    }
+
     const segments = [];
+    let pendingInf = "#EXTINF:6.0,";
+    let targetDuration = 10;
     for (const line of lines) {
-      if (!line.startsWith("#")) {
-        segments.push(resolveUrl(playlistUrl, line));
+      if (line.startsWith("#EXT-X-TARGETDURATION:")) {
+        const parsed = Number(line.split(":")[1]);
+        if (Number.isFinite(parsed) && parsed > 0) targetDuration = Math.ceil(parsed);
+      } else if (line.startsWith("#EXTINF:")) {
+        pendingInf = line;
+      } else if (!line.startsWith("#")) {
+        const url = resolveUrl(playlistUrl, line);
+        const extMatch = url.split("?")[0].match(/\.(ts|m4s|mp4|aac)$/i);
+        const ext = extMatch ? `.${extMatch[1].toLowerCase()}` : ".ts";
+        segments.push({ url, inf: pendingInf, ext });
+        pendingInf = "#EXTINF:6.0,";
       }
     }
     if (segments.length === 0) {
       throw new Error("HLS playlist contains no playable media segments.");
     }
-    return segments;
+    return { segments, targetDuration };
   }
 
-  async function downloadHlsStream(id, signal) {
+  /**
+   * Downloads an unencrypted HLS stream into a self-contained private local bundle:
+   *   <offline_media>/<title>_hls/playlist.m3u8
+   *   <offline_media>/<title>_hls/seg_00001.ts ...
+   * Playable natively inside NeliPlay's in-app hls.js player (NO VLC needed!).
+   */
+  async function downloadHlsBundle(id, signal) {
     const item = downloads.find((d) => d.id === id);
     if (!item) return;
 
-    const segments = await resolveHlsSegments(item.streamUrl, signal);
+    const { segments, targetDuration } = await resolveHlsPlaylist(item.streamUrl, signal);
+    const bundleDir = item.bundleDir || path.dirname(item.filePath);
+    fs.mkdirSync(bundleDir, { recursive: true });
+
     let startIdx = Math.max(0, Number(item.hlsNextSegmentIndex || 0));
-    if (startIdx > 0 && !fs.existsSync(item.filePath)) {
-      startIdx = 0;
-    }
-
-    const out = fs.createWriteStream(item.filePath, {
-      flags: startIdx > 0 ? "a" : "w",
-    });
-
-    let bytesWritten = startIdx > 0 && fs.existsSync(item.filePath) ? fs.statSync(item.filePath).size : 0;
-    try {
-      for (let i = startIdx; i < segments.length; i += 1) {
-        if (signal.aborted) {
-          const abortErr = new Error("Aborted");
-          abortErr.name = "AbortError";
-          throw abortErr;
-        }
-        const t0 = Date.now();
-        const segRes = await fetchImpl(segments[i], {
-          headers: { "User-Agent": "NeliPlay-Desktop/5.7.0" },
-          signal,
-        });
-        if (!segRes.ok) {
-          throw new Error(`Segment ${i + 1}/${segments.length} failed (HTTP ${segRes.status})`);
-        }
-        const buf = Buffer.from(await segRes.arrayBuffer());
-        await new Promise((resolve, reject) => {
-          out.write(buf, (err) => (err ? reject(err) : resolve()));
-        });
-        bytesWritten += buf.length;
-        const dt = Math.max(0.05, (Date.now() - t0) / 1000);
-        const speedBps = Math.round(buf.length / dt);
-        const pct = Math.min(99, Math.round(((i + 1) / segments.length) * 100));
-        updateItem(id, {
-          bytesDownloaded: bytesWritten,
-          totalBytes: Math.round((bytesWritten / (i + 1)) * segments.length),
-          percent: pct,
-          speedBps,
-          hlsNextSegmentIndex: i + 1,
-          hlsTotalSegments: segments.length,
-          statusNote: `Downloading segment ${i + 1} / ${segments.length}`,
-        });
+    let bytesWritten = Number(item.bytesDownloaded || 0);
+    if (startIdx > 0) {
+      const prevSegName = `seg_${String(startIdx).padStart(5, "0")}${segments[startIdx - 1]?.ext || ".ts"}`;
+      if (!fs.existsSync(path.join(bundleDir, prevSegName))) {
+        startIdx = 0;
+        bytesWritten = 0;
       }
-    } finally {
-      await new Promise((resolve) => out.end(resolve));
     }
+
+    const localNames = segments.map(
+      (s, idx) => `seg_${String(idx + 1).padStart(5, "0")}${s.ext}`
+    );
+
+    for (let i = startIdx; i < segments.length; i += 1) {
+      if (signal.aborted) {
+        const abortErr = new Error("Aborted");
+        abortErr.name = "AbortError";
+        throw abortErr;
+      }
+      const t0 = Date.now();
+      const segRes = await fetchImpl(segments[i].url, {
+        headers: { "User-Agent": "NeliPlay-Desktop/1.0.0" },
+        signal,
+      });
+      if (!segRes.ok) {
+        throw new Error(`Segment ${i + 1}/${segments.length} failed (HTTP ${segRes.status})`);
+      }
+      const buf = Buffer.from(await segRes.arrayBuffer());
+      if (buf.length === 0) {
+        throw new Error(`Segment ${i + 1}/${segments.length} returned empty data.`);
+      }
+      const segPath = path.join(bundleDir, localNames[i]);
+      fs.writeFileSync(segPath, buf);
+      bytesWritten += buf.length;
+
+      const dt = Math.max(0.05, (Date.now() - t0) / 1000);
+      const speedBps = Math.round(buf.length / dt);
+      const pct = Math.min(99, Math.round(((i + 1) / segments.length) * 100));
+      updateItem(id, {
+        bytesDownloaded: bytesWritten,
+        totalBytes: Math.round((bytesWritten / (i + 1)) * segments.length),
+        percent: pct,
+        speedBps,
+        hlsNextSegmentIndex: i + 1,
+        hlsTotalSegments: segments.length,
+        statusNote: `Downloading segment ${i + 1} / ${segments.length}`,
+      });
+    }
+
+    // Write self-contained local HLS manifest pointing to local relative segments
+    const manifestLines = [
+      "#EXTM3U",
+      "#EXT-X-VERSION:3",
+      `#EXT-X-TARGETDURATION:${targetDuration}`,
+      "#EXT-X-MEDIA-SEQUENCE:0",
+      "#EXT-X-PLAYLIST-TYPE:VOD",
+    ];
+    for (let i = 0; i < segments.length; i += 1) {
+      manifestLines.push(segments[i].inf || `#EXTINF:${targetDuration}.0,`);
+      manifestLines.push(localNames[i]);
+    }
+    manifestLines.push("#EXT-X-ENDLIST");
+    fs.writeFileSync(item.filePath, `${manifestLines.join("\n")}\n`, "utf8");
   }
 
   function pauseDownload(id) {
@@ -483,15 +611,7 @@ function createDownloadManager({
     updateItem(id, { status: "cancelled", statusNote: "Cancelled", speedBps: 0 });
     const controller = activeControllers.get(id);
     if (controller) controller.abort();
-    // Clean partial file safely within its download folder
-    try {
-      if (item.filePath && item.folderPath) {
-        const safePath = resolveSafeChildPath(item.folderPath, path.basename(item.filePath));
-        if (fs.existsSync(safePath)) fs.unlinkSync(safePath);
-      }
-    } catch {
-      // ignore cleanup error
-    }
+    cleanupItemFiles(item);
     downloads = downloads.filter((d) => d.id !== id);
     persistAndEmit();
     return { ok: true };
@@ -502,13 +622,8 @@ function createDownloadManager({
     if (!item) return { ok: false, error: "Download not found." };
     const controller = activeControllers.get(id);
     if (controller) controller.abort();
-    if (deleteFile && item.filePath && item.folderPath) {
-      try {
-        const safePath = resolveSafeChildPath(item.folderPath, path.basename(item.filePath));
-        if (fs.existsSync(safePath)) fs.unlinkSync(safePath);
-      } catch {
-        // ignore
-      }
+    if (deleteFile) {
+      cleanupItemFiles(item);
     }
     downloads = downloads.filter((d) => d.id !== id);
     persistAndEmit();
@@ -598,6 +713,8 @@ function createDownloadManager({
 module.exports = {
   sanitizeFileName,
   resolveSafeChildPath,
+  resolveSafeNestedPath,
   isHlsStreamUrl,
+  validateDownloadedMp4,
   createDownloadManager,
 };
