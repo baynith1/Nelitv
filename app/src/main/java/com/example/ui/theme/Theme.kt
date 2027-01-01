@@ -4,6 +4,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.Color
 
 private val NeliDarkColorScheme = darkColorScheme(
@@ -56,10 +58,41 @@ private val NeliLightColorScheme = lightColorScheme(
 fun NeliTVTheme(
     content: @Composable () -> Unit
 ) {
-    val activeColorScheme = if (NeliThemeManager.isLightMode) {
-        NeliLightColorScheme
-    } else {
-        NeliDarkColorScheme
+    val celebrationState by com.example.celebration.NeliCelebrationEngine.state.collectAsState()
+    val holidayTheme = celebrationState.effectiveThemeId
+    val isLight = NeliThemeManager.isLightMode
+
+    val activeColorScheme = androidx.compose.runtime.remember(isLight, holidayTheme) {
+        if (holidayTheme == com.example.celebration.CelebrationThemeId.DEFAULT) {
+            if (isLight) NeliLightColorScheme else NeliDarkColorScheme
+        } else {
+            val accent = Color(holidayTheme.accentHex)
+            val secondary = Color(holidayTheme.secondaryHex)
+            val bannerStart = Color(holidayTheme.bannerStartHex)
+            val bannerEnd = Color(holidayTheme.bannerEndHex)
+            if (isLight) {
+                NeliLightColorScheme.copy(
+                    primary = accent,
+                    secondary = secondary,
+                    primaryContainer = accent.copy(alpha = 0.16f),
+                    secondaryContainer = secondary.copy(alpha = 0.18f),
+                    outline = accent.copy(alpha = 0.35f)
+                )
+            } else {
+                NeliDarkColorScheme.copy(
+                    primary = accent,
+                    secondary = secondary,
+                    primaryContainer = bannerEnd,
+                    secondaryContainer = bannerStart,
+                    tertiary = secondary,
+                    tertiaryContainer = bannerEnd,
+                    background = bannerStart,
+                    surface = bannerStart,
+                    surfaceVariant = bannerEnd,
+                    outline = accent.copy(alpha = 0.45f)
+                )
+            }
+        }
     }
     val currentDensity = androidx.compose.ui.platform.LocalDensity.current
     val screenProfile = rememberNeliScreenProfile()

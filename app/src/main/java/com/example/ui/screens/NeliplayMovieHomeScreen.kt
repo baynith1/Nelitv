@@ -2364,70 +2364,93 @@ private fun MovieBoxHomeTopHeader(
         }
     }
     val searchHint = searchHintTitles.getOrElse(hintIndex) { "Search Movies, Series..." }
-    val searchPillBg = if (isLightMode) Color(0xFFFFEDE7) else Color(0xFF0E1730)
-    Row(
+    val celebrationState by com.example.celebration.NeliCelebrationEngine.state.collectAsState()
+    val activeHolidayTheme = celebrationState.effectiveThemeId
+    val isHolidayActive = activeHolidayTheme != com.example.celebration.CelebrationThemeId.DEFAULT
+    val holidayAccent = if (isHolidayActive) Color(activeHolidayTheme.accentHex) else com.example.ui.theme.NeliPink
+    val holidaySecondary = if (isHolidayActive) Color(activeHolidayTheme.secondaryHex) else NeliWarmOrange
+    val searchPillBg = when {
+        isLightMode -> Color(0xFFFFEDE7)
+        isHolidayActive -> Color(activeHolidayTheme.bannerEndHex).copy(alpha = 0.86f)
+        else -> Color(0xFF0E1730)
+    }
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = topPadding, bottom = 8.dp, start = 14.dp, end = 14.dp)
-            .testTag("moviebox_home_top_bar"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        // NeliPlay Official App Logo
-        Image(
-            painter = painterResource(id = R.drawable.neli_logo),
-            contentDescription = "NeliPlay",
-            contentScale = ContentScale.Fit,
-            modifier = Modifier
-                .size(34.dp)
-                .clip(RoundedCornerShape(9.dp))
-        )
-
-        // Pill Search Bar with rotating title hint & NeliPlay brand Search label
-        Row(
-            modifier = Modifier
-                .weight(1f)
-                .height(40.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(searchPillBg)
-                .border(
-                    width = 0.8.dp,
-                    brush = Brush.horizontalGradient(
-                        listOf(
-                            com.example.ui.theme.NeliPink.copy(alpha = if (isLightMode) 0.28f else 0.42f),
-                            NeliWarmOrange.copy(alpha = if (isLightMode) 0.28f else 0.42f),
-                            com.example.ui.theme.NeliBlackBlueBorder
+            .then(
+                if (isHolidayActive && !isLightMode) {
+                    Modifier.background(
+                        Brush.verticalGradient(
+                            listOf(
+                                Color(activeHolidayTheme.bannerStartHex).copy(alpha = 0.92f),
+                                Color(activeHolidayTheme.bannerEndHex).copy(alpha = 0.45f),
+                                Color.Transparent
+                            )
                         )
-                    ),
-                    shape = RoundedCornerShape(10.dp)
-                )
-                .clickable(onClick = onOpenSearch)
-                .padding(horizontal = 12.dp)
-                .testTag("home_search_bar_pill"),
+                    )
+                } else Modifier
+            )
+            .padding(top = topPadding, bottom = 6.dp, start = 14.dp, end = 14.dp)
+            .testTag("moviebox_home_top_bar")
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Icon(
-                imageVector = Icons.Default.Search,
-                contentDescription = "Search",
-                tint = NeliWarmOrange,
-                modifier = Modifier.size(18.dp)
+            // Dynamic NeliPlay App Logo (automatically switches to New Year / Christmas / Eid seasonal logo!)
+            com.example.celebration.NeliDynamicBrandLogo(
+                size = 34.dp,
+                themeId = celebrationState.effectiveLogoId,
+                cornerRadius = 9.dp,
+                contentDescription = "NeliPlay"
             )
-            Text(
-                text = searchHint,
-                color = NeliTextSecondary,
-                fontSize = 13.5.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            Text(
-                text = "Search",
-                color = NeliMagenta,
-                fontSize = 13.5.sp,
-                fontWeight = FontWeight.Bold
-            )
-        }
+
+            // Pill Search Bar with rotating title hint & holiday-adaptive NeliPlay accents
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(40.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(searchPillBg)
+                    .border(
+                        width = if (isHolidayActive) 1.1.dp else 0.8.dp,
+                        brush = Brush.horizontalGradient(
+                            listOf(
+                                holidayAccent.copy(alpha = if (isLightMode) 0.45f else 0.72f),
+                                holidaySecondary.copy(alpha = if (isLightMode) 0.45f else 0.65f),
+                                if (isHolidayActive) holidayAccent.copy(alpha = 0.35f) else com.example.ui.theme.NeliBlackBlueBorder
+                            )
+                        ),
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                    .clickable(onClick = onOpenSearch)
+                    .padding(horizontal = 12.dp)
+                    .testTag("home_search_bar_pill"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Search,
+                    contentDescription = "Search",
+                    tint = holidaySecondary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = searchHint,
+                    color = NeliTextSecondary,
+                    fontSize = 13.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = "Search",
+                    color = holidayAccent,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
 
         // Red Circular Up-Arrow Button — SHOWN ONLY WHEN A NEW APP UPDATE EXISTS (48dp touch target)
         AnimatedVisibility(visible = hasNewAppUpdate) {
@@ -2454,6 +2477,60 @@ private fun MovieBoxHomeTopHeader(
                         modifier = Modifier.size(20.dp)
                     )
                 }
+            }
+        }
+        }
+
+        // Sleek compact holiday celebration strip (e.g., Happy New Year 2027) — visible ONLY on active holidays!
+        if (isHolidayActive) {
+            val activeEventName = celebrationState.activeWindow?.event?.name
+            val bannerText = when {
+                activeHolidayTheme == com.example.celebration.CelebrationThemeId.NEW_YEAR -> {
+                    val yr = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
+                    "✨ Happy New Year $yr • Enjoy NeliPlay!"
+                }
+                !activeEventName.isNullOrBlank() -> "✨ ${activeHolidayTheme.badgeLabel} • $activeEventName"
+                else -> "✨ ${activeHolidayTheme.badgeLabel} • NeliPlay Celebration"
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(
+                                Color(activeHolidayTheme.bannerStartHex),
+                                Color(activeHolidayTheme.bannerEndHex),
+                                Color(activeHolidayTheme.accentHex).copy(alpha = 0.28f)
+                            )
+                        )
+                    )
+                    .border(
+                        width = 1.dp,
+                        color = holidayAccent.copy(alpha = 0.65f),
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .testTag("home_holiday_theme_ribbon"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = bannerText,
+                    color = holidaySecondary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = "LIVE THEME",
+                    color = holidayAccent,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
             }
         }
     }

@@ -40,6 +40,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -94,14 +95,30 @@ fun NeliBottomBar(
     val screenProfile = rememberNeliScreenProfile()
     val isNarrow = screenProfile.isSmallPhone || screenProfile.widthDp < 360
 
-    val barBgColor = if (isLightMode) Color(0xFFFFFFFF) else Color(0xFF070C1B)
-    val activeAccent = NeliMagenta
+    val celebrationState by com.example.celebration.NeliCelebrationEngine.state.collectAsState()
+    val holidayTheme = celebrationState.effectiveThemeId
+    val isHolidayActive = holidayTheme != com.example.celebration.CelebrationThemeId.DEFAULT
+
+    val barBgColor = when {
+        isLightMode -> Color(0xFFFFFFFF)
+        isHolidayActive -> Color(holidayTheme.bannerStartHex)
+        else -> Color(0xFF070C1B)
+    }
+    val activeAccent = if (isHolidayActive) Color(holidayTheme.accentHex) else NeliMagenta
     val pinkOrangeAccentBrush = androidx.compose.ui.graphics.Brush.horizontalGradient(
-        listOf(
-            com.example.ui.theme.NeliPink,
-            com.example.ui.theme.NeliWarmOrange,
-            com.example.ui.theme.NeliBlackBlueAccent
-        )
+        if (isHolidayActive) {
+            listOf(
+                Color(holidayTheme.accentHex),
+                Color(holidayTheme.secondaryHex),
+                Color(holidayTheme.accentHex)
+            )
+        } else {
+            listOf(
+                com.example.ui.theme.NeliPink,
+                com.example.ui.theme.NeliWarmOrange,
+                com.example.ui.theme.NeliBlackBlueAccent
+            )
+        }
     )
 
     Surface(

@@ -104,7 +104,7 @@ const APP_IDENTITY = Object.freeze({
   executableName: "NeliPlay.exe",
   tagline: "Your Home of Entertainment.",
   // Independent Windows Desktop semantic version (strictly separated from Android v6.x releases)
-  version: "1.0.0",
+  version: "1.1.0",
   releaseChannel: "windows",
   windowsReleaseTagPrefixes: Object.freeze(["win-v", "desktop-v", "pc-v"]),
   pcExcludeSwahiliMovies: true,

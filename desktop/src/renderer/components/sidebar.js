@@ -24,15 +24,15 @@ export function createSidebar(mountEl, { onNavigate, onOpenQrPopup, onCollapseCh
   let logoThemeId = "default";
   let isCollapsed = window.innerWidth < 1100;
 
-  function syncSidebarWidth() {
+  function syncSidebarWidth(notify = true) {
     mountEl.classList.toggle("collapsed", isCollapsed);
     mountEl.classList.toggle("expanded", !isCollapsed);
-    if (typeof onCollapseChange === "function") {
+    if (notify && typeof onCollapseChange === "function") {
       onCollapseChange(isCollapsed);
     }
   }
 
-  syncSidebarWidth();
+  syncSidebarWidth(false);
 
   function render() {
     clearChildren(mountEl);

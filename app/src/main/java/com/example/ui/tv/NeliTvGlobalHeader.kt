@@ -90,14 +90,19 @@ fun NeliTvGlobalHeader(
     initialFocusDestination: TvNavDestination? = null,
     initialFocusRequester: FocusRequester? = null
 ) {
+    val tvCelebrationState by com.example.celebration.NeliCelebrationEngine.state.collectAsState()
+    val tvHolidayTheme = tvCelebrationState.effectiveThemeId
+    val isTvHolidayActive = tvHolidayTheme != com.example.celebration.CelebrationThemeId.DEFAULT
+    val tvHeaderTopColor = if (isTvHolidayActive) Color(tvHolidayTheme.bannerStartHex) else NeliBlackBlueDeep
+
     Column(
         modifier = modifier
             .fillMaxWidth()
             .background(
                 Brush.verticalGradient(
                     colors = listOf(
-                        NeliBlackBlueDeep.copy(alpha = 0.96f),
-                        NeliBlackBlueDeep.copy(alpha = 0.84f),
+                        tvHeaderTopColor.copy(alpha = 0.96f),
+                        tvHeaderTopColor.copy(alpha = 0.84f),
                         Color.Transparent
                     )
                 )
@@ -106,8 +111,7 @@ fun NeliTvGlobalHeader(
             .testTag("tv_global_header"),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        val tvCelebrationState by com.example.celebration.NeliCelebrationEngine.state.collectAsState()
-        // Centered official NeliPlay logo + wordmark (shows seasonal emblem automatically during holidays)
+        // Centered official NeliPlay logo + wordmark (shows seasonal emblem & festive pill automatically during holidays)
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -125,6 +129,34 @@ fun NeliTvGlobalHeader(
                 contentScale = ContentScale.Fit,
                 modifier = Modifier.height(32.dp)
             )
+            if (isTvHolidayActive) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(
+                                    Color(tvHolidayTheme.accentHex).copy(alpha = 0.25f),
+                                    Color(tvHolidayTheme.secondaryHex).copy(alpha = 0.22f)
+                                )
+                            )
+                        )
+                        .border(
+                            width = 1.dp,
+                            color = Color(tvHolidayTheme.accentHex).copy(alpha = 0.72f),
+                            shape = RoundedCornerShape(999.dp)
+                        )
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                        .testTag("tv_holiday_theme_badge")
+                ) {
+                    Text(
+                        text = "✨ ${tvHolidayTheme.badgeLabel}",
+                        color = Color(tvHolidayTheme.secondaryHex),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
         }
 
         Spacer(modifier = Modifier.height(12.dp))

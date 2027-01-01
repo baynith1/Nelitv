@@ -186,15 +186,6 @@ function navigateTo(routeId, { libraryTab = "", liveTvSubTab = "" } = {}) {
   saveRecoveryState();
 }
 
-const sidebar = createSidebar(sidebarMount, {
-  onNavigate: (routeId) => navigateTo(routeId),
-  onOpenQrPopup: openAndroidInstallQrPopup,
-  onCollapseChange: (collapsed) => {
-    state.sidebarCollapsed = collapsed;
-    syncHeader();
-  },
-});
-
 const header = createHeader(headerMount, {
   onLogoClick: () => navigateTo("home"),
   onQuickNav: (tabId) => {
@@ -225,6 +216,15 @@ const header = createHeader(headerMount, {
   onOpenMe: () => navigateTo("me"),
 });
 
+const sidebar = createSidebar(sidebarMount, {
+  onNavigate: (routeId) => navigateTo(routeId),
+  onOpenQrPopup: openAndroidInstallQrPopup,
+  onCollapseChange: (collapsed) => {
+    state.sidebarCollapsed = collapsed;
+    syncHeader();
+  },
+});
+
 const player = createDesktopPlayer(playerRoot, {
   getLiveChannels: () => state.channels || [],
   getEpisodeProgressMap: () => state.library?.episodeProgress || {},
@@ -247,6 +247,7 @@ const player = createDesktopPlayer(playerRoot, {
 });
 
 function syncHeader() {
+  if (!header) return;
   header.update({
     appInfo: state.appInfo,
     activeRoute: state.route,
@@ -1701,7 +1702,17 @@ async function loadCatalog(force = false) {
 }
 
 async function bootstrap() {
+  // Paint sidebar, header, and Home frame IMMEDIATELY (0ms) so PC window can NEVER appear blank!
   sidebar.setActive("home");
+  syncHeader();
+  renderCurrentPage();
+
+  if (!api) {
+    state.isLoadingCatalog = false;
+    state.catalogError = "Desktop bridge unavailable. Please restart NeliPlay.";
+    renderCurrentPage();
+    return;
+  }
 
   // 1. Instant Startup Preload: hydrate cached catalog + library + network status in parallel (<50ms)
   const [
@@ -1721,19 +1732,19 @@ async function bootstrap() {
     updaterState,
   ] = await Promise.all([
     api.getInstantCatalogCache().catch(() => null),
-    api.getAppInfo(),
-    api.getSettings(),
-    api.getLibrary(),
-    api.listDownloads(),
-    api.getAuthSession(),
-    api.getAuthConfigStatus(),
-    api.getRegion(),
-    api.getSupportedCountries(),
-    api.getPaymentOptions(),
-    api.getSubscription(),
-    api.getNotificationCategories(),
-    api.getNotificationHistory(),
-    api.getUpdaterState(),
+    api.getAppInfo().catch(() => null),
+    api.getSettings().catch(() => null),
+    api.getLibrary().catch(() => null),
+    api.listDownloads().catch(() => []),
+    api.getAuthSession().catch(() => null),
+    api.getAuthConfigStatus().catch(() => null),
+    api.getRegion().catch(() => null),
+    api.getSupportedCountries().catch(() => []),
+    api.getPaymentOptions().catch(() => null),
+    api.getSubscription().catch(() => null),
+    api.getNotificationCategories().catch(() => []),
+    api.getNotificationHistory().catch(() => []),
+    api.getUpdaterState().catch(() => null),
   ]);
 
   if (instantCache && (instantCache.catalog?.length || instantCache.channels?.length)) {
@@ -1965,4 +1976,15 @@ async function bootstrap() {
   });
 }
 
-bootstrap();
+bootstrap().catch((err) => {
+  console.error("NeliPlay Desktop bootstrap error:", err);
+  state.isLoadingCatalog = false;
+  state.catalogError = err?.message || "Could not finish loading NeliPlay Desktop.";
+  try {
+    sidebar.setActive(state.route || "home");
+    syncHeader();
+    renderCurrentPage();
+  } catch {
+    // fallback handled
+  }
+});

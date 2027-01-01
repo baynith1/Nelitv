@@ -1,37 +1,37 @@
 :root {
-  /* NeliPlay PC — Obsidian Cinema Canvas + Official Prism Spectrum Color Sheet */
-  --bg-canvas: #080a10;
-  --bg-sidebar: #0c0f18;
-  --bg-header: rgba(10, 13, 21, 0.9);
-  --bg-surface: #121624;
-  --bg-surface-2: #181d2e;
-  --bg-surface-hover: #212840;
-  --bg-glass: rgba(18, 22, 36, 0.82);
-  --bg-glass-strong: rgba(10, 13, 21, 0.96);
+  /* NeliPlay PC — Android TV Cinema Deep Black-Blue & Pink-Orange Palette */
+  --bg-canvas: #050814;
+  --bg-sidebar: #080d1d;
+  --bg-header: rgba(8, 13, 29, 0.92);
+  --bg-surface: #0b1122;
+  --bg-surface-2: #111a30;
+  --bg-surface-hover: #182544;
+  --bg-glass: rgba(11, 17, 34, 0.86);
+  --bg-glass-strong: rgba(5, 8, 20, 0.96);
 
-  /* Crisp Hairline Borders */
-  --border-subtle: rgba(255, 255, 255, 0.07);
-  --border-medium: rgba(255, 255, 255, 0.125);
-  --border-strong: rgba(255, 255, 255, 0.22);
+  /* Crisp Android TV-Inspired Hairline Borders */
+  --border-subtle: rgba(30, 45, 80, 0.65);
+  --border-medium: rgba(56, 82, 138, 0.55);
+  --border-strong: rgba(255, 46, 126, 0.45);
 
   /* Typography */
-  --text-primary: #f6f8fc;
-  --text-secondary: #a9b3c9;
-  --text-muted: #6e7a94;
+  --text-primary: #ffffff;
+  --text-secondary: #bcc6dd;
+  --text-muted: #7b8ab0;
 
-  /* NeliPlay Prism Spectrum Accents (Amber -> Orange -> Magenta -> Violet -> Blue -> Cyan) */
-  --brand-amber: #ff9f0a;
-  --brand-orange: #ff5e1a;
-  --brand-pink: #ff1f8f;
+  /* NeliPlay Signature Brand Accents (Matching Android TV Theme) */
+  --brand-amber: #facc15;
+  --brand-orange: #ff6d1a;
+  --brand-pink: #ff2e7e;
   --brand-violet: #7b2cff;
-  --brand-blue: #1a4bff;
+  --brand-blue: #1e2d50;
   --brand-cyan: #00d4ff;
-  --brand-gold: #fbbf24;
+  --brand-gold: #facc15;
   --brand-green: #22c55e;
   --brand-red: #ef4444;
-  --brand-gradient: linear-gradient(135deg, #ff5e1a 0%, #ff1f8f 52%, #7b2cff 100%);
-  --brand-prism: linear-gradient(120deg, #ff9f0a 0%, #ff1f8f 38%, #7b2cff 68%, #00d4ff 100%);
-  --brand-gradient-soft: linear-gradient(135deg, rgba(255, 31, 143, 0.18), rgba(123, 44, 255, 0.14));
+  --brand-gradient: linear-gradient(135deg, #ff2e7e 0%, #ff6d1a 100%);
+  --brand-prism: linear-gradient(120deg, #ff2e7e 0%, #ff6d1a 55%, #facc15 100%);
+  --brand-gradient-soft: linear-gradient(135deg, rgba(255, 46, 126, 0.22), rgba(255, 109, 26, 0.16));
 
   /* Layout & Radii */
   --sidebar-expanded: 224px;
@@ -3888,43 +3888,72 @@ select:focus-visible {
 :root[data-celebration-theme="christmas"] {
   --accent-primary: #ef4444;
   --accent-secondary: #facc15;
+  --bg-canvas: #09152b;
+  --bg-sidebar: #0b1b36;
+  --brand-pink: #e11d48;
+  --brand-orange: #16a34a;
+  --brand-gradient: linear-gradient(135deg, #e11d48 0%, #16a34a 100%);
+  --brand-gradient-soft: linear-gradient(135deg, rgba(225, 29, 72, 0.24), rgba(22, 163, 74, 0.18));
 }
 :root[data-celebration-theme="new_year"] {
-  --accent-primary: #facc15;
-  --accent-secondary: #a855f7;
+  --accent-primary: #f59e0b;
+  --accent-secondary: #fde047;
+  --bg-canvas: #100922;
+  --bg-sidebar: #160d2e;
+  --bg-header: rgba(18, 11, 38, 0.94);
+  --bg-surface: #1b1236;
+  --bg-surface-2: #241848;
+  --border-subtle: rgba(245, 158, 11, 0.22);
+  --brand-pink: #f59e0b;
+  --brand-orange: #fde047;
+  --brand-gradient: linear-gradient(135deg, #f59e0b 0%, #fde047 100%);
+  --brand-gradient-soft: linear-gradient(135deg, rgba(245, 158, 11, 0.26), rgba(253, 224, 71, 0.16));
 }
 :root[data-celebration-theme="eid"],
 :root[data-celebration-theme="ramadan"] {
   --accent-primary: #10b981;
   --accent-secondary: #fbbf24;
+  --bg-canvas: #051d16;
+  --bg-sidebar: #07281e;
+  --brand-pink: #10b981;
+  --brand-orange: #fbbf24;
+  --brand-gradient: linear-gradient(135deg, #10b981 0%, #fbbf24 100%);
+  --brand-gradient-soft: linear-gradient(135deg, rgba(16, 185, 129, 0.24), rgba(251, 191, 36, 0.18));
 }
 :root[data-celebration-theme="easter"] {
   --accent-primary: #a855f7;
   --accent-secondary: #f472b6;
+  --brand-gradient: linear-gradient(135deg, #a855f7 0%, #f59e0b 100%);
 }
 :root[data-celebration-theme="valentines"] {
   --accent-primary: #f43f5e;
   --accent-secondary: #fb7185;
+  --brand-gradient: linear-gradient(135deg, #ec4899 0%, #e11d48 100%);
 }
 :root[data-celebration-theme="tz_national"] {
   --accent-primary: #0ea5e9;
   --accent-secondary: #22c55e;
+  --brand-gradient: linear-gradient(135deg, #1eb53a 0%, #00a3dd 100%);
 }
 :root[data-celebration-theme="ke_national"] {
   --accent-primary: #dc2626;
   --accent-secondary: #16a34a;
+  --brand-gradient: linear-gradient(135deg, #bb0000 0%, #006600 100%);
 }
 :root[data-celebration-theme="ug_national"] {
   --accent-primary: #eab308;
   --accent-secondary: #dc2626;
+  --brand-gradient: linear-gradient(135deg, #fcdc04 0%, #d90000 100%);
 }
 :root[data-celebration-theme="diwali"] {
   --accent-primary: #f97316;
   --accent-secondary: #facc15;
+  --brand-gradient: linear-gradient(135deg, #f97316 0%, #a855f7 100%);
 }
 :root[data-celebration-theme="lunar_ny"] {
   --accent-primary: #dc2626;
   --accent-secondary: #facc15;
+  --brand-gradient: linear-gradient(135deg, #dc2626 0%, #facc15 100%);
 }
 
 .neli-dynamic-logo-wrap {

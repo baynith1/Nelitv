@@ -59,7 +59,7 @@ test("1. Platform identity (Ad-Free, No Force Update) & real app/google-services
   assert.equal(APP_IDENTITY.appName, "NeliPlay");
   assert.equal(APP_IDENTITY.executableName, "NeliPlay.exe");
   assert.equal(APP_IDENTITY.tagline, "Your Home of Entertainment.");
-  assert.equal(APP_IDENTITY.version, "1.0.0");
+  assert.equal(APP_IDENTITY.version, "1.1.0");
   assert.equal(APP_IDENTITY.releaseChannel, "windows");
   assert.equal(APP_IDENTITY.pcExcludeSwahiliMovies, true);
   assert.equal(APP_IDENTITY.adsEnabled, false, "PC app must have no ads");
@@ -573,26 +573,26 @@ test("6. Download Manager: permissions, duplicate prevention, HTTP 416 recovery,
 test("7. Strict GitHub Releases separation: Android APK QR (v*) vs Windows PC .exe (win-v*) & Arch Compatibility", async () => {
   const separateReleases = [
     {
-      tag_name: "win-v1.1.0",
-      name: "NeliPlay Windows Desktop v1.1.0",
-      html_url: "https://github.com/baynith1/Nelitv/releases/tag/win-v1.1.0",
+      tag_name: "win-v1.2.0",
+      name: "NeliPlay Windows Desktop v1.2.0",
+      html_url: "https://github.com/baynith1/Nelitv/releases/tag/win-v1.2.0",
       body: "Windows PC release notes",
       published_at: "2026-12-29T10:00:00Z",
       assets: [
         {
           name: "NeliPlay-Portable.exe",
-          browser_download_url: "https://github.com/baynith1/Nelitv/releases/download/win-v1.1.0/NeliPlay-Portable.exe",
+          browser_download_url: "https://github.com/baynith1/Nelitv/releases/download/win-v1.2.0/NeliPlay-Portable.exe",
           size: 82000000,
         },
         {
           name: "NeliPlay-Setup.exe",
-          browser_download_url: "https://github.com/baynith1/Nelitv/releases/download/win-v1.1.0/NeliPlay-Setup.exe",
+          browser_download_url: "https://github.com/baynith1/Nelitv/releases/download/win-v1.2.0/NeliPlay-Setup.exe",
           size: 85000000,
           digest: "sha256:abcdef123456",
         },
         {
           name: "latest.yml",
-          browser_download_url: "https://github.com/baynith1/Nelitv/releases/download/win-v1.1.0/latest.yml",
+          browser_download_url: "https://github.com/baynith1/Nelitv/releases/download/win-v1.2.0/latest.yml",
         },
       ],
     },
@@ -620,7 +620,7 @@ test("7. Strict GitHub Releases separation: Android APK QR (v*) vs Windows PC .e
   // Windows updater strictly picks NeliPlay-Setup.exe from win-v1.1.0 and ignores Android v6.3.0
   const winRel = findLatestWindowsRelease(separateReleases, "x64");
   assert.ok(winRel && winRel.installerUrl.endsWith("NeliPlay-Setup.exe"));
-  assert.equal(winRel.version, "1.1.0");
+  assert.equal(winRel.version, "1.2.0");
   assert.equal(winRel.hasLatestYml, true);
   assert.equal(isVersionNewer("1.0.0", "1.1.0"), true);
   assert.equal(isVersionNewer("1.0.0", "1.0.0"), false);
@@ -673,7 +673,7 @@ test("7. Strict GitHub Releases separation: Android APK QR (v*) vs Windows PC .e
   });
   const winCheck = await svcOnline.checkForWindowsUpdate();
   assert.equal(winCheck.updateAvailable, true);
-  assert.equal(winCheck.latestVersion, "1.1.0");
+  assert.equal(winCheck.latestVersion, "1.2.0");
   assert.equal(svcOnline.getUpdaterState().stage, "available");
 });
 
@@ -1391,7 +1391,7 @@ test("18. PC Redesign, Live TV Switch Fix, Football Analytics, Private Downloads
 
   // 1. Official Windows icon + signAndEditExecutable enabled
   const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "package.json"), "utf8"));
-  assert.equal(pkg.version, "1.0.0");
+  assert.equal(pkg.version, "1.1.0");
   assert.equal(pkg.build.win.signAndEditExecutable, true);
   assert.equal(pkg.build.win.icon, "build/icon.ico");
   assert.ok(fs.existsSync(path.join(__dirname, "..", "build", "icon.ico")), "Windows icon.ico must exist");

@@ -244,6 +244,10 @@ class MainActivity : FragmentActivity() {
         // Start NeliTv's built-in local server & preload bootstrap cache gently off Frame 1
         // so first-install launch renders smoothly without CPU/network contention.
         com.example.player.NeliMediaSessionManager.initialize(this)
+        // Evaluate active holiday/New Year theme immediately on IO (<5ms) so Frame 1 shows festive theme & logo
+        lifecycleScope.launch(Dispatchers.IO) {
+            runCatching { com.example.celebration.NeliCelebrationEngine.initialize(this@MainActivity) }
+        }
         lifecycleScope.launch(Dispatchers.IO) {
             kotlinx.coroutines.delay(450L)
             com.example.data.BaynithLiveChannelsClient.initialize(this@MainActivity)
@@ -257,7 +261,6 @@ class MainActivity : FragmentActivity() {
             if (!com.example.data.ChannelRepository.USE_TEMPORARY_FREE_TZ_SPORTS_STREAMS_FOR_AZAM) {
                 com.example.data.AzamResolverRepository.init(this@MainActivity)
             }
-            com.example.celebration.NeliCelebrationEngine.initialize(this@MainActivity)
         }
         NeliThemeManager.initialize(this)
         val initialLightMode = NeliThemeManager.isLightMode
@@ -2481,7 +2484,37 @@ fun NeliApp(
             )
         }
 
-        // Global Celebration popups & festive overlays removed to keep startup and browsing lightweight & clean.
+        // Lightweight, non-blocking Holiday Festive Atmosphere (fireworks on New Year, snow on Christmas, etc.)
+        // Unmounts 100% automatically when effectiveThemeId == DEFAULT so normal days stay completely untouched.
+        if (!isTvMode && !showFullPlayer && celebrationState.effectiveThemeId != com.example.celebration.CelebrationThemeId.DEFAULT) {
+            com.example.celebration.NeliFestiveAtmosphereOverlay(
+                state = celebrationState
+            )
+        }
+
+        // One-time-per-holiday greeting card (only when an official holiday like New Year is active today)
+        if (!isTvMode &&
+            !needsMandatorySignIn &&
+            !showFirstTimeWelcome &&
+            !showFullPlayer &&
+            celebrationState.activeWindow != null &&
+            celebrationState.shouldShowWelcomePopup
+        ) {
+            val holidayRec = remember(celebrationState.activeWindow?.event?.id) {
+                com.example.celebration.NeliCelebrationEngine.getOccasionRecommendations(limit = 1).firstOrNull()
+            }
+            com.example.celebration.NeliMobileCelebrationPopup(
+                state = celebrationState,
+                recommendedMedia = holidayRec,
+                onWatchNow = { chosen ->
+                    com.example.celebration.NeliCelebrationEngine.markWelcomePopupDismissed(context)
+                    startOrSwitchChannel(chosen.toPlayableChannel())
+                },
+                onDismiss = {
+                    com.example.celebration.NeliCelebrationEngine.markWelcomePopupDismissed(context)
+                }
+            )
+        }
 
         // Smart TV Remote Numbered Channel Surfing OSD (1 = Azam One, supports 1-999 with 3s auto-tune)
         if (isTvMode) {
