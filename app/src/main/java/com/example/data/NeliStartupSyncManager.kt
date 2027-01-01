@@ -127,8 +127,9 @@ object NeliStartupSyncManager {
                 // Staggered background auto-pull (keeps CPU, disk & RAM light on first-install launch!)
                 scope.launch {
                     try {
-                        // Brief yield so Compose Frame 1 renders cleanly at 60fps before network fan-out
-                        delay(300L)
+                        // Yield generously when Phase 1 bundled/cached titles are already visible so
+                        // Compose Frame 1 and immediate tab taps run at locked 60/120fps on fresh installs.
+                        delay(if (safePreloadedCount >= 12) 1_100L else 350L)
                         coroutineScope {
                             val geoJob = async {
                                 withTimeoutOrNull(2_200L) {
@@ -145,6 +146,7 @@ object NeliStartupSyncManager {
                                     }
                                     // Ensure fresh installs pull the full movies, series, anime, shorts, kids & Swahili library
                                     if (playableAfterCdn < 350) {
+                                        delay(1_200L)
                                         runCatching {
                                             MediaContentRepository.syncLocalJsonCatalogWithTmdb(
                                                 context = appCtx,
@@ -155,11 +157,13 @@ object NeliStartupSyncManager {
                                 }
                             }
                             val tmdbTrendingJob = async {
+                                delay(900L)
                                 withTimeoutOrNull(2_400L) {
                                     runCatching { TmdbRepository.refreshTmdbTrendingAndLatest(force = false) }
                                 }
                             }
                             val backendAndLiveJob = async {
+                                delay(600L)
                                 withTimeoutOrNull(2_600L) {
                                     runCatching {
                                         NeliTvRepository.fetchAppBootstrap(forceRefresh = false)
@@ -184,15 +188,16 @@ object NeliStartupSyncManager {
                                 deferred.complete(true)
                             }
 
-                            // Persist snapshot & warm a tiny batch of top posters once (never twice!)
+                            // Persist snapshot & warm a tiny batch of top posters once after user browsing settles
+                            delay(2_200L)
                             runCatching { MediaContentRepository.saveDiskCatalogSnapshot(appCtx, force = true) }
-                            delay(800L)
+                            delay(1_500L)
                             prefetchTopPostersIntoAutoCache(appCtx)
                             runCatching { TmdbRepository.prewarmSearchConnection() }
 
-                            // Defer GitHub update check + installed-APK SHA-256 check until Home is settled
-                            // so fresh installs NEVER hash an 80MB APK during cold launch!
-                            delay(5_500L)
+                            // Defer GitHub update check + installed-APK SHA-256 check well past first-install browsing
+                            // so fresh installs NEVER hash an 80MB APK while the user is switching tabs!
+                            delay(8_500L)
                             withTimeoutOrNull(8_000L) {
                                 runCatching {
                                     NeliAppUpdateManager.checkForUpdates(appCtx, triggeredByUser = false)

@@ -28,6 +28,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -161,9 +162,13 @@ fun NeliTvAppRoot(
     val celebrationState by com.example.celebration.NeliCelebrationEngine.state.collectAsState()
 
     LaunchedEffect(Unit) {
-        NeliWatchProgressManager.initialize(context)
-        com.example.celebration.NeliCelebrationEngine.initialize(context)
-        com.example.data.NeliAppUpdateManager.onAppEnteredForeground(context)
+        withContext(Dispatchers.IO) {
+            runCatching { NeliWatchProgressManager.initialize(context) }
+            runCatching { com.example.celebration.NeliCelebrationEngine.initialize(context) }
+            runCatching { com.example.data.NeliAppUpdateManager.onAppEnteredForeground(context) }
+        }
+        // Defer GitHub APK SHA-256 update probe until after TV home shelves & D-pad are completely smooth
+        delay(8_500L)
         withContext(Dispatchers.IO) {
             runCatching {
                 com.example.data.NeliAppUpdateManager.checkForUpdates(context, triggeredByUser = false)
@@ -940,12 +945,28 @@ fun NeliTvAppRoot(
         if (isOfflineMode && activePage != TvPrimaryPage.PLAYER) {
             NeliTvOfflineScreen(onRetry = onRetryConnectivity)
         } else {
-            when (activePage) {
-                TvPrimaryPage.HOME -> {
+            if (activePage == TvPrimaryPage.HOME || activePage == TvPrimaryPage.SEARCH) {
+                val isHomeVisible = activePage == TvPrimaryPage.HOME
+                // Keep TV Home mounted behind Search (zero-measured when hidden) for 0ms YouTube-TV instant navigation
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .layout { measurable, constraints ->
+                            if (!isHomeVisible) {
+                                layout(0, 0) {}
+                            } else {
+                                val placeable = measurable.measure(constraints)
+                                layout(placeable.width, placeable.height) {
+                                    placeable.place(0, 0)
+                                }
+                            }
+                        }
+                ) {
                     NeliTvHomePage(
                         channels = orderedChannels,
                         mediaCatalog = mediaCatalog,
                         selectedDestination = selectedNavDestination,
+                        isPageVisible = isHomeVisible,
                         onSelectDestination = handleSelectGlobalDestination,
                         onSelectMedia = { media -> openMediaInTvPlayer(media) },
                         onSelectSeriesEpisode = { media, epIdx -> openMediaInTvPlayer(media, explicitEpisodeIndex = epIdx) },
@@ -954,7 +975,7 @@ fun NeliTvAppRoot(
                         onResumeContinueWatching = resumeContinueWatchingEntry
                     )
                 }
-                TvPrimaryPage.SEARCH -> {
+                if (activePage == TvPrimaryPage.SEARCH) {
                     NeliTvSearchPage(
                         channels = orderedChannels,
                         mediaCatalog = mediaCatalog,
@@ -976,9 +997,10 @@ fun NeliTvAppRoot(
                         onOpenPlayerProfile = { p -> activeTvPlayer = p }
                     )
                 }
-                TvPrimaryPage.PLAYER -> {
-                    val target = activeTarget
-                    if (target != null) {
+            } else {
+                // TvPrimaryPage.PLAYER — unmount Home/Search to give Media3 ExoPlayer full memory headroom
+                val target = activeTarget
+                if (target != null) {
                         NeliTvPlayerPage(
                             target = target,
                             isOfflineMode = isOfflineMode,
@@ -1051,7 +1073,6 @@ fun NeliTvAppRoot(
                     } else {
                         activePage = TvPrimaryPage.HOME
                     }
-                }
             }
         }
 

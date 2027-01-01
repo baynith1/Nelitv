@@ -41,6 +41,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -112,6 +113,14 @@ private data class TvExpandedCategoryState(
     val showSwahiliBadge: Boolean = false
 )
 
+private data class TvLiveChannelsBuckets(
+    val ordered: List<LiveChannel> = emptyList(),
+    val azamAndSports: List<LiveChannel> = emptyList(),
+    val movieAndKids: List<LiveChannel> = emptyList(),
+    val newsAndMusic: List<LiveChannel> = emptyList(),
+    val movieLive: List<LiveChannel> = emptyList()
+)
+
 /**
  * PAGE 1 — Complete YouTube-TV style Android TV Home Page:
  * - Centered NeliPlay logo + horizontal navigation bar (Home, Movies, Series, Shorts, Live TV, Midnight, Search, QR Install).
@@ -126,6 +135,7 @@ fun NeliTvHomePage(
     channels: List<LiveChannel>,
     mediaCatalog: List<MediaContent>,
     selectedDestination: TvNavDestination,
+    isPageVisible: Boolean = true,
     onSelectDestination: (TvNavDestination) -> Unit,
     onSelectMedia: (MediaContent) -> Unit,
     onSelectSeriesEpisode: (MediaContent, Int) -> Unit,
@@ -139,7 +149,11 @@ fun NeliTvHomePage(
 
     val isSwahiliRegion = regionInfo.isSwahiliRegion // Strictly TZ and KE
 
-    val homeScrollState: LazyListState = rememberLazyListState()
+    // Dedicated LazyListState per TV tab so switching Home/Movies/Series/Midnight preserves exact scroll position
+    val scrollStatesByDest = remember { mutableMapOf<TvNavDestination, LazyListState>() }
+    val homeScrollState: LazyListState = remember(selectedDestination) {
+        scrollStatesByDest.getOrPut(selectedDestination) { LazyListState() }
+    }
     var expandedCategory by remember { mutableStateOf<TvExpandedCategoryState?>(null) }
     var moreInfoMedia by remember { mutableStateOf<MediaContent?>(null) }
     val initialPlayFocusRequester = remember { FocusRequester() }
@@ -152,6 +166,8 @@ fun NeliTvHomePage(
 
     val freeLiveScores by NeliFreeSportsLiveEngine.liveScores.collectAsState()
     LaunchedEffect(Unit) {
+        // Yield initial launch frames so TV D-pad focus & first-install browse stay 100% responsive
+        delay(1_800L)
         NeliFreeSportsLiveEngine.startAutoRefresh()
     }
 
@@ -183,11 +199,13 @@ fun NeliTvHomePage(
         }
     }
 
-    // Automatically hydrate Midnight (with real cover thumbnails) and Short Dramas when entering those tabs or when sparse
+    // Automatically hydrate Midnight (with real cover thumbnails) and Short Dramas when entering those tabs or when sparse.
+    // Debounced slightly (350ms) so fast D-pad Left/Right tab hopping never triggers unnecessary network storms.
     LaunchedEffect(selectedDestination) {
         expandedCategory = null
         when (selectedDestination) {
             TvNavDestination.MIDNIGHT -> {
+                delay(350L)
                 val realCount = partitioned.midnight.count { !MediaContentRepository.isSeededLocalMidnightId(it.id) }
                 if (realCount < 24 && !isSyncingMidnight) {
                     isSyncingMidnight = true
@@ -202,6 +220,7 @@ fun NeliTvHomePage(
                 }
             }
             TvNavDestination.SHORTS -> {
+                delay(350L)
                 if (partitioned.shorts.size < 25 && !isSyncingShorts) {
                     isSyncingShorts = true
                     runCatching {
@@ -220,7 +239,7 @@ fun NeliTvHomePage(
 
     // Gentle background prefetch of Short Dramas once on Home if catalog only has <= 10 shorts
     LaunchedEffect(Unit) {
-        delay(2_200L)
+        delay(5_000L)
         if (partitioned.shorts.size < 15 && !isSyncingShorts) {
             runCatching {
                 MediaContentRepository.syncMoreShortDramaPages(
@@ -257,130 +276,155 @@ fun NeliTvHomePage(
             .take(18)
     }
 
-    // Prioritized regional Live TV channels (Azam TV always at top)
-    val orderedChannels = remember(channels, regionInfo.countryCode, regionInfo.isTanzania) {
-        ChannelRepository.deduplicateChannelsByIdentity(
-            ChannelRepository.getPrioritizedAllChannels(channels)
-                .filter { ChannelRepository.isChannelAllowedInCurrentRegion(it) }
-        )
-    }
-    val tvAzamAndSportsChannels = remember(orderedChannels, regionInfo.countryCode, regionInfo.isTanzania) {
-        ChannelRepository.deduplicateChannelsByIdentity(
-            orderedChannels.filter { ch ->
+    // Prioritized regional Live TV channel buckets computed OFF the Main Thread on Dispatchers.Default
+    val liveBuckets by produceState(
+        initialValue = TvLiveChannelsBuckets(),
+        channels,
+        regionInfo.countryCode,
+        regionInfo.isTanzania
+    ) {
+        value = withContext(Dispatchers.Default) {
+            val ordered = ChannelRepository.deduplicateChannelsByIdentity(
+                ChannelRepository.getPrioritizedAllChannels(channels)
+                    .filter { ChannelRepository.isChannelAllowedInCurrentRegion(it) }
+            )
+            val azamAndSports = ChannelRepository.deduplicateChannelsByIdentity(
+                ordered.filter { ch ->
+                    val cat = com.example.model.WorldChannelCategory.fromRawTag(ch.categories.joinToString(" "), ch.name)
+                    ch.isAzam ||
+                        ch.name.contains("azam", true) ||
+                        ch.name.contains("sinema zetu", true) ||
+                        cat == com.example.model.WorldChannelCategory.SPORTS ||
+                        ch.name.contains("sport", true) || ch.name.contains("epl", true) || ch.name.contains("bein", true)
+                }
+            ).sortedByDescending { ch ->
+                when {
+                    ch.name.contains("azam sport", true) -> 340
+                    ch.name.contains("azam one", true) -> 330
+                    ch.name.contains("azam two", true) -> 320
+                    ch.name.contains("sinema zetu", true) -> 310
+                    ch.name.contains("super sport", true) || ch.name.contains("epl", true) -> 280
+                    else -> 100
+                }
+            }
+            val movieAndKids = ordered.filter { ch ->
                 val cat = com.example.model.WorldChannelCategory.fromRawTag(ch.categories.joinToString(" "), ch.name)
-                ch.isAzam ||
-                    ch.name.contains("azam", true) ||
-                    ch.name.contains("sinema zetu", true) ||
-                    cat == com.example.model.WorldChannelCategory.SPORTS ||
-                    ch.name.contains("sport", true) || ch.name.contains("epl", true) || ch.name.contains("bein", true)
+                cat == com.example.model.WorldChannelCategory.MOVIES ||
+                    cat == com.example.model.WorldChannelCategory.KIDS ||
+                    ch.name.contains("sinema", true) || ch.name.contains("azam one", true) ||
+                    ch.name.contains("azam two", true) || ch.name.contains("kix", true) ||
+                    ch.name.contains("nickelodeon", true) || ch.name.contains("mr bean", true) ||
+                    ch.name.contains("mr. bean", true)
+            }.sortedByDescending { ch ->
+                when {
+                    ch.name.contains("azam one", true) || ch.name.contains("sinema zetu", true) -> 300
+                    ch.name.contains("azam two", true) -> 280
+                    ch.name.contains("kix", true) || ch.name.contains("nickelodeon", true) -> 240
+                    else -> 100
+                }
             }
-        ).sortedByDescending { ch ->
-            when {
-                ch.name.contains("azam sport", true) -> 340
-                ch.name.contains("azam one", true) -> 330
-                ch.name.contains("azam two", true) -> 320
-                ch.name.contains("sinema zetu", true) -> 310
-                ch.name.contains("super sport", true) || ch.name.contains("epl", true) -> 280
-                else -> 100
+            val newsAndMusic = ordered.filter { ch ->
+                val cat = com.example.model.WorldChannelCategory.fromRawTag(ch.categories.joinToString(" "), ch.name)
+                cat == com.example.model.WorldChannelCategory.NEWS ||
+                    cat == com.example.model.WorldChannelCategory.MUSIC ||
+                    ch.name.equals("utv", true) || ch.name.contains("azam two", true) ||
+                    ch.name.contains("tbc", true) || ch.name.contains("crown", true) || ch.name.contains("clown", true)
+            }.sortedByDescending { ch ->
+                when {
+                    ch.name.contains("azam", true) || ch.name.equals("utv", true) -> 300
+                    else -> 100
+                }
             }
+            val movieLive = ordered.filter { ch ->
+                val cat = com.example.model.WorldChannelCategory.fromRawTag(ch.categories.joinToString(" "), ch.name)
+                cat == com.example.model.WorldChannelCategory.MOVIES ||
+                    ch.name.contains("sinema", true) || ch.name.contains("azam one", true) ||
+                    ch.name.contains("azam two", true) || ch.name.contains("kix", true)
+            }.take(16)
+            TvLiveChannelsBuckets(
+                ordered = ordered,
+                azamAndSports = azamAndSports,
+                movieAndKids = movieAndKids,
+                newsAndMusic = newsAndMusic,
+                movieLive = movieLive
+            )
         }
     }
-    val tvMovieAndKidsChannels = remember(orderedChannels, regionInfo.countryCode, regionInfo.isTanzania) {
-        orderedChannels.filter { ch ->
-            val cat = com.example.model.WorldChannelCategory.fromRawTag(ch.categories.joinToString(" "), ch.name)
-            cat == com.example.model.WorldChannelCategory.MOVIES ||
-                cat == com.example.model.WorldChannelCategory.KIDS ||
-                ch.name.contains("sinema", true) || ch.name.contains("azam one", true) ||
-                ch.name.contains("azam two", true) || ch.name.contains("kix", true) ||
-                ch.name.contains("nickelodeon", true) || ch.name.contains("mr bean", true) ||
-                ch.name.contains("mr. bean", true)
-        }.sortedByDescending { ch ->
-            when {
-                ch.name.contains("azam one", true) || ch.name.contains("sinema zetu", true) -> 300
-                ch.name.contains("azam two", true) -> 280
-                ch.name.contains("kix", true) || ch.name.contains("nickelodeon", true) -> 240
-                else -> 100
-            }
-        }
-    }
-    val tvNewsAndMusicChannels = remember(orderedChannels, regionInfo.countryCode, regionInfo.isTanzania) {
-        orderedChannels.filter { ch ->
-            val cat = com.example.model.WorldChannelCategory.fromRawTag(ch.categories.joinToString(" "), ch.name)
-            cat == com.example.model.WorldChannelCategory.NEWS ||
-                cat == com.example.model.WorldChannelCategory.MUSIC ||
-                ch.name.equals("utv", true) || ch.name.contains("azam two", true) ||
-                ch.name.contains("tbc", true) || ch.name.contains("crown", true) || ch.name.contains("clown", true)
-        }.sortedByDescending { ch ->
-            when {
-                ch.name.contains("azam", true) || ch.name.equals("utv", true) -> 300
-                else -> 100
-            }
-        }
-    }
-    val tvMovieLiveChannels = remember(orderedChannels) {
-        orderedChannels.filter { ch ->
-            val cat = com.example.model.WorldChannelCategory.fromRawTag(ch.categories.joinToString(" "), ch.name)
-            cat == com.example.model.WorldChannelCategory.MOVIES ||
-                ch.name.contains("sinema", true) || ch.name.contains("azam one", true) ||
-                ch.name.contains("azam two", true) || ch.name.contains("kix", true)
-        }.take(16)
-    }
+    val orderedChannels = liveBuckets.ordered
+    val tvAzamAndSportsChannels = liveBuckets.azamAndSports
+    val tvMovieAndKidsChannels = liveBuckets.movieAndKids
+    val tvNewsAndMusicChannels = liveBuckets.newsAndMusic
+    val tvMovieLiveChannels = liveBuckets.movieLive
 
     // Featured hero slider kept ONLY for HOME & MIDNIGHT (removed on MOVIES & SERIES tabs per user spec)
     val shouldShowHeroSlider = selectedDestination == TvNavDestination.HOME ||
         selectedDestination == TvNavDestination.MIDNIGHT
 
-    val featuredSliderItems = remember(selectedDestination, partitioned, shouldShowHeroSlider) {
-        if (!shouldShowHeroSlider) return@remember emptyList()
-        val pool = when (selectedDestination) {
-            TvNavDestination.MIDNIGHT -> partitioned.midnight
-            else -> (partitioned.movies + partitioned.series)
+    val featuredByDest = remember { mutableStateMapOf<TvNavDestination, List<MediaContent>>() }
+    val featuredKeyByDest = remember { mutableMapOf<TvNavDestination, TvCatalogPartitions>() }
+    LaunchedEffect(selectedDestination, partitioned, shouldShowHeroSlider) {
+        if (!shouldShowHeroSlider) return@LaunchedEffect
+        if (featuredKeyByDest[selectedDestination] != partitioned) {
+            val built = withContext(Dispatchers.Default) {
+                val pool = when (selectedDestination) {
+                    TvNavDestination.MIDNIGHT -> partitioned.midnight
+                    else -> (partitioned.movies + partitioned.series)
+                }
+                val withArt = pool.filter { item ->
+                    MediaContentRepository.resolveMediaImageUrlForContent(item, isBackdrop = true).isNotBlank() ||
+                        MediaContentRepository.resolveMediaImageUrlForContent(item, isBackdrop = false).isNotBlank()
+                }
+                val preferred = (
+                    withArt.filter { it.featured && it.hasPlayableStream } +
+                        withArt.filter { it.isTrending && it.hasPlayableStream } +
+                        withArt.filter { it.hasPlayableStream } +
+                        withArt +
+                        pool
+                    ).distinctBy { it.id }
+                preferred.take(6)
+            }
+            featuredByDest[selectedDestination] = built
+            featuredKeyByDest[selectedDestination] = partitioned
         }
-        val withArt = pool.filter { item ->
-            MediaContentRepository.resolveMediaImageUrlForContent(item, isBackdrop = true).isNotBlank() ||
-                MediaContentRepository.resolveMediaImageUrlForContent(item, isBackdrop = false).isNotBlank()
-        }
-        val preferred = (
-            withArt.filter { it.featured && it.hasPlayableStream } +
-                withArt.filter { it.isTrending && it.hasPlayableStream } +
-                withArt.filter { it.hasPlayableStream } +
-                withArt +
-                pool
-            ).distinctBy { it.id }
-        preferred.take(6)
     }
+    val featuredSliderItems = if (shouldShowHeroSlider) featuredByDest[selectedDestination].orEmpty() else emptyList()
 
     val countryName = regionInfo.countryName.trim()
 
-    // Build ONLY the active destination's shelves off the main thread so TV remote focus never stutters
-    val shelvesToRender by produceState(
-        initialValue = emptyList<TvMediaShelf>(),
-        selectedDestination,
-        partitioned,
-        isSwahiliRegion,
-        countryName
-    ) {
-        value = withContext(Dispatchers.Default) {
-            when (selectedDestination) {
-                TvNavDestination.MOVIES -> buildMovieDestinationShelves(partitioned.movies, isSwahiliRegion, countryName)
-                TvNavDestination.SERIES -> buildSeriesDestinationShelves(partitioned.series, isSwahiliRegion)
-                TvNavDestination.MIDNIGHT -> buildMidnightShelves(partitioned.midnight)
-                TvNavDestination.HOME -> buildHomeShelves(
-                    movies = partitioned.movies,
-                    series = partitioned.series,
-                    shorts = partitioned.shorts,
-                    midnight = partitioned.midnight,
-                    isSwahiliRegion = isSwahiliRegion,
-                    countryName = countryName
-                )
-                else -> emptyList()
+    // Cache computed shelves per destination off the main thread so switching Home/Movies/Series/Midnight
+    // is 0ms instant on revisit and never flashes empty during background first-install syncs!
+    val shelvesByDest = remember { mutableStateMapOf<TvNavDestination, List<TvMediaShelf>>() }
+    val shelvesKeyByDest = remember { mutableMapOf<TvNavDestination, Triple<TvCatalogPartitions, Boolean, String>>() }
+    val currentShelfKey = remember(partitioned, isSwahiliRegion, countryName) {
+        Triple(partitioned, isSwahiliRegion, countryName)
+    }
+    LaunchedEffect(selectedDestination, currentShelfKey) {
+        if (shelvesKeyByDest[selectedDestination] != currentShelfKey) {
+            val built = withContext(Dispatchers.Default) {
+                when (selectedDestination) {
+                    TvNavDestination.MOVIES -> buildMovieDestinationShelves(partitioned.movies, isSwahiliRegion, countryName)
+                    TvNavDestination.SERIES -> buildSeriesDestinationShelves(partitioned.series, isSwahiliRegion)
+                    TvNavDestination.MIDNIGHT -> buildMidnightShelves(partitioned.midnight)
+                    TvNavDestination.HOME -> buildHomeShelves(
+                        movies = partitioned.movies,
+                        series = partitioned.series,
+                        shorts = partitioned.shorts,
+                        midnight = partitioned.midnight,
+                        isSwahiliRegion = isSwahiliRegion,
+                        countryName = countryName
+                    )
+                    else -> emptyList()
+                }
             }
+            shelvesByDest[selectedDestination] = built
+            shelvesKeyByDest[selectedDestination] = currentShelfKey
         }
     }
+    val shelvesToRender = shelvesByDest[selectedDestination].orEmpty()
 
-    // Request safe focus on first load when Home is visible
-    LaunchedEffect(selectedDestination, expandedCategory == null, moreInfoMedia == null, featuredSliderItems.isNotEmpty()) {
-        if (moreInfoMedia == null && expandedCategory == null) {
+    // Request safe focus on first load ONLY when Home is actually visible (never steal focus from TV Search)
+    LaunchedEffect(isPageVisible, selectedDestination, expandedCategory == null, moreInfoMedia == null, featuredSliderItems.isNotEmpty()) {
+        if (isPageVisible && moreInfoMedia == null && expandedCategory == null) {
             if (shouldShowHeroSlider && featuredSliderItems.isNotEmpty()) {
                 runCatching { initialPlayFocusRequester.requestFocus() }
             } else {
@@ -389,8 +433,8 @@ fun NeliTvHomePage(
         }
     }
 
-    // Layered Back handling inside Home Page (More Info -> Expanded Category -> Non-Home Destination -> Root)
-    BackHandler(enabled = moreInfoMedia != null || expandedCategory != null || selectedDestination != TvNavDestination.HOME) {
+    // Layered Back handling inside Home Page (only active when Home is visible)
+    BackHandler(enabled = isPageVisible && (moreInfoMedia != null || expandedCategory != null || selectedDestination != TvNavDestination.HOME)) {
         when {
             moreInfoMedia != null -> moreInfoMedia = null
             expandedCategory != null -> expandedCategory = null
@@ -477,7 +521,7 @@ fun NeliTvHomePage(
                                             items = featuredSliderItems,
                                             bannerHeight = heroBannerHeight,
                                             playFocusRequester = initialPlayFocusRequester,
-                                            isAutoAdvanceEnabled = isHeroVisible,
+                                            isAutoAdvanceEnabled = isPageVisible && isHeroVisible,
                                             onPlay = { activeHero ->
                                                 if (activeHero.isVerticalShortDrama || activeHero.isShortDrama) {
                                                     onSelectShortTv(activeHero, partitioned.shorts)

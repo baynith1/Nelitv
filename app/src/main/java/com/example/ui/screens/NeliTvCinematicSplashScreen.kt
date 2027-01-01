@@ -126,30 +126,30 @@ fun NeliTvCinematicSplashScreen(
             )
         }
 
-        // Ironclad TV Splash exit ceiling: hydrate local/cached catalog immediately and wait at most
-        // 2.0s on cold start (0.8s cached), wrapped in a hard 2.3s wall-clock guard so TV Splash can NEVER freeze.
+        // Snappy YouTube-TV-grade Splash exit ceiling: hydrate local/cached catalog immediately and wait at most
+        // 0.9s on cold start (0.35s cached), wrapped in a hard 1.1s wall-clock guard so TV opens almost instantly.
         try {
-            kotlinx.coroutines.withTimeoutOrNull(2_300L) {
+            kotlinx.coroutines.withTimeoutOrNull(1_100L) {
                 com.example.data.NeliStartupSyncManager.awaitStartupSyncForSplash(
                     context = context.applicationContext,
-                    minDisplayMs = 550L,
-                    cachedMaxWaitMs = 800L,
-                    coldStartMaxWaitMs = 2_000L
+                    minDisplayMs = 280L,
+                    cachedMaxWaitMs = 350L,
+                    coldStartMaxWaitMs = 900L
                 )
             }
         } catch (_: Throwable) {
         }
-        progressBeam.animateTo(1f, animationSpec = tween(durationMillis = 140))
+        progressBeam.animateTo(1f, animationSpec = tween(durationMillis = 100))
 
         launch {
             exitScale.animateTo(
-                targetValue = 1.03f,
-                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
+                targetValue = 1.02f,
+                animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing)
             )
         }
         exitAlpha.animateTo(
             targetValue = 0f,
-            animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
+            animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing)
         )
         onSplashFinished()
     }

@@ -1444,23 +1444,27 @@ object MediaContentRepository {
                 )
                 saveDiskCatalogSnapshot(context, force = false)
 
-                // Run heavier background enrichment ONLY when items weren't already pre-enriched by Cloudflare CDN
+                // Run heavier background enrichment gently AFTER first-install browsing settles
+                // so CPU, disk I/O, and Compose stay 100% responsive while the user switches tabs!
                 val appCtx = context.applicationContext ?: context
                 val tmdbReadyCount = _mediaCatalog.value.count { it.tmdbId > 0L }
                 val alreadyPreEnrichedByCdn = cdnLoadedCount >= 15 && tmdbReadyCount >= (cdnLoadedCount / 2).coerceAtLeast(10)
                 if (!alreadyPreEnrichedByCdn) {
                     autoPullScope.launch {
+                        kotlinx.coroutines.delay(6_500L)
                         runCatching { translateCatalogCjkTitlesToEnglish(context = appCtx) }
                         if (TmdbRepository.isTmdbProxyConfigured()) {
-                            runCatching { enrichAllCatalogItemsWithTmdb(maxItems = 36, contextToPersist = appCtx) }
+                            kotlinx.coroutines.delay(2_000L)
+                            runCatching { enrichAllCatalogItemsWithTmdb(maxItems = 24, gentleBatchDelayMs = 900L, contextToPersist = appCtx) }
                             runCatching { launchProgressiveFullCatalogTmdbPosterSync(appCtx) }
                         }
                         runCatching { saveDiskCatalogSnapshot(appCtx, force = true) }
-                        runCatching { prefetchTopCatalogPostersToDisk(appCtx, maxPosters = 32, force = forceRefresh) }
+                        runCatching { prefetchTopCatalogPostersToDisk(appCtx, maxPosters = 16, force = forceRefresh) }
                     }
                 }
-                // Always ensure real Midnight (18+) titles from Hongniu category t=21 are populated in background
+                // Always ensure real Midnight (18+) titles from Hongniu category t=21 are populated quietly in background
                 autoPullScope.launch {
+                    kotlinx.coroutines.delay(8_000L)
                     val currentRealMidnight = _mediaCatalog.value.count {
                         isMidnightMedia(it) && !isSeededLocalMidnightId(it.id)
                     }
@@ -2080,21 +2084,33 @@ object MediaContentRepository {
                     )
                 }
             }
-            for ((targetPage, pageRes) in pageJobs.map { it.await() }) {
+            val fetchedPages = pageJobs.map { it.await() }
+            val combinedItems = ArrayList<MediaContent>(180)
+            val combinedEpisodes = LinkedHashMap<String, MutableList<EpisodeItem>>()
+            var lastGoodPage: com.example.model.HongniuCatalogPage? = null
+            for ((targetPage, pageRes) in fetchedPages) {
                 if (pageRes.errorMessage.isNotBlank()) {
                     recordPageMetricsLocked(pageRes, MergeCounts(), syncMode = "all", failedPage = targetPage)
                     continue
                 }
                 if (pageRes.items.isNotEmpty()) {
-                    val counts = mergeProviderRecordsSafely(
-                        pageRes.items,
-                        pageRes.episodesBySeriesId,
-                        includeAdult = true
-                    )
-                    recordPageMetricsLocked(pageRes, counts, syncMode = "all")
-                    importedTotal += counts.savedNew + counts.updated
-                    _hasSyncedRealFirebaseMovies.value = true
+                    combinedItems.addAll(pageRes.items)
+                    pageRes.episodesBySeriesId.forEach { (sid, eps) ->
+                        combinedEpisodes.getOrPut(sid) { mutableListOf() }.addAll(eps)
+                    }
+                    lastGoodPage = pageRes
                 }
+            }
+            // Perform ONE atomic merge so Compose only updates ONCE instead of 3 back-to-back storms!
+            if (combinedItems.isNotEmpty()) {
+                val counts = mergeProviderRecordsSafely(
+                    combinedItems,
+                    combinedEpisodes,
+                    includeAdult = true
+                )
+                lastGoodPage?.let { recordPageMetricsLocked(it, counts, syncMode = "all") }
+                importedTotal = counts.savedNew + counts.updated
+                _hasSyncedRealFirebaseMovies.value = true
             }
 
             // Populate dynamic category list

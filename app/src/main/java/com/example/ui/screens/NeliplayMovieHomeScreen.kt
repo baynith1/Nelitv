@@ -162,7 +162,19 @@ private data class HomeComputedSectionsState(
     val comingSoonItems: List<MediaContent> = emptyList(),
     val quickCategoryTiles: List<Pair<String, String>> = emptyList(),
     val endlessFeedItems: List<MediaContent> = emptyList(),
-    val endlessRows: List<List<MediaContent>> = emptyList()
+    val endlessRows: List<List<MediaContent>> = emptyList(),
+    val horizontalCategoryShelves: List<HorizontalCategoryShelf> = emptyList(),
+    val allCategoryTabItems: List<MediaContent> = emptyList(),
+    val allCategoryTabRows: List<List<MediaContent>> = emptyList()
+)
+
+private data class HomeLiveChannelsBuckets(
+    val preview: List<com.example.model.LiveChannel> = emptyList(),
+    val azamAndSports: List<com.example.model.LiveChannel> = emptyList(),
+    val movieAndKids: List<com.example.model.LiveChannel> = emptyList(),
+    val newsAndMusic: List<com.example.model.LiveChannel> = emptyList(),
+    val movieTab: List<com.example.model.LiveChannel> = emptyList(),
+    val kidsTab: List<com.example.model.LiveChannel> = emptyList()
 )
 
 private class HomeComputeInputs(
@@ -182,6 +194,7 @@ private class HomeComputeInputs(
     val selectedMovieFilter: String,
     val selectedAnimeFilter: String,
     val selectedShortFilter: String,
+    val selectedCategorySortMode: String,
     val endlessColumns: Int,
     val tasteUpdatedAtMs: Long = 0L
 ) {
@@ -204,6 +217,7 @@ private class HomeComputeInputs(
             selectedMovieFilter == other.selectedMovieFilter &&
             selectedAnimeFilter == other.selectedAnimeFilter &&
             selectedShortFilter == other.selectedShortFilter &&
+            selectedCategorySortMode == other.selectedCategorySortMode &&
             endlessColumns == other.endlessColumns &&
             tasteUpdatedAtMs == other.tasteUpdatedAtMs
     }
@@ -217,6 +231,7 @@ private class HomeComputeInputs(
             selectedMovieFilter == other.selectedMovieFilter &&
             selectedAnimeFilter == other.selectedAnimeFilter &&
             selectedShortFilter == other.selectedShortFilter &&
+            selectedCategorySortMode == other.selectedCategorySortMode &&
             endlessColumns == other.endlessColumns
     }
 }
@@ -299,6 +314,7 @@ private fun computeHomeSectionsOffMainThread(
     selectedMovieFilter: String,
     selectedAnimeFilter: String,
     selectedShortFilter: String,
+    selectedCategorySortMode: String,
     endlessColumns: Int
 ): HomeComputedSectionsState {
     val isLightweightDedicatedTab = selectedTopTab == "ShortTV" || selectedTopTab == "Midnight" || selectedTopTab == "Swahili"
@@ -722,6 +738,53 @@ private fun computeHomeSectionsOffMainThread(
     }
     val endlessRows = endlessFeedItems.chunked(endlessColumns.coerceAtLeast(2))
 
+    val horizontalCategoryShelves = if (selectedTopTab == "Trending" || selectedTopTab == "Matches" || selectedTopTab == "ShortTV") {
+        emptyList()
+    } else {
+        buildHorizontalCategoryShelvesForTab(
+            tab = selectedTopTab,
+            tabCatalog = activeTabCatalog,
+            safeCatalog = safeCatalog,
+            matureCatalog = matureCatalog,
+            swahiliItems = swahiliItems,
+            kDramaItems = kDramaItems,
+            cDramaItems = cDramaItems
+        )
+    }
+
+    val rawCategoryTabList = when (selectedTopTab) {
+        "Trending", "Matches" -> emptyList()
+        "ShortTV" -> shortDramas.ifEmpty { activeTabCatalog }
+        "Midnight" -> activeTabCatalog.ifEmpty { matureCatalog }
+        "Swahili" -> activeTabCatalog.ifEmpty { swahiliItems }
+        "Movie" -> activeTabCatalog.ifEmpty {
+            safeCatalog.filter { !it.isSeries && !it.isShortDrama && !it.isVerticalShortDrama }
+        }
+        "Series", "TV" -> activeTabCatalog.ifEmpty {
+            safeCatalog.filter { it.isSeries && !it.isShortDrama && !it.isVerticalShortDrama }
+        }
+        "Kids" -> activeTabCatalog.ifEmpty {
+            safeCatalog.filter {
+                it.genre.contains("Kids", true) ||
+                    it.genre.contains("Family", true) ||
+                    it.genre.contains("Animation", true) ||
+                    it.genre.contains("Cartoon", true)
+            }
+        }
+        "Anime" -> activeTabCatalog.ifEmpty {
+            safeCatalog.filter {
+                it.genre.contains("Anime", true) || it.genre.contains("Animation", true)
+            }
+        }
+        else -> activeTabCatalog
+    }
+    val allCategoryTabItems = if (rawCategoryTabList.isEmpty()) {
+        emptyList()
+    } else {
+        sortCatalogByYearAndTrending(rawCategoryTabList, selectedCategorySortMode)
+    }
+    val allCategoryTabRows = allCategoryTabItems.chunked(endlessColumns.coerceAtLeast(2))
+
     return HomeComputedSectionsState(
         hasComputedInitial = true,
         safeCatalog = safeCatalog,
@@ -750,7 +813,10 @@ private fun computeHomeSectionsOffMainThread(
         comingSoonItems = comingSoonItems,
         quickCategoryTiles = quickCategoryTiles,
         endlessFeedItems = endlessFeedItems,
-        endlessRows = endlessRows
+        endlessRows = endlessRows,
+        horizontalCategoryShelves = horizontalCategoryShelves,
+        allCategoryTabItems = allCategoryTabItems,
+        allCategoryTabRows = allCategoryTabRows
     )
 }
 
@@ -858,6 +924,7 @@ fun NeliplayMovieHomeTab(
     var selectedMovieFilter by rememberSaveable { mutableStateOf("Popular") }
     var selectedAnimeFilter by rememberSaveable { mutableStateOf("Trending") }
     var selectedShortFilter by rememberSaveable { mutableStateOf("Latest") }
+    var selectedCategorySortMode by remember(selectedTopTab) { mutableStateOf("Trending & Year") }
 
     // Keep top navigation tabs ALWAYS stable from frame 0 so ShortTV / Matches / Anime / Kids NEVER disappear & jump back in!
     val topTabs = remember(regionInfo.isSwahiliRegion, isFamilyMode) {
@@ -918,30 +985,36 @@ fun NeliplayMovieHomeTab(
             selectedMovieFilter = selectedMovieFilter,
             selectedAnimeFilter = selectedAnimeFilter,
             selectedShortFilter = selectedShortFilter,
+            selectedCategorySortMode = selectedCategorySortMode,
             endlessColumns = endlessColumns,
             tasteUpdatedAtMs = tasteProfile.updatedAtMs
         )
     )
+    val latestIsScreenActiveState = rememberUpdatedState(isScreenActive)
 
     LaunchedEffect(Unit) {
         var lastProcessed: HomeComputeInputs? = null
-        snapshotFlow { latestComputeInputsState.value }
+        snapshotFlow { Pair(latestIsScreenActiveState.value, latestComputeInputsState.value) }
             .conflate()
-            .collect { triggeredInputs ->
+            .collect { (screenActive, triggeredInputs) ->
+                // Pause background Home recomputation while the user is on Live TV / Discovery / Library / Me
+                if (!screenActive && computedSections.hasComputedInitial && computedSections.safeCatalog.isNotEmpty()) {
+                    return@collect
+                }
                 if (triggeredInputs.matches(lastProcessed) &&
                     computedSections.hasComputedInitial &&
                     computedSections.safeCatalog.isNotEmpty()
                 ) {
                     return@collect
                 }
-                // Coalesce rapid background catalog updates ONLY when real posters are already painted
-                // AND the user did not actively switch a tab or filter chip.
+                // Coalesce rapid background first-install catalog updates gently (350ms) when real posters
+                // are already painted, while keeping 0ms instant response when user switches tabs or filters!
                 if (computedSections.hasComputedInitial &&
                     computedSections.safeCatalog.isNotEmpty() &&
                     lastProcessed != null &&
                     triggeredInputs.hasSameUiFiltersAs(lastProcessed)
                 ) {
-                    delay(60L)
+                    delay(350L)
                 }
                 val activeInputs = latestComputeInputsState.value
                 if (activeInputs.matches(lastProcessed) &&
@@ -968,6 +1041,7 @@ fun NeliplayMovieHomeTab(
                         selectedMovieFilter = activeInputs.selectedMovieFilter,
                         selectedAnimeFilter = activeInputs.selectedAnimeFilter,
                         selectedShortFilter = activeInputs.selectedShortFilter,
+                        selectedCategorySortMode = activeInputs.selectedCategorySortMode,
                         endlessColumns = activeInputs.endlessColumns
                     )
                 }
@@ -1006,6 +1080,9 @@ fun NeliplayMovieHomeTab(
     val quickCategoryTiles = computedSections.quickCategoryTiles
     val endlessFeedItems = computedSections.endlessFeedItems
     val endlessRows = computedSections.endlessRows
+    val horizontalCategoryShelves = computedSections.horizontalCategoryShelves
+    val allCategoryTabItems = computedSections.allCategoryTabItems
+    val allCategoryTabRows = computedSections.allCategoryTabRows
 
     LaunchedEffect(matureCatalog.size) {
         if (matureCatalog.isNotEmpty()) {
@@ -1083,6 +1160,7 @@ fun NeliplayMovieHomeTab(
         NeliMidnightSecurityManager.setMidnightSensitiveUiActive(false)
         if (!isScreenActive) return@LaunchedEffect
         if (selectedTopTab == "Midnight") {
+            delay(320L)
             val realCount = MediaContentRepository.mediaCatalog.value.count {
                 it.published && MediaContentRepository.isMidnightMedia(it) && !MediaContentRepository.isSeededLocalMidnightId(it.id)
             }
@@ -1096,6 +1174,7 @@ fun NeliplayMovieHomeTab(
                 }
             }
         } else if (selectedTopTab == "ShortTV") {
+            delay(320L)
             val currentShorts = MediaContentRepository.mediaCatalog.value.count {
                 it.published && !it.isAdult && (it.isVerticalShortDrama || it.isShortDrama)
             }
@@ -1118,117 +1197,121 @@ fun NeliplayMovieHomeTab(
         }
     }
 
-    var hintIndex by remember { mutableIntStateOf(0) }
-    LaunchedEffect(searchHintTitles, isScreenActive) {
-        if (isScreenActive && searchHintTitles.size > 1) {
-            while (true) {
-                delay(4_500L)
-                hintIndex = (hintIndex + 1) % searchHintTitles.size
-            }
-        }
-    }
-
     val livePreviewChannelsRaw by com.example.data.ChannelRepository.liveChannelsFlow.collectAsState()
-    val livePreviewChannels = remember(livePreviewChannelsRaw, regionInfo.countryCode, regionInfo.isTanzania) {
-        com.example.data.ChannelRepository.deduplicateChannelsByIdentity(
-            com.example.data.ChannelRepository.getPrioritizedAllChannels(livePreviewChannelsRaw)
-                .filter { com.example.data.ChannelRepository.isChannelAllowedInCurrentRegion(it) }
-        )
-    }
-    val liveAzamAndSportsChannels = remember(livePreviewChannels, regionInfo.countryCode, regionInfo.isTanzania) {
-        com.example.data.ChannelRepository.deduplicateChannelsByIdentity(
-            livePreviewChannels.filter { ch ->
+    val liveBuckets by androidx.compose.runtime.produceState(
+        initialValue = HomeLiveChannelsBuckets(),
+        livePreviewChannelsRaw,
+        regionInfo.countryCode,
+        regionInfo.isTanzania
+    ) {
+        value = withContext(Dispatchers.Default) {
+            val preview = com.example.data.ChannelRepository.deduplicateChannelsByIdentity(
+                com.example.data.ChannelRepository.getPrioritizedAllChannels(livePreviewChannelsRaw)
+                    .filter { com.example.data.ChannelRepository.isChannelAllowedInCurrentRegion(it) }
+            )
+            val azamAndSports = com.example.data.ChannelRepository.deduplicateChannelsByIdentity(
+                preview.filter { ch ->
+                    val cat = com.example.model.WorldChannelCategory.fromRawTag(ch.categories.joinToString(" "), ch.name)
+                    ch.isAzam ||
+                        ch.name.contains("azam", true) ||
+                        ch.name.contains("sinema zetu", true) ||
+                        cat == com.example.model.WorldChannelCategory.SPORTS ||
+                        ch.name.contains("sport", true) ||
+                        ch.name.contains("epl", true) ||
+                        ch.name.contains("football", true) ||
+                        ch.name.contains("bein", true)
+                }
+            ).sortedByDescending { ch ->
+                when {
+                    ch.name.contains("azam sport", true) -> 340
+                    ch.name.contains("azam one", true) -> 330
+                    ch.name.contains("azam two", true) -> 320
+                    ch.name.contains("sinema zetu", true) -> 310
+                    ch.name.contains("super sport", true) || ch.name.contains("epl", true) -> 280
+                    ch.name.contains("tv3 sport", true) -> 220
+                    else -> 100
+                }
+            }
+            val movieAndKids = preview.filter { ch ->
                 val cat = com.example.model.WorldChannelCategory.fromRawTag(ch.categories.joinToString(" "), ch.name)
-                ch.isAzam ||
-                    ch.name.contains("azam", true) ||
-                    ch.name.contains("sinema zetu", true) ||
-                    cat == com.example.model.WorldChannelCategory.SPORTS ||
-                    ch.name.contains("sport", true) ||
-                    ch.name.contains("epl", true) ||
-                    ch.name.contains("football", true) ||
-                    ch.name.contains("bein", true)
+                cat == com.example.model.WorldChannelCategory.MOVIES ||
+                    cat == com.example.model.WorldChannelCategory.KIDS ||
+                    ch.name.contains("sinema", true) ||
+                    ch.name.contains("azam one", true) ||
+                    ch.name.contains("azam two", true) ||
+                    ch.name.contains("kix", true) ||
+                    ch.name.contains("nickelodeon", true) ||
+                    ch.name.contains("mr bean", true) ||
+                    ch.name.contains("mr. bean", true) ||
+                    ch.name.contains("tom and jerry", true) ||
+                    ch.name.contains("tiny pop", true)
+            }.sortedByDescending { ch ->
+                when {
+                    ch.name.contains("azam one", true) || ch.name.contains("sinema zetu", true) -> 300
+                    ch.name.contains("azam two", true) -> 280
+                    ch.name.contains("kix", true) || ch.name.contains("nickelodeon", true) -> 240
+                    else -> 100
+                }
             }
-        ).sortedByDescending { ch ->
-            when {
-                ch.name.contains("azam sport", true) -> 340
-                ch.name.contains("azam one", true) -> 330
-                ch.name.contains("azam two", true) -> 320
-                ch.name.contains("sinema zetu", true) -> 310
-                ch.name.contains("super sport", true) || ch.name.contains("epl", true) -> 280
-                ch.name.contains("tv3 sport", true) -> 220
-                else -> 100
+            val newsAndMusic = preview.filter { ch ->
+                val cat = com.example.model.WorldChannelCategory.fromRawTag(ch.categories.joinToString(" "), ch.name)
+                cat == com.example.model.WorldChannelCategory.NEWS ||
+                    cat == com.example.model.WorldChannelCategory.MUSIC ||
+                    ch.name.equals("utv", true) ||
+                    ch.name.contains("azam two", true) ||
+                    ch.name.contains("tbc", true) ||
+                    ch.name.contains("crown", true) ||
+                    ch.name.contains("clown", true) ||
+                    ch.name.contains("wasafi", true) ||
+                    ch.name.contains("zbc", true)
+            }.sortedByDescending { ch ->
+                when {
+                    ch.name.contains("azam", true) || ch.name.equals("utv", true) -> 300
+                    ch.name.contains("tbc", true) || ch.name.contains("crown", true) || ch.name.contains("clown", true) -> 240
+                    else -> 100
+                }
             }
-        }
-    }
-    val liveMovieAndKidsChannels = remember(livePreviewChannels, regionInfo.countryCode, regionInfo.isTanzania) {
-        livePreviewChannels.filter { ch ->
-            val cat = com.example.model.WorldChannelCategory.fromRawTag(ch.categories.joinToString(" "), ch.name)
-            cat == com.example.model.WorldChannelCategory.MOVIES ||
+            val movieTab = preview.filter { ch ->
+                val cat = com.example.model.WorldChannelCategory.fromRawTag(ch.categories.joinToString(" "), ch.name)
+                cat == com.example.model.WorldChannelCategory.MOVIES ||
+                    ch.name.contains("sinema", true) ||
+                    ch.name.contains("azam one", true) ||
+                    ch.name.contains("azam two", true) ||
+                    ch.name.contains("kix", true)
+            }.take(16)
+            val kidsTab = preview.filter { ch ->
+                val cat = com.example.model.WorldChannelCategory.fromRawTag(ch.categories.joinToString(" "), ch.name)
                 cat == com.example.model.WorldChannelCategory.KIDS ||
-                ch.name.contains("sinema", true) ||
-                ch.name.contains("azam one", true) ||
-                ch.name.contains("azam two", true) ||
-                ch.name.contains("kix", true) ||
-                ch.name.contains("nickelodeon", true) ||
-                ch.name.contains("mr bean", true) ||
-                ch.name.contains("mr. bean", true) ||
-                ch.name.contains("tom and jerry", true) ||
-                ch.name.contains("tiny pop", true)
-        }.sortedByDescending { ch ->
-            when {
-                ch.name.contains("azam one", true) || ch.name.contains("sinema zetu", true) -> 300
-                ch.name.contains("azam two", true) -> 280
-                ch.name.contains("kix", true) || ch.name.contains("nickelodeon", true) -> 240
-                else -> 100
-            }
+                    ch.name.contains("nickelodeon", true) ||
+                    ch.name.contains("nick", true) ||
+                    ch.name.contains("mr bean", true) ||
+                    ch.name.contains("mr. bean", true) ||
+                    ch.name.contains("tom and jerry", true) ||
+                    ch.name.contains("tiny pop", true) ||
+                    ch.name.contains("lego", true) ||
+                    ch.name.contains("cartoon", true)
+            }.take(16)
+            HomeLiveChannelsBuckets(
+                preview = preview,
+                azamAndSports = azamAndSports,
+                movieAndKids = movieAndKids,
+                newsAndMusic = newsAndMusic,
+                movieTab = movieTab,
+                kidsTab = kidsTab
+            )
         }
     }
-    val liveNewsAndMusicChannels = remember(livePreviewChannels, regionInfo.countryCode, regionInfo.isTanzania) {
-        livePreviewChannels.filter { ch ->
-            val cat = com.example.model.WorldChannelCategory.fromRawTag(ch.categories.joinToString(" "), ch.name)
-            cat == com.example.model.WorldChannelCategory.NEWS ||
-                cat == com.example.model.WorldChannelCategory.MUSIC ||
-                ch.name.equals("utv", true) ||
-                ch.name.contains("azam two", true) ||
-                ch.name.contains("tbc", true) ||
-                ch.name.contains("crown", true) ||
-                ch.name.contains("clown", true) ||
-                ch.name.contains("wasafi", true) ||
-                ch.name.contains("zbc", true)
-        }.sortedByDescending { ch ->
-            when {
-                ch.name.contains("azam", true) || ch.name.equals("utv", true) -> 300
-                ch.name.contains("tbc", true) || ch.name.contains("crown", true) || ch.name.contains("clown", true) -> 240
-                else -> 100
-            }
-        }
-    }
-    val liveMovieTabChannels = remember(liveMovieAndKidsChannels, livePreviewChannels) {
-        livePreviewChannels.filter { ch ->
-            val cat = com.example.model.WorldChannelCategory.fromRawTag(ch.categories.joinToString(" "), ch.name)
-            cat == com.example.model.WorldChannelCategory.MOVIES ||
-                ch.name.contains("sinema", true) ||
-                ch.name.contains("azam one", true) ||
-                ch.name.contains("azam two", true) ||
-                ch.name.contains("kix", true)
-        }.take(16)
-    }
-    val liveKidsTabChannels = remember(livePreviewChannels) {
-        livePreviewChannels.filter { ch ->
-            val cat = com.example.model.WorldChannelCategory.fromRawTag(ch.categories.joinToString(" "), ch.name)
-            cat == com.example.model.WorldChannelCategory.KIDS ||
-                ch.name.contains("nickelodeon", true) ||
-                ch.name.contains("nick", true) ||
-                ch.name.contains("mr bean", true) ||
-                ch.name.contains("mr. bean", true) ||
-                ch.name.contains("tom and jerry", true) ||
-                ch.name.contains("tiny pop", true) ||
-                ch.name.contains("lego", true) ||
-                ch.name.contains("cartoon", true)
-        }.take(16)
-    }
+    val livePreviewChannels = liveBuckets.preview
+    val liveAzamAndSportsChannels = liveBuckets.azamAndSports
+    val liveMovieAndKidsChannels = liveBuckets.movieAndKids
+    val liveNewsAndMusicChannels = liveBuckets.newsAndMusic
+    val liveMovieTabChannels = liveBuckets.movieTab
+    val liveKidsTabChannels = liveBuckets.kidsTab
+
     LaunchedEffect(Unit) {
-        com.example.data.ComingSoonReminderManager.initialize(movieHomeContext)
+        withContext(Dispatchers.IO) {
+            runCatching { com.example.data.ComingSoonReminderManager.initialize(movieHomeContext) }
+        }
     }
     val remindedMediaIds by com.example.data.ComingSoonReminderManager.remindedMediaIds.collectAsState()
     val notificationPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -1347,7 +1430,8 @@ fun NeliplayMovieHomeTab(
                 // ── MovieBox-Style Top Bar: Logo + Pill Search + Conditional Red Up-Arrow Update Button ──
                 if (!isTvDevice) {
                     MovieBoxHomeTopHeader(
-                        searchHint = searchHintTitles.getOrElse(hintIndex) { "Search Movies, Series..." },
+                        searchHintTitles = searchHintTitles,
+                        isScreenActive = isScreenActive,
                         hasNewAppUpdate = releaseInfo.isNewUpdateAvailable,
                         topPadding = safeTop,
                         isLightMode = isLightMode,
@@ -1372,74 +1456,6 @@ fun NeliplayMovieHomeTab(
                     }
                 )
             }
-        }
-
-        val horizontalCategoryShelves = remember(
-            selectedTopTab,
-            activeTabCatalog,
-            safeCatalog,
-            matureCatalog,
-            swahiliItems,
-            kDramaItems,
-            cDramaItems
-        ) {
-            if (selectedTopTab == "Trending" || selectedTopTab == "Matches" || selectedTopTab == "ShortTV") {
-                emptyList()
-            } else {
-                buildHorizontalCategoryShelvesForTab(
-                    tab = selectedTopTab,
-                    tabCatalog = activeTabCatalog,
-                    safeCatalog = safeCatalog,
-                    matureCatalog = matureCatalog,
-                    swahiliItems = swahiliItems,
-                    kDramaItems = kDramaItems,
-                    cDramaItems = cDramaItems
-                )
-            }
-        }
-
-        var selectedCategorySortMode by remember(selectedTopTab) { mutableStateOf("Trending & Year") }
-
-        val allCategoryTabItems = remember(
-            selectedTopTab,
-            activeTabCatalog,
-            safeCatalog,
-            matureCatalog,
-            swahiliItems,
-            shortDramas,
-            selectedCategorySortMode
-        ) {
-            val rawTabList = when (selectedTopTab) {
-                "Trending", "Matches" -> emptyList()
-                "ShortTV" -> shortDramas.ifEmpty { activeTabCatalog }
-                "Midnight" -> activeTabCatalog.ifEmpty { matureCatalog }
-                "Swahili" -> activeTabCatalog.ifEmpty { swahiliItems }
-                "Movie" -> activeTabCatalog.ifEmpty {
-                    safeCatalog.filter { !it.isSeries && !it.isShortDrama && !it.isVerticalShortDrama }
-                }
-                "Series", "TV" -> activeTabCatalog.ifEmpty {
-                    safeCatalog.filter { it.isSeries && !it.isShortDrama && !it.isVerticalShortDrama }
-                }
-                "Kids" -> activeTabCatalog.ifEmpty {
-                    safeCatalog.filter {
-                        it.genre.contains("Kids", true) ||
-                            it.genre.contains("Family", true) ||
-                            it.genre.contains("Animation", true) ||
-                            it.genre.contains("Cartoon", true)
-                    }
-                }
-                "Anime" -> activeTabCatalog.ifEmpty {
-                    safeCatalog.filter {
-                        it.genre.contains("Anime", true) || it.genre.contains("Animation", true)
-                    }
-                }
-                else -> activeTabCatalog
-            }
-            sortCatalogByYearAndTrending(rawTabList, selectedCategorySortMode)
-        }
-
-        val allCategoryTabRows = remember(allCategoryTabItems, endlessColumns) {
-            allCategoryTabItems.chunked(endlessColumns.coerceAtLeast(2))
         }
 
         PullToRefreshBox(
@@ -2329,13 +2345,25 @@ fun NeliplayMovieHomeTab(
 
 @Composable
 private fun MovieBoxHomeTopHeader(
-    searchHint: String,
+    searchHintTitles: List<String>,
+    isScreenActive: Boolean,
     hasNewAppUpdate: Boolean,
     topPadding: androidx.compose.ui.unit.Dp,
     isLightMode: Boolean,
     onOpenSearch: () -> Unit,
     onTapUpdateArrow: () -> Unit
 ) {
+    // Isolate hint rotation strictly inside the tiny top bar so the 5,000-line Home feed NEVER recomposes every 4.5s!
+    var hintIndex by remember { mutableIntStateOf(0) }
+    LaunchedEffect(searchHintTitles, isScreenActive) {
+        if (isScreenActive && searchHintTitles.size > 1) {
+            while (true) {
+                delay(4_500L)
+                hintIndex = (hintIndex + 1) % searchHintTitles.size
+            }
+        }
+    }
+    val searchHint = searchHintTitles.getOrElse(hintIndex) { "Search Movies, Series..." }
     val searchPillBg = if (isLightMode) Color(0xFFFFEDE7) else Color(0xFF0E1730)
     Row(
         modifier = Modifier
@@ -4674,8 +4702,6 @@ internal fun NeliCinemaArtworkImage(
         val clean = secondaryUrl.trim()
         if (clean.isBlank() || (useAppLogoFallback && MediaContentRepository.isGenericFallbackCinemaArtUrl(clean))) "" else clean
     }
-    val networkRetryEpoch by com.example.data.NeliPosterRecoveryBus.posterRetryEpoch.collectAsState()
-    val isNetworkValidated by com.example.data.NeliPosterRecoveryBus.isNetworkValidated.collectAsState()
 
     var stage by remember(mediaId, safePrimary, safeSecondary) { mutableIntStateOf(0) }
     val initialCandidateUrl = safePrimary.ifBlank { safeSecondary }
@@ -4685,25 +4711,25 @@ internal fun NeliCinemaArtworkImage(
     var retryNonce by remember(mediaId, safePrimary, safeSecondary) { mutableIntStateOf(0) }
     var autoRetryAttempts by remember(mediaId, safePrimary, safeSecondary) { mutableIntStateOf(0) }
 
-    // Automatically reload failed/unloaded posters the instant internet recovers from slow/offline state!
-    LaunchedEffect(networkRetryEpoch) {
-        if (networkRetryEpoch > 0L && !isPosterLoaded && (safePrimary.isNotBlank() || safeSecondary.isNotBlank())) {
-            stage = 0
-            retryNonce += 1
-            autoRetryAttempts = 0
-        }
-    }
-
-    // Gentle delayed self-heal if a transient slow-internet timeout pushed stage to fallback while online
-    LaunchedEffect(stage, isNetworkValidated, isPosterLoaded, safePrimary, safeSecondary) {
-        if (!isPosterLoaded && stage >= 2 && isNetworkValidated && autoRetryAttempts < 2 &&
-            (safePrimary.isNotBlank() || safeSecondary.isNotBlank())
-        ) {
-            delay(if (autoRetryAttempts == 0) 4_500L else 10_000L)
-            if (!isPosterLoaded) {
-                autoRetryAttempts += 1
+    // Only subscribe to network recovery & spawn retry coroutines when an image actually failed —
+    // avoids 60+ idle StateFlow collectors & LaunchedEffects per visible screen during fast scrolling!
+    if (!isPosterLoaded && stage >= 2 && (safePrimary.isNotBlank() || safeSecondary.isNotBlank())) {
+        val networkRetryEpoch by com.example.data.NeliPosterRecoveryBus.posterRetryEpoch.collectAsState()
+        LaunchedEffect(networkRetryEpoch) {
+            if (networkRetryEpoch > 0L) {
                 stage = 0
                 retryNonce += 1
+                autoRetryAttempts = 0
+            }
+        }
+        LaunchedEffect(stage, autoRetryAttempts) {
+            if (autoRetryAttempts < 2 && com.example.data.NeliPosterRecoveryBus.isNetworkValidated.value) {
+                delay(if (autoRetryAttempts == 0) 4_500L else 10_000L)
+                if (!isPosterLoaded) {
+                    autoRetryAttempts += 1
+                    stage = 0
+                    retryNonce += 1
+                }
             }
         }
     }
@@ -4715,7 +4741,7 @@ internal fun NeliCinemaArtworkImage(
     }
 
     // Always show the crisp NeliPlay app logo first (while offline or loading online),
-    // then smoothly transition into the real movie poster once loaded.
+    // then snap cleanly into the real movie poster once loaded (0ms crossfade like YouTube).
     if (candidateUrl.isBlank()) {
         NeliAppLogoArtPlaceholder(
             contentDescription = contentDescription,
@@ -4734,12 +4760,12 @@ internal fun NeliCinemaArtworkImage(
             )
         }
         AsyncImage(
-            model = remember(mediaId, candidateUrl, targetW, targetH, isTvNow, retryNonce) {
+            model = remember(mediaId, candidateUrl, targetW, targetH, retryNonce) {
                 ImageRequest.Builder(context)
                     .data(candidateUrl)
                     .size(targetW, targetH)
                     .allowHardware(true)
-                    .crossfade(if (isTvNow) 0 else 120)
+                    .crossfade(0)
                     .diskCachePolicy(CachePolicy.ENABLED)
                     .memoryCachePolicy(if (retryNonce > 0) CachePolicy.WRITE_ONLY else CachePolicy.ENABLED)
                     .setParameter("neli_retry", retryNonce, memoryCacheKey = null)

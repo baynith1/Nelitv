@@ -42,11 +42,19 @@ internal fun resolveInstalledWelcomeVersionStamp(context: Context): String {
 @Composable
 fun NeliV25WelcomeUpdateDialog() {
     val context = LocalContext.current
-    val prefs = remember(context) { context.getSharedPreferences(PREFS_WELCOME, Context.MODE_PRIVATE) }
-    val currentVersionStamp = remember(context) { resolveInstalledWelcomeVersionStamp(context) }
 
-    LaunchedEffect(currentVersionStamp) {
-        prefs.edit().putString(KEY_LAST_SEEN_WELCOME_VERSION, currentVersionStamp).apply()
-        NeliNotificationScheduler.scheduleAllDailyNotifications(context)
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(3_500L)
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val appCtx = context.applicationContext ?: context
+                val currentVersionStamp = resolveInstalledWelcomeVersionStamp(appCtx)
+                val prefs = appCtx.getSharedPreferences(PREFS_WELCOME, Context.MODE_PRIVATE)
+                if (shouldShowWelcomePopupForVersion(prefs.getString(KEY_LAST_SEEN_WELCOME_VERSION, null), currentVersionStamp)) {
+                    prefs.edit().putString(KEY_LAST_SEEN_WELCOME_VERSION, currentVersionStamp).apply()
+                }
+                NeliNotificationScheduler.scheduleAllDailyNotifications(appCtx)
+            }
+        }
     }
 }

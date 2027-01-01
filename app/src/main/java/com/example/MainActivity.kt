@@ -191,12 +191,13 @@ class MainActivity : FragmentActivity() {
             activity = this,
             launchInstallImmediately = launchInstallFromNotification
         )
-        // Always auto-sync live & upcoming matches quietly on resume so users never need manual refresh
-        com.example.data.NeliMatchAlertsManager.startContinuousAutoSync(applicationContext)
         val nowRealtime = android.os.SystemClock.elapsedRealtime()
         if (com.example.data.NeliLifecycleResumeGuard.shouldRunForegroundSync(nowRealtime)) {
             val appCtx = applicationContext
             lifecycleScope.launch(Dispatchers.IO) {
+                // Brief yield so Activity resume & Compose first frames stay locked at 60/120fps
+                kotlinx.coroutines.delay(1_800L)
+                runCatching { com.example.data.NeliMatchAlertsManager.startContinuousAutoSync(appCtx) }
                 if (!com.example.data.ChannelRepository.USE_TEMPORARY_FREE_TZ_SPORTS_STREAMS_FOR_AZAM) {
                     runCatching { com.example.data.AzamResolverRepository.syncResolverAsync() }
                 }
@@ -1002,7 +1003,9 @@ fun NeliApp(
     }
 
     LaunchedEffect(Unit) {
-        com.example.data.UserLocationManager.initialize(context)
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            runCatching { com.example.data.UserLocationManager.initialize(context) }
+        }
         val isTv = com.example.ui.tv.NeliTvDetector.isTelevision(context)
         val permissionsToAsk = buildList {
             if (!isTv && ContextCompat.checkSelfPermission(
@@ -1022,7 +1025,8 @@ fun NeliApp(
             }
         }
         if (permissionsToAsk.isNotEmpty()) {
-            kotlinx.coroutines.delay(2_400L)
+            // Wait until the user has settled into Home so first-install browsing isn't interrupted
+            kotlinx.coroutines.delay(4_500L)
             runCatching { runtimePermissionsLauncher.launch(permissionsToAsk.toTypedArray()) }
         }
     }

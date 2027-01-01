@@ -699,23 +699,26 @@ fun HomeScreen(
         }
     }
 
-    // Sync active VIP subscription from Supabase across all devices on launch/account change
+    // Sync active VIP subscription from Supabase across all devices on launch/account change (strictly off Main Thread)
     LaunchedEffect(subState.phoneNumber, currentUser?.email) {
-        if (NeliSubscriptionManager.isNumberManuallyRemoved(context)) return@LaunchedEffect
-        val savedPhone = subState.phoneNumber.trim()
-        val userEmail = currentUser?.email?.trim().orEmpty()
-        val record = when {
-            savedPhone.isNotBlank() && com.example.data.HarakaPayRepository.isValidTzPhoneNumber(
-                com.example.data.HarakaPayRepository.normalizeTzPhoneNumber(savedPhone)
-            ) -> com.example.data.NeliSupabaseSyncManager.querySubscriptionByPhone(savedPhone).getOrNull()
-            userEmail.isNotBlank() -> com.example.data.NeliSupabaseSyncManager.querySubscriptionByEmail(userEmail).getOrNull()
-            else -> null
-        }
-        if (record != null && record.isActive) {
-            NeliSubscriptionManager.activateVerifiedSubscriptionFromSupabase(
-                context = context,
-                record = record
-            )
+        delay(1_500L)
+        withContext(Dispatchers.IO) {
+            if (NeliSubscriptionManager.isNumberManuallyRemoved(context)) return@withContext
+            val savedPhone = subState.phoneNumber.trim()
+            val userEmail = currentUser?.email?.trim().orEmpty()
+            val record = when {
+                savedPhone.isNotBlank() && com.example.data.HarakaPayRepository.isValidTzPhoneNumber(
+                    com.example.data.HarakaPayRepository.normalizeTzPhoneNumber(savedPhone)
+                ) -> com.example.data.NeliSupabaseSyncManager.querySubscriptionByPhone(savedPhone).getOrNull()
+                userEmail.isNotBlank() -> com.example.data.NeliSupabaseSyncManager.querySubscriptionByEmail(userEmail).getOrNull()
+                else -> null
+            }
+            if (record != null && record.isActive) {
+                NeliSubscriptionManager.activateVerifiedSubscriptionFromSupabase(
+                    context = context,
+                    record = record
+                )
+            }
         }
     }
 
@@ -842,6 +845,40 @@ fun HomeScreen(
     }
     val allScheduledMatches by com.example.data.NeliMatchAlertsManager.allParsedMatches.collectAsState()
 
+    val homeTabUiScope = androidx.compose.runtime.rememberCoroutineScope()
+    // Freeze rapidly changing catalogs for hidden tabs so background first-install sync ONLY updates
+    // the tab currently on screen (0ms hidden recomposition cost, instant catch-up on tab tap!).
+    val homeMediaCatalog = rememberFrozenWhileHidden(isHomeTabVisible, mediaCatalog)
+    val liveTabChannels = rememberFrozenWhileHidden(isLiveTvTabVisible, liveChannels)
+    val liveTabMediaCatalog = rememberFrozenWhileHidden(isLiveTvTabVisible, mediaCatalog)
+    val discoveryMediaCatalog = rememberFrozenWhileHidden(isDiscoveryTabVisible, mediaCatalog)
+    val discoveryLiveChannels = rememberFrozenWhileHidden(isDiscoveryTabVisible, liveChannels)
+    val libraryMediaCatalog = rememberFrozenWhileHidden(isLibraryTabVisible, mediaCatalog)
+    val libraryDownloads = rememberFrozenWhileHidden(isLibraryTabVisible, downloads)
+
+    val handleBottomTabSelected: (BottomNavTab) -> Unit = { tab ->
+        if (!isSearchOpen && selectedTab == tab) {
+            // YouTube-style effortless re-tap: smoothly scroll the active tab back to top
+            homeTabUiScope.launch {
+                when (tab) {
+                    BottomNavTab.HOME -> {
+                        if (homeTopTab != "Trending") {
+                            neliViewModel.selectHomeTopTab("Trending")
+                        }
+                        runCatching { neliViewModel.homeMoviesListState.animateScrollToItem(0) }
+                    }
+                    BottomNavTab.LIVE_TV -> runCatching { neliViewModel.homeLiveTvListState.animateScrollToItem(0) }
+                    BottomNavTab.DISCOVERY -> runCatching { neliViewModel.discoveryExploreListState.animateScrollToItem(0) }
+                    BottomNavTab.LIBRARY -> runCatching { neliViewModel.libraryDownloadsListState.animateScrollToItem(0) }
+                    BottomNavTab.ACCOUNT -> Unit
+                }
+            }
+        } else {
+            isSearchOpen = false
+            neliViewModel.selectTab(tab)
+        }
+    }
+
     val mainTabsContent: @Composable () -> Unit = {
         Box(
             modifier = Modifier
@@ -851,7 +888,7 @@ fun HomeScreen(
             // 1. HOME tab — permanently mounted from launch for 0ms instant return from every page
             PersistentTabSlot(visible = isHomeTabVisible) {
                 NeliplayMovieHomeTab(
-                    mediaCatalog = mediaCatalog,
+                    mediaCatalog = homeMediaCatalog,
                     watchlistIds = watchlistIds,
                     isRefreshing = isRefreshingDiscovery,
                     isTvDevice = isTvDevice,
@@ -916,8 +953,8 @@ fun HomeScreen(
             if (BottomNavTab.LIVE_TV in mountedTabs) {
                 PersistentTabSlot(visible = isLiveTvTabVisible) {
                     LiveTvHomeTab(
-                        liveChannels = liveChannels,
-                        mediaCatalog = mediaCatalog,
+                        liveChannels = liveTabChannels,
+                        mediaCatalog = liveTabMediaCatalog,
                         selectedCategory = selectedLiveCategory,
                         listState = neliViewModel.homeLiveTvListState,
                         isOfflineMode = isOfflineMode,
@@ -957,8 +994,8 @@ fun HomeScreen(
             if (BottomNavTab.DISCOVERY in mountedTabs) {
                 PersistentTabSlot(visible = isDiscoveryTabVisible) {
                     NeliplayInstagramDiscoveryScreen(
-                        mediaCatalog = mediaCatalog,
-                        liveChannels = liveChannels,
+                        mediaCatalog = discoveryMediaCatalog,
+                        liveChannels = discoveryLiveChannels,
                         catalogRotationSeed = catalogRotationSeed,
                         isRefreshing = isRefreshingDiscovery,
                         isTvDevice = isTvDevice,
@@ -997,12 +1034,12 @@ fun HomeScreen(
                     NeliplayLibraryScreen(
                         selectedSection = activeLibrarySection,
                         onSelectSection = { activeLibrarySection = it },
-                        downloads = downloads,
+                        downloads = libraryDownloads,
                         downloadProgress = downloadProgress,
                         downloadedIds = downloadedIds,
                         downloadingIds = downloadingIds,
                         watchlist = watchlist,
-                        mediaCatalog = mediaCatalog,
+                        mediaCatalog = libraryMediaCatalog,
                         isOfflineMode = isOfflineMode,
                         isTvDevice = isTvDevice,
                         downloadBannerMessage = downloadBannerMessage,
@@ -1276,13 +1313,14 @@ fun HomeScreen(
                 .fillMaxSize()
                 .background(NeliBackground)
                 .layout { measurable, constraints ->
-                    val placeable = measurable.measure(constraints)
-                    if (!isFullScreenOverlayOpen) {
+                    // Skip measuring hidden Home completely while full-screen overlay is active (0ms hidden cost)
+                    if (isFullScreenOverlayOpen) {
+                        layout(0, 0) {}
+                    } else {
+                        val placeable = measurable.measure(constraints)
                         layout(placeable.width, placeable.height) {
                             placeable.place(0, 0)
                         }
-                    } else {
-                        layout(0, 0) {}
                     }
                 }
                 .testTag("home_screen")
@@ -1301,10 +1339,7 @@ fun HomeScreen(
                 ) {
                     NeliTabletNavigationRail(
                         selectedTab = selectedTab,
-                        onTabSelected = { tab ->
-                            isSearchOpen = false
-                            neliViewModel.selectTab(tab)
-                        },
+                        onTabSelected = handleBottomTabSelected,
                         activeDownloadCount = downloadingIds.size,
                         isExpanded = isExpandedTablet
                     )
@@ -1438,19 +1473,13 @@ fun HomeScreen(
                         if (useTabletFloatingBottomNav) {
                             NeliTabletFloatingBottomNav(
                                 selectedTab = selectedTab,
-                                onTabSelected = { tab ->
-                                    isSearchOpen = false
-                                    neliViewModel.selectTab(tab)
-                                },
+                                onTabSelected = handleBottomTabSelected,
                                 activeDownloadCount = downloadingIds.size
                             )
                         } else {
                             NeliBottomBar(
                                 selectedTab = selectedTab,
-                                onTabSelected = { tab ->
-                                    isSearchOpen = false
-                                    neliViewModel.selectTab(tab)
-                                },
+                                onTabSelected = handleBottomTabSelected,
                                 activeDownloadCount = downloadingIds.size
                             )
                         }
@@ -1805,6 +1834,16 @@ fun HomeScreen(
  * - Full-bleed edge-to-edge cinematic Hero Carousel with floating NeliTv brand mark
  * - Clean 2-column All Channels cinema tiles + Movies & Series 2:3 poster rail
  */
+@Composable
+private fun <T> rememberFrozenWhileHidden(visible: Boolean, value: T): T {
+    val holder = remember { arrayOf<Any?>(value) }
+    if (visible) {
+        holder[0] = value
+    }
+    @Suppress("UNCHECKED_CAST")
+    return holder[0] as T
+}
+
 @Composable
 private fun PersistentTabSlot(
     visible: Boolean,
